@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import json
@@ -10,9 +9,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 
 from app.analytics import compute_overview
 from app.db import new_id
@@ -28,35 +25,11 @@ from app.routes.deps import (
     AppDeps,
     check_spending_usage_budget,
     reapply_rules_to_user_transactions,
-    sse_event,
 )
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
+from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.proposals import ProposalError
 from toolbox_core.tz import resolve_request_tz, today_in_tz
-
-
-class ChatStreamRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=32000)
-    thread_id: str = ""
-    scope: str = "combined"
-    timeframe: str = "12m"
-    year: int | None = None
-    month: str = ""
-    context: dict[str, Any] = Field(default_factory=dict)
-
-
-class ProposalApplyRequest(BaseModel):
-    proposal_id: str = ""
-    id: str = ""
-
-
-class ProposalBatchRequest(BaseModel):
-    proposal_ids: list[str] = Field(default_factory=list)
-
-
-class ProposalDismissRequest(BaseModel):
-    proposal_id: str = ""
-    proposal_ids: list[str] = Field(default_factory=list)
 
 
 def write_sanitized_advisor_workspace(
@@ -138,18 +111,103 @@ def write_sanitized_advisor_workspace(
     (ws_dir / "spending_state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def build_advisor_router(deps: AppDeps) -> APIRouter:
-    router = APIRouter()
-    cfg = deps.settings
-    db = deps.db
-    runner = deps.runner
-    proposal_registry = deps.proposal_registry
-    dup_review_manager = deps.duplicate_review_manager
-    user_dep = Depends(deps.get_current_user)
+class _SpendingRunnerProxy(ToolboxAgentRunner):
+    """Dynamic proxy to ``app.state.runner`` preserving ``stream_turn`` and monkeypatched ``run_turn``."""
 
-    @router.get("/api/chat/threads")
-    def list_chat_threads(user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        return {"threads": db.list_chat_threads(user["id"])}
+    def __init__(self, app: FastAPI, fallback_runner: Any) -> None:
+        self._app = app
+        self._fallback = fallback_runner
+
+    def _target(self) -> Any:
+        return getattr(self._app.state, "runner", self._fallback)
+
+    def auth_mode_for_role(self, user_role: str) -> str:
+        target = self._target()
+        if hasattr(target, "auth_mode_for_role"):
+            return str(target.auth_mode_for_role(user_role))
+        return "subscription" if user_role == "admin" else "api_key"
+
+    async def cancel(self, scope_id: str) -> bool:
+        target = self._target()
+        return bool(await target.cancel(scope_id)) if hasattr(target, "cancel") else False
+
+    async def stream_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        target = self._target()
+        model = str(kwargs.get("model") or "")
+        yield {"type": "meta", "model": model}
+
+        runner_dict = getattr(target, "__dict__", {})
+        legacy_run_turn: Any = runner_dict.get("run_turn")
+        has_stream = hasattr(target, "stream_turn") and callable(target.stream_turn)
+
+        if callable(legacy_run_turn) or not has_stream:
+            fn = legacy_run_turn if callable(legacy_run_turn) else target.run_turn
+            sanitizer = StreamingProposalSanitizer("spending-proposal")
+            run_kwargs = {
+                "scope_key": kwargs.get("scope_id", ""),
+                "turn_id": kwargs.get("turn_id") or new_id("trn"),
+                "user_id": kwargs.get("user_id", ""),
+                "user_role": kwargs.get("user_role", "member"),
+                "workspace_dir": kwargs.get("workspace_dir"),
+                "prompt": kwargs.get("prompt", ""),
+                "conversation_id": kwargs.get("conversation_id", ""),
+                "model": model,
+                "effort": kwargs.get("effort", "high"),
+                "active_tab": kwargs.get("active_tab", ""),
+            }
+            async for ev in fn(**run_kwargs):
+                ev_type = ev.get("type")
+                if ev_type == "delta":
+                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    yield {"type": "delta", "content": safe_content}
+                    if prop_ev:
+                        yield {"type": "proposal_building", **prop_ev}
+                elif ev_type == "done":
+                    raw_content = str(ev.get("raw_text") or ev.get("content") or "")
+                    clean_content, parsed_props = extract_proposals_from_response(raw_content)
+                    yield {
+                        **ev,
+                        "clean_text": clean_content,
+                        "proposals": parsed_props,
+                    }
+                else:
+                    yield ev
+            return
+
+        stream_kwargs = dict(kwargs)
+        if not isinstance(target, ToolboxAgentRunner):
+            stream_kwargs.pop("fallback_prompt", None)
+        streamed_clean = ""
+        async for ev in target.stream_turn(**stream_kwargs):
+            ev_type = ev.get("type")
+            if ev_type == "text_delta":
+                chunk = str(ev.get("text") or "")
+                if chunk:
+                    streamed_clean += chunk
+                    yield {"type": "delta", "content": streamed_clean, "text": chunk}
+            elif ev_type in {"tool_start", "tool_end"}:
+                yield {"type": "step", "step": dict(ev.get("step") or ev)}
+            elif ev_type == "done":
+                raw_content = str(ev.get("raw_text") or ev.get("content") or "")
+                if raw_content:
+                    clean_content, parsed_props = extract_proposals_from_response(raw_content)
+                else:
+                    clean_content = str(ev.get("clean_text") or streamed_clean)
+                    parsed_props = list(ev.get("proposals") or [])
+                yield {
+                    **ev,
+                    "clean_text": clean_content,
+                    "proposals": parsed_props,
+                }
+            else:
+                yield ev
+
+
+def build_advisor_router(deps: AppDeps) -> APIRouter:
+    """Thin legacy `/api/chat/{thread,reset}` and thread-delete compatibility endpoints."""
+    router = APIRouter()
+    db = deps.db
+    user_dep = Depends(deps.get_current_user)
 
     @router.get("/api/chat/thread")
     def get_chat_thread(
@@ -176,46 +234,58 @@ def build_advisor_router(deps: AppDeps) -> APIRouter:
             "threads": db.list_chat_threads(user["id"]),
         }
 
-    @router.post("/api/chat/cancel")
-    async def cancel_chat(user: dict[str, Any] = user_dep) -> dict[str, bool]:
-        ok = await runner.cancel(f"advisor:{user['id']}")
-        return {"cancelled": ok}
+    return router
 
-    @router.post("/api/chat/stream")
-    async def chat_stream(
+
+def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
+    """Register Spending Tracker's canonical + `/api/chat` advisor routes via toolbox_core."""
+    cfg = deps.settings
+    db = deps.db
+    dup_review_manager = deps.duplicate_review_manager
+    proposal_registry = deps.proposal_registry
+    proxy_runner = _SpendingRunnerProxy(app, deps.runner)
+
+    def _check_budget(user: dict[str, Any], auth_mode: str) -> None:
+        check_spending_usage_budget(db, cfg, user, auth_mode=auth_mode)
+
+    def _prepare_turn(
+        user: dict[str, Any],
+        body: Any,
+        _workspace_dir: Any,
+        thread: dict[str, Any] | None,
         request: Request,
-        body: ChatStreamRequest,
-        user: dict[str, Any] = user_dep,
-    ) -> StreamingResponse:
-        check_spending_usage_budget(db, cfg, user, auth_mode=runner.auth_mode_for_role(user["role"]))
+    ) -> TurnPrepResult:
+        uid = user["id"]
+        tid = str((thread or {}).get("id") or body.thread_id or "")
+        extra = body.model_extra or {}
+        scope_in = str(extra.get("scope") or "combined")
+        timeframe_in = str(extra.get("timeframe") or "12m")
+        year_in = extra.get("year")
+        month_in = str(extra.get("month") or "")
+        raw_context = extra.get("context")
+        client_context: dict[str, Any] = dict(raw_context) if isinstance(raw_context, dict) else {}
+        active_tab = str(body.active_tab or client_context.get("active_tab") or "").strip()
 
-        thread = db.get_or_create_active_thread(user["id"], thread_id=body.thread_id)
-        existing_msgs = db.list_chat_messages(user["id"], thread["id"])
-        if not existing_msgs and thread.get("title") in {"", "Finance Advisor"}:
-            auto_title = " ".join(body.message.strip().split())[:64]
-            if auto_title:
-                db.update_chat_thread(user["id"], thread["id"], title=auto_title)
-                thread["title"] = auto_title
+        all_msgs = db.list_chat_messages(uid, tid) if tid else []
+        prior_msgs = all_msgs[:-1] if all_msgs else []
 
-        user_msg = db.add_chat_message(user["id"], thread["id"], role="user", content=body.message)
-
-        all_txs = db.list_transactions(user["id"], limit=25000)
-        accounts = db.list_accounts(user["id"])
-        categories = db.list_categories(user["id"])
-        rules = db.list_rules(user["id"])
-        user_settings = db.get_settings(user["id"])
-
-        dup_reviews = db.list_duplicate_reviews(user["id"])
+        all_txs = db.list_transactions(uid, limit=25000)
+        accounts = db.list_accounts(uid)
+        categories = db.list_categories(uid)
+        rules = db.list_rules(uid)
+        user_settings = db.get_settings(uid)
+        dup_reviews = db.list_duplicate_reviews(uid)
         ref_today = today_in_tz(resolve_request_tz(request))
+
         overview = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
             categories=categories,
             user_settings=user_settings,
-            scope=body.scope if body.scope in {"combined", "personal", "llc"} else "combined",
-            timeframe=body.timeframe or "12m",
-            year=body.year,
-            month=body.month,
+            scope=scope_in if scope_in in {"combined", "personal", "llc"} else "combined",
+            timeframe=timeframe_in or "12m",
+            year=int(year_in) if isinstance(year_in, int) else None,
+            month=month_in,
             duplicate_reviews=dup_reviews,
             require_ai_review=dup_review_manager.enabled,
             today=ref_today,
@@ -233,9 +303,9 @@ def build_advisor_router(deps: AppDeps) -> APIRouter:
             today=ref_today,
         )
         all_time_ov.pop("unreviewed_duplicate_candidates", None)
-        portfolio_ctx = await asyncio.to_thread(fetch_portfolio_context, cfg, user["email"])
+        portfolio_ctx = fetch_portfolio_context(cfg, user["email"])
 
-        ws_dir = cfg.user_workspace_dir(user["id"])
+        ws_dir = cfg.user_workspace_dir(uid)
         write_sanitized_advisor_workspace(
             ws_dir,
             all_transactions=all_txs,
@@ -248,321 +318,80 @@ def build_advisor_router(deps: AppDeps) -> APIRouter:
         )
 
         prompt = build_advisor_prompt(
-            user_message=body.message,
+            user_message=body.message.strip(),
             overview=overview,
             all_time_overview=all_time_ov,
             accounts=accounts,
             categories=categories,
             user_settings=user_settings,
             portfolio_context=portfolio_ctx,
-            client_context=body.context,
+            client_context=client_context,
             custom_prompt="",
         )
         model = cfg.resolve_auto_model(user["role"], workflow="chat")
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
-        turn_id = new_id("trn")
-        active_tab = str((body.context or {}).get("active_tab") or "")
-        runner.prepare_workspace(ws_dir, user_role=user["role"], active_tab=active_tab)
+        live_runner = getattr(app.state, "runner", deps.runner)
+        if hasattr(live_runner, "prepare_workspace"):
+            live_runner.prepare_workspace(ws_dir, user_role=user["role"], active_tab=active_tab)
 
-        async def event_gen() -> AsyncIterator[str]:
-            sanitizer = StreamingProposalSanitizer("spending-proposal")
-            streamed_clean = ""
-            yield sse_event(
-                "meta",
-                {
-                    "thread_id": thread["id"],
-                    "thread_title": thread["title"],
-                    "user_message_id": user_msg["id"],
-                    "model": model,
-                },
-            )
+        def _build_recovery_prompt() -> str:
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{prompt}" if transcript else prompt
 
-            def _build_recovery_prompt() -> str:
-                prior = [
-                    m for m in db.list_chat_messages(user["id"], thread["id"])
-                    if m.get("id") != user_msg.get("id")
-                ]
-                transcript = format_recovery_transcript(prior)
-                return f"{transcript}\n\n{prompt}" if transcript else prompt
-
-            runner_dict = getattr(runner, "__dict__", {})
-            legacy_run_turn: Any = runner_dict.get("run_turn")
-            if callable(legacy_run_turn):
-                turn_stream = legacy_run_turn(
-                    scope_key=f"advisor:{user['id']}",
-                    turn_id=turn_id,
-                    user_id=user["id"],
-                    user_role=user["role"],
-                    workspace_dir=ws_dir,
-                    prompt=prompt,
-                    conversation_id=thread.get("agy_conversation_id") or "",
-                    model=model,
-                    effort=effort,
-                    active_tab=active_tab,
-                )
-            else:
-                stream_kwargs: dict[str, Any] = {
-                    "scope_id": f"advisor:{user['id']}",
-                    "turn_id": turn_id,
-                    "user_id": user["id"],
-                    "user_role": user["role"],
-                    "workspace_dir": ws_dir,
-                    "prompt": prompt,
-                    "conversation_id": thread.get("agy_conversation_id") or "",
-                    "model": model,
-                    "effort": effort,
-                    "active_tab": active_tab,
-                }
-                if isinstance(runner, ToolboxAgentRunner):
-                    stream_kwargs["fallback_prompt"] = _build_recovery_prompt
-                turn_stream = runner.stream_turn(**stream_kwargs)
-
-            async for ev in turn_stream:
-                ev_type = ev.get("type")
-                if ev_type == "text_delta":
-                    chunk = str(ev.get("text") or "")
-                    if chunk:
-                        streamed_clean += chunk
-                        yield sse_event("delta", {"content": streamed_clean, "text": chunk})
-                elif ev_type == "delta":
-                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    streamed_clean = safe_content
-                    yield sse_event("delta", {"content": safe_content})
-                    if prop_ev:
-                        yield sse_event("proposal_building", prop_ev)
-                elif ev_type in {"tool_start", "tool_end"}:
-                    step = dict(ev.get("step") or ev)
-                    yield sse_event("step", step)
-                elif ev_type == "proposal_building":
-                    yield sse_event("proposal_building", ev)
-                elif ev_type == "proposals":
-                    continue
-                elif ev_type == "done":
-                    raw_content = str(ev.get("raw_text") or ev.get("content") or "")
-                    clean_content, parsed_props = extract_proposals_from_response(raw_content)
-                    if ev.get("conversation_id"):
-                        db.update_chat_thread(
-                            user["id"],
-                            thread["id"],
-                            agy_conversation_id=ev["conversation_id"],
-                        )
-                    asst_msg = db.add_chat_message(
-                        user["id"],
-                        thread["id"],
-                        role="assistant",
-                        content=clean_content,
-                        steps=ev.get("steps") or [],
-                        context={
-                            "model": ev.get("model", model),
-                            "portfolio_connected": bool(portfolio_ctx.get("found")),
-                        },
-                    )
-                    saved_props = [
-                        db.create_chat_proposal(
-                            user["id"],
-                            thread["id"],
-                            asst_msg["id"],
-                            proposal_type=p["proposal_type"],
-                            action=p.get("action") or p["proposal_type"],
-                            title=p["title"],
-                            summary=p["summary"],
-                            payload=p["payload"],
-                        )
-                        for p in parsed_props
-                    ]
-                    asst_msg["proposals"] = saved_props
-                    usage = ev.get("usage") or {}
-                    db.record_usage(
-                        user_id=user["id"],
-                        email=user["email"],
-                        user_role=user["role"],
-                        auth_mode=ev.get("auth_mode") or "subscription",
-                        workflow="chat",
-                        model=ev.get("model") or model,
-                        input_tokens=int(usage.get("input_tokens") or 0),
-                        output_tokens=int(usage.get("output_tokens") or 0),
-                        cached_tokens=int(usage.get("cached_tokens") or 0),
-                        duration_seconds=float(ev.get("duration_seconds") or 0.0),
-                    )
-                    yield sse_event(
-                        "done",
-                        {
-                            "message": asst_msg,
-                            "usage": usage,
-                            "model": ev.get("model") or model,
-                            "duration_seconds": float(ev.get("duration_seconds") or 0.0),
-                        },
-                    )
-                else:
-                    yield sse_event(str(ev_type or "status"), ev)
-
-        return StreamingResponse(
-            event_gen(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        return TurnPrepResult(
+            prompt=prompt,
+            workspace_dir=ws_dir,
+            model=model,
+            effort=effort,
+            active_tab=active_tab,
+            fallback_prompt=_build_recovery_prompt,
         )
 
-    def _apply_proposal_for_user(user_id: str, proposal_id: str) -> dict[str, Any]:
-        prop = db.get_chat_proposal(user_id, proposal_id)
-        if not prop:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
-        if prop["status"] == "applied":
-            return {
-                "ok": True,
-                "proposal": prop,
-                "detail": "Already applied.",
-                "summary": "Already applied.",
-                "refresh_hints": [],
-            }
-        ctx = SpendingProposalContext(
+    def _record_usage(
+        user: dict[str, Any],
+        model: str,
+        usage: dict[str, Any],
+        auth_mode: str = "subscription",
+    ) -> None:
+        db.record_usage(
+            user_id=user["id"],
+            email=user["email"],
+            user_role=user["role"],
+            auth_mode=auth_mode,
+            workflow="chat",
+            model=model,
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cached_tokens=int(usage.get("cached_tokens") or 0),
+            duration_seconds=0.0,
+        )
+
+    def _proposal_error_status(exc: ProposalError, _ctx: Any) -> int:
+        cause = exc.__cause__
+        if isinstance(cause, ProposalError):
+            return cause.status_code
+        return exc.status_code
+
+    register_advisor_routes(
+        app,
+        settings=cfg,
+        get_current_user=deps.get_current_user,
+        runner=proxy_runner,
+        store=db,
+        proposal_registry=proposal_registry,
+        prefix="/api/advisor",
+        legacy_prefixes=("/api/chat",),
+        owner_key_fn=lambda user: str(user["id"]),
+        scope_id_builder=lambda user, _tid: f"advisor:{user['id']}",
+        proposal_context_builder=lambda user, _req, _body: SpendingProposalContext(
             db=db,
-            user_id=user_id,
+            user_id=user["id"],
             reapply_rules_fn=reapply_rules_to_user_transactions,
-        )
-        try:
-            res = proposal_registry.apply_one(prop, context=ctx, raise_on_error=True)
-        except ProposalError as exc:
-            cause = exc.__cause__
-            if isinstance(cause, ProposalError):
-                raise HTTPException(status_code=cause.status_code, detail=str(cause)) from exc
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        norm = res["proposal"]
-        saved = db.update_proposal_state(
-            user_id,
-            proposal_id,
-            status=norm["status"],
-            applied_at=norm.get("applied_at") or "",
-            undo_payload=norm.get("undo_payload"),
-            meta=norm.get("meta") or {},
-        )
-        return {
-            "ok": True,
-            "proposal": saved or norm,
-            "detail": res["summary"],
-            "summary": res["summary"],
-            "refresh_hints": res.get("refresh_hints") or [],
-            "data": res.get("data") or {},
-        }
-
-    def _undo_proposal_for_user(user_id: str, proposal_id: str) -> dict[str, Any]:
-        prop = db.get_chat_proposal(user_id, proposal_id)
-        if not prop:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
-        ctx = SpendingProposalContext(
-            db=db,
-            user_id=user_id,
-            reapply_rules_fn=reapply_rules_to_user_transactions,
-        )
-        try:
-            res = proposal_registry.undo_applied(prop, context=ctx)
-        except ProposalError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        norm = res["proposal"]
-        saved = db.update_proposal_state(
-            user_id,
-            proposal_id,
-            status=norm["status"],
-            meta=norm.get("meta") or {},
-        )
-        return {
-            "ok": True,
-            "proposal": saved or norm,
-            "detail": res["summary"],
-            "summary": res["summary"],
-            "refresh_hints": res.get("refresh_hints") or [],
-        }
-
-    @router.post("/api/chat/proposals/{proposal_id}/apply")
-    def apply_chat_proposal(proposal_id: str, user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        return _apply_proposal_for_user(user["id"], proposal_id)
-
-    @router.post("/api/chat/proposals/{proposal_id}/dismiss")
-    def dismiss_chat_proposal(proposal_id: str, user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        updated = db.update_proposal_status(user["id"], proposal_id, "dismissed")
-        if not updated:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"ok": True, "proposal": updated}
-
-    @router.post("/api/advisor/apply-proposal")
-    def advisor_apply_proposal(
-        body: ProposalApplyRequest,
-        user: dict[str, Any] = user_dep,
-    ) -> dict[str, Any]:
-        pid = (body.proposal_id or body.id).strip()
-        if not pid:
-            raise HTTPException(status_code=400, detail="proposal_id is required.")
-        return _apply_proposal_for_user(user["id"], pid)
-
-    @router.post("/api/advisor/proposals/batch-apply")
-    def advisor_batch_apply_proposals(
-        body: ProposalBatchRequest,
-        user: dict[str, Any] = user_dep,
-    ) -> dict[str, Any]:
-        results: list[dict[str, Any]] = []
-        applied_count = 0
-        failed_count = 0
-        refresh_hints: list[str] = []
-        for raw_pid in body.proposal_ids:
-            pid = str(raw_pid).strip()
-            if not pid:
-                continue
-            try:
-                res = _apply_proposal_for_user(user["id"], pid)
-                results.append(
-                    {
-                        "proposal_id": pid,
-                        "ok": True,
-                        "proposal": res["proposal"],
-                        "summary": res["summary"],
-                    }
-                )
-                applied_count += 1
-                for hint in res.get("refresh_hints") or []:
-                    if hint not in refresh_hints:
-                        refresh_hints.append(hint)
-            except HTTPException as exc:
-                failed_count += 1
-                results.append(
-                    {
-                        "proposal_id": pid,
-                        "ok": False,
-                        "status_code": exc.status_code,
-                        "detail": str(exc.detail),
-                    }
-                )
-        return {
-            "ok": failed_count == 0,
-            "applied_count": applied_count,
-            "failed_count": failed_count,
-            "results": results,
-            "refresh_hints": refresh_hints,
-        }
-
-    @router.post("/api/advisor/proposals/dismiss")
-    def advisor_dismiss_proposals(
-        body: ProposalDismissRequest,
-        user: dict[str, Any] = user_dep,
-    ) -> dict[str, Any]:
-        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
-        if body.proposal_id.strip():
-            ids.append(body.proposal_id.strip())
-        ids = list(dict.fromkeys(ids))
-        if not ids:
-            raise HTTPException(status_code=400, detail="proposal_id or proposal_ids is required.")
-        dismissed: list[dict[str, Any]] = []
-        for pid in ids:
-            updated = db.update_proposal_status(user["id"], pid, "dismissed")
-            if updated:
-                dismissed.append(updated)
-        if not dismissed:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"ok": True, "dismissed": dismissed, "proposal": dismissed[0]}
-
-    @router.post("/api/advisor/proposals/{proposal_id}/undo")
-    def advisor_undo_proposal(
-        proposal_id: str,
-        user: dict[str, Any] = user_dep,
-    ) -> dict[str, Any]:
-        return _undo_proposal_for_user(user["id"], proposal_id)
-
-    return router
+        ),
+        prepare_turn=_prepare_turn,
+        check_budget=_check_budget,
+        record_usage=_record_usage,
+        proposal_error_status=_proposal_error_status,
+        default_thread_title="Finance Advisor",
+        include_thread_chat_aliases=True,
+    )

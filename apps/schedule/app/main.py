@@ -12,7 +12,7 @@ from app.agent_runner import ScheduleAgentRunner
 from app.config import Settings, load_settings, make_session_signer
 from app.db import ScheduleDB
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_schedule_advisor_routes
 from app.routes.deps import (
     AppRuntime,
     capabilities_for_user,
@@ -112,6 +112,7 @@ def create_schedule_app(
 
     for router in ALL_ROUTERS:
         app.include_router(router)
+    register_schedule_advisor_routes(app)
 
     return app
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import json
@@ -86,19 +85,19 @@ class ClassificationUpsertRequest(BaseModel):
 
 
 @router.get("/api/market/treasury-curve")
-async def get_treasury_curve(
+def get_treasury_curve(
     request: Request,
     force: bool = Query(default=False),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     _ = user
     market = request.app.state.market
-    curve = await asyncio.to_thread(market.get_treasury_yield_curve, force=force)
+    curve = market.get_treasury_yield_curve(force=force)
     return {"curve": curve}
 
 
 @router.get("/api/market/quote")
-async def lookup_market_quote(
+def lookup_market_quote(
     request: Request,
     ticker: str = Query(..., min_length=1, max_length=16),
     user: dict[str, Any] = Depends(get_current_user),
@@ -126,8 +125,7 @@ async def lookup_market_quote(
     rec: dict[str, Any] = dict(cached.get(sym) or {})
     fetch_error = ""
     try:
-        refreshed = await asyncio.to_thread(
-            mkt.refresh_symbols,
+        refreshed = mkt.refresh_symbols(
             [sym],
             force=False,
             include_analytics=False,
@@ -175,7 +173,7 @@ def portfolio_overview(
 
 
 @router.post("/api/portfolio/refresh-prices")
-async def refresh_prices(
+def refresh_prices(
     request: Request,
     include_analytics: bool = Query(default=True),
     user: dict[str, Any] = Depends(get_current_user),
@@ -192,7 +190,7 @@ async def refresh_prices(
         }
     )
     if symbols:
-        await asyncio.to_thread(market.refresh_symbols, symbols, force=True, include_analytics=include_analytics)
+        market.refresh_symbols(symbols, force=True, include_analytics=include_analytics)
     ref_today = today_in_tz(resolve_request_tz(request))
     return build_full_overview(db, market, user["id"], pricing_mode="live", today=ref_today)
 

@@ -5,15 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from functools import wraps
 from typing import Any
 
 from app.analytics import evaluate_decision
 from app.db import DEFAULT_MODE, DecisionsDB
-from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalRegistry
+from toolbox_core.proposals import ProposalApplyResult, ProposalEnvelope, ProposalError, ProposalRegistry
 
 PROPOSAL_FENCE_TAG = "decisions-proposal"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -493,9 +493,81 @@ def _apply_draft_commitment(payload: dict[str, Any], ctx: DecisionsProposalConte
     )
 
 
+class DecisionsProposalRegistry(ProposalRegistry):
+    """ProposalRegistry binding per-proposal ``decision_id`` and preserving ``result`` response keys."""
+
+    @staticmethod
+    def _bind_ctx(proposal: Mapping[str, Any] | ProposalEnvelope, context: Any) -> Any:
+        if not isinstance(context, DecisionsProposalContext) or context.default_decision_id:
+            return context
+        if isinstance(proposal, Mapping):
+            raw_meta = proposal.get("meta")
+            meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+            dec_id = str(proposal.get("decision_id") or meta.get("decision_id") or "").strip()
+        else:
+            dec_id = str((proposal.meta or {}).get("decision_id") or "").strip()
+        if not dec_id:
+            return context
+        return DecisionsProposalContext(
+            user_id=context.user_id,
+            db=context.db,
+            default_decision_id=dec_id,
+        )
+
+    def apply_one(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        raise_on_error: bool = False,
+    ) -> dict[str, Any]:
+        bound = self._bind_ctx(proposal, context)
+        res = super().apply_one(proposal, context=bound, now=now, raise_on_error=raise_on_error)
+        if res.get("ok") and isinstance(res.get("data"), dict):
+            data = dict(res["data"])
+            data["result"] = dict(data)
+            res["data"] = data
+        return res
+
+    def apply_batch(
+        self,
+        proposals: Sequence[Mapping[str, Any] | ProposalEnvelope],
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        stop_on_error: bool = False,
+    ) -> dict[str, Any]:
+        res = super().apply_batch(proposals, context=context, now=now, stop_on_error=stop_on_error)
+        latest_result: dict[str, Any] = {}
+        for item in res.get("results") or []:
+            if isinstance(item, Mapping) and item.get("ok") and isinstance(item.get("data"), Mapping):
+                data = {k: v for k, v in item["data"].items() if k != "result"}
+                if data.get("decision"):
+                    latest_result = data
+        res["result"] = latest_result
+        return res
+
+    def undo_applied(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        window_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        bound = self._bind_ctx(proposal, context)
+        return super().undo_applied(
+            proposal,
+            context=bound,
+            now=now,
+            window_seconds=window_seconds,
+        )
+
+
 def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalRegistry:
     """Create the canonical Decisions ProposalRegistry with 10-second compensating Undo."""
-    registry = ProposalRegistry(
+    registry = DecisionsProposalRegistry(
         app_key="decisions",
         fence_tag=PROPOSAL_FENCE_TAG,
         undo_window_seconds=undo_window_seconds,

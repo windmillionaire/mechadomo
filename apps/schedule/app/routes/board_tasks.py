@@ -138,7 +138,7 @@ async def extract_task(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     rt = get_runtime(request)
-    check_usage_limits(rt.db, rt.cfg, user, api_key_call=True)
+    await asyncio.to_thread(check_usage_limits, rt.db, rt.cfg, user, api_key_call=True)
     parsed = await parse_multipart_or_json(
         request,
         max_file_bytes=DEFAULT_MAX_MEDIA_BYTES,
@@ -168,8 +168,11 @@ async def extract_task(
             detail="Provide task text or attach an image/PDF to extract.",
         )
 
-    today_iso = validate_date(today) if today.strip() else user_today(request, rt.db, user["id"])
-    profile = rt.db.get_profile(user["id"])
+    def _load_context() -> tuple[str, dict[str, Any]]:
+        eff_today = validate_date(today) if today.strip() else user_today(request, rt.db, user["id"])
+        return eff_today, rt.db.get_profile(user["id"])
+
+    today_iso, profile = await asyncio.to_thread(_load_context)
 
     try:
         extracted = await asyncio.to_thread(

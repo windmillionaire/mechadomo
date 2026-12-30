@@ -14,7 +14,7 @@ from app.db import DecisionsDB
 from app.guided import GuidedAdvisor
 from app.priorities_gen import GeminiPriorityGenerator
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_decisions_advisor_routes
 from app.routes.deps import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
@@ -153,6 +153,7 @@ def create_decisions_app(
 
     for router in ALL_ROUTERS:
         app.include_router(router)
+    register_decisions_advisor_routes(app)
 
     return app
 

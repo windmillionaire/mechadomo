@@ -17,7 +17,7 @@ from app.config import (
 from app.db import FocusDB
 from app.extractor import FocusExtractor
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_focus_advisor_routes
 from app.routes.deps import AppRuntime
 from toolbox_core.app_routes import (
     make_current_user_dependency,
@@ -180,5 +180,6 @@ def create_focus_app(
 
     for router in ALL_ROUTERS:
         app.include_router(router)
+    register_focus_advisor_routes(app)
 
     return app

@@ -245,7 +245,7 @@ async def extract_holding_screenshot(
     """Extract holding row(s) from pasted text and/or a brokerage screenshot/PDF via Gemini Helium."""
     cfg = request.app.state.settings
     db = request.app.state.db
-    check_usage_limits(cfg, db, user, auth_mode="api_key")
+    await asyncio.to_thread(check_usage_limits, cfg, db, user, auth_mode="api_key")
 
     fields, uploaded_file = await parse_upload_request(
         request,
@@ -266,7 +266,8 @@ async def extract_holding_screenshot(
         if raw_bytes or not clean_text:
             orig_name = safe_filename(raw_filename or "screenshot.png")
             try:
-                img_bytes, mime_type = normalize_screenshot_bytes(
+                img_bytes, mime_type = await asyncio.to_thread(
+                    normalize_screenshot_bytes,
                     raw_bytes,
                     filename=orig_name,
                     content_type=raw_content_type,
@@ -299,92 +300,97 @@ async def extract_holding_screenshot(
     extracted = res.get("extracted") or {}
     model_used = str(res.get("model") or "gemini-helium")
     usage = res.get("usage") or {}
-    db.log_usage(
-        user_id=user["id"],
-        email=user["email"],
-        user_role=user["role"],
-        auth_mode="gemini_api",
-        workflow="screenshot_extract",
-        model=model_used,
-        usage=usage,
-        duration_seconds=elapsed,
-    )
+    req_tz = resolve_request_tz(request)
 
-    target_buckets = db.list_target_buckets(user["id"])
-    holdings = list(extracted.get("holdings") or [])
-    for h in holdings:
-        sugg = suggest_classification(
-            str(h.get("ticker") or ""),
-            str(h.get("name") or ""),
-            bool(h.get("is_cash")),
-            target_buckets,
+    def _finalize_extraction() -> dict[str, Any]:
+        db.log_usage(
+            user_id=user["id"],
+            email=user["email"],
+            user_role=user["role"],
+            auth_mode="gemini_api",
+            workflow="screenshot_extract",
+            model=model_used,
+            usage=usage,
+            duration_seconds=elapsed,
         )
-        h["suggested_asset_kind"] = sugg["asset_kind"]
-        h["suggested_splits"] = sugg["splits"]
 
-    out: dict[str, Any] = {
-        "extracted": extracted,
-        "model": model_used,
-    }
-
-    if stage:
-        if not holdings:
-            raise HTTPException(
-                status_code=422,
-                detail="No portfolio holdings could be detected in this screenshot.",
+        target_buckets = db.list_target_buckets(user["id"])
+        holdings = list(extracted.get("holdings") or [])
+        for h in holdings:
+            sugg = suggest_classification(
+                str(h.get("ticker") or ""),
+                str(h.get("name") or ""),
+                bool(h.get("is_cash")),
+                target_buckets,
             )
-        existing_acc = None
-        clean_acc_id = (existing_account_id or "").strip()
-        if clean_acc_id and clean_acc_id != "__new__":
-            existing_acc = db.get_account(user["id"], clean_acc_id)
-            if not existing_acc:
-                raise HTTPException(status_code=404, detail="Selected account not found.")
+            h["suggested_asset_kind"] = sugg["asset_kind"]
+            h["suggested_splits"] = sugg["splits"]
 
-        acc_name = (
-            existing_acc["name"]
-            if existing_acc
-            else (extracted.get("account_name") or "Screenshot Import")
-        )
-        institution = (
-            existing_acc["institution"]
-            if existing_acc
-            else (extracted.get("institution") or "")
-        )
-        account_mask = (
-            existing_acc["account_mask"]
-            if existing_acc
-            else (extracted.get("account_mask") or "")
-        )
-        inferred_type, inferred_tb = infer_account_classification(acc_name, institution)
-        acc_entry: dict[str, Any] = {
-            "existing_account_id": existing_acc["id"] if existing_acc else "__new__",
-            "account_name": acc_name,
-            "institution": institution,
-            "account_mask": account_mask,
-            "account_type": existing_acc["account_type"] if existing_acc else inferred_type,
-            "tax_bucket": existing_acc["tax_bucket"] if existing_acc else inferred_tb,
-            "is_auto_rebalancing": bool(existing_acc["is_auto_rebalancing"]) if existing_acc else False,
-            "as_of_date": extracted.get("as_of_date") or today_iso_in_tz(resolve_request_tz(request)),
-            "reported_total_usd": round(sum(float(h.get("market_value_usd") or 0.0) for h in holdings), 2),
-            "holdings": holdings,
-            "include_in_import": True,
+        out: dict[str, Any] = {
+            "extracted": extracted,
+            "model": model_used,
         }
-        staged = db.create_staged_import(
-            user["id"],
-            filename=f"Screenshot: {orig_name}",
-            source_type="screenshot",
-            raw_file_path="",
-            scrubbed_preview="",
-            pii_redactions={},
-            status="ready",
-            parsed_payload={
-                "parser_mode": "gemini_helium_screenshot",
-                "reconciliation_notes": extracted.get("notes")
-                or f"Extracted {len(holdings)} holding(s) from screenshot via {model_used}. Verify numbers before committing.",
-                "accounts": [acc_entry],
-            },
-            delete_raw_on_commit=True,
-        )
-        out["import"] = staged
 
-    return out
+        if stage:
+            if not holdings:
+                raise HTTPException(
+                    status_code=422,
+                    detail="No portfolio holdings could be detected in this screenshot.",
+                )
+            existing_acc = None
+            clean_acc_id = (existing_account_id or "").strip()
+            if clean_acc_id and clean_acc_id != "__new__":
+                existing_acc = db.get_account(user["id"], clean_acc_id)
+                if not existing_acc:
+                    raise HTTPException(status_code=404, detail="Selected account not found.")
+
+            acc_name = (
+                existing_acc["name"]
+                if existing_acc
+                else (extracted.get("account_name") or "Screenshot Import")
+            )
+            institution = (
+                existing_acc["institution"]
+                if existing_acc
+                else (extracted.get("institution") or "")
+            )
+            account_mask = (
+                existing_acc["account_mask"]
+                if existing_acc
+                else (extracted.get("account_mask") or "")
+            )
+            inferred_type, inferred_tb = infer_account_classification(acc_name, institution)
+            acc_entry: dict[str, Any] = {
+                "existing_account_id": existing_acc["id"] if existing_acc else "__new__",
+                "account_name": acc_name,
+                "institution": institution,
+                "account_mask": account_mask,
+                "account_type": existing_acc["account_type"] if existing_acc else inferred_type,
+                "tax_bucket": existing_acc["tax_bucket"] if existing_acc else inferred_tb,
+                "is_auto_rebalancing": bool(existing_acc["is_auto_rebalancing"]) if existing_acc else False,
+                "as_of_date": extracted.get("as_of_date") or today_iso_in_tz(req_tz),
+                "reported_total_usd": round(sum(float(h.get("market_value_usd") or 0.0) for h in holdings), 2),
+                "holdings": holdings,
+                "include_in_import": True,
+            }
+            staged = db.create_staged_import(
+                user["id"],
+                filename=f"Screenshot: {orig_name}",
+                source_type="screenshot",
+                raw_file_path="",
+                scrubbed_preview="",
+                pii_redactions={},
+                status="ready",
+                parsed_payload={
+                    "parser_mode": "gemini_helium_screenshot",
+                    "reconciliation_notes": extracted.get("notes")
+                    or f"Extracted {len(holdings)} holding(s) from screenshot via {model_used}. Verify numbers before committing.",
+                    "accounts": [acc_entry],
+                },
+                delete_raw_on_commit=True,
+            )
+            out["import"] = staged
+
+        return out
+
+    return await asyncio.to_thread(_finalize_extraction)

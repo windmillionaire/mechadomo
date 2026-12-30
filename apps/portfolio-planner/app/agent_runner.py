@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable
@@ -119,7 +120,7 @@ class PortfolioAgentRunner(ToolboxAgentRunner):
         ephemeral_oauth_dir: Path | None = None
         isolate_dir: Path | None = None
         if scope_key.startswith("parse:") and self.auth_mode_for_role(user_role) == "subscription":
-            ephemeral_oauth_dir = Path(tempfile.mkdtemp(prefix="portfolio-oauth-"))
+            ephemeral_oauth_dir = Path(str(await asyncio.to_thread(tempfile.mkdtemp, prefix="portfolio-oauth-")))
             isolate_dir = ephemeral_oauth_dir
         elif self.auth_mode_for_role(user_role) == "subscription":
             isolate_dir = self.settings.users_dir / user_id / "gemini-state" / "admin"
@@ -192,7 +193,7 @@ class PortfolioAgentRunner(ToolboxAgentRunner):
                     }
         finally:
             if ephemeral_oauth_dir is not None:
-                shutil.rmtree(ephemeral_oauth_dir, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, ephemeral_oauth_dir, True)
 
 
 # Backwards-compatible alias for tests and existing imports

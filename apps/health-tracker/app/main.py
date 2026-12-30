@@ -16,7 +16,7 @@ from app.db import Database
 from app.extractor import GeminiMedExtractor
 from app.proposals import build_proposal_registry
 from app.push_client import WorkerPushClient
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_health_advisor_routes
 from app.routes.deps import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
@@ -178,6 +178,7 @@ def create_health_app(
 
     for router in ALL_ROUTERS:
         app.include_router(router)
+    register_health_advisor_routes(app)
 
     return app
 

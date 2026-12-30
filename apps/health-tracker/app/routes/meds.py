@@ -67,7 +67,7 @@ async def extract_med_from_photo(
     db = get_db(request)
     cfg = get_settings(request)
     extractor = get_extractor(request)
-    check_usage_limits(db, cfg, user, "api_key")
+    await asyncio.to_thread(check_usage_limits, db, cfg, user, "api_key")
     try:
         res = await asyncio.to_thread(
             extractor.extract,
@@ -80,7 +80,8 @@ async def extract_med_from_photo(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if res.get("usage"):
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["id"],
             workflow="med_extract",
             model=str(res.get("model") or "gemini-helium"),

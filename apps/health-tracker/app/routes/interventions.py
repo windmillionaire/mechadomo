@@ -90,7 +90,7 @@ async def extract_intervention_from_input(
         raise HTTPException(status_code=400, detail=RAW_IMAGE_CONSENT_DETAIL)
     db = get_db(request)
     cfg = get_settings(request)
-    check_usage_limits(db, cfg, user, "api_key")
+    await asyncio.to_thread(check_usage_limits, db, cfg, user, "api_key")
     try:
         res = await asyncio.to_thread(
             get_extractor_method(request, "extract_intervention"),
@@ -103,7 +103,8 @@ async def extract_intervention_from_input(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if res.get("usage"):
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["id"],
             workflow="intervention_extract",
             model=str(res.get("model") or "gemini-helium"),
@@ -220,7 +221,7 @@ async def extract_protocol_from_input(
         raise HTTPException(status_code=400, detail=RAW_IMAGE_CONSENT_DETAIL)
     db = get_db(request)
     cfg = get_settings(request)
-    check_usage_limits(db, cfg, user, "api_key")
+    await asyncio.to_thread(check_usage_limits, db, cfg, user, "api_key")
     try:
         res = await asyncio.to_thread(
             get_extractor_method(request, "extract_protocol"),
@@ -233,7 +234,8 @@ async def extract_protocol_from_input(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if res.get("usage"):
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["id"],
             workflow="protocol_extract",
             model=str(res.get("model") or "gemini-helium"),

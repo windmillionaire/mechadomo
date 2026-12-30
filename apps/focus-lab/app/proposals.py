@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.catalog import CATALOG_BY_KEY, normalize_effort
 from app.db import FocusDB, slugify_tag
-from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalRegistry
+from toolbox_core.proposals import ProposalApplyResult, ProposalEnvelope, ProposalError, ProposalRegistry
 
 PROPOSAL_FENCE_TAG = "focus-proposal"
 
@@ -461,9 +462,80 @@ def _undo_transition_experiment(
     )
 
 
+class FocusProposalRegistry(ProposalRegistry):
+    """ProposalRegistry injecting per-proposal title/summary fallbacks and legacy count/result keys."""
+
+    @staticmethod
+    def _bind_ctx(proposal: Mapping[str, Any] | ProposalEnvelope, context: Any) -> Any:
+        if not isinstance(context, FocusProposalContext):
+            return context
+        if isinstance(proposal, Mapping):
+            title = str(proposal.get("title") or "")
+            summary = str(proposal.get("summary") or "")
+        else:
+            title = str(proposal.title or "")
+            summary = str(proposal.summary or "")
+        if context.fallback_title and context.fallback_summary:
+            return context
+        return FocusProposalContext(
+            user_id=context.user_id,
+            db=context.db,
+            today_str=context.today_str,
+            fallback_title=context.fallback_title or title,
+            fallback_summary=context.fallback_summary or summary,
+        )
+
+    def apply_one(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        raise_on_error: bool = False,
+    ) -> dict[str, Any]:
+        bound = self._bind_ctx(proposal, context)
+        res = super().apply_one(proposal, context=bound, now=now, raise_on_error=raise_on_error)
+        if isinstance(res.get("proposal"), dict):
+            res["proposal"].setdefault("action_type", res["proposal"].get("action", ""))
+        if res.get("ok") and isinstance(res.get("data"), dict):
+            data = dict(res["data"])
+            data["result"] = dict(data)
+            res["data"] = data
+        return res
+
+    def apply_batch(
+        self,
+        proposals: Sequence[Mapping[str, Any] | ProposalEnvelope],
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        stop_on_error: bool = False,
+    ) -> dict[str, Any]:
+        res = super().apply_batch(proposals, context=context, now=now, stop_on_error=stop_on_error)
+        res["applied_count"] = len(res.get("applied") or [])
+        res["failed_count"] = len(res.get("failed") or [])
+        return res
+
+    def undo_applied(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        window_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        bound = self._bind_ctx(proposal, context)
+        return super().undo_applied(
+            proposal,
+            context=bound,
+            now=now,
+            window_seconds=window_seconds,
+        )
+
+
 def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalRegistry:
     """Create the canonical Focus Lab ProposalRegistry with 10-second compensating Undo."""
-    registry = ProposalRegistry(
+    registry = FocusProposalRegistry(
         app_key="focus",
         fence_tag=PROPOSAL_FENCE_TAG,
         undo_window_seconds=undo_window_seconds,

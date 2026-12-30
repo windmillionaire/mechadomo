@@ -179,7 +179,7 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         request: Request,
         user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
-        check_spending_usage_budget(db, cfg, user, auth_mode="api_key")
+        await asyncio.to_thread(check_spending_usage_budget, db, cfg, user, auth_mode="api_key")
 
         fields, uploaded = await parse_form_or_json_request(
             request,
@@ -211,8 +211,10 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
                 detail="Provide receipt text or upload an image/PDF to extract.",
             )
 
-        categories = db.list_categories(user["id"])
-        user_settings = db.get_settings(user["id"])
+        def _load_extract_context() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            return db.list_categories(user["id"]), db.get_settings(user["id"])
+
+        categories, user_settings = await asyncio.to_thread(_load_extract_context)
         llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
         default_scope = scope if scope in {"personal", "llc"} else "personal"
 
@@ -234,7 +236,8 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
 
         usage = result.get("usage") or {}
         if usage.get("input_tokens") or usage.get("output_tokens"):
-            db.record_usage(
+            await asyncio.to_thread(
+                db.record_usage,
                 user_id=user["id"],
                 email=user["email"],
                 user_role=user["role"],
@@ -500,10 +503,10 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         return {"dismissed_count": count}
 
     @router.post("/api/triage/screen-duplicates")
-    async def screen_duplicates(user: dict[str, Any] = user_dep) -> dict[str, int]:
+    def screen_duplicates(user: dict[str, Any] = user_dep) -> dict[str, int]:
         check_spending_usage_budget(db, cfg, user, auth_mode="api_key")
         try:
-            return await asyncio.to_thread(dup_review_manager.screen_user_now, user)
+            return dup_review_manager.screen_user_now(user)
         except DuplicateReviewError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 

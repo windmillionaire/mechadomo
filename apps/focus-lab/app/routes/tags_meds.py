@@ -175,7 +175,7 @@ async def extract_medication_from_input(
         request, empty_detail="Attach/paste a bottle photo or label text first."
     )
     auth_mode = rt.coach.auth_mode_for_role(user["role"])
-    check_usage_limits(rt, user, auth_mode)
+    await asyncio.to_thread(check_usage_limits, rt, user, auth_mode)
     try:
         res = await asyncio.to_thread(
             rt.extractor.extract_medication,

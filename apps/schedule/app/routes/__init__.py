@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.routes.advisor import register_schedule_advisor_routes
 from app.routes.advisor import router as advisor_router
 from app.routes.board_tasks import router as board_tasks_router
 from app.routes.planning import router as planning_router
@@ -20,4 +21,5 @@ __all__ = [
     "board_tasks_router",
     "planning_router",
     "profile_router",
+    "register_schedule_advisor_routes",
 ]

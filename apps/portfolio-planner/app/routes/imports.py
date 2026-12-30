@@ -167,100 +167,106 @@ async def upload_statement(
 
     orig_name = safe_filename(raw_filename or "statement")
     ext = Path(orig_name).suffix.lower()
-    stmt_dir = cfg.user_statements_dir(user["id"])
-    stored_name = f"{new_id('raw')}_{orig_name}"
-    stored_path = stmt_dir / stored_name
-    stored_path.write_bytes(raw_bytes)
-    os.chmod(stored_path, 0o600)
 
-    target_buckets = db.list_target_buckets(user["id"])
+    def _process_upload() -> dict[str, Any]:
+        stmt_dir = cfg.user_statements_dir(user["id"])
+        stored_name = f"{new_id('raw')}_{orig_name}"
+        stored_path = stmt_dir / stored_name
+        stored_path.write_bytes(raw_bytes)
+        os.chmod(stored_path, 0o600)
 
-    # 1. Local deterministic CSV parsing (never touches LLM!)
-    if ext == ".csv":
-        try:
-            parsed = parse_csv_statement(raw_bytes, filename=orig_name)
-            for acct in parsed["accounts"]:
-                for h in acct["holdings"]:
-                    sugg = suggest_classification(h["ticker"], h["name"], h["is_cash"], target_buckets)
-                    h["suggested_asset_kind"] = sugg["asset_kind"]
-                    h["suggested_splits"] = sugg["splits"]
+        target_buckets = db.list_target_buckets(user["id"])
+
+        # 1. Local deterministic CSV parsing (never touches LLM!)
+        if ext == ".csv":
+            try:
+                parsed = parse_csv_statement(raw_bytes, filename=orig_name)
+                for acct in parsed["accounts"]:
+                    for h in acct["holdings"]:
+                        sugg = suggest_classification(h["ticker"], h["name"], h["is_cash"], target_buckets)
+                        h["suggested_asset_kind"] = sugg["asset_kind"]
+                        h["suggested_splits"] = sugg["splits"]
+                staged = db.create_staged_import(
+                    user["id"],
+                    filename=orig_name,
+                    source_type="csv",
+                    raw_file_path=str(stored_path),
+                    scrubbed_preview=parsed["scrubbed_preview"],
+                    pii_redactions=parsed["pii_redactions"],
+                    status="ready",
+                    parsed_payload={
+                        "parser_mode": "local_csv",
+                        "reconciliation_notes": "Parsed locally in Python without sending statement data to an AI model.",
+                        "accounts": parsed["accounts"],
+                    },
+                    delete_raw_on_commit=delete_raw_on_commit,
+                )
+                return {"import": staged}
+            except ValueError as exc:
+                staged = db.create_staged_import(
+                    user["id"],
+                    filename=orig_name,
+                    source_type="csv",
+                    raw_file_path=str(stored_path),
+                    status="error",
+                    error_message=str(exc),
+                    delete_raw_on_commit=delete_raw_on_commit,
+                )
+                return {"import": staged}
+
+        # 2. Digital PDF: extract text & scrub PII locally first!
+        if ext == ".pdf":
+            pdf_info = extract_pdf_text(stored_path)
+            scrubbed_text = pdf_info["scrubbed_text"]
+            scrubbed_path = stmt_dir / f"{stored_path.stem}_scrubbed.txt"
+            if not pdf_info["is_scanned"] and scrubbed_text:
+                scrubbed_path.write_text(scrubbed_text, encoding="utf-8")
+                os.chmod(scrubbed_path, 0o600)
             staged = db.create_staged_import(
                 user["id"],
                 filename=orig_name,
-                source_type="csv",
+                source_type="pdf",
                 raw_file_path=str(stored_path),
-                scrubbed_preview=parsed["scrubbed_preview"],
-                pii_redactions=parsed["pii_redactions"],
-                status="ready",
+                scrubbed_preview=scrubbed_text[:3000],
+                pii_redactions=pdf_info["pii_redactions"],
+                status="pending_ai",
                 parsed_payload={
-                    "parser_mode": "local_csv",
-                    "reconciliation_notes": "Parsed locally in Python without sending statement data to an AI model.",
-                    "accounts": parsed["accounts"],
+                    "parser_mode": "pdf_scanned" if pdf_info["is_scanned"] else "pdf_scrubbed_text",
+                    "page_count": pdf_info["page_count"],
+                    "is_scanned": pdf_info["is_scanned"],
+                    "scrubbed_text_path": str(scrubbed_path)
+                    if (not pdf_info["is_scanned"] and scrubbed_text)
+                    else "",
+                    "accounts": [],
                 },
                 delete_raw_on_commit=delete_raw_on_commit,
             )
             return {"import": staged}
-        except ValueError as exc:
+
+        # 3. Screenshot / image statement (PNG, JPG, WEBP, HEIC)
+        if ext in {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"}:
             staged = db.create_staged_import(
                 user["id"],
                 filename=orig_name,
-                source_type="csv",
+                source_type="screenshot",
                 raw_file_path=str(stored_path),
-                status="error",
-                error_message=str(exc),
+                status="pending_ai",
+                parsed_payload={
+                    "parser_mode": "image_vision",
+                    "is_scanned": True,
+                    "accounts": [],
+                },
                 delete_raw_on_commit=delete_raw_on_commit,
             )
             return {"import": staged}
 
-    # 2. Digital PDF: extract text & scrub PII locally first!
-    if ext == ".pdf":
-        pdf_info = await asyncio.to_thread(extract_pdf_text, stored_path)
-        scrubbed_text = pdf_info["scrubbed_text"]
-        scrubbed_path = stmt_dir / f"{stored_path.stem}_scrubbed.txt"
-        if not pdf_info["is_scanned"] and scrubbed_text:
-            scrubbed_path.write_text(scrubbed_text, encoding="utf-8")
-            os.chmod(scrubbed_path, 0o600)
-        staged = db.create_staged_import(
-            user["id"],
-            filename=orig_name,
-            source_type="pdf",
-            raw_file_path=str(stored_path),
-            scrubbed_preview=scrubbed_text[:3000],
-            pii_redactions=pdf_info["pii_redactions"],
-            status="pending_ai",
-            parsed_payload={
-                "parser_mode": "pdf_scanned" if pdf_info["is_scanned"] else "pdf_scrubbed_text",
-                "page_count": pdf_info["page_count"],
-                "is_scanned": pdf_info["is_scanned"],
-                "scrubbed_text_path": str(scrubbed_path) if (not pdf_info["is_scanned"] and scrubbed_text) else "",
-                "accounts": [],
-            },
-            delete_raw_on_commit=delete_raw_on_commit,
+        delete_disk_file_safely(str(stored_path), stmt_dir)
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported statement format. Upload a brokerage CSV, PDF, or screenshot image (PNG/JPG/WEBP/HEIC).",
         )
-        return {"import": staged}
 
-    # 3. Screenshot / image statement (PNG, JPG, WEBP, HEIC)
-    if ext in {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"}:
-        staged = db.create_staged_import(
-            user["id"],
-            filename=orig_name,
-            source_type="screenshot",
-            raw_file_path=str(stored_path),
-            status="pending_ai",
-            parsed_payload={
-                "parser_mode": "image_vision",
-                "is_scanned": True,
-                "accounts": [],
-            },
-            delete_raw_on_commit=delete_raw_on_commit,
-        )
-        return {"import": staged}
-
-    delete_disk_file_safely(str(stored_path), stmt_dir)
-    raise HTTPException(
-        status_code=400,
-        detail="Unsupported statement format. Upload a brokerage CSV, PDF, or screenshot image (PNG/JPG/WEBP/HEIC).",
-    )
+    return await asyncio.to_thread(_process_upload)
 
 
 @router.post("/api/imports/{import_id}/parse-with-ai")
@@ -273,46 +279,51 @@ async def parse_import_with_ai(
     cfg = request.app.state.settings
     db = request.app.state.db
     runner = request.app.state.runner
-    imp = db.get_staged_import(user["id"], import_id)
-    if not imp:
-        raise HTTPException(status_code=404, detail="Staged import not found.")
-    check_usage_limits(cfg, db, user, auth_mode=runner.auth_mode_for_role(user["role"]))
 
-    if imp["status"] in {"committed", "discarded"}:
-        raise HTTPException(status_code=409, detail="This import is already closed.")
-    payload = imp.get("parsed_payload") or {}
-    is_scanned = bool(payload.get("is_scanned"))
-    if is_scanned and not allow_raw_image:
-        raise HTTPException(
-            status_code=400,
-            detail="This statement is a scanned PDF or image that cannot be text-scrubbed locally. Confirm 'allow_raw_image=true' to send the image to sandboxed agy.",
+    def _prepare_ai_parse() -> tuple[dict[str, Any], Path, str, str]:
+        imp = db.get_staged_import(user["id"], import_id)
+        if not imp:
+            raise HTTPException(status_code=404, detail="Staged import not found.")
+        check_usage_limits(cfg, db, user, auth_mode=runner.auth_mode_for_role(user["role"]))
+
+        if imp["status"] in {"committed", "discarded"}:
+            raise HTTPException(status_code=409, detail="This import is already closed.")
+        payload = imp.get("parsed_payload") or {}
+        is_scanned = bool(payload.get("is_scanned"))
+        if is_scanned and not allow_raw_image:
+            raise HTTPException(
+                status_code=400,
+                detail="This statement is a scanned PDF or image that cannot be text-scrubbed locally. Confirm 'allow_raw_image=true' to send the image to sandboxed agy.",
+            )
+
+        ws_dir = cfg.user_workspace_dir(user["id"]) / "statement_parse" / import_id
+        ws_dir.mkdir(parents=True, exist_ok=True)
+
+        if not is_scanned and payload.get("scrubbed_text_path") and Path(payload["scrubbed_text_path"]).is_file():
+            input_rel = "statement_scrubbed.txt"
+            (ws_dir / input_rel).write_text(
+                Path(payload["scrubbed_text_path"]).read_text(encoding="utf-8"), encoding="utf-8"
+            )
+        else:
+            raw_path = Path(imp.get("raw_file_path") or "")
+            if not raw_path.is_file():
+                raise HTTPException(status_code=400, detail="Original statement file is no longer available on disk.")
+            input_rel = f"statement{raw_path.suffix.lower()}"
+            (ws_dir / input_rel).write_bytes(raw_path.read_bytes())
+
+        prompt = build_statement_extraction_prompt(
+            filename=imp["filename"],
+            input_relpath=input_rel,
+            is_image_or_scanned=is_scanned,
+            existing_accounts=db.list_accounts(user["id"]),
         )
+        model = cfg.resolve_auto_model(user["role"], workflow="statement_parse")
+        if not db.update_staged_import(user["id"], import_id, {"status": "parsing", "error_message": ""}):
+            (ws_dir / input_rel).unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="This import is already closed.")
+        return payload, ws_dir, prompt, model
 
-    ws_dir = cfg.user_workspace_dir(user["id"]) / "statement_parse" / import_id
-    ws_dir.mkdir(parents=True, exist_ok=True)
-
-    if not is_scanned and payload.get("scrubbed_text_path") and Path(payload["scrubbed_text_path"]).is_file():
-        input_rel = "statement_scrubbed.txt"
-        (ws_dir / input_rel).write_text(
-            Path(payload["scrubbed_text_path"]).read_text(encoding="utf-8"), encoding="utf-8"
-        )
-    else:
-        raw_path = Path(imp.get("raw_file_path") or "")
-        if not raw_path.is_file():
-            raise HTTPException(status_code=400, detail="Original statement file is no longer available on disk.")
-        input_rel = f"statement{raw_path.suffix.lower()}"
-        (ws_dir / input_rel).write_bytes(raw_path.read_bytes())
-
-    prompt = build_statement_extraction_prompt(
-        filename=imp["filename"],
-        input_relpath=input_rel,
-        is_image_or_scanned=is_scanned,
-        existing_accounts=db.list_accounts(user["id"]),
-    )
-    model = cfg.resolve_auto_model(user["role"], workflow="statement_parse")
-    if not db.update_staged_import(user["id"], import_id, {"status": "parsing", "error_message": ""}):
-        (ws_dir / input_rel).unlink(missing_ok=True)
-        raise HTTPException(status_code=409, detail="This import is already closed.")
+    payload, ws_dir, prompt, model = await asyncio.to_thread(_prepare_ai_parse)
 
     final_text = ""
     final_error = ""
@@ -335,57 +346,60 @@ async def parse_import_with_ai(
             usage = ev.get("usage") or {}
             duration = float(ev.get("duration_seconds") or 0.0)
 
-    # Clean temporary workspace copy immediately
-    for child in ws_dir.glob("*"):
-        if child.is_file():
-            child.unlink(missing_ok=True)
+    def _finalize_ai_parse() -> dict[str, Any]:
+        # Clean temporary workspace copy immediately
+        for child in ws_dir.glob("*"):
+            if child.is_file():
+                child.unlink(missing_ok=True)
 
-    db.log_usage(
-        user_id=user["id"],
-        email=user["email"],
-        user_role=user["role"],
-        auth_mode=runner.auth_mode_for_role(user["role"]),
-        workflow="statement_parse",
-        model=model,
-        usage=usage,
-        duration_seconds=duration,
-    )
+        db.log_usage(
+            user_id=user["id"],
+            email=user["email"],
+            user_role=user["role"],
+            auth_mode=runner.auth_mode_for_role(user["role"]),
+            workflow="statement_parse",
+            model=model,
+            usage=usage,
+            duration_seconds=duration,
+        )
 
-    if final_error:
-        updated = db.update_staged_import(
-            user["id"], import_id, {"status": "error", "error_message": final_error}
-        )
-        return {"import": updated}
+        if final_error:
+            updated = db.update_staged_import(
+                user["id"], import_id, {"status": "error", "error_message": final_error}
+            )
+            return {"import": updated}
 
-    try:
-        extracted = extract_statement_json(final_text)
-        target_buckets = db.list_target_buckets(user["id"])
-        for acct in extracted.get("accounts", []):
-            acct["account_mask"] = mask_account_number(acct.get("account_mask", ""))
-            if not acct.get("tax_bucket"):
-                atype, tb = infer_account_classification(acct.get("account_name", ""))
-                acct["account_type"] = acct.get("account_type") or atype
-                acct["tax_bucket"] = tb
-            for h in acct.get("holdings", []):
-                sugg = suggest_classification(
-                    h.get("ticker", ""), h.get("name", ""), bool(h.get("is_cash")), target_buckets
-                )
-                h["suggested_asset_kind"] = sugg["asset_kind"]
-                h["suggested_splits"] = sugg["splits"]
-        extracted["parser_mode"] = payload.get("parser_mode", "pdf_scrubbed_text")
-        updated = db.update_staged_import(
-            user["id"],
-            import_id,
-            {"status": "ready", "error_message": "", "parsed_payload": extracted},
-        )
-        return {"import": updated}
-    except Exception as exc:
-        updated = db.update_staged_import(
-            user["id"],
-            import_id,
-            {"status": "error", "error_message": f"Failed to parse extracted JSON: {exc}"},
-        )
-        return {"import": updated}
+        try:
+            extracted = extract_statement_json(final_text)
+            target_buckets = db.list_target_buckets(user["id"])
+            for acct in extracted.get("accounts", []):
+                acct["account_mask"] = mask_account_number(acct.get("account_mask", ""))
+                if not acct.get("tax_bucket"):
+                    atype, tb = infer_account_classification(acct.get("account_name", ""))
+                    acct["account_type"] = acct.get("account_type") or atype
+                    acct["tax_bucket"] = tb
+                for h in acct.get("holdings", []):
+                    sugg = suggest_classification(
+                        h.get("ticker", ""), h.get("name", ""), bool(h.get("is_cash")), target_buckets
+                    )
+                    h["suggested_asset_kind"] = sugg["asset_kind"]
+                    h["suggested_splits"] = sugg["splits"]
+            extracted["parser_mode"] = payload.get("parser_mode", "pdf_scrubbed_text")
+            updated = db.update_staged_import(
+                user["id"],
+                import_id,
+                {"status": "ready", "error_message": "", "parsed_payload": extracted},
+            )
+            return {"import": updated}
+        except Exception as exc:
+            updated = db.update_staged_import(
+                user["id"],
+                import_id,
+                {"status": "error", "error_message": f"Failed to parse extracted JSON: {exc}"},
+            )
+            return {"import": updated}
+
+    return await asyncio.to_thread(_finalize_ai_parse)
 
 
 @router.patch("/api/imports/{import_id}")

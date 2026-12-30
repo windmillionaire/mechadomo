@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import re
@@ -66,9 +67,15 @@ async def process_omni_submission(
 
     if len(client_id) > 200:
         raise HTTPException(status_code=400, detail="Invalid client ID.")
-    if client_id and (prior := db.get_omni_receipt(uid, client_id)):
+
+    def _load_initial() -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        if client_id and (prior_row := db.get_omni_receipt(uid, client_id)):
+            return prior_row, {}
+        return None, db.get_profile(uid)
+
+    prior, profile = await asyncio.to_thread(_load_initial)
+    if prior is not None:
         return prior
-    profile = db.get_profile(uid)
     tz = resolve_request_tz(request, pinned_tz=profile.get("timezone"))
     client_ref_dt: datetime | None = None
     if occurred_at:
@@ -103,7 +110,7 @@ async def process_omni_submission(
     lab_text = ""
     if is_pdf and file_bytes:
         try:
-            lab_text = parsers.extract_pdf_text(file_bytes)
+            lab_text = await asyncio.to_thread(parsers.extract_pdf_text, file_bytes)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
 
@@ -131,8 +138,12 @@ async def process_omni_submission(
         if (is_image or scanned_pdf_fname) and not allow_raw_image:
             raise HTTPException(status_code=400, detail=RAW_IMAGE_CONSENT_DETAIL)
         auth_mode = agy.auth_mode_for_role(user["role"])
-        check_usage_limits(db, cfg, user, auth_mode)
-        active_meds = [m for m in db.list_meds(uid) if m.get("active")]
+
+        def _check_budget_and_meds() -> list[dict[str, Any]]:
+            check_usage_limits(db, cfg, user, auth_mode)
+            return [m for m in db.list_meds(uid) if m.get("active")]
+
+        active_meds = await asyncio.to_thread(_check_budget_and_meds)
         img_fname = f"upload{ext}" if is_image else ""
         prompt = build_omni_parse_prompt(
             text=text,
@@ -159,7 +170,8 @@ async def process_omni_submission(
             pdf_filename=scanned_pdf_fname,
         )
         if res.get("usage"):
-            db.record_usage(
+            await asyncio.to_thread(
+                db.record_usage,
                 uid,
                 workflow="omni_parse",
                 model=str(res.get("model") or cfg.parse_model),
@@ -194,63 +206,66 @@ async def process_omni_submission(
 
     # Never hold a write transaction across AI/network awaits. Recheck
     # under the write lock for a racing request from another tab.
-    saved_lab_file = ""
-    try:
-        with db.transaction():
-            if client_id and (prior := db.get_omni_receipt(uid, client_id)):
-                return prior
-            # Keep attachment ONLY if user opted in AND it produced lab results (otherwise auto-purged!)
-            if keep_lab_file and file_bytes and (final_parsed.get("labs") or is_pdf):
-                safe_ext = ext if ext in (ALLOWED_IMAGE_EXTS | {".pdf"}) else ".bin"
-                saved_lab_file = f"{batch_id}{safe_ext}"
-                (cfg.user_labs_dir(uid) / saved_lab_file).write_bytes(file_bytes)
+    def _commit_and_notify() -> dict[str, Any]:
+        saved_lab_file = ""
+        try:
+            with db.transaction():
+                if client_id and (prior_row := db.get_omni_receipt(uid, client_id)):
+                    return prior_row
+                # Keep attachment ONLY if user opted in AND it produced lab results (otherwise auto-purged!)
+                if keep_lab_file and file_bytes and (final_parsed.get("labs") or is_pdf):
+                    safe_ext = ext if ext in (ALLOWED_IMAGE_EXTS | {".pdf"}) else ".bin"
+                    saved_lab_file = f"{batch_id}{safe_ext}"
+                    (cfg.user_labs_dir(uid) / saved_lab_file).write_bytes(file_bytes)
 
-            committed = commit_parsed_items(
-                db, uid, final_parsed, batch_id=batch_id, attachment_name=saved_lab_file
-            )
-            total_saved = (
-                len(committed["entries"])
-                + len(committed["vitals"])
-                + len(committed["med_events"])
-                + len(committed["labs"])
-            )
-            summary_txt = final_parsed.get("summary") or ""
-            if has_file and total_saved == 0:
-                logger.warning(
-                    "Omni-Log upload %s (%s) produced 0 saved items (used_ai=%s)",
-                    batch_id,
-                    file_name,
-                    used_ai,
+                committed = commit_parsed_items(
+                    db, uid, final_parsed, batch_id=batch_id, attachment_name=saved_lab_file
                 )
-                summary_txt = "No structured items could be extracted from that file."
-            result = {
-                "ok": True,
-                "batch_id": batch_id,
-                "used_ai": used_ai,
-                "ai_fallback_reason": ai_error if not used_ai and should_call_ai else "",
-                "screenshot_purged": bool(has_file and not saved_lab_file),
-                "summary": summary_txt,
-                "created": committed,
-            }
-            if client_id:
-                db.save_omni_receipt(uid, client_id, result)
-    except Exception:
-        if saved_lab_file:
-            (cfg.user_labs_dir(uid) / saved_lab_file).unlink(missing_ok=True)
-        raise
+                total_saved = (
+                    len(committed["entries"])
+                    + len(committed["vitals"])
+                    + len(committed["med_events"])
+                    + len(committed["labs"])
+                )
+                summary_txt = final_parsed.get("summary") or ""
+                if has_file and total_saved == 0:
+                    logger.warning(
+                        "Omni-Log upload %s (%s) produced 0 saved items (used_ai=%s)",
+                        batch_id,
+                        file_name,
+                        used_ai,
+                    )
+                    summary_txt = "No structured items could be extracted from that file."
+                result_obj = {
+                    "ok": True,
+                    "batch_id": batch_id,
+                    "used_ai": used_ai,
+                    "ai_fallback_reason": ai_error if not used_ai and should_call_ai else "",
+                    "screenshot_purged": bool(has_file and not saved_lab_file),
+                    "summary": summary_txt,
+                    "created": committed,
+                }
+                if client_id:
+                    db.save_omni_receipt(uid, client_id, result_obj)
+        except Exception:
+            if saved_lab_file:
+                (cfg.user_labs_dir(uid) / saved_lab_file).unlink(missing_ok=True)
+            raise
 
-    for v in committed.get("vitals") or []:
-        vt = v.get("vital_type")
-        vdate = str(v.get("local_date") or eff_date)[:10]
-        if vt == "checkin" and v.get("energy") is not None:
-            fire_push_mark_done(push, uid, "evening", vdate)
-        elif vt in {"bp", "weight"} and (
-            v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
-        ):
-            fire_push_mark_done(push, uid, "morning", vdate)
-    if total_saved > 0:
-        fire_push_daily_summary(db, push, uid, tz)
-    return result
+        for v in committed.get("vitals") or []:
+            vt = v.get("vital_type")
+            vdate = str(v.get("local_date") or eff_date)[:10]
+            if vt == "checkin" and v.get("energy") is not None:
+                fire_push_mark_done(push, uid, "evening", vdate)
+            elif vt in {"bp", "weight"} and (
+                v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
+            ):
+                fire_push_mark_done(push, uid, "morning", vdate)
+        if total_saved > 0:
+            fire_push_daily_summary(db, push, uid, tz)
+        return result_obj
+
+    return await asyncio.to_thread(_commit_and_notify)
 
 
 @router.post("/api/omni-log")
@@ -300,7 +315,7 @@ async def omni_log_batch_sync(
         if item.image_data_url and "," in item.image_data_url:
             header, b64 = item.image_data_url.split(",", 1)
             try:
-                file_bytes = base64.b64decode(b64)
+                file_bytes = await asyncio.to_thread(base64.b64decode, b64)
                 if not file_name:
                     m = re.search(r"image/(\w+)", header)
                     file_name = f"queued.{m.group(1) if m else 'png'}"

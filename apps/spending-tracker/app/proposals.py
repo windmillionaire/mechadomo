@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -13,6 +14,7 @@ from app.parsers import is_generic_rule_pattern, validate_safe_regex
 from toolbox_core.proposals import (
     DEFAULT_UNDO_WINDOW_SECONDS,
     ProposalApplyResult,
+    ProposalEnvelope,
     ProposalError,
     ProposalRegistry,
 )
@@ -134,11 +136,67 @@ def _tx_snapshot_from_row(tx: dict[str, Any]) -> dict[str, Any]:
     return snap
 
 
+class SpendingProposalRegistry(ProposalRegistry):
+    """ProposalRegistry subclass preserving legacy detail/applied_count/proposal_id response keys."""
+
+    @staticmethod
+    def _coerce_proposal(
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+    ) -> Mapping[str, Any] | ProposalEnvelope:
+        if isinstance(proposal, Mapping) and not proposal.get("action") and proposal.get("proposal_type"):
+            return {**proposal, "action": proposal["proposal_type"]}
+        return proposal
+
+    def apply_one(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        raise_on_error: bool = True,
+    ) -> dict[str, Any]:
+        coerced = self._coerce_proposal(proposal)
+        res = super().apply_one(coerced, context=context, now=now, raise_on_error=raise_on_error)
+        if res.get("ok") and isinstance(res.get("data"), dict) and "detail" not in res["data"]:
+            res["data"]["detail"] = str(res.get("summary") or "")
+        return res
+
+    def apply_batch(
+        self,
+        proposals: Sequence[Mapping[str, Any] | ProposalEnvelope],
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        stop_on_error: bool = False,
+    ) -> dict[str, Any]:
+        coerced = [self._coerce_proposal(p) for p in proposals]
+        out = super().apply_batch(coerced, context=context, now=now, stop_on_error=stop_on_error)
+        out["applied_count"] = len(out.get("applied") or [])
+        out["failed_count"] = len(out.get("failed") or [])
+        for entry in out.get("results") or []:
+            if isinstance(entry, dict) and "proposal_id" not in entry:
+                prop = entry.get("proposal")
+                if isinstance(prop, Mapping) and prop.get("id"):
+                    entry["proposal_id"] = str(prop["id"])
+        return out
+
+    def undo_applied(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        window_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        coerced = self._coerce_proposal(proposal)
+        return super().undo_applied(coerced, context=context, now=now, window_seconds=window_seconds)
+
+
 def build_proposal_registry(
     *,
     undo_window_seconds: float = DEFAULT_UNDO_WINDOW_SECONDS,
-) -> ProposalRegistry:
-    registry = ProposalRegistry(
+) -> SpendingProposalRegistry:
+    registry = SpendingProposalRegistry(
         app_key="spending",
         fence_tag="spending-proposal",
         undo_window_seconds=undo_window_seconds,

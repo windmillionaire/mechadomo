@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.db import Database
 from toolbox_core.proposals import (
     ProposalApplyResult,
+    ProposalEnvelope,
     ProposalError,
     ProposalRegistry,
     normalize_proposal,
@@ -464,9 +467,68 @@ def _undo_remove_rebalance_action(
     )
 
 
-def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalRegistry:
+class PortfolioProposalRegistry(ProposalRegistry):
+    """ProposalRegistry subclass binding proposal_summary and legacy response keys."""
+
+    @staticmethod
+    def _coerce_proposal(
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+    ) -> Mapping[str, Any] | ProposalEnvelope:
+        if isinstance(proposal, Mapping) and not proposal.get("action") and proposal.get("proposal_type"):
+            return {**proposal, "action": proposal["proposal_type"]}
+        return proposal
+
+    @staticmethod
+    def _bind_context(proposal: Mapping[str, Any] | ProposalEnvelope, context: Any) -> Any:
+        if not isinstance(context, PortfolioProposalContext):
+            return context
+        if isinstance(proposal, ProposalEnvelope):
+            raw_summary = proposal.summary
+        elif isinstance(proposal, Mapping):
+            raw_summary = str(proposal.get("summary") or "")
+        else:
+            return context
+        return replace(context, proposal_summary=raw_summary or context.proposal_summary)
+
+    def apply_one(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        raise_on_error: bool = True,
+    ) -> dict[str, Any]:
+        coerced = self._coerce_proposal(proposal)
+        res = super().apply_one(
+            coerced,
+            context=self._bind_context(coerced, context),
+            now=now,
+            raise_on_error=raise_on_error,
+        )
+        if res.get("ok") and isinstance(res.get("data"), dict) and "result" not in res["data"]:
+            res["data"]["result"] = dict(res["data"])
+        return res
+
+    def undo_applied(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        window_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        coerced = self._coerce_proposal(proposal)
+        return super().undo_applied(
+            coerced,
+            context=self._bind_context(coerced, context),
+            now=now,
+            window_seconds=window_seconds,
+        )
+
+
+def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> PortfolioProposalRegistry:
     """Create the canonical Portfolio Planner ProposalRegistry with 10s compensating Undo."""
-    registry = ProposalRegistry(
+    registry = PortfolioProposalRegistry(
         app_key="portfolio",
         fence_tag=PROPOSAL_FENCE_TAG,
         undo_window_seconds=undo_window_seconds,

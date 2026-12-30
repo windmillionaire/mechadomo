@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -242,7 +241,7 @@ def delete_rebalance_plan(
 
 
 @router.post("/api/whatif/analyze")
-async def whatif_analyze(
+def whatif_analyze(
     request: Request,
     body: WhatIfAnalyzeRequest,
     user: dict[str, Any] = Depends(get_current_user),
@@ -254,7 +253,7 @@ async def whatif_analyze(
     held_syms = [h["ticker"].upper() for h in overview["holdings"] if h.get("ticker") and not h.get("is_cash")]
     all_syms = sorted(set(held_syms) | {cand_sym})
     if body.refresh_market:
-        cache = await asyncio.to_thread(market.refresh_symbols, all_syms, force=False, include_analytics=True)
+        cache = market.refresh_symbols(all_syms, force=False, include_analytics=True)
     else:
         cache = market.get_cached(all_syms)
     try:

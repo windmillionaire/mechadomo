@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.routes.accounts import router as accounts_router
+from app.routes.advisor import register_portfolio_advisor_routes
 from app.routes.advisor import router as advisor_router
 from app.routes.imports import router as imports_router
 from app.routes.portfolio import router as portfolio_router
@@ -15,5 +16,6 @@ __all__ = [
     "imports_router",
     "portfolio_router",
     "rebalance_whatif_router",
+    "register_portfolio_advisor_routes",
     "system_router",
 ]

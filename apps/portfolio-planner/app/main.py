@@ -21,6 +21,7 @@ from app.routes import (
     imports_router,
     portfolio_router,
     rebalance_whatif_router,
+    register_portfolio_advisor_routes,
     system_router,
 )
 from app.routes.deps import (
@@ -154,6 +155,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(imports_router)
     app.include_router(rebalance_whatif_router)
     app.include_router(advisor_router)
+    register_portfolio_advisor_routes(app)
 
     return app
 

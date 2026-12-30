@@ -112,6 +112,41 @@ class MarketChatMixin(AdvisorStoreMixin, BasePortfolioDB):
 
     # ── Canonical AdvisorStoreMixin Overrides ────────────────────────────────
 
+    def list_threads(
+        self,
+        owner: str,
+        *,
+        limit: int = 50,
+        filters: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if filters is None:
+            return self.list_chat_threads(owner, limit=limit)
+        return super().list_threads(owner, limit=limit, filters=filters)
+
+    def get_or_create_thread(
+        self,
+        owner: str,
+        thread_id: str | None = None,
+        *,
+        title: str | None = None,
+        reuse_latest: bool = True,
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return super().get_or_create_thread(
+            owner,
+            thread_id,
+            title=title,
+            reuse_latest=reuse_latest,
+            extra=extra,
+        )
+
+    def update_message_content(self, user_id: str, message_id: str, content: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE chat_messages SET content = ? WHERE id = ? AND user_id = ?",
+                (content, message_id, self._norm_owner(user_id)),
+            )
+
     def append_message(
         self,
         owner: str,
@@ -129,6 +164,9 @@ class MarketChatMixin(AdvisorStoreMixin, BasePortfolioDB):
         proposal_extra: Mapping[str, Any] | None = None,
         auto_title: bool = True,
     ) -> dict[str, Any]:
+        merged_context: dict[str, Any] = dict(context or {})
+        if model and "model" not in merged_context:
+            merged_context["model"] = model
         with self.transaction() as conn:
             msg = super().append_message(
                 owner,
@@ -140,7 +178,7 @@ class MarketChatMixin(AdvisorStoreMixin, BasePortfolioDB):
                 steps=steps,
                 model=model,
                 usage=usage,
-                context=context,
+                context=merged_context or None,
                 extra=extra,
                 proposal_extra=proposal_extra,
                 auto_title=auto_title,

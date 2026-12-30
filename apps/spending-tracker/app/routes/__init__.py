@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from app.routes.advisor import build_advisor_router
+from app.routes.advisor import build_advisor_router, register_spending_advisor_routes
 from app.routes.categorize import build_categorize_router
 from app.routes.deps import AppDeps
 from app.routes.imports import build_imports_router
@@ -21,6 +21,7 @@ def register_spending_routers(app: FastAPI, deps: AppDeps) -> None:
     app.include_router(build_transactions_router(deps))
     app.include_router(build_categorize_router(deps))
     app.include_router(build_advisor_router(deps))
+    register_spending_advisor_routes(app, deps)
 
 
 __all__ = [
@@ -31,5 +32,6 @@ __all__ = [
     "build_ledger_router",
     "build_overview_router",
     "build_transactions_router",
+    "register_spending_advisor_routes",
     "register_spending_routers",
 ]

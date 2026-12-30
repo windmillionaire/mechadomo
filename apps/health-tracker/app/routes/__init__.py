@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.routes.advisor import register_health_advisor_routes
 from app.routes.advisor import router as advisor_router
 from app.routes.entries import router as entries_router
 from app.routes.interventions import router as interventions_router
@@ -34,5 +35,6 @@ __all__ = [
     "omni_router",
     "profile_router",
     "push_router",
+    "register_health_advisor_routes",
     "vitals_router",
 ]

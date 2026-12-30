@@ -154,9 +154,10 @@ def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
     def _parse_sse(raw_text: str) -> list[dict[str, Any]]:
         events = []
         for frame in raw_text.split("\n\n"):
-            frame = frame.strip()
-            if frame.startswith("data:"):
-                events.append(json.loads(frame[5:].strip()))
+            for line in frame.splitlines():
+                line = line.strip()
+                if line.startswith("data:"):
+                    events.append(json.loads(line[5:].strip()))
         return events
 
     # Advisor chat SSE

@@ -101,10 +101,15 @@ async def parse_plan_dump(
     db = rt.db
     cfg = rt.cfg
     uid = user["id"]
-    check_usage_limits(db, cfg, user, api_key_call=True)
-    session = db.get_planning_session(uid, session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Planning session not found.")
+
+    def _check_and_load_session() -> dict[str, Any]:
+        check_usage_limits(db, cfg, user, api_key_call=True)
+        found = db.get_planning_session(uid, session_id)
+        if not found:
+            raise HTTPException(status_code=404, detail="Planning session not found.")
+        return found
+
+    session = await asyncio.to_thread(_check_and_load_session)
 
     content_type = (request.headers.get("content-type") or "").lower()
     brain_dump = ""
@@ -143,16 +148,20 @@ async def parse_plan_dump(
         brain_dump = req.brain_dump
         include_backlog_ids = list(req.include_backlog_ids)
 
-    today_iso = user_today(request, db, uid)
-    profile = db.get_profile(uid)
-    day_overrides = (session.get("state") or {}).get("day_overrides") or {}
-    caps, _, _ = horizon_capacities_and_load(
-        db,
-        uid,
-        horizon_start=session["horizon_start"],
-        horizon_days=session["horizon_days"],
-        day_overrides=day_overrides,
-    )
+    def _load_horizon_context() -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+        eff_today = user_today(request, db, uid)
+        prof = db.get_profile(uid)
+        day_overrides = (session.get("state") or {}).get("day_overrides") or {}
+        caps_out, _, _ = horizon_capacities_and_load(
+            db,
+            uid,
+            horizon_start=session["horizon_start"],
+            horizon_days=session["horizon_days"],
+            day_overrides=day_overrides,
+        )
+        return eff_today, prof, caps_out
+
+    today_iso, profile, caps = await asyncio.to_thread(_load_horizon_context)
     horizon_dates = [c["date"] for c in caps]
 
     try:
@@ -171,47 +180,51 @@ async def parse_plan_dump(
     except ExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    if usage:
-        db.record_usage(uid, workflow="guided_parse", model="gemini-4-neon", usage=usage)
+    def _persist_parsed() -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        if usage:
+            db.record_usage(uid, workflow="guided_parse", model="gemini-4-neon", usage=usage)
 
-    tasks_out = list(parsed.get("tasks") or [])
-    if include_backlog_ids:
-        backlog_by_id = {t["id"]: t for t in db.list_tasks(uid, statuses=("todo",), scheduled_date="")}
-        for bid in include_backlog_ids:
-            bt = backlog_by_id.get(bid)
-            if not bt:
-                continue
-            tasks_out.append(
-                {
-                    "draft_id": f"bl_{bt['id']}",
-                    "existing_task_id": bt["id"],
-                    "title": bt["title"],
-                    "tier": bt["tier"],
-                    "tag": bt["tag"],
-                    "effort": bt["effort"],
-                    "est_minutes": bt["est_minutes"],
-                    "due_date": bt["due_date"],
-                    "preferred_date": "",
-                    "preferred_slot": bt["time_slot"] or "anytime",
-                    "estimate_note": "Pulled in from Backlog",
-                    "split_suggestion": [],
-                    "included": True,
-                    "source": "backlog",
-                }
-            )
+        tasks_list = list(parsed.get("tasks") or [])
+        if include_backlog_ids:
+            backlog_by_id = {t["id"]: t for t in db.list_tasks(uid, statuses=("todo",), scheduled_date="")}
+            for bid in include_backlog_ids:
+                bt = backlog_by_id.get(bid)
+                if not bt:
+                    continue
+                tasks_list.append(
+                    {
+                        "draft_id": f"bl_{bt['id']}",
+                        "existing_task_id": bt["id"],
+                        "title": bt["title"],
+                        "tier": bt["tier"],
+                        "tag": bt["tag"],
+                        "effort": bt["effort"],
+                        "est_minutes": bt["est_minutes"],
+                        "due_date": bt["due_date"],
+                        "preferred_date": "",
+                        "preferred_slot": bt["time_slot"] or "anytime",
+                        "estimate_note": "Pulled in from Backlog",
+                        "split_suggestion": [],
+                        "included": True,
+                        "source": "backlog",
+                    }
+                )
 
-    updated = db.update_planning_session(
-        uid,
-        session_id,
-        {
-            "current_step": 2,
-            "brain_dump": brain_dump,
-            "state": {
-                "tasks": tasks_out,
-                "day_hints": parsed.get("day_hints") or [],
+        upd = db.update_planning_session(
+            uid,
+            session_id,
+            {
+                "current_step": 2,
+                "brain_dump": brain_dump,
+                "state": {
+                    "tasks": tasks_list,
+                    "day_hints": parsed.get("day_hints") or [],
+                },
             },
-        },
-    )
+        )
+        return tasks_list, upd
+
+    tasks_out, updated = await asyncio.to_thread(_persist_parsed)
     return {
         "session": updated,
         "tasks": tasks_out,

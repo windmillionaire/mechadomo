@@ -62,7 +62,7 @@ async def extract_lab_from_input(
 
     if is_pdf:
         try:
-            scrubbed_text = parsers.extract_pdf_text(file_bytes)
+            scrubbed_text = await asyncio.to_thread(parsers.extract_pdf_text, file_bytes)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
         if scrubbed_text.strip():
@@ -78,7 +78,7 @@ async def extract_lab_from_input(
 
     db = get_db(request)
     cfg = get_settings(request)
-    check_usage_limits(db, cfg, user, "api_key")
+    await asyncio.to_thread(check_usage_limits, db, cfg, user, "api_key")
     try:
         res = await asyncio.to_thread(
             get_extractor_method(request, "extract_lab"),
@@ -91,7 +91,8 @@ async def extract_lab_from_input(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if res.get("usage"):
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["id"],
             workflow="lab_extract",
             model=str(res.get("model") or "gemini-helium"),

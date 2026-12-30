@@ -213,7 +213,7 @@ async def extract_experiment_from_input(
         request, empty_detail="Paste a therapy note, ADHD tip screenshot, or idea first."
     )
     auth_mode = rt.coach.auth_mode_for_role(user["role"])
-    check_usage_limits(rt, user, auth_mode)
+    await asyncio.to_thread(check_usage_limits, rt, user, auth_mode)
     clean_mode = "habit" if str(mode or "").strip().lower() == "habit" else "experiment"
     try:
         res = await asyncio.to_thread(

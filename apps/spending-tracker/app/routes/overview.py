@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from datetime import date
 from typing import Any
@@ -302,8 +301,8 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
         return overview
 
     @router.get("/api/portfolio-context")
-    async def get_portfolio_context(user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        ctx = await asyncio.to_thread(fetch_portfolio_context, cfg, user["email"])
+    def get_portfolio_context(user: dict[str, Any] = user_dep) -> dict[str, Any]:
+        ctx = fetch_portfolio_context(cfg, user["email"])
         return {"portfolio": ctx}
 
     @router.get("/api/settings")

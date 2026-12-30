@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from app.routes import advisor, experiments, logs_pulses, profile_facets, reports, tags_meds
+from app.routes import experiments, logs_pulses, profile_facets, reports, tags_meds
+from app.routes.advisor import register_focus_advisor_routes
 
 ALL_ROUTERS = (
     profile_facets.router,
@@ -8,7 +9,6 @@ ALL_ROUTERS = (
     tags_meds.router,
     experiments.router,
     reports.router,
-    advisor.router,
 )
 
-__all__ = ["ALL_ROUTERS"]
+__all__ = ["ALL_ROUTERS", "register_focus_advisor_routes"]

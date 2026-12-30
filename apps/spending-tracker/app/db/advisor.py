@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.db.schema import BaseDatabase, new_id, utc_now
@@ -47,6 +47,59 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDatabase):
         out["status"] = status
         out["state"] = "ready" if status == "pending" else status
         return out
+
+    def get_or_create_thread(
+        self,
+        owner: str,
+        thread_id: str | None = None,
+        *,
+        title: str | None = None,
+        reuse_latest: bool = True,
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return super().get_or_create_thread(
+            owner,
+            thread_id,
+            title=title,
+            reuse_latest=reuse_latest,
+            extra=extra,
+        )
+
+    def append_message(
+        self,
+        owner: str,
+        thread_id: str,
+        *,
+        role: str,
+        content: str,
+        proposals: Sequence[Mapping[str, Any]] | None = None,
+        tool_trace: Sequence[Mapping[str, Any]] | None = None,
+        steps: Sequence[Mapping[str, Any]] | None = None,
+        model: str = "",
+        usage: Mapping[str, Any] | None = None,
+        context: Mapping[str, Any] | None = None,
+        extra: Mapping[str, Any] | None = None,
+        proposal_extra: Mapping[str, Any] | None = None,
+        auto_title: bool = True,
+    ) -> dict[str, Any]:
+        merged_context: dict[str, Any] = dict(context or {})
+        if model and "model" not in merged_context:
+            merged_context["model"] = model
+        return super().append_message(
+            owner,
+            thread_id,
+            role=role,
+            content=content,
+            proposals=proposals,
+            tool_trace=tool_trace,
+            steps=steps,
+            model=model,
+            usage=usage,
+            context=merged_context or None,
+            extra=extra,
+            proposal_extra=proposal_extra,
+            auto_title=auto_title,
+        )
 
     def record_usage(
         self,

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date, timedelta
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.db import Database, new_id
 from app.parsers import now_in_tz, sanitize_parsed_payload
-from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalRegistry
+from toolbox_core.proposals import ProposalApplyResult, ProposalEnvelope, ProposalError, ProposalRegistry
 
 PROPOSAL_FENCE_TAG = "health-proposal"
 
@@ -598,9 +598,69 @@ def _undo_set_nudge(undo_payload: dict[str, Any], ctx: HealthProposalContext) ->
     )
 
 
-def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalRegistry:
+class HealthProposalRegistry(ProposalRegistry):
+    """ProposalRegistry subclass binding per-proposal metadata into HealthProposalContext."""
+
+    @staticmethod
+    def _bind_context(proposal: Mapping[str, Any] | ProposalEnvelope, context: Any) -> Any:
+        if not isinstance(context, HealthProposalContext):
+            return context
+        if isinstance(proposal, ProposalEnvelope):
+            raw_title = proposal.title
+            raw_summary = proposal.summary
+            raw_thread = str((proposal.meta or {}).get("thread_id") or "")
+        elif isinstance(proposal, Mapping):
+            raw_meta = proposal.get("meta")
+            meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+            raw_title = str(proposal.get("title") or "")
+            raw_summary = str(proposal.get("summary") or "")
+            raw_thread = str(proposal.get("thread_id") or meta.get("thread_id") or "")
+        else:
+            return context
+        return replace(
+            context,
+            proposal_title=raw_title or context.proposal_title,
+            proposal_summary=raw_summary or context.proposal_summary,
+            thread_id=raw_thread or context.thread_id,
+        )
+
+    def apply_one(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        raise_on_error: bool = True,
+    ) -> dict[str, Any]:
+        res = super().apply_one(
+            proposal,
+            context=self._bind_context(proposal, context),
+            now=now,
+            raise_on_error=raise_on_error,
+        )
+        if res.get("ok") and isinstance(res.get("data"), dict) and "result" not in res["data"]:
+            res["data"]["result"] = dict(res["data"])
+        return res
+
+    def undo_applied(
+        self,
+        proposal: Mapping[str, Any] | ProposalEnvelope,
+        *,
+        context: Any = None,
+        now: datetime | None = None,
+        window_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        return super().undo_applied(
+            proposal,
+            context=self._bind_context(proposal, context),
+            now=now,
+            window_seconds=window_seconds,
+        )
+
+
+def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthProposalRegistry:
     """Create the canonical Health Tracker ProposalRegistry with 10-second compensating Undo."""
-    registry = ProposalRegistry(
+    registry = HealthProposalRegistry(
         app_key="health",
         fence_tag=PROPOSAL_FENCE_TAG,
         undo_window_seconds=undo_window_seconds,

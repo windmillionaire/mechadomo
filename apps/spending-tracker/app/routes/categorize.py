@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -79,13 +80,37 @@ def build_categorize_router(deps: AppDeps) -> APIRouter:
 
     @router.post("/api/categorize/swarm")
     async def run_categorize_swarm_stream(user: dict[str, Any] = user_dep) -> StreamingResponse:
-        check_spending_usage_budget(db, cfg, user, auth_mode=runner.auth_mode_for_role(user["role"]))
+        def _prepare_swarm() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            check_spending_usage_budget(db, cfg, user, auth_mode=runner.auth_mode_for_role(user["role"]))
+            return (
+                collect_uncategorized_merchant_groups(db, user["id"]),
+                db.list_categories(user["id"]),
+            )
 
-        groups = collect_uncategorized_merchant_groups(db, user["id"])
-        categories = db.list_categories(user["id"])
+        groups, categories = await asyncio.to_thread(_prepare_swarm)
         cat_by_slug = {c["slug"]: c for c in categories}
         group_by_key = {g["merchant_key"]: g for g in groups}
         job_id = new_id("catjob")
+
+        def _persist_swarm_done(
+            ev: dict[str, Any],
+            enriched: list[dict[str, Any]],
+        ) -> list[dict[str, Any]]:
+            usage = ev.get("usage") or {}
+            if usage.get("input_tokens") or usage.get("output_tokens"):
+                db.record_usage(
+                    user_id=user["id"],
+                    email=user["email"],
+                    user_role=user["role"],
+                    auth_mode=ev.get("auth_mode") or "subscription",
+                    workflow="categorize_swarm",
+                    model=ev.get("model") or cfg.categorize_model,
+                    input_tokens=int(usage.get("input_tokens") or 0),
+                    output_tokens=int(usage.get("output_tokens") or 0),
+                    cached_tokens=int(usage.get("cached_tokens") or 0),
+                    duration_seconds=float(ev.get("duration_seconds") or 0.0),
+                )
+            return db.upsert_ai_suggestions(user["id"], enriched)
 
         async def event_gen() -> AsyncIterator[str]:
             async for ev in runner.run_categorize_swarm(
@@ -134,21 +159,7 @@ def build_categorize_router(deps: AppDeps) -> APIRouter:
                                 "reason": str(item.get("reason") or "").strip()[:160],
                             }
                         )
-                    usage = ev.get("usage") or {}
-                    if usage.get("input_tokens") or usage.get("output_tokens"):
-                        db.record_usage(
-                            user_id=user["id"],
-                            email=user["email"],
-                            user_role=user["role"],
-                            auth_mode=ev.get("auth_mode") or "subscription",
-                            workflow="categorize_swarm",
-                            model=ev.get("model") or cfg.categorize_model,
-                            input_tokens=int(usage.get("input_tokens") or 0),
-                            output_tokens=int(usage.get("output_tokens") or 0),
-                            cached_tokens=int(usage.get("cached_tokens") or 0),
-                            duration_seconds=float(ev.get("duration_seconds") or 0.0),
-                        )
-                    persisted = db.upsert_ai_suggestions(user["id"], enriched)
+                    persisted = await asyncio.to_thread(_persist_swarm_done, ev, enriched)
                     yield sse_event(
                         "done",
                         {
