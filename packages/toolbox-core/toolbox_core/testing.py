@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import html
 import json
 import re
@@ -1216,6 +1217,24 @@ _SANITIZE_PROPOSALS_BAD_PROP_RE = re.compile(
     r"""\bsanitizeStreamingProposals\s*\([^)]*\)\s*(?:\?\.|\.)(?:visibleText|pendingTitle)\b"""
 )
 
+_ADVISOR_ROUTE_SUFFIXES: tuple[str, ...] = (
+    "/threads",
+    "/threads/{thread_id}",
+    "/threads/{thread_id}/messages",
+    "/threads/{thread_id}/chat",
+    "/threads/{thread_id}/cancel",
+    "/cancel",
+    "/stream",
+    "/apply-proposal",
+    "/proposals/apply",
+    "/proposals/batch-apply",
+    "/proposals/dismiss",
+    "/proposals/undo",
+    "/proposals/{proposal_id}/apply",
+    "/proposals/{proposal_id}/dismiss",
+    "/proposals/{proposal_id}/undo",
+)
+
 _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
     "register_bootstrap_routes": ("/api/bootstrap", "/api/me", "/api/auth/me"),
     "register_auth_routes": (
@@ -1227,20 +1246,140 @@ _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/me",
         "/api/auth/me",
     ),
-    "register_advisor_routes": (
-        "/api/advisor/threads",
-        "/api/advisor/threads/{thread_id}",
-        "/api/advisor/threads/{thread_id}/messages",
-        "/api/advisor/cancel",
-        "/api/advisor/stream",
-        "/api/advisor/apply-proposal",
-        "/api/advisor/proposals/apply",
-        "/api/advisor/proposals/batch-apply",
-        "/api/advisor/proposals/dismiss",
-        "/api/advisor/proposals/undo",
-        "/api/advisor/proposals/{proposal_id}/undo",
-    ),
+    "register_advisor_routes": tuple(f"/api/advisor{suffix}" for suffix in _ADVISOR_ROUTE_SUFFIXES),
 }
+
+
+def _collect_module_str_constants(
+    tree: ast.Module,
+) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+    """Collect simple module-level string and string-sequence constants for static route parsing."""
+    const_str: dict[str, str] = {}
+    const_seq: dict[str, tuple[str, ...]] = {}
+
+    def _record(target: ast.AST, value: ast.AST | None) -> None:
+        if not isinstance(target, ast.Name) or value is None:
+            return
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            const_str[target.id] = value.value
+        elif isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+            items: list[str] = []
+            for elt in value.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    items.append(elt.value)
+                elif isinstance(elt, ast.Name) and elt.id in const_str:
+                    items.append(const_str[elt.id])
+            if items:
+                const_seq[target.id] = tuple(items)
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                _record(target, stmt.value)
+        elif isinstance(stmt, ast.AnnAssign):
+            _record(stmt.target, stmt.value)
+    return const_str, const_seq
+
+
+def _eval_ast_str(node: ast.AST | None, const_str: dict[str, str]) -> str | None:
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in const_str:
+        return const_str[node.id]
+    return None
+
+
+def _eval_ast_str_seq(
+    node: ast.AST | None,
+    const_str: dict[str, str],
+    const_seq: dict[str, tuple[str, ...]],
+) -> list[str]:
+    if node is None:
+        return []
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        out: list[str] = []
+        for elt in node.elts:
+            val = _eval_ast_str(elt, const_str)
+            if val is not None:
+                out.append(val)
+        return out
+    if isinstance(node, ast.Name) and node.id in const_seq:
+        return list(const_seq[node.id])
+    single = _eval_ast_str(node, const_str)
+    return [single] if single is not None else []
+
+
+def _eval_ast_bool(node: ast.AST | None) -> bool | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _call_helper_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return None
+
+
+def _extract_core_helper_routes_from_text(text: str) -> set[str]:
+    """Parse ``register_{bootstrap,auth,advisor}_routes(...)`` calls and expand aliases/prefixes."""
+    routes: set[str] = set()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        for helper_name, helper_routes in _CORE_HELPER_ROUTES.items():
+            if f"{helper_name}(" in text:
+                routes.update(helper_routes)
+        return routes
+
+    const_str, const_seq = _collect_module_str_constants(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        helper = _call_helper_name(node)
+        if helper not in _CORE_HELPER_ROUTES:
+            continue
+        kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+
+        if helper == "register_bootstrap_routes":
+            routes.update(_CORE_HELPER_ROUTES["register_bootstrap_routes"])
+        elif helper == "register_auth_routes":
+            include_dev = _eval_ast_bool(kw_map.get("include_dev_login"))
+            for route in _CORE_HELPER_ROUTES["register_auth_routes"]:
+                if route == "/api/auth/dev" and include_dev is False:
+                    continue
+                routes.add(route)
+            for alias in _eval_ast_str_seq(kw_map.get("public_config_aliases"), const_str, const_seq):
+                clean = alias.strip().rstrip("/") or "/"
+                if clean.startswith("/api/"):
+                    routes.add(clean)
+            if include_dev is not False:
+                for alias in _eval_ast_str_seq(kw_map.get("dev_login_aliases"), const_str, const_seq):
+                    clean = alias.strip().rstrip("/") or "/"
+                    if clean.startswith("/api/"):
+                        routes.add(clean)
+        elif helper == "register_advisor_routes":
+            resolved_prefix = _eval_ast_str(kw_map.get("prefix"), const_str)
+            primary_prefix = (resolved_prefix or "/api/advisor").strip().rstrip("/")
+            legacy_prefixes = _eval_ast_str_seq(kw_map.get("legacy_prefixes"), const_str, const_seq)
+            include_chat_aliases = _eval_ast_bool(kw_map.get("include_thread_chat_aliases"))
+            suffixes = tuple(
+                s
+                for s in _ADVISOR_ROUTE_SUFFIXES
+                if not (include_chat_aliases is False and s == "/threads/{thread_id}/chat")
+            )
+            for raw_pref in (primary_prefix, *legacy_prefixes):
+                clean_pref = raw_pref.strip().rstrip("/")
+                if not clean_pref.startswith("/api"):
+                    continue
+                for suffix in suffixes:
+                    routes.add(f"{clean_pref}{suffix}")
+
+    return routes
 
 
 def _compile_route_pattern(route_path: str) -> re.Pattern[str]:
@@ -1260,12 +1399,10 @@ def _extract_backend_api_routes(py_dir: Path) -> set[str]:
     """Collect ``/api/...`` route patterns declared in ``app/**/*.py`` (including APIRouter prefixes & core helpers)."""
     routes: set[str] = set()
     py_files = _iter_py_files(py_dir)
-    all_text_parts: list[str] = []
     include_prefixes: dict[str, set[str]] = {}
 
     for py_file in py_files:
         text = py_file.read_text(encoding="utf-8", errors="replace")
-        all_text_parts.append(text)
         for m in _API_INCLUDE_ROUTER_RE.finditer(text):
             expr = m.group("expr").strip()
             prefix = m.group("prefix").rstrip("/")
@@ -1304,10 +1441,7 @@ def _extract_backend_api_routes(py_dir: Path) -> set[str]:
         for m in _API_EXTRACT_REG_RE.finditer(text):
             routes.add(m.group("path"))
 
-    combined_corpus = "\n".join(all_text_parts)
-    for helper_name, helper_routes in _CORE_HELPER_ROUTES.items():
-        if f"{helper_name}(" in combined_corpus:
-            routes.update(helper_routes)
+        routes.update(_extract_core_helper_routes_from_text(text))
 
     return routes
 

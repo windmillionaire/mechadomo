@@ -475,3 +475,82 @@ export function good(autoScroll, activityEl, raw) {
     assert any("visibleText/pendingTitle" in v for v in violations)
     with pytest.raises(AssertionError, match="maybeScroll"):
         assert_toolbox_app_contract(app_root, app_key="demo", check_js_syntax=False)
+
+
+def test_contract_point_14_parses_auth_and_advisor_aliases_and_prefixes(tmp_path: Path) -> None:
+    # 1. Custom auth aliases + custom advisor prefix + legacy_prefixes (including module constant)
+    app_root = _write_full_contract_app(tmp_path / "aliases-app", with_chassis=True)
+    (app_root / "app" / "main.py").write_text(
+        """from fastapi import FastAPI
+from toolbox_core.app_routes import register_advisor_routes, register_auth_routes
+
+LEGACY_CHAT_PREFIXES = ("/api/chat",)
+app = FastAPI()
+register_auth_routes(
+    app,
+    public_config_aliases=("/api/config",),
+    dev_login_aliases=("/api/auth/dev-login",),
+)
+register_advisor_routes(
+    app,
+    prefix="/api/tutor",
+    legacy_prefixes=LEGACY_CHAT_PREFIXES,
+)
+""",
+        encoding="utf-8",
+    )
+    js_sub = app_root / "app" / "static" / "js"
+    js_sub.mkdir()
+    (js_sub / "client.js").write_text(
+        """export async function calls(tid, pid) {
+  await fetch("/api/config");
+  await fetch("/api/auth/dev-login", { method: "POST" });
+  await fetch(`/api/tutor/threads/${tid}`);
+  await fetch(`/api/tutor/threads/${tid}/chat`, { method: "POST" });
+  await fetch(`/api/tutor/threads/${tid}/messages`, { method: "POST" });
+  await fetch(`/api/tutor/threads/${tid}/cancel`, { method: "POST" });
+  await fetch(`/api/tutor/proposals/${pid}/apply`, { method: "POST" });
+  await fetch(`/api/tutor/proposals/${pid}/dismiss`, { method: "POST" });
+  await fetch(`/api/chat/stream`, { method: "POST" });
+  await fetch(`/api/chat/proposals/${pid}/undo`, { method: "POST" });
+}
+""",
+        encoding="utf-8",
+    )
+    assert audit_js_api_routes(app_root) == []
+
+    # Default /api/advisor/stream is NOT mounted when prefix="/api/tutor" -> caught!
+    (js_sub / "client.js").write_text(
+        (js_sub / "client.js").read_text(encoding="utf-8")
+        + '\nexport const wrong = () => fetch("/api/advisor/stream");\n',
+        encoding="utf-8",
+    )
+    violations = audit_js_api_routes(app_root)
+    assert len(violations) == 1 and "/api/advisor/stream" in violations[0]
+
+    # 2. Without public_config_aliases / dev_login_aliases (and include_dev_login=False), aliases are flagged
+    app_root2 = _write_full_contract_app(tmp_path / "strict-auth-app", with_chassis=True)
+    (app_root2 / "app" / "main.py").write_text(
+        """from fastapi import FastAPI
+from toolbox_core.app_routes import register_auth_routes
+
+app = FastAPI()
+register_auth_routes(app, include_dev_login=False)
+""",
+        encoding="utf-8",
+    )
+    js_sub2 = app_root2 / "app" / "static" / "js"
+    js_sub2.mkdir()
+    (js_sub2 / "auth.js").write_text(
+        """export async function badCalls() {
+  await fetch("/api/config");
+  await fetch("/api/auth/dev", { method: "POST" });
+  await fetch("/api/auth/dev-login", { method: "POST" });
+}
+""",
+        encoding="utf-8",
+    )
+    v2 = audit_js_api_routes(app_root2)
+    assert any("/api/config" in item for item in v2)
+    assert any("/api/auth/dev" in item and "/api/auth/dev-login" not in item for item in v2)
+    assert any("/api/auth/dev-login" in item for item in v2)

@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
 from toolbox_core.app_routes import (
+    TurnPrepResult,
     make_current_user_dependency,
     register_advisor_routes,
     register_auth_routes,
     register_shell_routes,
 )
-from toolbox_core.auth import TokenSigner
+from toolbox_core.auth import AuthError, TokenSigner
 from toolbox_core.config import (
     BaseToolboxSettings,
     check_usage_budget,
@@ -26,6 +29,7 @@ from toolbox_core.config import (
     load_base_settings_kwargs,
 )
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.ratelimit import SlidingWindowRateLimiter
 from toolbox_core.ui import app_static_asset_urls
 
 
@@ -351,3 +355,767 @@ def test_shell_auth_and_advisor_route_helpers_end_to_end(tmp_path: Path) -> None
     assert client.post("/api/advisor/cancel", json={"thread_id": tid}).json() == {"ok": True, "cancelled": True}
     assert tid in runner.cancelled_scopes
     assert client.delete(f"/api/advisor/threads/{tid}").json() == {"ok": True, "deleted": True}
+
+
+def _make_demo_settings(
+    tmp_path: Path,
+    *,
+    dev_bypass_email: str = "dev@example.com",
+    admin_emails: frozenset[str] = frozenset({"admin@example.com"}),
+    member_emails: frozenset[str] = frozenset({"member@example.com"}),
+) -> BaseToolboxSettings:
+    return BaseToolboxSettings(
+        app_key="demo",
+        app_name="Demo App",
+        tagline="Demo tagline",
+        origin="http://127.0.0.1:8255",
+        port=8255,
+        app_secret_key="k" * 40,
+        google_oauth_client_id="client-id",
+        admin_emails=admin_emails,
+        member_emails=member_emails,
+        allowlist_file=None,
+        wake_origin="",
+        base_domain="",
+        dev_bypass_email=dev_bypass_email,
+        data_dir=tmp_path / "data",
+        db_path=tmp_path / "data" / "demo.db",
+        activity_file=tmp_path / "data" / ".last-active",
+    )
+
+
+def test_make_current_user_dependency_hardened_options(tmp_path: Path) -> None:
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="dev@example.com")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-v1")
+    seen_requests: list[str] = []
+
+    def _hydrate(user: dict[str, Any], request: Request) -> dict[str, Any]:
+        seen_requests.append(request.url.path)
+        return {**user, "id": f"uid-{user['email']}"}
+
+    current_user = make_current_user_dependency(
+        cfg,
+        signer,
+        on_authenticated=_hydrate,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        revoked_status_code=403,
+        enforce_queue_owner=True,
+    )
+
+    app = FastAPI()
+    user_dep = Depends(current_user)
+
+    @app.get("/api/protected")
+    def protected(user: dict[str, Any] = user_dep) -> dict[str, Any]:
+        return {"user": user}
+
+    client = TestClient(app)
+
+    # Implicit dev bypass disabled -> unauthenticated returns 401
+    assert client.get("/api/protected").status_code == 401
+
+    # Signed cookie for dev_bypass_email (not on allowlist) accepted on loopback
+    dev_tok = signer.sign_session("dev-1", "dev@example.com", "admin")
+    client.cookies.set(signer.cookie_name, dev_tok)
+    ok_resp = client.get("/api/protected")
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["user"]["id"] == "uid-dev@example.com"
+    assert seen_requests[-1] == "/api/protected"
+
+    # Queue owner mismatch -> 401; matching owner -> 200
+    assert (
+        client.get("/api/protected", headers={"X-Toolbox-Queue-Owner": "other-user"}).status_code
+        == 401
+    )
+    assert (
+        client.get("/api/protected", headers={"X-Toolbox-Queue-Owner": "uid-dev@example.com"}).status_code
+        == 200
+    )
+
+    # Proxied request with dev-bypass session email -> rejected with revoked_status_code=403 & clears cookie
+    proxied = client.get("/api/protected", headers={"CF-Connecting-IP": "203.0.113.5"})
+    assert proxied.status_code == 403
+    assert "Max-Age=0" in (proxied.headers.get("set-cookie") or "")
+
+    # Revoked allowlist user cookie -> 403 & clears cookie
+    revoked_tok = signer.sign_session("u-rev", "revoked@example.com", "member")
+    client.cookies.set(signer.cookie_name, revoked_tok)
+    revoked = client.get("/api/protected")
+    assert revoked.status_code == 403
+    assert "Max-Age=0" in (revoked.headers.get("set-cookie") or "")
+
+
+def test_register_auth_routes_aliases_extra_error_status_and_rate_limit(tmp_path: Path) -> None:
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="admin@example.com")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-v1")
+    current_user = make_current_user_dependency(cfg, signer, allow_implicit_dev_bypass=False)
+
+    now = [1000.0]
+    limiter = SlidingWindowRateLimiter(clock=lambda: now[0])
+
+    def _verifier(cred: str, _cid: str) -> dict[str, str]:
+        if cred == "bad":
+            raise AuthError("Bad token")
+        return {"email": "admin@example.com", "name": "Admin"}
+
+    app = FastAPI()
+    register_auth_routes(
+        app,
+        settings=cfg,
+        signer=signer,
+        get_current_user=current_user,
+        google_verifier=_verifier,
+        public_config_extra=lambda req: {"host_seen": req.headers.get("x-test", ""), "feature": True},
+        public_config_aliases=("/api/config",),
+        dev_login_aliases=("/api/auth/dev-login",),
+        auth_error_status_code=401,
+        auth_rate_limit=(2, 60.0),
+        rate_limiter=limiter,
+    )
+
+    assert app.state.rate_limiter is limiter
+    client = TestClient(app)
+
+    # Primary & alias public-config return merged extra fields
+    r1 = client.get("/api/public-config", headers={"x-test": "alpha"})
+    r2 = client.get("/api/config", headers={"x-test": "beta"})
+    assert r1.status_code == 200 and r1.json()["feature"] is True and r1.json()["host_seen"] == "alpha"
+    assert r2.status_code == 200 and r2.json()["feature"] is True and r2.json()["host_seen"] == "beta"
+
+    # Dev login alias enforces loopback/proxy guard just like /api/auth/dev
+    assert (
+        client.post(
+            "/api/auth/dev-login",
+            json={"email": "admin@example.com"},
+            headers={"CF-Connecting-IP": "203.0.113.9"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/auth/dev-login",
+            json={"email": "admin@example.com"},
+            headers={"X-Forwarded-For": "203.0.113.9"},
+        ).status_code
+        == 403
+    )
+    ok_dev = client.post("/api/auth/dev-login", json={"email": "admin@example.com"})
+    assert ok_dev.status_code == 200 and ok_dev.json()["authenticated"] is True
+
+    # Google auth uses custom auth_error_status_code=401 and enforces auth_rate_limit=(2, 60.0)
+    assert client.post("/api/auth/google", json={"credential": "bad"}).status_code == 401
+    assert client.post("/api/auth/google", json={"credential": "ok"}).status_code == 200
+    throttled = client.post("/api/auth/google", json={"credential": "ok"})
+    assert throttled.status_code == 429
+    assert int(throttled.headers["Retry-After"]) >= 1
+
+    # Resetting app.state.rate_limiter unblocks immediately
+    app.state.rate_limiter.reset()
+    assert client.post("/api/auth/google", json={"credential": "ok"}).status_code == 200
+
+
+class _TransactionalAdvisorStore:
+    """Thread-recording, transactional in-memory store matching AdvisorStoreMixin semantics."""
+
+    owner_column = "user_id"
+
+    def __init__(self) -> None:
+        self.threads: dict[str, dict[str, Any]] = {}
+        self.messages: dict[str, list[dict[str, Any]]] = {}
+        self.proposals: dict[str, dict[str, Any]] = {}
+        self.call_threads: list[tuple[str, int]] = []
+        self.tx_entries = 0
+        self.tx_commits = 0
+        self.tx_rollbacks = 0
+        self._seq = 0
+        self._lock = threading.RLock()
+
+    def _rec(self, name: str) -> None:
+        self.call_threads.append((name, threading.get_ident()))
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        self.tx_entries += 1
+        snap_threads = json.loads(json.dumps(self.threads))
+        snap_messages = json.loads(json.dumps(self.messages))
+        snap_proposals = json.loads(json.dumps(self.proposals))
+        try:
+            yield
+            self.tx_commits += 1
+        except BaseException:
+            self.threads = snap_threads
+            self.messages = snap_messages
+            self.proposals = snap_proposals
+            self.tx_rollbacks += 1
+            raise
+
+    def list_threads(
+        self,
+        owner: str,
+        *,
+        filters: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        self._rec("list_threads")
+        with self._lock:
+            out = [dict(t) for t in self.threads.values() if t["owner"] == owner]
+            if filters:
+                for k, v in filters.items():
+                    out = [t for t in out if t.get(k) == v]
+            return out
+
+    def get_thread(self, owner: str, thread_id: str) -> dict[str, Any] | None:
+        self._rec("get_thread")
+        with self._lock:
+            t = self.threads.get(thread_id)
+            if not t or t["owner"] != owner:
+                return None
+            return dict(t)
+
+    def create_thread(
+        self,
+        owner: str,
+        *,
+        title: str = "AI Advisor",
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._rec("create_thread")
+        with self._lock:
+            self._seq += 1
+            tid = f"thr-{self._seq}"
+            t: dict[str, Any] = {
+                "id": tid,
+                "owner": owner,
+                "title": title,
+                "conversation_id": "",
+                **dict(extra or {}),
+            }
+            self.threads[tid] = t
+            self.messages[tid] = []
+            return dict(t)
+
+    def get_or_create_thread(self, owner: str, thread_id: str | None) -> dict[str, Any]:
+        self._rec("get_or_create_thread")
+        if thread_id:
+            found = self.get_thread(owner, thread_id)
+            if found is not None:
+                return found
+        return self.create_thread(owner)
+
+    def update_thread(
+        self,
+        owner: str,
+        thread_id: str,
+        *,
+        title: str | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        self._rec("update_thread")
+        with self._lock:
+            t = self.threads.get(thread_id)
+            if not t or t["owner"] != owner:
+                return None
+            if title is not None:
+                t["title"] = title
+            if conversation_id is not None:
+                t["conversation_id"] = conversation_id
+            return dict(t)
+
+    def update_thread_conversation_id(self, owner: str, thread_id: str, conv_id: str) -> None:
+        self._rec("update_thread_conversation_id")
+        self.update_thread(owner, thread_id, conversation_id=conv_id)
+
+    def delete_thread(self, owner: str, thread_id: str) -> bool:
+        self._rec("delete_thread")
+        with self._lock:
+            t = self.threads.get(thread_id)
+            if not t or t["owner"] != owner:
+                return False
+            del self.threads[thread_id]
+            self.messages.pop(thread_id, None)
+            return True
+
+    def list_messages(self, owner: str, thread_id: str) -> list[dict[str, Any]]:
+        self._rec("list_messages")
+        with self._lock:
+            return [dict(m) for m in self.messages.get(thread_id, [])]
+
+    def list_proposals(self, owner: str, thread_id: str) -> list[dict[str, Any]]:
+        self._rec("list_proposals")
+        with self._lock:
+            return [
+                dict(p)
+                for p in self.proposals.values()
+                if p.get("_owner") == owner and p.get("_thread_id") == thread_id
+            ]
+
+    def append_message(
+        self,
+        owner: str,
+        thread_id: str,
+        *,
+        role: str,
+        content: str,
+        proposals: list[dict[str, Any]] | None = None,
+        tool_trace: list[dict[str, Any]] | None = None,
+        model: str = "",
+        usage: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._rec("append_message")
+        with self._lock:
+            props_copy = [dict(p) for p in (proposals or [])]
+            for prop in props_copy:
+                pid = str(prop.get("id") or "")
+                if pid:
+                    self.proposals[pid] = {**prop, "_owner": owner, "_thread_id": thread_id}
+            msg = {
+                "id": f"m-{len(self.messages[thread_id]) + 1}",
+                "role": role,
+                "content": content,
+                "proposals": props_copy,
+                "tool_trace": list(tool_trace or []),
+                "model": model,
+                "usage": dict(usage or {}),
+            }
+            self.messages[thread_id].append(msg)
+            return dict(msg)
+
+    def find_advisor_proposal(self, owner: str, proposal_id: str) -> tuple[str, dict[str, Any]] | None:
+        self._rec("find_advisor_proposal")
+        with self._lock:
+            p = self.proposals.get(proposal_id)
+            if not p or p.get("_owner") != owner:
+                return None
+            clean = {k: v for k, v in p.items() if not k.startswith("_")}
+            return proposal_id, clean
+
+    def replace_advisor_proposal(self, owner: str, proposal_id: str, updated: dict[str, Any]) -> bool:
+        self._rec("replace_advisor_proposal")
+        with self._lock:
+            cur = self.proposals.get(proposal_id)
+            if not cur or cur.get("_owner") != owner:
+                return False
+            self.proposals[proposal_id] = {
+                **dict(updated),
+                "_owner": owner,
+                "_thread_id": cur["_thread_id"],
+            }
+            return True
+
+
+def test_advisor_phantom_404_fix_with_and_without_get_thread(tmp_path: Path) -> None:
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="admin@example.com")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-v1")
+    current_user = make_current_user_dependency(cfg, signer)
+    registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
+
+    # 1. Legacy store WITHOUT get_thread() (only list_threads + get_or_create_thread)
+    legacy_store = _InMemoryThreadStore()
+    app_legacy = FastAPI()
+    register_advisor_routes(
+        app_legacy,
+        settings=cfg,
+        get_current_user=current_user,
+        runner=_FakeRunner(),
+        proposal_registry=registry,
+        store=legacy_store,
+    )
+    client_legacy = TestClient(app_legacy)
+    assert client_legacy.get("/api/advisor/threads/missing-1/messages").status_code == 404
+    assert client_legacy.get("/api/advisor/threads/missing-1").status_code == 404
+    assert client_legacy.post("/api/advisor/threads/missing-1/chat", json={"message": "hi"}).status_code == 404
+    assert client_legacy.post("/api/advisor/threads/missing-1/cancel").status_code == 404
+    assert legacy_store.threads == {}
+
+    # 2. Modern store WITH get_thread()
+    tx_store = _TransactionalAdvisorStore()
+    app_modern = FastAPI()
+    register_advisor_routes(
+        app_modern,
+        settings=cfg,
+        get_current_user=current_user,
+        runner=_FakeRunner(),
+        proposal_registry=registry,
+        store=tx_store,
+        owner_key_fn=lambda u: f"uid-{u['email']}",
+    )
+    client_modern = TestClient(app_modern)
+    assert client_modern.get("/api/advisor/threads/missing-2/messages").status_code == 404
+    assert client_modern.get("/api/advisor/threads/missing-2").status_code == 404
+    assert tx_store.threads == {}
+
+
+def test_stream_advisor_offloads_all_blocking_calls_off_event_loop_thread(tmp_path: Path) -> None:
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="admin@example.com")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-v1")
+    current_user = make_current_user_dependency(
+        cfg, signer, on_authenticated=lambda u: {**u, "id": "user-42"}
+    )
+    registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
+    store = _TransactionalAdvisorStore()
+
+    loop_thread_ids: list[int] = []
+    cb_threads: dict[str, int] = {}
+
+    class _ThreadRecordingRunner:
+        async def cancel(self, scope_id: str) -> bool:
+            return True
+
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+            loop_thread_ids.append(threading.get_ident())
+            yield {
+                "type": "proposals",
+                "items": [
+                    {
+                        "id": "p-offload",
+                        "action": "save_item",
+                        "title": "Save item",
+                        "summary": "Saves an item",
+                        "payload": {"v": 1},
+                        "status": "pending",
+                    }
+                ],
+            }
+            yield {
+                "type": "done",
+                "clean_text": "All done.",
+                "conversation_id": "conv-offload",
+                "proposals": [
+                    {
+                        "id": "p-offload",
+                        "action": "save_item",
+                        "title": "Save item",
+                        "summary": "Saves an item",
+                        "payload": {"v": 1},
+                        "status": "pending",
+                    }
+                ],
+                "model": kwargs.get("model", "gemini-helium-medium"),
+                "usage": {"input_tokens": 5, "output_tokens": 7},
+            }
+
+    def _check_budget(user: dict[str, Any], auth_mode: str, request: Request) -> None:
+        cb_threads["check_budget"] = threading.get_ident()
+
+    def _prepare_turn(
+        user: dict[str, Any],
+        body: Any,
+        ws: Path,
+        thread: dict[str, Any] | None,
+        request: Request,
+    ) -> TurnPrepResult:
+        cb_threads["prepare_turn"] = threading.get_ident()
+        return TurnPrepResult(prompt=f"Prepared: {body.message}", extra_done_data={"prep_tag": "ok"})
+
+    def _enrich(props: list[dict[str, Any]], user: dict[str, Any]) -> list[dict[str, Any]]:
+        cb_threads["enrich_proposals"] = threading.get_ident()
+        return props
+
+    def _record_usage(user: dict[str, Any], used_model: str, usage: dict[str, Any]) -> None:
+        cb_threads["record_usage"] = threading.get_ident()
+
+    def _on_done(user: dict[str, Any], body: Any, done_ev: dict[str, Any]) -> dict[str, Any]:
+        cb_threads["on_turn_done"] = threading.get_ident()
+        return {"done_hook": True}
+
+    app = FastAPI()
+    register_advisor_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        runner=_ThreadRecordingRunner(),
+        proposal_registry=registry,
+        store=store,
+        check_budget=_check_budget,
+        prepare_turn=_prepare_turn,
+        enrich_proposals=_enrich,
+        record_usage=_record_usage,
+        on_turn_done=_on_done,
+    )
+
+    client = TestClient(app)
+    resp = client.post("/api/advisor/stream", json={"message": "Check offloading"})
+    assert resp.status_code == 200
+    assert '"prep_tag": "ok"' in resp.text
+    assert '"done_hook": true' in resp.text
+
+    assert len(loop_thread_ids) == 1
+    loop_tid = loop_thread_ids[0]
+
+    # Every store call and every synchronous callback must have run OFF the event-loop thread!
+    assert store.call_threads
+    for op_name, tid in store.call_threads:
+        assert tid != loop_tid, f"store.{op_name} ran on the asyncio event loop thread!"
+    for cb_name, tid in cb_threads.items():
+        assert tid != loop_tid, f"{cb_name} ran on the asyncio event loop thread!"
+
+
+def test_advisor_extensions_aliases_transactions_async_apply_and_hooks(tmp_path: Path) -> None:
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="admin@example.com")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-v1")
+    current_user = make_current_user_dependency(
+        cfg, signer, on_authenticated=lambda u: {**u, "id": "user-7"}
+    )
+
+    registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
+    saved_items: list[str] = []
+
+    class _SavePayload(BaseModel):
+        item: str = Field(min_length=1)
+
+    class _CustomCtx:
+        def __init__(self, tz: str) -> None:
+            self.tz = tz
+            self.last_http_status: int | None = None
+
+    @registry.action("save_item", schema=_SavePayload, description="Save item")
+    def _apply_save(payload: _SavePayload, ctx: _CustomCtx) -> dict[str, Any]:
+        if payload.item == "fail-422":
+            ctx.last_http_status = 422
+            raise RuntimeError("domain validation failed")
+        saved_items.append(f"{payload.item}@{ctx.tz}")
+        return {"summary": f"Saved {payload.item}", "undo_payload": {"val": f"{payload.item}@{ctx.tz}"}}
+
+    @registry.register_undo("save_item")
+    def _undo_save(undo_payload: dict[str, Any], ctx: _CustomCtx) -> dict[str, Any]:
+        saved_items.remove(undo_payload["val"])
+        return {"summary": "Undid save"}
+
+    store = _TransactionalAdvisorStore()
+    seen_stream_kwargs: list[dict[str, Any]] = []
+    seen_cancel_scopes: list[str] = []
+    async_hooks_called: list[str] = []
+
+    class _RichRunner:
+        async def cancel(self, scope_id: str) -> bool:
+            seen_cancel_scopes.append(scope_id)
+            return True
+
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+            seen_stream_kwargs.append(dict(kwargs))
+            yield {
+                "type": "done",
+                "clean_text": "Proposed two items.",
+                "conversation_id": "conv-rich",
+                "proposals": [
+                    {
+                        "id": "p-keep",
+                        "action": "save_item",
+                        "title": "Keep",
+                        "summary": "Keep this",
+                        "payload": {"item": "milk"},
+                        "status": "pending",
+                    },
+                    {
+                        "id": "p-drop",
+                        "action": "unregistered_action",
+                        "title": "Drop",
+                        "summary": "Should be filtered",
+                        "payload": {},
+                        "status": "pending",
+                    },
+                    {
+                        "id": "p-dismiss",
+                        "action": "save_item",
+                        "title": "Dismiss me",
+                        "summary": "Will be dismissed",
+                        "payload": {"item": "eggs"},
+                        "status": "pending",
+                    },
+                    {
+                        "id": "p-fail",
+                        "action": "save_item",
+                        "title": "Fail me",
+                        "summary": "Triggers custom status",
+                        "payload": {"item": "fail-422"},
+                        "status": "pending",
+                    },
+                ],
+                "model": kwargs.get("model", "gemini-3-flash"),
+                "usage": {"input_tokens": 3, "output_tokens": 4},
+            }
+
+    custom_ws = tmp_path / "custom-lesson-ws"
+    custom_ws.mkdir()
+
+    async def _async_prepare(
+        user: dict[str, Any],
+        body: Any,
+        ws: Path,
+        thread: dict[str, Any] | None,
+        request: Request,
+    ) -> TurnPrepResult:
+        async_hooks_called.append(f"prepare:{getattr(body, 'lesson_id', '')}:{request.headers.get('x-timezone', '')}")
+        return TurnPrepResult(
+            prompt=f"Lesson prompt: {body.message}",
+            workspace_dir=custom_ws,
+            model="gemini-custom-model",
+            effort="low",
+            active_tab="atlas",
+            bridges_status={"portfolio": "ok"},
+            extra_done_data={"lesson_extra": True},
+        )
+
+    async def _async_record_usage(user: dict[str, Any], used_model: str, usage: dict[str, Any]) -> None:
+        async_hooks_called.append(f"usage:{used_model}")
+
+    async def _async_on_done(
+        user: dict[str, Any],
+        body: Any,
+        done_ev: dict[str, Any],
+        thread: dict[str, Any] | None,
+        ws: Path,
+        request: Request,
+    ) -> dict[str, Any]:
+        async_hooks_called.append(f"done:{ws.name}")
+        return {"artifacts": ["demo.html"]}
+
+    app = FastAPI()
+    register_advisor_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        runner=_RichRunner(),
+        proposal_registry=registry,
+        store=store,
+        prefix="/api/advisor",
+        legacy_prefixes=("/api/chat",),
+        scope_id_builder=lambda u, tid: f"scope:{u['id']}:{tid or 'root'}",
+        thread_list_filter=lambda u, req: {"lesson_id": req.query_params["lesson_id"]}
+        if "lesson_id" in req.query_params
+        else None,
+        prepare_turn=_async_prepare,
+        record_usage=_async_record_usage,
+        on_turn_done=_async_on_done,
+        proposal_context_builder=lambda u, req: _CustomCtx(req.headers.get("x-timezone", "UTC")),
+        filter_unregistered_proposals=True,
+        proposal_error_status=lambda exc, ctx: ctx.last_http_status or exc.status_code,
+        async_apply=True,
+    )
+
+    client = TestClient(app)
+
+    # Create threads with extra fields (lesson_id) and filter via thread_list_filter
+    t1 = client.post("/api/advisor/threads", json={"lesson_id": "L1"}).json()["thread"]
+    client.post("/api/advisor/threads", json={"lesson_id": "L2"})
+    assert len(client.get("/api/advisor/threads?lesson_id=L1").json()["threads"]) == 1
+    assert len(client.get("/api/chat/threads?lesson_id=L2").json()["threads"]) == 1
+
+    # Stream via /threads/{id}/chat on legacy prefix with extra payload + X-Timezone header
+    sse = client.post(
+        f"/api/chat/threads/{t1['id']}/chat",
+        json={"message": "Plan my groceries\nSecond line", "lesson_id": "L1"},
+        headers={"X-Timezone": "America/Chicago"},
+    )
+    assert sse.status_code == 200
+    assert '"lesson_extra": true' in sse.text
+    assert '"artifacts": ["demo.html"]' in sse.text
+    # Unregistered proposal was filtered out
+    assert "p-drop" not in sse.text
+    assert "p-keep" in sse.text
+
+    # First-message auto-titling updated the default title from the first line
+    detail = client.get(f"/api/advisor/threads/{t1['id']}").json()
+    assert detail["thread"]["title"] == "Plan my groceries"
+    assert len(detail["messages"]) == 2
+    assert len(detail["proposals"]) == 3
+
+    # Verify TurnPrepResult overrides + async hooks
+    assert seen_stream_kwargs[0]["prompt"] == "Lesson prompt: Plan my groceries\nSecond line"
+    assert seen_stream_kwargs[0]["workspace_dir"] == custom_ws
+    assert seen_stream_kwargs[0]["model"] == "gemini-custom-model"
+    assert seen_stream_kwargs[0]["effort"] == "low"
+    assert seen_stream_kwargs[0]["active_tab"] == "atlas"
+    assert seen_stream_kwargs[0]["bridges_status"] == {"portfolio": "ok"}
+    assert seen_stream_kwargs[0]["scope_id"] == f"scope:user-7:{t1['id']}"
+    assert async_hooks_called == [
+        "prepare:L1:America/Chicago",
+        "usage:gemini-custom-model",
+        f"done:{custom_ws.name}",
+    ]
+
+    # /threads/{id}/messages POST alias also works
+    sse2 = client.post(f"/api/advisor/threads/{t1['id']}/messages", json={"message": "Followup"})
+    assert sse2.status_code == 200
+    assert client.get(f"/api/advisor/threads/{t1['id']}").json()["thread"]["title"] == "Plan my groceries"
+
+    # /proposals/{id}/apply (with transaction + async_apply + request tz forwarding + idempotency)
+    tx_before = store.tx_commits
+    app_resp = client.post(
+        "/api/advisor/proposals/p-keep/apply",
+        headers={"X-Timezone": "America/Chicago"},
+    )
+    assert app_resp.status_code == 200
+    assert saved_items == ["milk@America/Chicago"]
+    assert store.tx_commits == tx_before + 1
+
+    # Re-applying via path endpoint is idempotent
+    idem = client.post("/api/advisor/proposals/p-keep/apply")
+    assert idem.status_code == 200 and idem.json()["already_applied"] is True
+    assert saved_items == ["milk@America/Chicago"]
+
+    # Failing proposal uses proposal_error_status (422) AND rolls back transaction
+    rb_before = store.tx_rollbacks
+    fail_resp = client.post("/api/advisor/proposals/p-fail/apply")
+    assert fail_resp.status_code == 422
+    assert store.tx_rollbacks == rb_before + 1
+
+    # /proposals/{id}/dismiss
+    dis = client.post("/api/chat/proposals/p-dismiss/dismiss", json={"reason": "not needed"})
+    assert dis.status_code == 200 and dis.json()["proposal"]["status"] == "dismissed"
+
+    # Undo via legacy prefix + transaction
+    undo = client.post("/api/chat/proposals/p-keep/undo")
+    assert undo.status_code == 200 and saved_items == []
+
+    # Cancel thread uses scope_id_builder
+    cancel_resp = client.post(f"/api/advisor/threads/{t1['id']}/cancel")
+    assert cancel_resp.status_code == 200 and cancel_resp.json()["cancelled"] is True
+    assert seen_cancel_scopes[-1] == f"scope:user-7:{t1['id']}"
+
+
+def test_advisor_proposal_cache_concurrent_thread_safety(tmp_path: Path) -> None:
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="admin@example.com")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-v1")
+    current_user = make_current_user_dependency(cfg, signer)
+    registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
+
+    @registry.action("noop", description="No-op")
+    def _noop(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        return {"summary": "ok"}
+
+    app = FastAPI()
+    register_advisor_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        runner=_FakeRunner(),
+        proposal_registry=registry,
+        store=None,
+        max_proposal_cache=32,
+    )
+    client = TestClient(app)
+
+    errors: list[Exception] = []
+    barrier = threading.Barrier(8)
+
+    def _worker(idx: int) -> None:
+        try:
+            barrier.wait()
+            for j in range(15):
+                pid = f"p-{idx}-{j}"
+                resp = client.post(
+                    "/api/advisor/proposals/apply",
+                    json={"id": pid, "action": "noop", "payload": {}},
+                )
+                assert resp.status_code == 200
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
