@@ -120,9 +120,7 @@ def create_spending_app(
             "sentry_release": cfg.sentry_release,
         }
 
-    def _transform_index_html(html: str, static_url: Callable[[str], str]) -> str:
-        html = html.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
-        html = html.replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
+    def _transform_index_html(html: str, _static_url: Callable[[str], str]) -> str:
         boot_json = json.dumps(_public_boot_config()).replace("</", "<\\/")
         return html.replace("__BOOT_CONFIG_JSON__", boot_json)
 
@@ -132,7 +130,7 @@ def create_spending_app(
         settings=cfg,
         static_dir=STATIC_DIR,
         include_advisor=True,
-        extra_precache=["/", "/manifest.json"],
+        extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         sw_cacheable_api_paths=_CACHEABLE_API_PATHS,
         sw_offline_header="X-Toolbox-Offline-Cache",
         auto_precache_static=True,

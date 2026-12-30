@@ -57,6 +57,7 @@
         offlineMessage: "Server asleep or offline; cached data unavailable.",
         shellTimeoutMs: 2800,
         apiTimeoutMs: 3200,
+        autoSkipWaiting: false,
         extraFetchHandler: null,
         onPushSubscriptionChange: null,
       },
@@ -84,8 +85,11 @@
               }),
             );
           })
-          .then(function skip() {
-            return globalScope.skipWaiting();
+          .then(function maybeSkip() {
+            if (cfg.autoSkipWaiting === true) {
+              return globalScope.skipWaiting();
+            }
+            return undefined;
           }),
       );
     });
@@ -116,7 +120,7 @@
       if (msg.type === "CLEAR_USER_CACHES") {
         event.waitUntil(clearUserCaches(cfg.dataCache, cfg.appKey));
       } else if (msg.type === "SKIP_WAITING") {
-        globalScope.skipWaiting();
+        event.waitUntil(globalScope.skipWaiting());
       }
     });
 

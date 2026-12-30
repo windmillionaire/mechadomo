@@ -16,12 +16,13 @@ import { registerAutofillModalElement } from "./autofill.js";
 import { installCommandPolyfill } from "./dialog.js";
 import { registerIconElement } from "./icons.js";
 import { initViewportSync } from "./motion.js";
+import { watchToolboxServiceWorkerUpdates } from "./offline_queue.js";
 import { registerSuiteMenuElement } from "./suite.js";
 import { registerToastHostElement } from "./toast.js";
 
 /**
  * Register all shared Toolbox Light-DOM Custom Elements, command invoker polyfill,
- * and visual-viewport keyboard sync.
+ * visual-viewport keyboard sync, and passive Service Worker update prompt.
  * @returns {void}
  */
 export function initToolboxUI() {
@@ -31,6 +32,7 @@ export function initToolboxUI() {
   registerAutofillModalElement();
   installCommandPolyfill();
   initViewportSync();
+  watchToolboxServiceWorkerUpdates();
 }
 
 initToolboxUI();

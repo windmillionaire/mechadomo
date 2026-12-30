@@ -29,6 +29,32 @@ def test_auth_allowlist_and_csrf(tmp_path: Path) -> None:
     assert hz.headers.get("x-content-type-options") == "nosniff"
     assert hz.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
 
+    # Enforcing CSP + conditional non-blocking Sentry (stripped when DSN unset, enabled when DSN set)
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert "browser.sentry-cdn.com" not in idx.text
+    study_csp = idx.headers.get("Content-Security-Policy") or ""
+    assert "https://cdn.jsdelivr.net" in study_csp
+    assert "browser.sentry-cdn.com" not in study_csp
+    assert "worker-src 'self';" in study_csp
+    assert "'sha256-" in study_csp
+
+    sentry_settings = replace(
+        settings,
+        artifact_origin="http://127.0.0.1:8081",
+        sentry_frontend_dsn="https://pub123@sentry.example.com/123",
+    )
+    sentry_idx = TestClient(create_studio_app(sentry_settings, runner=FakeAgentRunner())).get("/")
+    assert "browser.sentry-cdn.com" in sentry_idx.text
+    assert 'defer' in sentry_idx.text and 'referrerpolicy="no-referrer"' in sentry_idx.text
+    sentry_csp = sentry_idx.headers.get("Content-Security-Policy") or ""
+    assert "https://browser.sentry-cdn.com" in sentry_csp
+    assert "https://sentry.example.com" in sentry_csp
+    assert "pub123" not in sentry_csp
+    assert "worker-src 'self' blob:;" in sentry_csp
+    assert "http://127.0.0.1:8081" in sentry_csp
+    assert "http://localhost:8081" in sentry_csp
+
     # OpenAPI / Swagger / ReDoc locked down on both Studio app and Artifact server
     artifact_client = TestClient(create_artifact_app(settings))
     for doc_path in ("/openapi.json", "/docs", "/redoc"):

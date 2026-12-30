@@ -764,7 +764,21 @@ def test_portal_makita_ui_chassis_versioned_assets_and_contract(tmp_path: Path) 
         im_match = re.search(r'<script type="importmap">([\s\S]*?)</script>', html_text)
         assert im_match is not None, f"Missing importmap on {route}"
         expected_hash = base64.b64encode(hashlib.sha256(im_match.group(1).encode("utf-8")).digest()).decode("ascii")
-        assert f"'sha256-{expected_hash}'" in resp.headers["Content-Security-Policy"]
+        csp = resp.headers["Content-Security-Policy"]
+        assert f"'sha256-{expected_hash}'" in csp
+        assert "object-src 'none'" in csp
+
+        # Modulepreload hints appear after importmap for portal_common.js + toolbox-ui (never self-preloading entry)
+        preload_match = re.search(r'<link rel="modulepreload" href="(/static/v/[0-9a-f]{12}/portal_common\.js)">', html_text)
+        assert preload_match is not None, f"Missing portal_common.js modulepreload on {route}"
+        assert f'<link rel="modulepreload" href="/_toolbox/ui/v/{ui_hash}/ui.js">' in html_text
+        assert html_text.index('<script type="importmap">') < html_text.index('<link rel="modulepreload"')
+        assert not re.search(rf'<link rel="modulepreload" href="[^"]+/{re.escape(script_name)}">', html_text)
+
+        # GZip compression works on portal shell pages
+        gz_resp = client.get(route, headers={"Accept-Encoding": "gzip"})
+        assert gz_resp.status_code == 200
+        assert gz_resp.headers.get("content-encoding") == "gzip"
 
         css_match = re.search(r'href="(/static/v/[0-9a-f]{12}/styles\.css)"', html_text)
         icon_match = re.search(r'href="(/static/v/[0-9a-f]{12}/icon\.svg)"', html_text)

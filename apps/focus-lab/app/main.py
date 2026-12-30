@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -61,12 +60,6 @@ def create_focus_app(
 
     static_dir = Path(__file__).resolve().parent / "static"
 
-    def _rewrite_icons(html: str, _static_url: Callable[[str], str]) -> str:
-        icon_url = _static_url("icon.svg")
-        return html.replace('href="/static/icon.svg"', f'href="{icon_url}"').replace(
-            'src="/static/icon.svg"', f'src="{icon_url}"'
-        )
-
     register_shell_routes(
         app,
         settings=cfg,
@@ -82,7 +75,6 @@ def create_focus_app(
         ],
         sw_offline_header="X-Focus-Offline-Cache",
         auto_precache_static=True,
-        html_transform=_rewrite_icons,
     )
 
     @app.get("/favicon.ico")

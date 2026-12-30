@@ -11,6 +11,9 @@ import { animateExit } from "./motion.js";
  * @typedef {object} ToastOptions
  * @property {ToastTone | string} [tone]
  * @property {number} [durationMs]
+ * @property {boolean} [persistent]
+ * @property {string} [actionLabel]
+ * @property {(() => void) | null} [onAction]
  * @property {string} [undoLabel]
  * @property {(() => void) | null} [onUndo]
  * @property {((info: { keepalive?: boolean, manual?: boolean }) => void) | null} [onCommit]
@@ -37,6 +40,7 @@ import { animateExit } from "./motion.js";
  * @property {HTMLDivElement} el
  * @property {() => void} dismiss
  * @property {() => void} undo
+ * @property {() => void} action
  */
 
 /**
@@ -229,6 +233,9 @@ export function showToast(
   {
     tone = "accent",
     durationMs = 4500,
+    persistent = false,
+    actionLabel = "",
+    onAction = null,
     undoLabel = "",
     onUndo = null,
     onCommit = null,
@@ -241,12 +248,23 @@ export function showToast(
   wirePagehideFlush();
   const hostEl = ensureToastHost(host);
   const safeTone = /** @type {ToastTone} */ (tone in TONE_ICONS ? tone : "accent");
+  const isPersistent = Boolean(persistent) || durationMs === 0 || durationMs === Infinity;
   const effectiveDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 4500;
+  const priorFocus =
+    typeof document !== "undefined" &&
+    typeof HTMLElement !== "undefined" &&
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
 
   const toast = document.createElement("div");
   toast.className = "tb-toast";
   toast.dataset.tone = safeTone;
-  toast.style.setProperty("--toast-ms", `${effectiveDuration}ms`);
+  if (isPersistent) {
+    toast.dataset.persistent = "true";
+  } else {
+    toast.style.setProperty("--toast-ms", `${effectiveDuration}ms`);
+  }
 
   const msgWrap = document.createElement("div");
   msgWrap.className = "tb-toast-msg";
@@ -280,6 +298,20 @@ export function showToast(
     }
   };
 
+  const restoreFocusIfNeeded = () => {
+    if (typeof document === "undefined" || !toast.contains(document.activeElement)) return;
+    const sibling =
+      /** @type {HTMLElement | null} */ (toast.nextElementSibling || toast.previousElementSibling);
+    const siblingBtn = /** @type {HTMLElement | null} */ (sibling?.querySelector("button"));
+    if (siblingBtn && typeof siblingBtn.focus === "function") {
+      siblingBtn.focus({ preventScroll: true });
+      return;
+    }
+    if (priorFocus && priorFocus.isConnected && typeof priorFocus.focus === "function") {
+      priorFocus.focus({ preventScroll: true });
+    }
+  };
+
   /** @param {{ immediate?: boolean }} [opts] */
   const removeEl = ({ immediate = false } = {}) => {
     if (immediate) {
@@ -303,6 +335,7 @@ export function showToast(
     finished = true;
     cancelTimer();
     _pendingCommits.delete(commitKey);
+    if (fromManualClose) restoreFocusIfNeeded();
     removeEl();
 
     if (keepaliveUrl) {
@@ -321,11 +354,34 @@ export function showToast(
     finished = true;
     cancelTimer();
     _pendingCommits.delete(commitKey);
+    restoreFocusIfNeeded();
     removeEl();
     if (typeof onUndo === "function") onUndo();
     if (typeof onDismiss === "function") onDismiss({ undone: true, manual: true });
     ariaNotify("Action undone.");
   };
+
+  const triggerAction = () => {
+    if (finished) return;
+    finished = true;
+    cancelTimer();
+    _pendingCommits.delete(commitKey);
+    restoreFocusIfNeeded();
+    removeEl();
+    if (typeof onAction === "function") onAction();
+    if (typeof onDismiss === "function") onDismiss({ undone: false, manual: true });
+  };
+
+  if (actionLabel && typeof onAction === "function") {
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "tb-toast-action";
+    const aSpan = document.createElement("span");
+    aSpan.textContent = actionLabel;
+    actionBtn.append(aSpan);
+    actionBtn.addEventListener("click", triggerAction);
+    actions.append(actionBtn);
+  }
 
   if (undoLabel && typeof onUndo === "function") {
     const undoBtn = document.createElement("button");
@@ -346,11 +402,14 @@ export function showToast(
   closeBtn.addEventListener("click", () => commitAndDismiss(true));
   actions.append(closeBtn);
 
-  const timerBar = document.createElement("div");
-  timerBar.className = "tb-toast-timer";
-  timerBar.setAttribute("aria-hidden", "true");
+  toast.append(msgWrap, actions);
 
-  toast.append(msgWrap, actions, timerBar);
+  if (!isPersistent) {
+    const timerBar = document.createElement("div");
+    timerBar.className = "tb-toast-timer";
+    timerBar.setAttribute("aria-hidden", "true");
+    toast.append(timerBar);
+  }
 
   if (typeof onCommit === "function" || keepaliveUrl) {
     _pendingCommits.set(commitKey, {
@@ -363,7 +422,7 @@ export function showToast(
   }
 
   const pause = () => {
-    if (finished || timerId === null) return;
+    if (finished || isPersistent || timerId === null) return;
     cancelTimer();
     if (startedAt > 0) {
       const elapsed = performance.now() - startedAt;
@@ -374,7 +433,7 @@ export function showToast(
   };
 
   const schedule = () => {
-    if (finished || hovered || focused) return;
+    if (finished || isPersistent || hovered || focused) return;
     cancelTimer();
     if (document.querySelector("dialog:modal")) {
       startedAt = 0;
@@ -404,7 +463,7 @@ export function showToast(
     typeof window.matchMedia !== "function" ||
     window.matchMedia("(hover: hover)").matches;
 
-  if (canHover) {
+  if (!isPersistent && canHover) {
     toast.addEventListener("mouseenter", () => {
       hovered = true;
       pause();
@@ -414,28 +473,35 @@ export function showToast(
       schedule();
     });
   }
-  toast.addEventListener("focusin", () => {
-    focused = true;
-    pause();
-  });
-  toast.addEventListener("focusout", (e) => {
-    const related = /** @type {Node | null} */ (e.relatedTarget);
-    if (!toast.contains(related)) {
-      focused = false;
-      schedule();
-    }
-  });
+  if (!isPersistent) {
+    toast.addEventListener("focusin", () => {
+      focused = true;
+      pause();
+    });
+    toast.addEventListener("focusout", (e) => {
+      const related = /** @type {Node | null} */ (e.relatedTarget);
+      if (!toast.contains(related)) {
+        focused = false;
+        schedule();
+      }
+    });
+  }
 
   hostEl.append(toast);
   showHost(hostEl);
   schedule();
 
-  ariaNotify(undoLabel ? `${message}. Actions available.` : message);
+  const hasAction = Boolean(
+    (undoLabel && typeof onUndo === "function") ||
+      (actionLabel && typeof onAction === "function"),
+  );
+  ariaNotify(hasAction ? `${message}. Actions available.` : message);
 
   return {
     el: toast,
     dismiss: () => commitAndDismiss(true),
     undo: triggerUndo,
+    action: triggerAction,
   };
 }
 

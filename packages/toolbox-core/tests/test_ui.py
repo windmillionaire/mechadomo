@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -653,6 +654,343 @@ assert.equal(await iconOffline.text(), "svg-v2");
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"sw-runtime.js test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_sw_runtime_safe_update_lifecycle_and_action_toast() -> None:
+    sw_runtime_path = UI_STATIC_DIR / "sw-runtime.js"
+    toast_path = UI_STATIC_DIR / "toast.js"
+    offline_path = UI_STATIC_DIR / "offline_queue.js"
+    script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+// 1. Verify sw-runtime.js does NOT call skipWaiting() unconditionally on install,
+//    does call skipWaiting() on SKIP_WAITING message, and falls back to caches.match(req).
+const swSrc = fs.readFileSync({json.dumps(str(sw_runtime_path))}, "utf8");
+const store = new Map();
+function openCache(name) {{
+  if (!store.has(name)) store.set(name, new Map());
+  const bucket = store.get(name);
+  return {{
+    async add(u) {{ bucket.set(u, new Response("cached:" + u, {{ status: 200 }})); }},
+    async match(req) {{
+      const key = typeof req === "string" ? req : req.url;
+      return bucket.get(key) || undefined;
+    }},
+    async put(req, resp) {{
+      const key = typeof req === "string" ? req : req.url;
+      bucket.set(key, resp);
+    }},
+  }};
+}}
+
+let skipWaitingCalls = 0;
+const listeners = new Map();
+const sandbox = {{
+  URL,
+  Headers,
+  Response,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  location: {{ origin: "https://app.example.test" }},
+  caches: {{
+    async open(name) {{ return openCache(name); }},
+    async match(req) {{
+      const key = typeof req === "string" ? req : req.url;
+      for (const bucket of store.values()) {{
+        if (bucket.has(key)) return bucket.get(key);
+      }}
+      return undefined;
+    }},
+    async keys() {{ return Array.from(store.keys()); }},
+    async delete(k) {{ return store.delete(k); }},
+  }},
+  clients: {{ async claim() {{}}, async matchAll() {{ return []; }} }},
+  skipWaiting: async () => {{ skipWaitingCalls += 1; }},
+  addEventListener(type, fn) {{ listeners.set(type, fn); }},
+  fetch: async () => new Response("net", {{ status: 200 }}),
+}};
+sandbox.self = sandbox;
+vm.runInNewContext(swSrc, sandbox);
+sandbox.toolboxSw.init({{
+  appKey: "demo",
+  shellCache: "demo-shell-v2",
+  dataCache: "demo-data-v1",
+  uiAssets: ["/_toolbox/ui/v/new/ui.js"],
+  extraPrecache: ["/static/v/new/app.js"],
+}});
+
+// Trigger install -> must NOT force skipWaiting()
+let waitPromise = null;
+listeners.get("install")({{ waitUntil(p) {{ waitPromise = p; }} }});
+await waitPromise;
+assert.equal(skipWaitingCalls, 0);
+
+// Trigger SKIP_WAITING message -> MUST call skipWaiting()
+waitPromise = null;
+listeners.get("message")({{ data: {{ type: "SKIP_WAITING" }}, waitUntil(p) {{ waitPromise = p; }} }});
+await waitPromise;
+assert.equal(skipWaitingCalls, 1);
+
+// Fallback caches.match(req) serves an older tab's asset retained in another cache
+openCache("demo-shell-v1").put(
+  "https://app.example.test/static/v/oldhash/chunk.js",
+  new Response("old-chunk", {{ status: 200 }}),
+);
+let fetchPromise = null;
+listeners.get("fetch")({{
+  request: {{ method: "GET", url: "https://app.example.test/static/v/oldhash/chunk.js" }},
+  respondWith(p) {{ fetchPromise = p; }},
+}});
+const oldResp = await fetchPromise;
+assert.equal(await oldResp.text(), "old-chunk");
+
+// 2. Verify showToast action button + registerToolboxServiceWorker update prompt & guarded reload
+const elements = [];
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.className = "";
+    this.dataset = {{}};
+    this.attrs = new Map();
+    this.children = [];
+    this.listeners = new Map();
+    this.textContent = "";
+    this.parentNode = null;
+    this.isConnected = true;
+    this.style = {{ setProperty() {{}} }};
+  }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  removeAttribute(k) {{ this.attrs.delete(k); }}
+  removeEventListener(t, fn) {{
+    const arr = this.listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (n && typeof n === "object") {{
+        n.parentNode = this;
+        this.children.push(n);
+      }}
+    }}
+  }}
+  remove() {{
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+    this.isConnected = false;
+  }}
+  get childElementCount() {{ return this.children.length; }}
+  addEventListener(t, fn) {{
+    if (!this.listeners.has(t)) this.listeners.set(t, []);
+    this.listeners.get(t).push(fn);
+  }}
+  click() {{
+    for (const fn of this.listeners.get("click") || []) fn({{ target: this }});
+  }}
+  contains(node) {{
+    if (node === this) return true;
+    return this.children.some((c) => typeof c.contains === "function" && c.contains(node));
+  }}
+  querySelector(sel) {{
+    for (const c of this.children) {{
+      if (sel.startsWith(".") && c.className.split(" ").includes(sel.slice(1))) return c;
+      if (c.tagName.toLowerCase() === sel.toLowerCase()) return c;
+      const hit = typeof c.querySelector === "function" ? c.querySelector(sel) : null;
+      if (hit) return hit;
+    }}
+    return null;
+  }}
+  matches() {{ return false; }}
+  get classList() {{
+    return {{
+      add: () => {{}},
+      remove: () => {{}},
+    }};
+  }}
+}}
+
+const body = new FakeEl("body");
+const announcements = [];
+globalThis.HTMLElement = FakeEl;
+globalThis.Element = FakeEl;
+globalThis.document = {{
+  body,
+  activeElement: null,
+  ariaNotify(msg) {{ announcements.push(msg); }},
+  addEventListener() {{}},
+  createElement(tag) {{ const el = new FakeEl(tag); elements.push(el); return el; }},
+  createElementNS(_ns, tag) {{ return new FakeEl(tag); }},
+  getElementById(id) {{ return elements.find((e) => e.id === id) || null; }},
+  querySelector() {{ return null; }},
+}};
+globalThis.window = {{
+  setTimeout,
+  clearTimeout,
+  addEventListener() {{}},
+  matchMedia: () => ({{ matches: false }}),
+  location: {{ reload() {{}} }},
+}};
+globalThis.performance = {{ now: () => Date.now() }};
+
+const {{ showToast }} = await import({json.dumps(toast_path.as_uri())});
+const {{ registerToolboxServiceWorker }} = await import({json.dumps(offline_path.as_uri())});
+
+// Direct showToast with actionLabel + persistent
+let actionClicked = 0;
+const handle = showToast("App updated", {{
+  actionLabel: "Reload",
+  onAction: () => {{ actionClicked += 1; }},
+  persistent: true,
+}});
+assert.equal(handle.el.dataset.persistent, "true");
+assert.equal(handle.el.querySelector(".tb-toast-timer"), null);
+const actionBtn = handle.el.querySelector(".tb-toast-action");
+assert.ok(actionBtn, "Expected .tb-toast-action button");
+assert.equal(announcements.at(-1), "App updated. Actions available.");
+actionBtn.click();
+assert.equal(actionClicked, 1);
+
+// registerToolboxServiceWorker lifecycle: waiting worker -> toast -> SKIP_WAITING -> guarded reload
+const swListeners = new Map();
+const postedMessages = [];
+const waitingWorker = {{
+  state: "installed",
+  postMessage(msg) {{ postedMessages.push(msg); }},
+  addEventListener() {{}},
+}};
+const mockReg = {{
+  waiting: waitingWorker,
+  installing: null,
+  addEventListener() {{}},
+}};
+Object.defineProperty(globalThis, "navigator", {{
+  configurable: true,
+  value: {{
+    serviceWorker: {{
+      controller: {{ state: "activated" }},
+      async register() {{ return mockReg; }},
+      addEventListener(type, fn) {{
+        if (!swListeners.has(type)) swListeners.set(type, []);
+        swListeners.get(type).push(fn);
+      }},
+    }},
+  }},
+}});
+
+let reloadCount = 0;
+await registerToolboxServiceWorker("/sw.js", {{
+  reload: () => {{ reloadCount += 1; }},
+}});
+
+// Spontaneous controllerchange before clicking Reload MUST NOT reload this tab
+for (const fn of swListeners.get("controllerchange") || []) fn();
+assert.equal(reloadCount, 0);
+
+// Find the rendered Reload button and click it
+const updateToastBtn = elements.findLast((e) => e.className === "tb-toast-action");
+assert.ok(updateToastBtn, "Expected update toast Reload button");
+updateToastBtn.click();
+assert.deepEqual(postedMessages, [{{ type: "SKIP_WAITING" }}]);
+
+// Now controllerchange fires -> reloads ONCE (second controllerchange is ignored)
+for (const fn of swListeners.get("controllerchange") || []) fn();
+for (const fn of swListeners.get("controllerchange") || []) fn();
+assert.equal(reloadCount, 1);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"SW lifecycle / action toast test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_collect_modulepreload_urls_bfs_cycles_exclusions_and_cache(tmp_path: Path) -> None:
+    from toolbox_core.ui import collect_modulepreload_urls, toolbox_modulepreload_tags
+
+    static = tmp_path / "static"
+    (static / "js").mkdir(parents=True)
+    (static / "app.js").write_text(
+        '// import "./js/commented.js";\n'
+        '/* import "./js/block_commented.js"; */\n'
+        'const doc = `\nimport "./js/in_template.js";\n`;\n'
+        'import { showToast } from "toolbox-ui";\n'
+        'import "./js/side.js";\n'
+        'import { a } from "./js/a.js";\n'
+        'import("./js/lazy.js");\n'
+        'void showToast; void a; void doc;\n',
+        encoding="utf-8",
+    )
+    (static / "js" / "side.js").write_text('export { leaf } from "./leaf.js";\n', encoding="utf-8")
+    (static / "js" / "a.js").write_text(
+        'import { b } from "./b.js";\nexport const a = b;\n',
+        encoding="utf-8",
+    )
+    (static / "js" / "b.js").write_text(
+        'import { a } from "./a.js";\nexport const b = 1; void a;\n',
+        encoding="utf-8",
+    )
+    (static / "js" / "leaf.js").write_text("export const leaf = true;\n", encoding="utf-8")
+    (static / "js" / "lazy.js").write_text("export const lazy = true;\n", encoding="utf-8")
+    (static / "js" / "commented.js").write_text("export const c = 1;\n", encoding="utf-8")
+    (static / "js" / "block_commented.js").write_text("export const c = 2;\n", encoding="utf-8")
+    (static / "js" / "in_template.js").write_text("export const c = 3;\n", encoding="utf-8")
+    (static / "plan.js").write_text("export const planOnly = true;\n", encoding="utf-8")
+    (static / "sw-extra.js").write_text("// sw extra\n", encoding="utf-8")
+
+    urls = collect_modulepreload_urls(static, "app.js", lambda rel: f"/static/v/h1/{rel}")
+    ui_hash = get_ui_version_hash()
+
+    # BFS order: direct deps of app.js come before transitive deps (leaf.js, b.js)
+    assert f"/_toolbox/ui/v/{ui_hash}/ui.js" in urls
+    assert "/static/v/h1/js/side.js" in urls
+    assert "/static/v/h1/js/a.js" in urls
+    assert "/static/v/h1/js/leaf.js" in urls
+    assert "/static/v/h1/js/b.js" in urls
+    assert urls.index("/static/v/h1/js/side.js") < urls.index("/static/v/h1/js/leaf.js")
+    assert urls.index("/static/v/h1/js/a.js") < urls.index("/static/v/h1/js/b.js")
+
+    # Exclusions: entry itself, dynamic import, comments/templates, unreachable plan.js, sw files
+    for forbidden in (
+        "app.js",
+        "lazy.js",
+        "commented.js",
+        "block_commented.js",
+        "in_template.js",
+        "plan.js",
+        "sw-runtime.js",
+        "sw-extra.js",
+    ):
+        assert not any(u.endswith("/" + forbidden) for u in urls), f"Unexpected preload {forbidden}: {urls}"
+
+    tags = toolbox_modulepreload_tags(urls)
+    assert f'<link rel="modulepreload" href="/_toolbox/ui/v/{ui_hash}/ui.js">' in tags
+    assert '<link rel="modulepreload" href="/static/v/h1/js/side.js">' in tags
+
+    # Cache invalidates when static content changes
+    (static / "js" / "leaf.js").write_text('import { lazy } from "./lazy.js"; export const leaf = lazy;\n', encoding="utf-8")
+    os.utime(static / "js" / "leaf.js", ns=(time.time_ns(), time.time_ns() + 5_000_000))
+    urls2 = collect_modulepreload_urls(static, "app.js", lambda rel: f"/static/v/h2/{rel}")
+    assert "/static/v/h2/js/lazy.js" in urls2
+
+
+def test_lab_route_emits_hashed_inline_module_csp() -> None:
+    from toolbox_core.csp import extract_inline_module_script_sha256s
+
+    app = create_lab_app()
+    client = TestClient(app)
+    resp = client.get("/_toolbox/lab")
+    assert resp.status_code == 200
+    csp = resp.headers.get("Content-Security-Policy") or ""
+    hashes = extract_inline_module_script_sha256s(resp.text)
+    assert len(hashes) == 1
+    assert hashes[0] in csp
+    script_directive = next(d for d in csp.split("; ") if d.startswith("script-src "))
+    assert "'unsafe-inline'" not in script_directive
+    assert client.get("/openapi.json").status_code == 404
 
 
 def test_locked_design_contracts_in_css_and_icons_svg() -> None:
@@ -1460,6 +1798,8 @@ def test_sw_response_declarative_config_extra_file_and_exclusion(tmp_path: Path)
     (app_static / "js").mkdir(parents=True)
     (app_static / "app.js").write_text("export const x = 1;\n", encoding="utf-8")
     (app_static / "js" / "mod.js").write_text("export const y = 2;\n", encoding="utf-8")
+    (app_static / "icon.svg").write_text("<svg></svg>\n", encoding="utf-8")
+    (app_static / "icon-192.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     sw_extra = app_static / "sw-extra.js"
     sw_extra.write_text(
         'const CUSTOM_CACHE = "demo-custom-v1";\n'
@@ -1469,10 +1809,12 @@ def test_sw_response_declarative_config_extra_file_and_exclusion(tmp_path: Path)
     outside = tmp_path / "outside.js"
     outside.write_text('self.__TOOLBOX_SW__.offlineMessage = "external";\n', encoding="utf-8")
 
-    # 1. app_static_asset_urls excludes sw.js and sw-extra.js by default
+    # 1. app_static_asset_urls includes .js/.css/.svg/.png and excludes sw.js and sw-extra.js by default
     urls = app_static_asset_urls(app_static, lambda rel: f"/static/v/abc/{rel}")
     assert "/static/v/abc/app.js" in urls
     assert "/static/v/abc/js/mod.js" in urls
+    assert "/static/v/abc/icon.svg" in urls
+    assert "/static/v/abc/icon-192.png" in urls
     assert not any(u.endswith("/sw-extra.js") for u in urls)
 
     # 2. Declarative sw_* config emits directly into self.__TOOLBOX_SW__ JSON and rotates SHELL_CACHE

@@ -14,6 +14,7 @@ from toolbox_core.app_routes import (
     register_shell_routes,
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
+from toolbox_core.csp import CSPPolicy
 from toolbox_core.runtime import detect_git_release, init_sentry
 from toolbox_core.ui import _get_dir_version_hash
 
@@ -78,6 +79,8 @@ def create_app(
         exempt_prefixes=("/healthz",),
     )
 
+    picks_csp = CSPPolicy(img_src=("https:",))
+
     register_shell_routes(
         app,
         settings=cfg,
@@ -86,6 +89,7 @@ def create_app(
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         sw_cacheable_api_paths=["/api/taste", "/api/library", "/api/trails"],
         auto_precache_static=True,
+        csp_policy=picks_csp,
     )
 
     def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Iterator
@@ -1163,3 +1164,233 @@ def test_register_shell_routes_declarative_sw_config_and_extra_file(tmp_path: Pa
     assert sw_cfg["extraKeepCaches"] == ["demo-media-v1"]
     assert any(u.endswith("/app.js") for u in sw_cfg["extraPrecache"])
     assert not any(u.endswith("/sw-extra.js") for u in sw_cfg["extraPrecache"])
+
+
+def test_gzip_middleware_never_buffers_sse_chunks_and_compresses_assets(tmp_path: Path) -> None:
+    import gzip
+
+    from fastapi.responses import Response, StreamingResponse
+
+    from toolbox_core.runtime import install_gzip_middleware
+
+    gate = asyncio.Event()
+    chunk1_sent = asyncio.Event()
+
+    app = FastAPI()
+    install_gzip_middleware(app, minimum_size=500, compresslevel=5)
+    # Idempotent second call must not double-wrap
+    install_gzip_middleware(app, minimum_size=500, compresslevel=5)
+
+    @app.get("/sse")
+    async def sse_route() -> StreamingResponse:
+        async def _gen():
+            yield "event: delta\ndata: " + ("hello " * 120) + "\n\n"
+            chunk1_sent.set()
+            await gate.wait()
+            yield "event: done\ndata: {}\n\n"
+
+        return StreamingResponse(_gen(), media_type="text/event-stream; charset=utf-8")
+
+    @app.get("/big")
+    def big_route() -> Response:
+        return Response(content=("toolbox-payload-" * 80).encode("utf-8"), media_type="application/javascript")
+
+    @app.get("/small")
+    def small_route() -> Response:
+        return Response(content=b"tiny", media_type="text/plain")
+
+    @app.get("/empty")
+    def empty_route() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/png")
+    def png_route() -> Response:
+        return Response(content=b"\x89PNG\r\n\x1a\n" + (b"0" * 1024), media_type="image/png")
+
+    @app.get("/preencoded")
+    def preencoded_route() -> Response:
+        return Response(
+            content=b"x" * 1024,
+            media_type="text/plain",
+            headers={"Content-Encoding": "br"},
+        )
+
+    # 1. Prove chunk 1 flushes immediately over raw ASGI BEFORE chunk 2 is released by gate
+    async def _run_sse_asgi_proof() -> None:
+        start_msg: dict[str, Any] = {}
+        received_chunks: list[bytes] = []
+        first_chunk_arrived = asyncio.Event()
+        disconnect_event = asyncio.Event()
+        body_sent = False
+
+        async def _receive() -> dict[str, Any]:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await disconnect_event.wait()
+            return {"type": "http.disconnect"}
+
+        async def _send(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                start_msg.update(message)
+            elif message["type"] == "http.response.body":
+                body = bytes(message.get("body", b""))
+                if body:
+                    received_chunks.append(body)
+                    first_chunk_arrived.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/sse",
+            "raw_path": b"/sse",
+            "query_string": b"",
+            "headers": [(b"accept-encoding", b"gzip, deflate")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 8080),
+        }
+
+        task = asyncio.create_task(app(scope, _receive, _send))
+        try:
+            # Chunk 1 MUST arrive while gate is still unset (zero buffering!)
+            await asyncio.wait_for(first_chunk_arrived.wait(), timeout=2.0)
+            assert chunk1_sent.is_set()
+            assert not gate.is_set()
+            assert len(received_chunks) == 1
+            assert b"event: delta" in received_chunks[0]
+            resp_headers = {k.lower(): v for k, v in start_msg.get("headers", [])}
+            assert b"content-encoding" not in resp_headers
+
+            # Now release chunk 2
+            gate.set()
+            await asyncio.wait_for(task, timeout=2.0)
+            assert len(received_chunks) == 2
+            assert b"event: done" in received_chunks[1]
+        finally:
+            if not task.done():
+                gate.set()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run_sse_asgi_proof())
+
+    # 2. Verify standard HTTP compression + bypass behaviors via raw ASGI/TestClient
+    client = TestClient(app)
+
+    r_big = client.get("/big", headers={"Accept-Encoding": "gzip"})
+    assert r_big.status_code == 200
+    assert r_big.headers.get("content-encoding") == "gzip"
+    assert "accept-encoding" in (r_big.headers.get("vary") or "").lower()
+    assert r_big.text == "toolbox-payload-" * 80
+
+    # gzip;q=0 must not compress
+    r_q0 = client.get("/big", headers={"Accept-Encoding": "gzip;q=0"})
+    assert r_q0.status_code == 200
+    assert "content-encoding" not in r_q0.headers
+    assert "accept-encoding" in (r_q0.headers.get("vary") or "").lower()
+
+    # Small body, 204, image/png, and pre-encoded responses bypass compression
+    r_small = client.get("/small", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in r_small.headers
+
+    r_empty = client.get("/empty", headers={"Accept-Encoding": "gzip"})
+    assert r_empty.status_code == 204
+    assert "content-encoding" not in r_empty.headers
+
+    r_png = client.get("/png", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in r_png.headers
+
+    r_pre = client.get("/preencoded", headers={"Accept-Encoding": "gzip"})
+    assert r_pre.headers.get("content-encoding") == "br"
+    # Verify gzip module sanity on raw ASGI compressed bytes
+    assert gzip.decompress(gzip.compress(b"ok")) == b"ok"
+
+
+def test_register_shell_routes_head_order_generic_icons_etag_304_and_csp(tmp_path: Path) -> None:
+    import re
+
+    from toolbox_core.csp import extract_importmap_sha256
+
+    static = tmp_path / "static"
+    (static / "js").mkdir(parents=True)
+    (static / "index.html").write_text(
+        "<!doctype html><html><head>\n"
+        '  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">\n'
+        '  <link rel="apple-touch-icon" href="/static/icon-192.png">\n'
+        "  <!-- TOOLBOX_UI_HEAD -->\n"
+        '  <link rel="stylesheet" href="/static/styles.css">\n'
+        "</head><body>\n"
+        '  <img src="/static/icon.svg" alt="">\n'
+        '  <img src="/static/does-not-exist.svg" alt="">\n'
+        '  <script type="module" src="/static/app.js"></script>\n'
+        "</body></html>\n",
+        encoding="utf-8",
+    )
+    (static / "styles.css").write_text("body { margin: 0; }\n" * 60, encoding="utf-8")
+    (static / "icon.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+    (static / "icon-192.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    (static / "app.js").write_text(
+        'import { showToast } from "toolbox-ui";\n'
+        'import { helper } from "./js/helper.js";\n'
+        "void showToast; void helper;\n",
+        encoding="utf-8",
+    )
+    (static / "js" / "helper.js").write_text("export const helper = 42;\n", encoding="utf-8")
+    (static / "plan.js").write_text("export const unreachable = true;\n", encoding="utf-8")
+    (static / "manifest.json").write_text(json.dumps({"name": "Demo", "start_url": "/"}), encoding="utf-8")
+
+    cfg = _make_demo_settings(tmp_path)
+    app = FastAPI()
+    static_url = register_shell_routes(app, settings=cfg, static_dir=static, include_advisor=True)
+    client = TestClient(app)
+
+    idx = client.get("/", headers={"Accept-Encoding": "gzip"})
+    assert idx.status_code == 200
+    assert idx.headers.get("content-encoding") == "gzip"
+    html = idx.text
+
+    # Exact <head> order: toolbox_ui_head_tags -> <script type="importmap"> -> <link rel="modulepreload">
+    pos_tokens = html.index("tokens.css")
+    pos_importmap = html.index('<script type="importmap">')
+    pos_preload = html.index('<link rel="modulepreload"')
+    assert pos_tokens < pos_importmap < pos_preload
+
+    # Reached modules are preloaded; entry app.js and unreachable plan.js are NOT
+    assert f'<link rel="modulepreload" href="{static_url("js/helper.js")}">' in html
+    assert f'<link rel="modulepreload" href="{static_url("app.js")}">' not in html
+    assert "plan.js" not in html
+    assert re.search(r'<link rel="modulepreload" href="/_toolbox/ui/v/[0-9a-f]{12}/ui\.js">', html)
+
+    # Generic _STATIC_ATTR_RE rewrites icon.svg, icon-192.png, styles.css, app.js (leaving missing files intact)
+    assert f'href="{static_url("icon.svg")}"' in html
+    assert f'src="{static_url("icon.svg")}"' in html
+    assert f'href="{static_url("icon-192.png")}"' in html
+    assert f'href="{static_url("styles.css")}"' in html
+    assert f'src="{static_url("app.js")}"' in html
+    assert 'src="/static/does-not-exist.svg"' in html
+
+    # Enforcing CSP with exact importmap SHA-256
+    csp = idx.headers["Content-Security-Policy"]
+    im_hash = extract_importmap_sha256(html)
+    assert im_hash is not None and im_hash in csp
+
+    # Weak ETag + Accept-Encoding: gzip -> 304 Not Modified without Content-Encoding
+    css_url = static_url("styles.css")
+    r_css = client.get(css_url, headers={"Accept-Encoding": "gzip"})
+    assert r_css.status_code == 200
+    assert r_css.headers.get("content-encoding") == "gzip"
+    etag = r_css.headers["etag"]
+    assert etag.startswith('W/"')
+    r_304 = client.get(css_url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+    assert r_304.status_code == 304
+    assert r_304.content == b""
+    assert "content-encoding" not in r_304.headers
+
+    # /sw.js auto-precaches .svg and .png icons alongside JS/CSS
+    sw = client.get("/sw.js")
+    assert static_url("icon.svg") in sw.text
+    assert static_url("icon-192.png") in sw.text

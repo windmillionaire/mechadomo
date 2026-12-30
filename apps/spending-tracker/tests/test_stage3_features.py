@@ -95,10 +95,19 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert "no-cache" in r_sw.headers["cache-control"]
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
+    assert '"/static/icon.svg"' in sw_text
     assert "spending-shell-" in sw_text
     assert "spending-data-v1" in sw_text
     assert "/_toolbox/ui/v/" in sw_text
     assert "sw-runtime.js" in sw_text
+
+    r_idx = client.get("/")
+    assert r_idx.status_code == 200
+    idx_csp = r_idx.headers.get("Content-Security-Policy") or ""
+    assert "default-src 'self'" in idx_csp
+    assert "'sha256-" in idx_csp
+    assert "object-src 'none'" in idx_csp
+    assert '<link rel="modulepreload"' in r_idx.text
     for asset in (
         "styles.css",
         "charts.js",

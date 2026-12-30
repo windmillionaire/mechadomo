@@ -20,6 +20,7 @@ from toolbox_core.app_routes import (
     register_shell_routes,
 )
 from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.csp import CSPPolicy, expand_loopback_origin_twin
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -50,6 +51,19 @@ def create_learn_app(
         get_allowed_origins=lambda: (cfg.app_origin, "http://127.0.0.1:8190", "http://localhost:8190"),
     )
 
+    learn_csp = CSPPolicy(
+        script_src=("https://cdn.jsdelivr.net",),
+        style_src=("https://cdn.jsdelivr.net",),
+        font_src=("https://cdn.jsdelivr.net",),
+        img_src=(
+            "https://covers.openlibrary.org",
+            "https://archive.org",
+            "https://*.archive.org",
+            "https://*.ytimg.com",
+        ),
+        frame_src=expand_loopback_origin_twin(cfg.artifact_origin),
+    )
+
     register_shell_routes(
         app,
         settings=cfg,
@@ -58,9 +72,7 @@ def create_learn_app(
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
-        html_transform=lambda html, static_url: html.replace(
-            'href="/static/icon.svg"', f'href="{static_url("icon.svg")}"'
-        ),
+        csp_policy=learn_csp,
     )
 
     def _hydrate_db_user(claims_user: dict[str, Any]) -> dict[str, Any]:

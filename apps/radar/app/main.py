@@ -14,6 +14,7 @@ from toolbox_core.app_routes import (
     register_shell_routes,
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
+from toolbox_core.csp import CSPPolicy
 from toolbox_core.gemini_extract import extract_structured_json_with_usage
 from toolbox_core.runtime import detect_git_release, init_sentry
 from toolbox_core.ui import _get_dir_version_hash
@@ -88,6 +89,12 @@ def create_app(
         referrer_policy="strict-origin-when-cross-origin",
     )
 
+    radar_csp = CSPPolicy(
+        script_src=("https://cdn.jsdelivr.net",),
+        style_src=("https://cdn.jsdelivr.net",),
+        img_src=("https://cdn.jsdelivr.net", "https://*.tile.openstreetmap.org"),
+    )
+
     register_shell_routes(
         app,
         settings=cfg,
@@ -103,6 +110,7 @@ def create_app(
         ],
         extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
+        csp_policy=radar_csp,
     )
 
     def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:

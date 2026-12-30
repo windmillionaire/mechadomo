@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import logging
 import math
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -30,57 +27,51 @@ from portal.feedback_store import (
 )
 from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError, _compute_etag
 from portal.vm import GCEVMController, VMController, probe_health_urls
+from toolbox_core.csp import CSPPolicy, build_csp_header
 from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
-from toolbox_core.ui import mount_app_static, mount_toolbox_ui, toolbox_ui_head_tags
+from toolbox_core.runtime import install_gzip_middleware
+from toolbox_core.ui import (
+    collect_modulepreload_urls,
+    mount_app_static,
+    mount_toolbox_ui,
+    rewrite_static_asset_attrs,
+    toolbox_modulepreload_tags,
+    toolbox_ui_head_tags,
+)
 
 logger = logging.getLogger("wake_hub.portal")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-CSP_HEADER = (
-    "default-src 'self'; "
-    "script-src 'self' https://accounts.google.com/gsi/client https://accounts.google.com/gsi/; "
-    "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; "
-    "frame-src https://accounts.google.com/gsi/; "
-    "connect-src 'self' https://accounts.google.com/gsi/; "
-    "img-src 'self' https://*.googleusercontent.com data:; "
-    "base-uri 'self'; "
-    "form-action 'self'; "
-    "frame-ancestors 'none'"
-)
+PORTAL_CSP_POLICY = CSPPolicy()
 
 
-_IMPORTMAP_RE = re.compile(r'<script type="importmap">([\s\S]*?)</script>')
-
-
-def _csp_header_for_head(head_tags: str) -> str:
-    match = _IMPORTMAP_RE.search(head_tags)
-    if not match:
-        return CSP_HEADER
-    digest = base64.b64encode(hashlib.sha256(match.group(1).encode("utf-8")).digest()).decode("ascii")
-    return CSP_HEADER.replace(
-        "script-src 'self' ",
-        f"script-src 'self' 'sha256-{digest}' ",
-        1,
-    )
-
-
-def _render_portal_html(filename: str, static_url: Callable[[str], str]) -> HTMLResponse:
+def _render_portal_html(
+    filename: str,
+    entry_script: str,
+    static_url: Callable[[str], str],
+) -> HTMLResponse:
     head_tags = toolbox_ui_head_tags(None, include_advisor=False, include_importmap=True)
+    preload_urls = collect_modulepreload_urls(STATIC_DIR, entry_script, static_url)
+    preload_tags = toolbox_modulepreload_tags(preload_urls)
+    head_block = (
+        f"{head_tags}\n" + "\n".join(f"  {line}" for line in preload_tags.splitlines())
+        if preload_tags
+        else head_tags
+    )
     raw = (STATIC_DIR / filename).read_text(encoding="utf-8")
-    rendered = raw.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
-    rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
-    rendered = rendered.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
-    for script_name in ("app.js", "admin.js", "feedback.js"):
-        rendered = rendered.replace(
-            f'src="/static/{script_name}"',
-            f'src="{static_url(script_name)}"',
-        )
+    rendered = raw.replace("<!-- TOOLBOX_UI_HEAD -->", head_block)
+    rendered = rewrite_static_asset_attrs(
+        rendered,
+        static_dir=STATIC_DIR,
+        static_url=static_url,
+    )
+    csp_name, csp_val = build_csp_header(PORTAL_CSP_POLICY, html_doc=rendered)
     return HTMLResponse(
         content=rendered,
         headers={
             "Cache-Control": "no-store",
-            "Content-Security-Policy": _csp_header_for_head(head_tags),
+            csp_name: csp_val,
         },
     )
 
@@ -315,8 +306,15 @@ def create_app(
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
+        if (
+            "content-security-policy" not in response.headers
+            and "content-security-policy-report-only" not in response.headers
+        ):
+            csp_name, csp_val = build_csp_header(PORTAL_CSP_POLICY)
+            response.headers.setdefault(csp_name, csp_val)
         return response
+
+    install_gzip_middleware(app)
 
     def require_csrf(request: Request) -> None:
         if request.headers.get("X-Requested-With") == "WakeHub":
@@ -394,15 +392,15 @@ def create_app(
 
     @app.get("/")
     def index_page() -> HTMLResponse:
-        return _render_portal_html("index.html", static_url)
+        return _render_portal_html("index.html", "app.js", static_url)
 
     @app.get("/admin")
     def admin_page() -> HTMLResponse:
-        return _render_portal_html("admin.html", static_url)
+        return _render_portal_html("admin.html", "admin.js", static_url)
 
     @app.get("/feedback")
     def feedback_page() -> HTMLResponse:
-        return _render_portal_html("feedback.html", static_url)
+        return _render_portal_html("feedback.html", "feedback.js", static_url)
 
     @app.get("/api/public-config")
     def public_config() -> dict[str, Any]:

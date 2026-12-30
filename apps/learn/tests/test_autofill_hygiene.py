@@ -60,6 +60,14 @@ def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> Non
     # 2. Index HTML injects toolbox-ui-base, Orchid accent, importmap, and hashed static URLs (zero ?v=)
     index_resp = client.get("/")
     assert index_resp.status_code == 200
+    csp = index_resp.headers.get("Content-Security-Policy") or ""
+    assert "https://cdn.jsdelivr.net" in csp
+    assert "https://covers.openlibrary.org" in csp
+    assert "https://archive.org" in csp
+    assert "https://*.archive.org" in csp
+    assert "https://*.ytimg.com" in csp
+    assert "http://127.0.0.1:8191" in csp
+    assert "http://localhost:8191" in csp
     html = index_resp.text
     assert f'content="/_toolbox/ui/v/{ui_hash}"' in html
     assert "#7c2d8f" in html and "#df9bf0" in html

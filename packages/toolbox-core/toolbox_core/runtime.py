@@ -1,4 +1,4 @@
-"""Shared Sentry 3.x initialization, git release detection, and uvicorn runner."""
+"""Shared Sentry 3.x initialization, SSE-safe GZip middleware, git release detection, and uvicorn runner."""
 
 from __future__ import annotations
 
@@ -7,13 +7,224 @@ import logging
 import os
 import signal
 import subprocess
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import uvicorn
+from fastapi import FastAPI
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger("toolbox_core.runtime")
+
+_GZIP_BYPASS_STATUS_CODES: frozenset[int] = frozenset({204, 206, 304})
+_GZIP_EXCLUDED_CONTENT_TYPES: frozenset[str] = frozenset(
+    {
+        "application/grpc",
+        "application/gzip",
+        "application/x-gzip",
+        "application/zip",
+        "audio/*",
+        "font/woff",
+        "font/woff2",
+        "image/avif",
+        "image/gif",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "text/event-stream",
+        "video/*",
+    }
+)
+_GZIP_THREAD_THRESHOLD_BYTES: int = 128 * 1024
+
+
+def _accepts_gzip(accept_encoding: str) -> bool:
+    for item in (accept_encoding or "").lower().split(","):
+        parts = [p.strip() for p in item.split(";") if p.strip()]
+        if not parts:
+            continue
+        coding = parts[0]
+        if coding not in {"gzip", "x-gzip"}:
+            continue
+        q_val = 1.0
+        for param in parts[1:]:
+            if param.startswith("q="):
+                try:
+                    q_val = float(param[2:].strip())
+                except ValueError:
+                    q_val = 0.0
+        if q_val > 0.0:
+            return True
+    return False
+
+
+def _is_gzip_excluded_media_type(media_type: str, excluded: frozenset[str]) -> bool:
+    if not media_type:
+        return False
+    if media_type in excluded:
+        return True
+    major = media_type.partition("/")[0]
+    if f"{major}/*" in excluded:
+        return True
+    return media_type.startswith("application/grpc+") and "application/grpc" in excluded
+
+
+class ToolboxGZipMiddleware:
+    """Version-safe ASGI GZip middleware that never buffers SSE, 204/206/304, or pre-encoded responses."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        minimum_size: int = 500,
+        compresslevel: int = 5,
+        thread_minimum_size: int = _GZIP_THREAD_THRESHOLD_BYTES,
+        exclude_content_types: Sequence[str] | None = None,
+    ) -> None:
+        self.app = app
+        self.minimum_size = max(0, int(minimum_size))
+        self.compresslevel = max(1, min(9, int(compresslevel)))
+        self.thread_minimum_size = max(1, int(thread_minimum_size))
+        if exclude_content_types is None:
+            self.exclude_content_types = _GZIP_EXCLUDED_CONTENT_TYPES
+        else:
+            normalized = {
+                str(ct).partition(";")[0].strip().lower()
+                for ct in exclude_content_types
+                if str(ct).strip()
+            }
+            normalized.add("text/event-stream")
+            self.exclude_content_types = frozenset(normalized)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_headers = Headers(scope=scope)
+        accepts_gzip = _accepts_gzip(req_headers.get("accept-encoding", ""))
+
+        initial_message: Message = {}
+        started = False
+        bypass = False
+        compressor: zlib._Compress | None = None
+
+        def _compress_sync(chunk: bytes, *, more_body: bool) -> bytes:
+            nonlocal compressor
+            if compressor is None:
+                compressor = zlib.compressobj(self.compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+            if more_body:
+                return compressor.compress(chunk) + compressor.flush(zlib.Z_SYNC_FLUSH)
+            return compressor.compress(chunk) + compressor.flush()
+
+        async def _compress(chunk: bytes, *, more_body: bool) -> bytes:
+            if len(chunk) >= self.thread_minimum_size:
+                return await asyncio.to_thread(_compress_sync, chunk, more_body=more_body)
+            return _compress_sync(chunk, more_body=more_body)
+
+        async def _send_wrapper(message: Message) -> None:
+            nonlocal initial_message, started, bypass
+            msg_type = message["type"]
+
+            if msg_type == "http.response.start":
+                initial_message = message
+                message.setdefault("headers", [])
+                resp_headers = Headers(raw=initial_message["headers"])
+                status = int(message.get("status", 200))
+                media_type = resp_headers.get("content-type", "").partition(";")[0].strip().lower()
+                raw_cl = resp_headers.get("content-length")
+                known_small = False
+                if raw_cl is not None:
+                    try:
+                        known_small = int(raw_cl) < self.minimum_size
+                    except ValueError:
+                        known_small = False
+                bypass = (
+                    status in _GZIP_BYPASS_STATUS_CODES
+                    or known_small
+                    or "content-encoding" in resp_headers
+                    or _is_gzip_excluded_media_type(media_type, self.exclude_content_types)
+                )
+                if bypass:
+                    await send(initial_message)
+                return
+
+            if bypass:
+                await send(message)
+                return
+
+            if msg_type == "http.response.pathsend":
+                started = True
+                await send(initial_message)
+                await send(message)
+                return
+
+            if msg_type in ("http.response.early_hint", "http.response.trailers"):
+                await send(message)
+                return
+
+            if msg_type != "http.response.body":
+                await send(message)
+                return
+
+            body = bytes(message.get("body", b""))
+            more_body = bool(message.get("more_body", False))
+
+            if not started:
+                started = True
+                if len(body) < self.minimum_size and not more_body:
+                    await send(initial_message)
+                    await send(message)
+                    return
+
+                mut_headers = MutableHeaders(raw=initial_message["headers"])
+                mut_headers.add_vary_header("Accept-Encoding")
+                if accepts_gzip:
+                    compressed = await _compress(body, more_body=more_body)
+                    mut_headers["Content-Encoding"] = "gzip"
+                    if more_body or initial_message.get("trailers", False):
+                        if "content-length" in mut_headers:
+                            del mut_headers["content-length"]
+                    else:
+                        mut_headers["Content-Length"] = str(len(compressed))
+                    out_msg = dict(message)
+                    out_msg["body"] = compressed
+                    await send(initial_message)
+                    await send(out_msg)
+                else:
+                    await send(initial_message)
+                    await send(message)
+                return
+
+            if accepts_gzip:
+                compressed = await _compress(body, more_body=more_body)
+                out_msg = dict(message)
+                out_msg["body"] = compressed
+                await send(out_msg)
+            else:
+                await send(message)
+
+        await self.app(scope, receive, _send_wrapper)
+
+
+def install_gzip_middleware(
+    app: FastAPI,
+    *,
+    minimum_size: int = 500,
+    compresslevel: int = 5,
+) -> None:
+    """Idempotently install SSE-safe ``ToolboxGZipMiddleware`` on ``app``."""
+    if getattr(app.state, "_toolbox_gzip_installed", False):
+        return
+    app.add_middleware(
+        ToolboxGZipMiddleware,
+        minimum_size=minimum_size,
+        compresslevel=compresslevel,
+    )
+    app.state._toolbox_gzip_installed = True
 
 
 def _traces_sampler(sampling_context: dict[str, Any], default_rate: float) -> float:

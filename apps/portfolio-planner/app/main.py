@@ -87,12 +87,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     install_origin_csrf_middleware(app, get_allowed_origins=lambda: (cfg.origin,))
 
-    def _transform_index_html(html: str, static_url: Callable[[str], str]) -> str:
+    def _transform_index_html(html: str, _static_url: Callable[[str], str]) -> str:
         boot_json = json.dumps(public_boot_config(cfg)).replace("</", "<\\/")
-        return (
-            html.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
-            .replace("__BOOT_CONFIG_JSON__", boot_json)
-        )
+        return html.replace("__BOOT_CONFIG_JSON__", boot_json)
 
     register_shell_routes(
         app,

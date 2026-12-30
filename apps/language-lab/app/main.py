@@ -30,8 +30,15 @@ from toolbox_core.auth import (
     install_origin_csrf_middleware,
     is_dev_bypass_allowed,
 )
+from toolbox_core.csp import CSPPolicy
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_LANGUAGE_CSP_POLICY = CSPPolicy(
+    script_src=("https://www.youtube.com",),
+    img_src=("https://*.ytimg.com",),
+    frame_src=("https://www.youtube-nocookie.com", "https://www.youtube.com"),
+)
 
 __all__ = ["STATIC_DIR", "create_language_app"]
 
@@ -65,6 +72,7 @@ def create_language_app(
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
+        csp_policy=_LANGUAGE_CSP_POLICY,
     )
 
     def _hydrate_db_user(user: dict[str, Any], request: Request) -> dict[str, Any]:

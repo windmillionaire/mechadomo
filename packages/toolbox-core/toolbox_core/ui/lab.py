@@ -6,6 +6,14 @@ import html
 import json
 from typing import Any
 
+from toolbox_core.csp import build_csp_header, extract_inline_module_script_sha256s
+
+
+def build_lab_csp_header(html_doc: str) -> tuple[str, str]:
+    """Return a CSP header allowing only ``/_toolbox/lab``'s hashed inline module script."""
+    script_hashes = extract_inline_module_script_sha256s(html_doc)
+    return build_csp_header(extra_script_hashes=script_hashes)
+
 
 def build_mock_extract_payload(text: str = "", filename: str = "") -> dict[str, Any]:
     """Return a deterministic, secret-free mock extraction result for the UI Lab."""

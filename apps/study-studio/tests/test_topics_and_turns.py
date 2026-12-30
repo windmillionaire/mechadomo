@@ -400,7 +400,8 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     assert "/app.js" in idx.text
     assert "?v=" not in idx.text
     assert 'href="/manifest.json"' in idx.text
-    assert 'href="/static/icon.svg"' in idx.text
+    assert "/icon.svg" in idx.text
+    assert 'href="/static/icon.svg"' not in idx.text
     assert '<header class="topbar no-print">' in idx.text
     assert 'id="shortcuts-dialog"' in idx.text
     assert '<tb-suite-menu id="suite-menu">' in idx.text

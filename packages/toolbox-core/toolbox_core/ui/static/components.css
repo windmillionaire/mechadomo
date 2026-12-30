@@ -1901,7 +1901,12 @@
     flex: none;
   }
 
-  .tb-toast-undo {
+  .tb-toast[data-persistent="true"] {
+    padding-block-end: 0.62rem;
+  }
+
+  .tb-toast-undo,
+  .tb-toast-action {
     min-block-size: max(26px, var(--target-size));
     padding: 0.2rem 0.58rem;
     border-radius: var(--radius-xs);
@@ -1917,21 +1922,25 @@
   }
 
   @media (hover: hover) {
-    .tb-toast-undo:hover {
+    .tb-toast-undo:hover,
+    .tb-toast-action:hover {
       background: var(--tone);
       border-color: var(--tone);
       color: var(--accent-fg);
     }
 
-    .tb-toast[data-tone="ok"] .tb-toast-undo:hover {
+    .tb-toast[data-tone="ok"] .tb-toast-undo:hover,
+    .tb-toast[data-tone="ok"] .tb-toast-action:hover {
       color: var(--ok-fg);
     }
 
-    .tb-toast[data-tone="warm"] .tb-toast-undo:hover {
+    .tb-toast[data-tone="warm"] .tb-toast-undo:hover,
+    .tb-toast[data-tone="warm"] .tb-toast-action:hover {
       color: var(--warm-fg);
     }
 
-    .tb-toast[data-tone="danger"] .tb-toast-undo:hover {
+    .tb-toast[data-tone="danger"] .tb-toast-undo:hover,
+    .tb-toast[data-tone="danger"] .tb-toast-action:hover {
       color: var(--danger-fg);
     }
   }

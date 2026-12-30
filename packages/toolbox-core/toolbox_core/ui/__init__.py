@@ -15,7 +15,8 @@ import mimetypes
 import os
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -23,7 +24,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from toolbox_core.config import load_catalog_suite_apps
-from toolbox_core.ui.lab import build_mock_extract_payload, render_lab_html
+from toolbox_core.ui.lab import build_lab_csp_header, build_mock_extract_payload, render_lab_html
 
 UI_DIR: Path = Path(__file__).resolve().parent
 UI_STATIC_DIR: Path = UI_DIR / "static"
@@ -179,6 +180,30 @@ _DIR_HASH_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
 
 _ETAG_LOCK = threading.Lock()
 _ETAG_CACHE: dict[Path, tuple[int, int, str]] = {}
+
+_MODULEPRELOAD_LOCK = threading.Lock()
+_MODULEPRELOAD_CACHE: dict[
+    tuple[Path, str, str, str, tuple[tuple[str, str], ...]],
+    tuple[tuple[str, str], ...],
+] = {}
+_EXCLUDED_ESM_FILENAMES: frozenset[str] = frozenset({"sw.js", "sw-runtime.js", "sw-extra.js"})
+
+_ESM_COMMENT_STRIP_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|(?P<template>`(?:\\.|[^`\\])*`)"
+    r"|(?P<line>(?<!:)(?<!\\)//[^\n]*)"
+    r"|(?P<block>(?<![\\\[])/\*[\s\S]*?\*/)"
+)
+_STATIC_IMPORT_FROM_RE = re.compile(
+    r"""(?:^|[;\n])\s*import\s+(?:(?:\*\s+as\s+[$\w]+|\{[^}]*\}|[$\w]+(?:\s*,\s*(?:\*\s+as\s+[$\w]+|\{[^}]*\}))?)\s+from\s+)(?P<q>["'])(?P<spec>[^"'\n]+)(?P=q)"""
+)
+_STATIC_IMPORT_SIDE_EFFECT_RE = re.compile(
+    r"""(?:^|[;\n])\s*import\s+(?P<q>["'])(?P<spec>[^"'\n]+)(?P=q)"""
+)
+_STATIC_EXPORT_FROM_RE = re.compile(
+    r"""(?:^|[;\n])\s*export\s+(?:\*(?:\s+as\s+[$\w]+)?|\{[^}]*\})\s+from\s+(?P<q>["'])(?P<spec>[^"'\n]+)(?P=q)"""
+)
 
 
 def _normalize_prefix(prefix: str) -> str:
@@ -387,6 +412,215 @@ def toolbox_ui_head_tags(
     return "\n".join(lines)
 
 
+def _strip_esm_comments_and_templates(source: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        if match.group("line") is not None:
+            return ""
+        block = match.group("block")
+        if block is not None:
+            return "\n" * block.count("\n")
+        template = match.group("template")
+        if template is not None:
+            return '""'
+        return match.group(0)
+
+    return _ESM_COMMENT_STRIP_RE.sub(_replace, source)
+
+
+def _extract_static_esm_specifiers(source: str) -> list[str]:
+    """Extract static ES module import/re-export specifiers in source order (ignores dynamic ``import()``)."""
+    cleaned = _strip_esm_comments_and_templates(source)
+    hits: list[tuple[int, str]] = []
+    for pattern in (_STATIC_IMPORT_FROM_RE, _STATIC_IMPORT_SIDE_EFFECT_RE, _STATIC_EXPORT_FROM_RE):
+        for match in pattern.finditer(cleaned):
+            spec = match.group("spec").strip()
+            if spec:
+                hits.append((match.start(), spec))
+    hits.sort(key=lambda item: item[0])
+    out: list[str] = []
+    seen: set[str] = set()
+    for _, spec in hits:
+        if spec not in seen:
+            seen.add(spec)
+            out.append(spec)
+    return out
+
+
+def _walk_modulepreload_nodes(
+    static_root: Path,
+    entry_rel: str,
+    extra_imports_items: tuple[tuple[str, str], ...],
+) -> tuple[tuple[str, str], ...]:
+    clean_entry = str(entry_rel or "").strip().lstrip("/")
+    status, entry_path = _resolve_static_asset(static_root, clean_entry)
+    if status != 200 or entry_path is None or entry_path.name in _EXCLUDED_ESM_FILENAMES:
+        return ()
+
+    ui_root = UI_STATIC_DIR.resolve()
+    extra_map = dict(extra_imports_items)
+    extra_prefixes = [(k, v) for k, v in extra_imports_items if k.endswith("/")]
+
+    visited: set[tuple[str, Path]] = {("app", entry_path)}
+    queue: deque[tuple[str, Path]] = deque([("app", entry_path)])
+    ordered_nodes: list[tuple[str, str]] = []
+    seen_nodes: set[tuple[str, str]] = set()
+
+    while queue:
+        kind, current_path = queue.popleft()
+        try:
+            source = current_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+
+        for spec in _extract_static_esm_specifiers(source):
+            target_kind = ""
+            target_path: Path | None = None
+            ext_url = ""
+
+            if kind == "app":
+                if spec == "toolbox-ui":
+                    target_kind = "ui"
+                    target_path = (ui_root / "ui.js").resolve()
+                elif spec.startswith("toolbox-ui/"):
+                    rel_ui = spec.removeprefix("toolbox-ui/").split("?", 1)[0].split("#", 1)[0]
+                    st_ui, p_ui = _resolve_static_asset(ui_root, rel_ui)
+                    if st_ui == 200 and p_ui is not None:
+                        target_kind = "ui"
+                        target_path = p_ui
+                elif spec.startswith(("./", "../")):
+                    clean_spec = spec.split("?", 1)[0].split("#", 1)[0]
+                    cand = (current_path.parent / clean_spec).resolve()
+                    if cand.is_relative_to(static_root) and cand.is_file():
+                        target_kind = "app"
+                        target_path = cand
+                elif spec in extra_map:
+                    ext_url = extra_map[spec]
+                else:
+                    for pref_k, pref_v in extra_prefixes:
+                        if spec.startswith(pref_k):
+                            ext_url = pref_v + spec.removeprefix(pref_k)
+                            break
+            else:
+                if spec.startswith(("./", "../")):
+                    clean_spec = spec.split("?", 1)[0].split("#", 1)[0]
+                    cand = (current_path.parent / clean_spec).resolve()
+                    if cand.is_relative_to(ui_root) and cand.is_file():
+                        target_kind = "ui"
+                        target_path = cand
+
+            if ext_url:
+                node = ("ext", ext_url)
+                if node not in seen_nodes:
+                    seen_nodes.add(node)
+                    ordered_nodes.append(node)
+                continue
+
+            if target_path is None or target_path.name in _EXCLUDED_ESM_FILENAMES:
+                continue
+
+            key = (target_kind, target_path)
+            if key in visited:
+                continue
+            visited.add(key)
+            queue.append(key)
+
+            rel_posix = (
+                target_path.relative_to(static_root).as_posix()
+                if target_kind == "app"
+                else target_path.relative_to(ui_root).as_posix()
+            )
+            node = (target_kind, rel_posix)
+            if node not in seen_nodes:
+                seen_nodes.add(node)
+                ordered_nodes.append(node)
+
+    return tuple(ordered_nodes)
+
+
+def collect_modulepreload_urls(
+    static_dir: Path | str,
+    entry_rel: str,
+    static_url: Callable[[str], str],
+    *,
+    ui_prefix: str = "/_toolbox/ui",
+    extra_imports: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Return BFS-ordered resolved modulepreload URLs reachable statically from ``entry_rel``.
+
+    Excludes ``entry_rel`` itself, ``sw-runtime.js``, ``sw-extra.js``, dynamic ``import()``
+    expressions, and unreachable entries. Cached by static directory & UI content hashes.
+    """
+    static_root = Path(static_dir).expanduser().resolve()
+    clean_entry = str(entry_rel or "").strip().lstrip("/")
+    if not clean_entry or not static_root.is_dir():
+        return []
+
+    app_hash = _get_dir_version_hash(static_root)
+    ui_hash = get_ui_version_hash()
+    clean_ui_prefix = _normalize_prefix(ui_prefix)
+    extra_items = tuple(sorted((str(k), str(v)) for k, v in (extra_imports or {}).items()))
+    cache_key = (static_root, clean_entry, app_hash, ui_hash, extra_items)
+
+    with _MODULEPRELOAD_LOCK:
+        nodes = _MODULEPRELOAD_CACHE.get(cache_key)
+
+    if nodes is None:
+        nodes = _walk_modulepreload_nodes(static_root, clean_entry, extra_items)
+        with _MODULEPRELOAD_LOCK:
+            if len(_MODULEPRELOAD_CACHE) >= 256:
+                _MODULEPRELOAD_CACHE.clear()
+            _MODULEPRELOAD_CACHE[cache_key] = nodes
+
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+    for kind, ref in nodes:
+        if kind == "app":
+            resolved = static_url(ref)
+        elif kind == "ui":
+            resolved = f"{clean_ui_prefix}/v/{ui_hash}/{ref}"
+        else:
+            resolved = ref
+        if resolved and resolved not in seen_urls:
+            seen_urls.add(resolved)
+            urls.append(resolved)
+    return urls
+
+
+def toolbox_modulepreload_tags(urls: Sequence[str]) -> str:
+    """Return ``<link rel="modulepreload" href="...">`` lines for resolved ESM URLs."""
+    return "\n".join(
+        f'<link rel="modulepreload" href="{html.escape(str(url), quote=True)}">'
+        for url in urls
+        if str(url or "").strip()
+    )
+
+
+def rewrite_static_asset_attrs(
+    html_doc: str,
+    *,
+    static_dir: Path | str,
+    static_url: Callable[[str], str],
+    static_prefix: str = "/static",
+) -> str:
+    """Rewrite ``href``/``src`` attributes pointing at existing files under ``static_dir`` to versioned URLs."""
+    clean_prefix = _normalize_prefix(static_prefix)
+    if not clean_prefix or not html_doc:
+        return html_doc
+    root = Path(static_dir).expanduser().resolve()
+    pattern = re.compile(
+        rf"""(?P<attr>\b(?:href|src)\s*=\s*)(?P<q>["']){re.escape(clean_prefix)}/(?P<rel>(?!v/)[^"'?#]+)(?P=q)"""
+    )
+
+    def _replace(match: re.Match[str]) -> str:
+        rel = match.group("rel")
+        status, target = _resolve_static_asset(root, rel)
+        if status != 200 or target is None:
+            return match.group(0)
+        return f'{match.group("attr")}{match.group("q")}{static_url(rel)}{match.group("q")}'
+
+    return pattern.sub(_replace, html_doc)
+
+
 def _resolve_static_asset(root: Path, rel_path: str) -> tuple[int, Path | None]:
     raw = str(rel_path or "")
     if not raw or raw.startswith("/") or "\\" in raw or "\x00" in raw:
@@ -568,9 +802,10 @@ def mount_toolbox_ui(
                 accents=list_ui_accents(),
                 icon_names=icon_names,
             )
+            csp_name, csp_val = build_lab_csp_header(html_doc)
             return HTMLResponse(
                 content=html_doc,
-                headers={"Cache-Control": "no-store"},
+                headers={"Cache-Control": "no-store", csp_name: csp_val},
             )
 
         @app.post("/_toolbox/lab/mock-extract", include_in_schema=False)
@@ -733,7 +968,7 @@ def app_static_asset_urls(
     static_dir: Path | str,
     static_url: Callable[[str], str],
     *,
-    extensions: tuple[str, ...] = (".js", ".css"),
+    extensions: tuple[str, ...] = (".js", ".css", ".svg", ".png"),
     exclude_names: tuple[str, ...] = ("sw.js", "sw-extra.js"),
 ) -> list[str]:
     """Return sorted content-hashed ``static_url(...)`` paths for all matching static assets (recursive)."""
@@ -871,7 +1106,7 @@ def sw_response(
 
 def create_lab_app() -> FastAPI:
     """Create a standalone FastAPI app serving ``/_toolbox/ui/*`` and ``/_toolbox/lab``."""
-    app = FastAPI(title="Personal Toolbox UI Lab", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Personal Toolbox UI Lab", docs_url=None, redoc_url=None, openapi_url=None)
     mount_toolbox_ui(app, enable_lab=True)
 
     @app.get("/", include_in_schema=False)
@@ -893,6 +1128,7 @@ __all__ = [
     "UI_DIR",
     "UI_STATIC_DIR",
     "app_static_asset_urls",
+    "collect_modulepreload_urls",
     "create_lab_app",
     "get_app_accent",
     "get_ui_version_hash",
@@ -900,7 +1136,9 @@ __all__ = [
     "manifest_response",
     "mount_app_static",
     "mount_toolbox_ui",
+    "rewrite_static_asset_attrs",
     "sw_response",
+    "toolbox_modulepreload_tags",
     "toolbox_ui_head_tags",
     "ui_asset_url",
 ]

@@ -36,6 +36,7 @@ from toolbox_core.auth import (
 )
 from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
 from toolbox_core.config import check_usage_budget, touch_activity
+from toolbox_core.csp import CSPPolicy, build_csp_header
 from toolbox_core.proposals import (
     ProposalError,
     ProposalRegistry,
@@ -43,13 +44,17 @@ from toolbox_core.proposals import (
     normalize_proposal,
 )
 from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
+from toolbox_core.runtime import install_gzip_middleware
 from toolbox_core.ui import (
     _resolve_extra_sw_routes_file,
+    collect_modulepreload_urls,
     get_ui_version_hash,
     manifest_response,
     mount_app_static,
     mount_toolbox_ui,
+    rewrite_static_asset_attrs,
     sw_response,
+    toolbox_modulepreload_tags,
     toolbox_ui_head_tags,
 )
 
@@ -222,6 +227,9 @@ def register_shell_routes(
     ui_prefix: str = "/_toolbox/ui",
     static_prefix: str = "/static",
     extra_imports: Mapping[str, str] | None = None,
+    modulepreload_entry: str | None = "app.js",
+    enable_gzip: bool = True,
+    csp_policy: CSPPolicy | None = None,
 ) -> Callable[[str], str]:
     """Mount shared UI chassis, content-hashed static files, ``/healthz``, ``/``, ``/manifest.json``, and ``/sw.js``.
 
@@ -230,6 +238,10 @@ def register_shell_routes(
     static_root = Path(static_dir).expanduser().resolve()
     if extra_sw_routes_file is not None:
         _resolve_extra_sw_routes_file(extra_sw_routes_file, app_static_dir=static_root)
+    if enable_gzip:
+        install_gzip_middleware(app)
+    if csp_policy is not None:
+        app.state.csp_policy = csp_policy
     mount_toolbox_ui(app, prefix=ui_prefix)
     static_url = mount_app_static(app, static_root, prefix=static_prefix)
     app.state.static_url = static_url
@@ -253,25 +265,40 @@ def register_shell_routes(
         }
         if extra_imports:
             imports_map.update({str(k): str(v) for k, v in extra_imports.items()})
-        import_map = json.dumps({"imports": imports_map}, separators=(",", ":"))
-        head_block = f'{head_tags}\n  <script type="importmap">{import_map}</script>'
+        import_map = json.dumps({"imports": imports_map}, separators=(",", ":")).replace("</", "<\\/")
+        head_parts = [head_tags, f'  <script type="importmap">{import_map}</script>']
+        if modulepreload_entry:
+            preload_urls = collect_modulepreload_urls(
+                static_root,
+                modulepreload_entry,
+                static_url,
+                ui_prefix=ui_prefix,
+                extra_imports=extra_imports,
+            )
+            preload_tags = toolbox_modulepreload_tags(preload_urls)
+            if preload_tags:
+                head_parts.append("\n".join(f"  {line}" for line in preload_tags.splitlines()))
+        head_block = "\n".join(head_parts)
 
         rendered = (static_root / "index.html").read_text(encoding="utf-8")
         for marker in _HEAD_MARKERS:
             if marker in rendered:
                 rendered = rendered.replace(marker, head_block)
                 break
-        rendered = rendered.replace(
-            f'href="{static_prefix.rstrip("/")}/styles.css"',
-            f'href="{static_url("styles.css")}"',
-        )
-        rendered = rendered.replace(
-            f'src="{static_prefix.rstrip("/")}/app.js"',
-            f'src="{static_url("app.js")}"',
+        rendered = rewrite_static_asset_attrs(
+            rendered,
+            static_dir=static_root,
+            static_url=static_url,
+            static_prefix=static_prefix,
         )
         if html_transform is not None:
             rendered = html_transform(rendered, static_url)
-        return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})
+        effective_csp = csp_policy or getattr(app.state, "csp_policy", None)
+        csp_name, csp_val = build_csp_header(effective_csp, html_doc=rendered)
+        return HTMLResponse(
+            content=rendered,
+            headers={"Cache-Control": "no-store", csp_name: csp_val},
+        )
 
     @app.get("/manifest.json")
     def manifest_file() -> Response:

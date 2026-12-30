@@ -12,6 +12,8 @@ from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
+from toolbox_core.csp import CSPPolicy, build_csp_header
+
 DEFAULT_SESSION_MAX_AGE = 14 * 86400
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -219,8 +221,11 @@ def install_origin_csrf_middleware(
     security_headers: bool = True,
     referrer_policy: str = "same-origin",
     frame_options: str = "DENY",
+    csp_policy: CSPPolicy | None = None,
 ) -> None:
     """Install HTTP middleware blocking cross-origin mutating requests via Sec-Fetch-Site/Origin/Referer."""
+    if csp_policy is not None:
+        app.state.csp_policy = csp_policy
 
     def _resolve_allowed() -> set[tuple[str, str]]:
         if isinstance(get_allowed_origins, Iterable):
@@ -286,6 +291,13 @@ def install_origin_csrf_middleware(
             response.headers.setdefault("Referrer-Policy", referrer_policy)
             if frame_options:
                 response.headers.setdefault("X-Frame-Options", frame_options)
+            if (
+                "content-security-policy" not in response.headers
+                and "content-security-policy-report-only" not in response.headers
+            ):
+                effective_csp = csp_policy or getattr(app.state, "csp_policy", None)
+                csp_name, csp_val = build_csp_header(effective_csp)
+                response.headers.setdefault(csp_name, csp_val)
         return response
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -39,14 +38,6 @@ from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.gemini_extract import register_extract_endpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-
-def _rewrite_icon_urls(rendered: str, static_url: Callable[[str], str]) -> str:
-    icon_url = static_url("icon.svg")
-    return rendered.replace('href="/static/icon.svg"', f'href="{icon_url}"').replace(
-        'src="/static/icon.svg"',
-        f'src="{icon_url}"',
-    )
 
 
 def create_decisions_app(
@@ -88,7 +79,6 @@ def create_decisions_app(
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         sw_cacheable_api_paths=["/api/decisions", "/api/templates", "/api/calibration"],
         auto_precache_static=True,
-        html_transform=_rewrite_icon_urls,
     )
 
     @app.get("/favicon.ico")

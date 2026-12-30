@@ -297,6 +297,14 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
     html_text = index_resp.text
     assert "/_toolbox/ui/v/" in html_text
     assert '<script type="importmap">' in html_text
+    idx_resp = client.get("/")
+    assert idx_resp.status_code == 200
+    csp = idx_resp.headers.get("Content-Security-Policy") or ""
+    assert "https://www.youtube.com" in csp
+    assert "https://*.ytimg.com" in csp
+    assert "https://www.youtube-nocookie.com" in csp
+    assert "media-src 'self' blob:" in csp
+
     assert '"toolbox-ui"' in html_text
     assert "#8f510c" in html_text
     assert "?v=" not in html_text

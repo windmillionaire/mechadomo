@@ -1,6 +1,7 @@
-/* Personal Toolbox Shared UI Chassis — IndexedDB Offline Queue & Sign-Out Cache Purge */
+/* Personal Toolbox Shared UI Chassis — IndexedDB Offline Queue, SW Update Lifecycle & Sign-Out Cache Purge */
 
 import { confirmDialog } from "./dialog.js";
+import { showToast } from "./toast.js";
 
 /**
  * @typedef {object} OfflineQueueOptions
@@ -280,6 +281,203 @@ export async function checkServerAwake(timeoutMs = 2500) {
     return false;
   } finally {
     window.clearTimeout(timer);
+  }
+}
+
+/**
+ * @typedef {object} RegisterServiceWorkerOptions
+ * @property {string} [scope]
+ * @property {((worker: ServiceWorker, applyUpdate: () => void, registration: ServiceWorkerRegistration) => void) | null} [onUpdateReady]
+ * @property {string} [updateMessage]
+ * @property {string} [reloadLabel]
+ * @property {(() => void) | null} [reload]
+ */
+
+/**
+ * @typedef {object} _SwControllerState
+ * @property {boolean} hadController
+ * @property {boolean} reloadRequested
+ * @property {boolean} reloading
+ * @property {boolean} wired
+ * @property {(() => void) | null} reloadFn
+ */
+
+/** @type {WeakMap<ServiceWorkerContainer, _SwControllerState>} */
+const _swContainerState = new WeakMap();
+/** @type {WeakSet<ServiceWorkerRegistration>} */
+const _watchedRegistrations = new WeakSet();
+/** @type {WeakSet<ServiceWorker>} */
+const _promptedWorkers = new WeakSet();
+
+/**
+ * @param {ServiceWorkerContainer} swContainer
+ * @param {(() => void) | null} [reloadFn=null]
+ * @returns {_SwControllerState}
+ */
+function _ensureSwControllerState(swContainer, reloadFn = null) {
+  let state = _swContainerState.get(swContainer);
+  if (!state) {
+    state = {
+      hadController: Boolean(swContainer.controller),
+      reloadRequested: false,
+      reloading: false,
+      wired: false,
+      reloadFn: null,
+    };
+    _swContainerState.set(swContainer, state);
+  }
+  if (typeof reloadFn === "function") {
+    state.reloadFn = reloadFn;
+  }
+  if (!state.wired && typeof swContainer.addEventListener === "function") {
+    state.wired = true;
+    swContainer.addEventListener("controllerchange", () => {
+      if (!state || !state.hadController || !state.reloadRequested || state.reloading) return;
+      state.reloading = true;
+      if (typeof state.reloadFn === "function") {
+        state.reloadFn();
+      } else if (
+        typeof window !== "undefined" &&
+        window.location &&
+        typeof window.location.reload === "function"
+      ) {
+        window.location.reload();
+      }
+    });
+  }
+  return state;
+}
+
+/**
+ * @param {ServiceWorkerRegistration} reg
+ * @param {ServiceWorkerContainer} swContainer
+ * @param {RegisterServiceWorkerOptions} [options={}]
+ * @returns {void}
+ */
+function _watchSwRegistration(reg, swContainer, options = {}) {
+  if (!reg || _watchedRegistrations.has(reg)) return;
+  _watchedRegistrations.add(reg);
+
+  const state = _ensureSwControllerState(swContainer, options.reload || null);
+  const {
+    onUpdateReady = null,
+    updateMessage = "App updated",
+    reloadLabel = "Reload",
+  } = options;
+
+  /** @param {ServiceWorker | null | undefined} worker */
+  const promptForWorker = (worker) => {
+    if (!worker || !swContainer.controller || _promptedWorkers.has(worker)) return;
+    _promptedWorkers.add(worker);
+    state.hadController = true;
+
+    const applyUpdate = () => {
+      state.reloadRequested = true;
+      try {
+        worker.postMessage({ type: "SKIP_WAITING" });
+      } catch {
+        // ignore SW postMessage errors
+      }
+    };
+
+    if (typeof onUpdateReady === "function") {
+      onUpdateReady(worker, applyUpdate, reg);
+      return;
+    }
+
+    showToast(updateMessage, {
+      tone: "accent",
+      actionLabel: reloadLabel,
+      onAction: applyUpdate,
+      persistent: true,
+    });
+  };
+
+  /** @param {ServiceWorker | null | undefined} worker */
+  const observeInstalling = (worker) => {
+    if (!worker) return;
+    if (worker.state === "installed") {
+      promptForWorker(worker);
+      return;
+    }
+    if (typeof worker.addEventListener === "function") {
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "installed") {
+          promptForWorker(worker);
+        }
+      });
+    }
+  };
+
+  if (reg.waiting) {
+    promptForWorker(reg.waiting);
+  }
+  if (reg.installing) {
+    observeInstalling(reg.installing);
+  }
+  if (typeof reg.addEventListener === "function") {
+    reg.addEventListener("updatefound", () => {
+      observeInstalling(reg.installing);
+    });
+  }
+}
+
+/**
+ * Passively watch an existing Service Worker registration for waiting updates and
+ * surface a non-intrusive "App updated — Reload" toast without interrupting open tabs.
+ *
+ * @param {RegisterServiceWorkerOptions} [options]
+ * @returns {void}
+ */
+export function watchToolboxServiceWorkerUpdates(options = {}) {
+  if (typeof navigator === "undefined" || !navigator || !("serviceWorker" in navigator)) return;
+  const sw = navigator.serviceWorker;
+  if (!sw) return;
+  _ensureSwControllerState(sw, options.reload || null);
+  if (typeof sw.getRegistration === "function") {
+    try {
+      Promise.resolve(sw.getRegistration())
+        .then((reg) => {
+          if (reg) _watchSwRegistration(reg, sw, options);
+        })
+        .catch(() => undefined);
+    } catch {
+      // ignore restricted environments
+    }
+  }
+  if (sw.ready && typeof sw.ready.then === "function") {
+    sw.ready
+      .then((reg) => {
+        if (reg) _watchSwRegistration(reg, sw, options);
+      })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Register a Personal Toolbox Service Worker with safe update lifecycle handling:
+ * never forces skipWaiting mid-session; surfaces a non-intrusive "App updated" + "Reload"
+ * toast when a waiting worker is installed, posting SKIP_WAITING on click and reloading
+ * cleanly once on controllerchange.
+ *
+ * @param {string} [swUrl="/sw.js"]
+ * @param {RegisterServiceWorkerOptions} [options]
+ * @returns {Promise<ServiceWorkerRegistration | null>}
+ */
+export async function registerToolboxServiceWorker(swUrl = "/sw.js", options = {}) {
+  if (typeof navigator === "undefined" || !navigator || !("serviceWorker" in navigator)) {
+    return null;
+  }
+  const sw = navigator.serviceWorker;
+  if (!sw || typeof sw.register !== "function") return null;
+
+  _ensureSwControllerState(sw, options.reload || null);
+  try {
+    const reg = await sw.register(swUrl, { scope: options.scope || "/" });
+    _watchSwRegistration(reg, sw, options);
+    return reg;
+  } catch {
+    return null;
   }
 }
 

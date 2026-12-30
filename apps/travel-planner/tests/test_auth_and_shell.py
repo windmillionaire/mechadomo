@@ -34,6 +34,7 @@ def test_healthz_and_pwa_routes_and_runtime_guards(make_settings, fake_runner) -
     sw = client.get("/sw.js")
     assert sw.status_code == 200
     assert sw.headers.get("service-worker-allowed") == "/"
+    assert '"/static/icon.svg"' in sw.text
     for split_mod in ("js/state.js", "js/layout.js", "js/chat.js", "js/workspace.js", "js/board_actions.js"):
         assert split_mod in sw.text, f"/sw.js should auto-precache {split_mod}"
     sw_js_urls = re.findall(r"/static/v/[0-9a-f]+/js/[a-zA-Z0-9._-]+\.js", sw.text)
@@ -43,9 +44,37 @@ def test_healthz_and_pwa_routes_and_runtime_guards(make_settings, fake_runner) -
         assert mod_resp.status_code == 200
         assert "immutable" in mod_resp.headers.get("cache-control", "")
 
+    # Root shell enforces Leaflet/OSM CSP, strips Sentry when DSN unset, and excludes plan.js from modulepreload
+    idx_resp = client.get("/")
+    assert idx_resp.status_code == 200
+    assert "browser.sentry-cdn.com" not in idx_resp.text
+    assert "/plan.js" not in idx_resp.text
+    idx_csp = idx_resp.headers.get("Content-Security-Policy") or ""
+    assert "https://cdn.jsdelivr.net" in idx_csp
+    assert "https://*.tile.openstreetmap.org" in idx_csp
+    assert "browser.sentry-cdn.com" not in idx_csp
+    assert "worker-src 'self';" in idx_csp
+    assert "'sha256-" in idx_csp
+
+    # With Sentry DSN configured, Sentry tag is deferred and CSP allows CDN + parsed DSN origin + blob worker
+    sentry_cfg = dataclasses.replace(cfg, sentry_frontend_dsn="https://key99@sentry.example.com/42")
+    sentry_idx = TestClient(create_travel_app(sentry_cfg, runner=fake_runner)).get("/")
+    assert "browser.sentry-cdn.com" in sentry_idx.text
+    sentry_csp = sentry_idx.headers.get("Content-Security-Policy") or ""
+    assert "https://browser.sentry-cdn.com" in sentry_csp
+    assert "https://sentry.example.com" in sentry_csp
+    assert "key99" not in sentry_csp
+    assert "worker-src 'self' blob:;" in sentry_csp
+
     plan_html = client.get("/plan")
     assert plan_html.status_code == 200
     assert "Pocket Itinerary" in plan_html.text
+    assert '<link rel="modulepreload"' in plan_html.text
+    assert "/dates.js" in plan_html.text
+    assert "/travel_utils.js" in plan_html.text
+    plan_csp = plan_html.headers.get("Content-Security-Policy") or ""
+    assert "'sha256-" in plan_csp
+    assert "https://cdn.jsdelivr.net" in plan_csp
 
     # Runtime validation refuses HTTPS with weak secret
     bad_https = dataclasses.replace(cfg, origin="https://travel.example.com", app_secret_key="replace-me")
@@ -298,8 +327,8 @@ def test_makita_chassis_bootstrap_and_agent_kernel_contract(
 
     # 3. Versioned Makita UI & app static assets return 200 with immutable caching
     index_html = anon.get("/").text
-    ui_matches = re.findall(r"/_toolbox/ui/v/[0-9a-f]+/[a-zA-Z0-9._-]+", index_html)
-    static_matches = re.findall(r"/static/v/[0-9a-f]+/[a-zA-Z0-9._-]+", index_html)
+    ui_matches = re.findall(r"/_toolbox/ui/v/[0-9a-f]+/[a-zA-Z0-9._/-]+", index_html)
+    static_matches = re.findall(r"/static/v/[0-9a-f]+/[a-zA-Z0-9._/-]+", index_html)
     assert ui_matches, "Expected content-hashed /_toolbox/ui/v/ URLs in index.html"
     assert static_matches, "Expected content-hashed /static/v/ URLs in index.html"
     for asset_url in set(ui_matches + static_matches):

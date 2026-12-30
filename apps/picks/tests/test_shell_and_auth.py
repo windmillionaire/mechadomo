@@ -87,7 +87,12 @@ def test_shared_ui_chassis_and_immutable_static_assets(tmp_path: Path) -> None:
     idx = client.get("/")
     assert idx.status_code == 200
     assert idx.headers.get("cache-control") == "no-store"
+    csp = idx.headers.get("Content-Security-Policy") or ""
+    assert "img-src 'self' data: blob: https:;" in csp
+    assert "object-src 'none'" in csp
     html_text = idx.text
+    assert f'href="/static/v/{app_hash}/icon.svg"' in html_text
+    assert '<link rel="modulepreload"' in html_text
     assert f'content="/_toolbox/ui/v/{ui_hash}"' in html_text
     assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in html_text
     assert f"/_toolbox/ui/v/{ui_hash}/advisor.css" in html_text

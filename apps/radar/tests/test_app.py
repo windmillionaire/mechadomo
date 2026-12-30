@@ -106,6 +106,11 @@ def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
     assert "/_toolbox/ui/v/" in html.text
     assert "leaflet@1.9.4" in html.text
     assert html.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+    csp = html.headers.get("Content-Security-Policy") or ""
+    assert "https://cdn.jsdelivr.net" in csp
+    assert "https://*.tile.openstreetmap.org" in csp
+    assert "'sha256-" in csp
+    assert '<link rel="modulepreload"' in html.text
 
     manifest = client.get("/manifest.json").json()
     assert manifest["name"] == "Radar"

@@ -61,11 +61,9 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.giving_origin,))
 
-    def _inject_boot_and_icon(rendered: str, static_url: Callable[[str], str]) -> str:
+    def _inject_boot(rendered: str, _static_url: Callable[[str], str]) -> str:
         boot_json = json.dumps(public_boot_config(cfg)).replace("</", "<\\/")
-        return rendered.replace('"/static/icon.svg"', f'"{static_url("icon.svg")}"').replace(
-            "__BOOT_CONFIG_JSON__", boot_json
-        )
+        return rendered.replace("__BOOT_CONFIG_JSON__", boot_json)
 
     register_shell_routes(
         app,
@@ -75,7 +73,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
-        html_transform=_inject_boot_and_icon,
+        html_transform=_inject_boot,
     )
 
     index_route = next(

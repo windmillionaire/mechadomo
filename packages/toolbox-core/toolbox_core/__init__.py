@@ -80,6 +80,18 @@ from toolbox_core.config import (
     touch_activity,
     validate_https_runtime,
 )
+from toolbox_core.csp import (
+    SENTRY_CDN_ORIGIN,
+    CSPPolicy,
+    build_csp_header,
+    expand_loopback_origin_twin,
+    extract_importmap_sha256,
+    extract_inline_module_script_sha256s,
+    parse_origin,
+    sha256_csp_hash,
+    strip_sentry_script_tag,
+    with_sentry_csp,
+)
 from toolbox_core.csv_safe import (
     sanitize_csv_cell,
     sanitize_csv_dict,
@@ -132,8 +144,10 @@ from toolbox_core.proposals import (
     normalize_proposal,
 )
 from toolbox_core.runtime import (
+    ToolboxGZipMiddleware,
     detect_git_release,
     init_sentry,
+    install_gzip_middleware,
     run_dual_uvicorn,
     run_uvicorn,
     serve_uvicorn_servers,
@@ -185,6 +199,7 @@ from toolbox_core.tz import (
 )
 from toolbox_core.ui import (
     app_static_asset_urls,
+    collect_modulepreload_urls,
     create_lab_app,
     get_app_accent,
     get_ui_version_hash,
@@ -192,7 +207,9 @@ from toolbox_core.ui import (
     manifest_response,
     mount_app_static,
     mount_toolbox_ui,
+    rewrite_static_asset_attrs,
     sw_response,
+    toolbox_modulepreload_tags,
     toolbox_ui_head_tags,
     ui_asset_url,
 )
@@ -212,6 +229,7 @@ from toolbox_core.url_safe import sanitize_http_url
 _UI_EXPORTS: frozenset[str] = frozenset(
     {
         "app_static_asset_urls",
+        "collect_modulepreload_urls",
         "create_lab_app",
         "get_app_accent",
         "get_ui_version_hash",
@@ -219,7 +237,9 @@ _UI_EXPORTS: frozenset[str] = frozenset(
         "manifest_response",
         "mount_app_static",
         "mount_toolbox_ui",
+        "rewrite_static_asset_attrs",
         "sw_response",
+        "toolbox_modulepreload_tags",
         "toolbox_ui_head_tags",
         "ui_asset_url",
     }
@@ -306,6 +326,17 @@ __all__ = [
     "parse_csv_emails",
     "touch_activity",
     "validate_https_runtime",
+    # csp
+    "CSPPolicy",
+    "SENTRY_CDN_ORIGIN",
+    "build_csp_header",
+    "expand_loopback_origin_twin",
+    "extract_importmap_sha256",
+    "extract_inline_module_script_sha256s",
+    "parse_origin",
+    "sha256_csp_hash",
+    "strip_sentry_script_tag",
+    "with_sentry_csp",
     # csv_safe
     "sanitize_csv_cell",
     "sanitize_csv_dict",
@@ -352,8 +383,10 @@ __all__ = [
     "extract_proposals_from_text",
     "normalize_proposal",
     # runtime
+    "ToolboxGZipMiddleware",
     "detect_git_release",
     "init_sentry",
+    "install_gzip_middleware",
     "run_dual_uvicorn",
     "run_uvicorn",
     "serve_uvicorn_servers",
@@ -400,6 +433,7 @@ __all__ = [
     "zoneinfo_or_default",
     # ui (re-exported from toolbox_core.ui)
     "app_static_asset_urls",
+    "collect_modulepreload_urls",
     "create_lab_app",
     "get_app_accent",
     "get_ui_version_hash",
@@ -407,7 +441,9 @@ __all__ = [
     "manifest_response",
     "mount_app_static",
     "mount_toolbox_ui",
+    "rewrite_static_asset_attrs",
     "sw_response",
+    "toolbox_modulepreload_tags",
     "toolbox_ui_head_tags",
     "ui_asset_url",
     # uploads
