@@ -243,7 +243,7 @@ export function renderTurnElement(turn) {
   spinner.setAttribute("aria-label", "Working");
   const liveLabel = document.createElement("span");
   liveLabel.className = "live-status-text";
-  liveLabel.textContent = turn.status === "RUNNING" ? "Thinking / working in background…" : "Thinking…";
+  liveLabel.textContent = turn.status === "RUNNING" ? "Working in background…" : "Thinking…";
   const liveElapsed = document.createElement("span");
   liveElapsed.className = "chat-live-elapsed num";
   liveStatus.append(spinner, liveLabel, liveElapsed);
@@ -456,7 +456,7 @@ export function startRunningTopicPoll(topicId, turns = []) {
   };
 
   if (els.bgRunningBanner) {
-    if (els.bgRunningText) els.bgRunningText.textContent = "Thinking / working in background…";
+    if (els.bgRunningText) els.bgRunningText.textContent = "Working in background…";
     els.bgRunningBanner.hidden = false;
   }
   updateElapsed();

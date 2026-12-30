@@ -107,7 +107,7 @@ export function renderOverview() {
   $("cause-alloc-sub").textContent =
     ov.target_pct_sum && Math.abs(ov.target_pct_sum - 100) > 0.5
       ? `Cause targets currently sum to ${ov.target_pct_sum.toFixed(1)}% (adjust in Thesis & Settings).`
-      : "Vertical ticks mark target weights. Click any cause to filter your organizations.";
+      : "Vertical ticks mark target weights.";
 
   renderCauseAllocationBars($("cause-bars-host"), ov.cause_allocation, (causeId) => {
     state.orgCauseFilter = causeId;

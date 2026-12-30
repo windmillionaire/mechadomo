@@ -8,7 +8,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
         "name": "Quick Choice",
         "mode": "quick",
         "reversibility": "two_way",
-        "tagline": "Break out of an everyday or medium loop in 2–5 minutes.",
+        "tagline": "Fast framework for everyday reversible choices.",
         "good_enough_bar": "Reversible choice — pick the clearest workable option and move on.",
         "options": [],
         "criteria": [

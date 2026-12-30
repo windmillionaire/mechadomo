@@ -14,7 +14,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "destination_comparison",
         "label": "Destination Shortlist",
         "stage": "destinations",
-        "description": "Compare candidate destinations side by side with weather, flight time, budget, pros/cons, and map coordinates.",
+        "description": "Compare destinations by weather, flight time, budget, and tradeoffs.",
         "schema_hint": """{
   "template_type": "destination_comparison",
   "stage": "destinations",
@@ -44,7 +44,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "route_options",
         "label": "Multi-Leg Route Options",
         "stage": "destinations",
-        "description": "Compare complete multi-city itineraries with ordered stops, nights per stop, transit links, and map coordinates.",
+        "description": "Compare multi-city routes with stops, nights, and transit.",
         "schema_hint": """{
   "template_type": "route_options",
   "stage": "destinations",
@@ -90,7 +90,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "flight_transit_matrix",
         "label": "Flights & Transit Matrix",
         "stage": "flights",
-        "description": "Compare outbound, return, and between-leg flights, trains, ferries, or car rentals with times, stops, and prices.",
+        "description": "Compare flights, trains, ferries, and rentals by time and price.",
         "schema_hint": """{
   "template_type": "flight_transit_matrix",
   "stage": "flights",
@@ -123,7 +123,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "stay_comparison",
         "label": "Stay & Neighborhood Board",
         "stage": "accommodations",
-        "description": "Compare hotels, ryokans, or apartments for a leg with neighborhood context, nightly rates, cancellation terms, and map pins.",
+        "description": "Compare stays by neighborhood, nightly rate, and cancellation terms.",
         "schema_hint": """{
   "template_type": "stay_comparison",
   "stage": "accommodations",
@@ -155,7 +155,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "activity_food_shortlist",
         "label": "Activities & Food Shortlist",
         "stage": "schedule",
-        "description": "Curated restaurants, sights, cafes, day trips, and experiences that can be approved and added straight to a day or Ideas Pool.",
+        "description": "Restaurants, sights, and activities ready to vote on and schedule.",
         "schema_hint": """{
   "template_type": "activity_food_shortlist",
   "stage": "schedule",
@@ -187,7 +187,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "day_plan_proposal",
         "label": "Day-by-Day Plan Proposal",
         "stage": "schedule",
-        "description": "Proposed structured schedule across one or more days that can be reviewed and applied onto the trip calendar.",
+        "description": "Draft multi-day schedule ready to apply to the calendar.",
         "schema_hint": """{
   "template_type": "day_plan_proposal",
   "stage": "schedule",
@@ -227,7 +227,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "id": "prep_checklist",
         "label": "Prep & Packing Checklist",
         "stage": "schedule",
-        "description": "Visas, eSIM, transit cards, reservation lead times, and packing checklist saved offline in /plan.",
+        "description": "Visas, connectivity, bookings, and packing list saved offline.",
         "schema_hint": """{
   "template_type": "prep_checklist",
   "stage": "schedule",

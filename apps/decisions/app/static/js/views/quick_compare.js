@@ -31,10 +31,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
   const optTitleWrap = document.createElement("div");
   const oh3 = document.createElement("h3");
   oh3.textContent = "Step 2 · Options (Keep to 2–4)";
-  const osub = document.createElement("p");
-  osub.className = "muted tiny";
-  osub.textContent = "Enter the options you're weighing, or ask the adviser to suggest some.";
-  optTitleWrap.append(oh3, osub);
+  optTitleWrap.append(oh3);
 
   const optHeadActs = document.createElement("div");
   optHeadActs.className = "action-row";
@@ -217,10 +214,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
   const critTitleWrap = document.createElement("div");
   const ch3 = document.createElement("h3");
   ch3.textContent = "What Actually Matters? (1–3 Key Factors)";
-  const csub = document.createElement("p");
-  csub.className = "muted tiny";
-  csub.textContent = "Add the 1–3 factors that matter most, or ask the adviser to suggest them.";
-  critTitleWrap.append(ch3, csub);
+  critTitleWrap.append(ch3);
   const genCritBtn = document.createElement("button");
   genCritBtn.type = "button";
   genCritBtn.className = "btn btn-ai btn-sm";

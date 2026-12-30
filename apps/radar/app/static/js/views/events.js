@@ -168,7 +168,7 @@ export function renderEventsTimeline() {
       if (!state.events.length) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
-        empty.textContent = "No matching events in this window. Tap + to add a flyer or link, or try Discover.";
+        empty.textContent = "No matching events in this window.";
         wrap.append(empty);
         return;
       }

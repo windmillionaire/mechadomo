@@ -36,15 +36,15 @@ export function renderPairwiseStep() {
   $("pairwise-apply-btn").hidden = !done;
 
   if (done) {
-    $("pairwise-progress").textContent = "All pairs compared — ready to apply calm, clean weights.";
+    $("pairwise-progress").textContent = "All pairs compared. Ready to apply weights.";
     const p = document.createElement("p");
-    p.textContent = `You completed ${total} quick head-to-head trade-offs. Click Apply Weights to update your 1–5 priorities automatically.`;
+    p.textContent = "Apply weights to update your 1–5 priority scores.";
     body.append(p);
     return;
   }
 
   const pair = pw.pairs[pw.index];
-  $("pairwise-progress").textContent = `Comparison ${pw.index + 1} of ${total} · Just pick the one that matters more right now`;
+  $("pairwise-progress").textContent = `Comparison ${pw.index + 1} of ${total}`;
 
   const prompt = document.createElement("p");
   prompt.textContent = "If you had to give up a little of one to protect the other, which matters more?";

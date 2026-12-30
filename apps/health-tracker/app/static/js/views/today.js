@@ -662,7 +662,7 @@ export function renderDailyPlaybook(interventions) {
   if (!pinned.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No active habits or experiments yet. Ask the AI Advisor to suggest one!";
+    p.textContent = "No active habits or experiments.";
     list.append(p);
     return;
   }

@@ -787,7 +787,7 @@ async function saveConfig() {
     accents.merge(state.config);
     setDirty(false);
     renderApps();
-    banners.showBanner("Saved! Connected VMs will pick up allowlist changes within ~30 seconds.", "ok");
+    banners.showBanner("Saved. Connected VMs sync within ~30 seconds.", "ok");
   } catch {
     banners.showError("Network error while saving configuration.");
   } finally {

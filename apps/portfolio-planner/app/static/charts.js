@@ -809,7 +809,7 @@ export function renderTreasuryCurveChart(container, curve) {
   if (!curve?.available || !activeTenors.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Official U.S. Treasury yield curve unavailable right now. Click Refresh Yields to retry.";
+    p.textContent = "U.S. Treasury yield curve unavailable. Refresh yields to retry.";
     container.append(p);
     return;
   }

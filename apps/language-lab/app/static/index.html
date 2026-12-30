@@ -24,8 +24,7 @@
       </div>
       <h1>Language Lab</h1>
       <p class="auth-sub muted">
-        Mobile-first FSRS flashcards, two-pass Gemini Neon accent &amp; intelligibility coaching,
-        curated YouTube shadowing, and your sandboxed AI Language Tutor.
+        Spaced-repetition flashcards, pronunciation coaching, video shadowing, and AI tutor.
       </p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -70,7 +69,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Language Tutor</span>
             </span>
-            <div class="muted tiny">Sandboxed agy · Profile, Trouble Log &amp; Deck proposals</div>
+            <div class="muted tiny">Cards, drills, and profile updates</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh tutor thread">
@@ -96,7 +95,7 @@
         <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
           <button type="button" class="tb-chip" data-quick-prompt="Look at my Accent Trouble Log and recent speaking attempts. Propose a targeted 4-phrase minimal-pair or scenario speaking drill plus 5 flashcards to fix my #1 recurring sound issue."><span>Drill trouble spots</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Create 6 practical café, dining, and shopping flashcards tailored to my active language profile, level, and spoken/listening dialect."><span>Café &amp; dining deck</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Let's do a quick live-text café or restaurant roleplay in my target language! Play a friendly local using natural everyday speech for my listening dialect. Start with one short opening line and wait for my reply."><span>Live roleplay</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Run a short café or restaurant roleplay in my target language using natural local speech. Start with one brief line and wait for my reply."><span>Live roleplay</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Quiz me on 5 high-frequency everyday expressions, polite requests, and local signs/menu words for my active language profile, one question at a time."><span>Everyday vocab quiz</span></button>
         </div>
 
@@ -113,7 +112,7 @@
             data-lpignore="true"
             data-bwignore="true"
             data-form-type="other"
-            placeholder="Ask for cards, speaking drills, grammar tips, or roleplay... (Enter to send)"
+            placeholder="Ask for cards, drills, or roleplay..."
           ></textarea>
           <div class="row-between">
             <span id="advisor-status" class="muted tiny" role="status" aria-live="polite">Ready</span>
@@ -193,7 +192,7 @@
 
             <div id="review-empty" class="empty-state" hidden>
               <h2>All caught up for now</h2>
-              <p class="muted">You've cleared every due card in this deck. Ready for a 5-minute immersion clip or a live speaking drill?</p>
+              <p class="muted">No due cards left in this deck.</p>
               <div class="row-inline wrap-center">
                 <button type="button" class="btn btn-primary" data-jump-tab="watch"><span>Open Watch Immersion</span></button>
                 <button type="button" class="btn btn-secondary" data-jump-tab="speak"><span>Practice Speaking</span></button>
@@ -208,7 +207,7 @@
               <div class="section-head">
                 <div>
                   <h2>YouTube Immersion &amp; Shadowing</h2>
-                  <p class="muted small-copy">Curate real-speed local clips, extract timestamped phrases with Gemini, loop-shadow, and mine straight to FSRS flashcards.</p>
+                  <p class="muted small-copy">Save local clips, loop phrases, and mine flashcards.</p>
                 </div>
                 <span id="yt-status-pill" class="badge">Paste URL Ready</span>
               </div>
@@ -219,7 +218,7 @@
                   id="video-url-input"
                   class="tb-input"
                   type="text"
-                  placeholder="Paste any public YouTube URL (e.g. https://youtu.be/...)"
+                  placeholder="Paste YouTube URL..."
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -244,7 +243,7 @@
                     id="video-search-input"
                     class="tb-input"
                     type="text"
-                    placeholder="Custom YouTube topic (e.g. everyday street food vlog)..."
+                    placeholder="Topic (e.g. street food)"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -325,7 +324,7 @@
               <div class="section-head">
                 <div>
                   <h2 id="speak-stage-title">Accent &amp; Intelligibility Lab</h2>
-                  <p id="speak-stage-sub" class="muted small-copy">Record 5–45 seconds. Pass 1 listens blind without your script; Pass 2 coaches intelligibility for your target dialect.</p>
+                  <p id="speak-stage-sub" class="muted small-copy">Record 5–45s for blind comprehension and dialect coaching.</p>
                 </div>
                 <div class="row-inline wrap">
                   <div id="speak-mode-toggle" class="tb-segmented" role="group" aria-label="Accent evaluation mode">
@@ -350,7 +349,7 @@
                     id="free-target-input"
                     class="tb-input"
                     type="text"
-                    placeholder="e.g. A phrase you want to practice out loud..."
+                    placeholder="Intended phrase (optional)"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -536,7 +535,7 @@
               class="tb-textarea"
               rows="3"
               data-autofill-text="true"
-              placeholder="e.g. Paste a phrase, vocab list, or notes from a textbook, menu, or sign..."
+              placeholder="Paste a phrase, vocab list, or notes..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -547,7 +546,7 @@
 
           <div id="card-autofill-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
-              <span class="autofill-dropzone-title">Upload a menu, street sign, or textbook photo / PDF</span>
+              <span class="autofill-dropzone-title">Attach photo or PDF</span>
               <span id="card-autofill-hint" class="muted tiny">Drag &amp; drop or paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>)</span>
             </div>
             <button type="button" id="card-autofill-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true" aria-describedby="card-autofill-hint">
@@ -728,7 +727,7 @@
               class="tb-textarea"
               rows="3"
               data-autofill-text="true"
-              placeholder="e.g. Ordering at a neighborhood café, or practicing tricky minimal pairs..."
+              placeholder="Describe a scenario or paste dialogue..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -739,7 +738,7 @@
 
           <div id="drill-autofill-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
-              <span class="autofill-dropzone-title">Attach a café menu or dialogue photo / PDF</span>
+              <span class="autofill-dropzone-title">Attach photo or PDF</span>
               <span id="drill-autofill-hint" class="muted tiny">Drag &amp; drop or paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>)</span>
             </div>
             <button type="button" id="drill-autofill-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true" aria-describedby="drill-autofill-hint">
@@ -813,7 +812,7 @@
       </div>
       <div class="tb-dialog-body">
         <p class="muted small-copy">
-          Skip beginner busywork. Answer what you know naturally (or leave blank if unsure) — Gemini Neon will calibrate your CEFR level and daily pace.
+          Answer naturally or leave blank if unsure to calibrate your CEFR level and daily pace.
         </p>
         <div id="placement-items-host" class="stack-list"></div>
         <div id="placement-result-host" class="placement-result" hidden></div>

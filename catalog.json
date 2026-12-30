@@ -12,7 +12,7 @@
   "apps": {
     "study": {
       "name": "Study Studio",
-      "tagline": "Private family & student AI tutor with Python math verification, photo-graded practice tests, and isolated HTML study tools",
+      "tagline": "AI tutor with verified math, graded practice tests, and study tools",
       "category": "learning",
       "path": "apps/study-studio",
       "group": "studio",
@@ -56,7 +56,7 @@
     },
     "travel": {
       "name": "Travel Planner",
-      "tagline": "Collaborative multi-stage trip workbench with voting boards, Leaflet maps, and offline pocket itinerary PWA",
+      "tagline": "Shared trip planner with voting boards, maps, and offline itinerary",
       "category": "planning",
       "path": "apps/travel-planner",
       "group": "studio",
@@ -92,7 +92,7 @@
     },
     "portfolio": {
       "name": "Portfolio Planner",
-      "tagline": "Privacy-first asset allocation, tax-aware rebalancing, What-If flyer sizing, and AI Portfolio Advisor",
+      "tagline": "Asset allocation, tax-aware rebalancing, and portfolio advisor",
       "category": "finance",
       "path": "apps/portfolio-planner",
       "group": "advisor",
@@ -133,7 +133,7 @@
     },
     "spending": {
       "name": "Spending Tracker",
-      "tagline": "Local CSV personal & business spending ledger, AI merchant categorizer, and AI Finance Advisor",
+      "tagline": "CSV spending ledger, merchant categorizer, and finance advisor",
       "category": "finance",
       "path": "apps/spending-tracker",
       "group": "advisor",
@@ -189,7 +189,7 @@
     },
     "health": {
       "name": "Health Tracker",
-      "tagline": "Offline-capable quick health logger, screenshot & lab PDF extractor, habit experiments, and AI Health Advisor",
+      "tagline": "Health logger, lab PDF extractor, habit experiments, and advisor",
       "category": "wellbeing",
       "path": "apps/health-tracker",
       "group": "advisor",
@@ -226,7 +226,7 @@
     },
     "focus": {
       "name": "Focus Lab",
-      "tagline": "Timestamped focus/mood/energy/meds notebook, 7-day habit experiments deck, and AI Advisor sidebar",
+      "tagline": "Focus, mood, energy, and medication log with 7-day experiments",
       "category": "wellbeing",
       "path": "apps/focus-lab",
       "group": "advisor",
@@ -262,7 +262,7 @@
     },
     "language": {
       "name": "Language Lab",
-      "tagline": "Mobile-first AI language PWA with FSRS flashcards, two-pass Gemini accent coaching, curated YouTube shadowing, and an AI Tutor",
+      "tagline": "Spaced-repetition flashcards, accent coaching, and shadowing tutor",
       "category": "learning",
       "path": "apps/language-lab",
       "group": "advisor",
@@ -303,7 +303,7 @@
     },
     "giving": {
       "name": "Giving Planner",
-      "tagline": "DAF & charitable giving portfolio, Schwab CSV history import, IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor",
+      "tagline": "DAF portfolio, grant history, Form 990 lookup, and giving advisor",
       "category": "finance",
       "path": "apps/giving-planner",
       "group": "advisor",
@@ -351,7 +351,7 @@
     },
     "decisions": {
       "name": "Decisions",
-      "tagline": "Low-cognitive-load decision workbench with 6-step AI-led Guided mode, Quick & Deep flows, pairwise priority check, calibration journal, and AI Adviser",
+      "tagline": "Guided decision workbench with pairwise ranking and calibration log",
       "category": "wellbeing",
       "path": "apps/decisions",
       "group": "advisor",
@@ -387,7 +387,7 @@
     },
     "schedule": {
       "name": "Schedule",
-      "tagline": "Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, and AI Schedule Advisor",
+      "tagline": "Day-bucket scheduler with capacity limits and multi-day planning",
       "category": "planning",
       "path": "apps/schedule",
       "group": "advisor",
@@ -423,7 +423,7 @@
     },
     "learn": {
       "name": "Learn",
-      "tagline": "Mobile-first curiosity & rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, searchable Atlas & Reading/Watch Shelf, and an AI Guide",
+      "tagline": "Structured micro-lessons, flashcards, topic atlas, and reading shelf",
       "category": "learning",
       "path": "apps/learn",
       "group": "advisor",
@@ -470,7 +470,7 @@
     },
     "picks": {
       "name": "Picks",
-      "tagline": "Interactive taste-driven book & movie suggestions with verified covers, trailers, personal library filtering, AI Curator drawer, and optional external sync",
+      "tagline": "Book and movie recommendations matched to your library and taste",
       "category": "personal",
       "path": "apps/picks",
       "group": "advisor",
@@ -506,7 +506,7 @@
     },
     "radar": {
       "name": "Radar",
-      "tagline": "Personal places & events radar with neighborhood lookup, Leaflet maps, Google Places verification, and AI Scout discovery",
+      "tagline": "Saved places and local events with maps and neighborhood search",
       "category": "personal",
       "path": "apps/radar",
       "group": "advisor",

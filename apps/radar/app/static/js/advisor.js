@@ -62,7 +62,7 @@ function renderRadarEmptyState() {
   const empty = document.createElement("p");
   empty.className = "muted tiny";
   empty.textContent =
-    "Ask AI Scout what's near a neighborhood, what's coming up next month, or for taste-matched recommendations.";
+    "Ask what's near a neighborhood, what's coming up, or for recommendations.";
   return empty;
 }
 
@@ -131,9 +131,9 @@ export function initAdvisor() {
     starterPrompts: () => {
       const home = state.preferences?.home_area || state.preferences?.home_city || "Brooklyn";
       return [
-        `I'm in ${home} right now — what on my list should I check out?`,
+        `What's on my list near ${home}?`,
         "What's going on next month?",
-        `What are some good Jamaican restaurants in ${home}?`,
+        `Scout dinner spots in ${home}`,
       ];
     },
     renderEmptyState: renderRadarEmptyState,

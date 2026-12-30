@@ -167,7 +167,7 @@ function ensureAdvisorCtrl() {
     renderEmptyState: () => {
       const welcome = document.createElement("div");
       welcome.className = "chat-empty-state";
-      welcome.textContent = `Ask anything about your Personal or ${llcLabel()} spending, specific merchants, or life-planning scenarios using live Portfolio Planner context.`;
+      welcome.textContent = `Ask about Personal or ${llcLabel()} spending, merchants, rules, or runway scenarios.`;
       return welcome;
     },
     quickPromptSelector: "[data-quick-prompt]",

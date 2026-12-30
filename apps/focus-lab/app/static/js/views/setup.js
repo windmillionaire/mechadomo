@@ -205,7 +205,7 @@ export function renderSetupTab() {
   if (!visibleMeds.length) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "No medications added yet. Click \"+ Add medication\" to scan a bottle or enter one manually.";
+    p.textContent = "No medications added yet.";
     box.append(p);
     return;
   }

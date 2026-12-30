@@ -234,7 +234,7 @@ export async function uploadFileList(fileList, { throwOnError = false } = {}) {
       });
     }
     renderPendingAttachments();
-    els.uploadStatus.textContent = `Staged ${files.length} file(s) — ask a question or pick a quick action.`;
+    els.uploadStatus.textContent = `${files.length} file(s) ready.`;
     setTimeout(() => { els.uploadStatus.textContent = ""; }, 4000);
     focusIfFinePointer(els.promptInput);
     return true;

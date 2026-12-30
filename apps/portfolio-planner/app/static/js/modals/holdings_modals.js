@@ -400,7 +400,7 @@ export function wireHoldingsModals() {
  */
 export async function openSnapshotsDialog(acc) {
   $("snapshots-dialog-title").textContent = `Snapshot History — ${acc.name}`;
-  $("snapshots-dialog-sub").textContent = "Inspect dated statements or interim rebalance snapshots, compare per-ticker changes vs prior snapshots, or delete mistaken snapshots.";
+  $("snapshots-dialog-sub").textContent = "Compare holdings across dated statements and interim snapshots.";
   const wrap = $("snapshots-history-wrap");
   const diffWrap = $("snapshots-diff-wrap");
   wrap.replaceChildren(el("p", { className: "muted", textContent: "Loading snapshots..." }));

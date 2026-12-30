@@ -65,8 +65,8 @@ export function wireImports() {
     if (!prevEl) return;
     if (!rows.length) {
       prevEl.textContent = qpInput?.value.trim()
-        ? "Could not parse holding rows yet — try 'VTI 120 $34,200' or paste a brokerage table."
-        : "Paste rows or a screenshot to stage into Review & Confirm.";
+        ? "No valid rows found — try 'VTI 120 $34,200' or paste a table."
+        : "";
       return;
     }
     const total = rows.reduce((s, r) => s + Number(r.market_value_usd || 0), 0);

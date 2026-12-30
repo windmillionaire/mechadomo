@@ -22,11 +22,9 @@ export function openLightbox(media, lesson = null) {
 
 // ── Illustration Generator Dialog ───────────────────────────────────────────
 
-function defaultIllustrationPlaceholder(lesson, sectionId, style) {
+function defaultIllustrationPlaceholder(_lesson, _sectionId, style) {
   const styleNoun = ILLUSTRATION_STYLE_NOUNS[style] || "visual diagram";
-  const sec = sectionId ? (lesson?.sections || []).find((s) => s.id === sectionId) : null;
-  const focusTitle = sec?.heading || lesson?.title || "this topic";
-  return `Create a clear, memorable ${styleNoun} illustrating “${focusTitle}”`;
+  return `Optional details for this ${styleNoun}...`;
 }
 
 export function setIllustrationStyle(style) {

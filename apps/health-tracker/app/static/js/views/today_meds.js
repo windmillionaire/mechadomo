@@ -96,7 +96,7 @@ export function renderMedStacks(stacks, prnMeds = []) {
     const p = document.createElement("p");
     p.className = "muted";
     p.style.fontSize = "0.85rem";
-    p.textContent = "No recurring medications or supplements set up yet.";
+    p.textContent = "No scheduled medications or supplements.";
     list.append(p);
     return;
   }

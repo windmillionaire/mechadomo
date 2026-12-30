@@ -26,7 +26,7 @@ logger = logging.getLogger("schedule.config")
 
 APP_KEY = "schedule"
 APP_NAME = "Schedule"
-APP_TAGLINE = "Calm day-bucket planner for turning obligations, projects, and want-tos into realistic days."
+APP_TAGLINE = "Plan obligations, projects, and downtime into realistic days."
 ENV_PREFIX = "SCHEDULE"
 DEFAULT_PORT = 8180
 

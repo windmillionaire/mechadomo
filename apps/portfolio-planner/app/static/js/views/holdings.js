@@ -485,7 +485,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
           el("p", {
             className: "muted",
             style: { fontSize: "0.82rem", marginTop: "0.15rem" },
-            textContent: "Tickers merged across all accounts for true concentration, blended basis, and wash-sale visibility. Click any account pill to edit lots.",
+            textContent: "Merged across accounts for concentration, blended basis, and wash-sale checks.",
           }),
         ),
         el("strong", { className: "num", style: { fontSize: "1.05rem" }, textContent: fmtUsd(totalFilteredUsd) }),
@@ -539,7 +539,7 @@ function _renderAccountsListBody() {
       el(
         "div",
         { className: "card" },
-        el("p", { className: "muted", textContent: "No accounts added yet. Upload a statement above or click + Add Account." }),
+        el("p", { className: "muted", textContent: "No accounts yet. Upload a statement or add an account above." }),
       ),
     );
     return;
@@ -681,7 +681,7 @@ function _renderAccountsListBody() {
     );
 
     if (!filteredHoldings.length) {
-      card.append(el("p", { className: "muted", textContent: "No holdings recorded yet. Click + Holding or import a statement." }));
+      card.append(el("p", { className: "muted", textContent: "No holdings recorded yet." }));
     } else {
       const tbody = el("tbody");
       for (const h of filteredHoldings) {

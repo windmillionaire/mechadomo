@@ -196,7 +196,7 @@ function renderMedComparison(mc, series = []) {
   if (!mc || (mc.med.days === 0 && mc.no_med.days === 0 && !(mc.by_medication?.length))) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "Log medication taps (Took / Skipped) to compare focus and mood with vs. without each medication.";
+    p.textContent = "Log medication status to compare med vs. no-med days.";
     box.append(p);
     return;
   }
@@ -460,7 +460,7 @@ export function renderPatternsTab() {
   const mShort = mLbl.slice(0, 1).toUpperCase();
   const eShort = eLbl.slice(0, 1).toUpperCase();
 
-  $("med-window-sub").textContent = `Last ${state.windowDays} days — comparing days with vs. without medication.`;
+  $("med-window-sub").textContent = `Last ${state.windowDays} days`;
   $("trend-heading").textContent = `Last ${state.windowDays} Days`;
 
   const mw = analytics.mood_watch;
@@ -508,7 +508,7 @@ export function renderPatternsTab() {
   if (!hasTod) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "Log entries across the day to see morning, afternoon, and evening averages.";
+    p.textContent = "No entries in this timeframe.";
     todBox.append(p);
   } else {
     for (const [key, label] of [
@@ -596,7 +596,7 @@ export function renderPatternsTab() {
   if (!sigs.length) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "Correlations appear once tags have 2+ days with and 2+ days without.";
+    p.textContent = "Not enough tagged days yet.";
     sigBox.append(p);
   } else {
     const visibleSigs = state.showAllSignals ? sigs : sigs.slice(0, 8);

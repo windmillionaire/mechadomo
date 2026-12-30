@@ -238,7 +238,7 @@ export function renderActiveRebalancePlan() {
       el("p", {
         className: "muted",
         textContent:
-          "No checklists yet. Click 'Plan Trades' above to collaborate on a tax-aware trade list, or promote an idea from What-If Lab.",
+          "No checklists yet. Plan trades with AI Advisor, add a trade, or promote a What-If scenario.",
       }),
     );
     return;
@@ -330,7 +330,7 @@ export function renderActiveRebalancePlan() {
       const noteIn = el("input", {
         type: "text",
         className: "checklist-inline-input checklist-note-input",
-        placeholder: "Execution notes (order #, settled date...)",
+        placeholder: "Order #, settled date…",
         value: act.notes || "",
       });
       noteIn.addEventListener("change", async () => {

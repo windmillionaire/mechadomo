@@ -72,7 +72,7 @@ export function renderTrendChart(
   if (!hasAny) {
     const empty = document.createElement("p");
     empty.className = "muted small-note";
-    empty.textContent = `Log a couple days to see your ${days}-day chart here.`;
+    empty.textContent = `Log at least 2 days to plot the ${days}-day chart.`;
     container.append(empty);
     return;
   }
@@ -492,7 +492,7 @@ export function renderTrendChart(
   const hint = document.createElement("span");
   hint.className = "muted tiny";
   hint.style.marginInlineStart = "auto";
-  hint.textContent = "Hover or tap a day · Click to open entries";
+  hint.textContent = "Select a day to view entries";
   legend.append(hint);
   container.append(legend);
 }
@@ -521,7 +521,7 @@ export function renderPostDoseChart(
     const empty = document.createElement("p");
     empty.className = "muted small-note";
     empty.textContent =
-      "Log 'Took med' plus follow-up check-ins later the same day to map your post-dose onset, peak, and wear-off curve.";
+      "Log a dose plus later check-ins on the same day to plot the curve.";
     container.append(empty);
     return;
   }

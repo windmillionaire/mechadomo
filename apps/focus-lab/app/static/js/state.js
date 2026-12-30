@@ -270,7 +270,7 @@ export function syncProfileTzUi(pinnedTz = "") {
       ? `Following device timezone automatically (${deviceTz}).`
       : "Following device timezone automatically.";
   } else if (deviceTz && pinnedTz !== deviceTz) {
-    hint.textContent = `Pinned to ${pinnedTz} (this device is in ${deviceTz}). Click Auto to follow your device.`;
+    hint.textContent = `Pinned to ${pinnedTz} (device: ${deviceTz}). Select Auto to follow device.`;
   } else {
     hint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
   }

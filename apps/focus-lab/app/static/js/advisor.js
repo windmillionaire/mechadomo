@@ -355,7 +355,7 @@ export function wireAdvisorEvents() {
       const welcome = document.createElement("div");
       welcome.className = "chat-msg chat-msg-assistant";
       welcome.textContent =
-        "Ask if any patterns show up in your logs, tell me something you want to try for a week, or let me know if you want to rename any buttons or clean up tags.";
+        "Ask about patterns in your logs, draft a 7-day experiment, or adjust button labels and tags.";
       return welcome;
     },
     formatToolStep: (st) => {

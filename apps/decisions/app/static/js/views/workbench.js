@@ -428,7 +428,7 @@ export function renderStepFrame(container, dec) {
   h3.textContent = "Step 1 · Unload Your Head";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "Optional brain dump — jot whatever is on your mind, then move to Step 2 or ask the adviser to help untangle it.";
+  sub.textContent = "Optional notes or context before listing options.";
   headText.append(h3, sub);
   head.append(headText);
   card.append(head);
@@ -462,7 +462,7 @@ export function renderStepFrame(container, dec) {
   const dumpLbl = document.createElement("label");
   dumpLbl.textContent = "What's swirling in your head about this?";
   const dumpTa = makeTextarea(
-    "Optional: half-formed thoughts, constraints, or gut feelings.",
+    "Constraints, context, or initial thoughts...",
     4,
   );
   const initialDump = (dec.brain_dump || "").trim();
@@ -501,7 +501,7 @@ export function renderStepFrame(container, dec) {
   nudge.className = "calm-nudge";
   const nudgeTxt = document.createElement("span");
   nudgeTxt.className = "tiny";
-  nudgeTxt.textContent = "Want the adviser to turn your notes into a starting board?";
+  nudgeTxt.textContent = "Draft starter options and priorities from your notes.";
   const nudgeBtns = document.createElement("div");
   nudgeBtns.className = "action-row";
 
@@ -544,7 +544,7 @@ export function renderStepFrame(container, dec) {
   qField.className = "field";
   const qLbl = document.createElement("label");
   qLbl.textContent = "Specific question (optional subtitle)";
-  const qIn = makeInput("text", "Only needed if you want a more specific question pinned below the title");
+  const qIn = makeInput("text", "Specific framing question");
   qIn.value = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
   qIn.addEventListener("input", () => {
     dec.core_question = qIn.value;
@@ -556,7 +556,7 @@ export function renderStepFrame(container, dec) {
   barField.className = "field";
   const barLbl = document.createElement("label");
   barLbl.textContent = "What would feel 'good enough'?";
-  const barIn = makeInput("text", "e.g. A path I feel calm trying for a year");
+  const barIn = makeInput("text", "e.g. Workable for one year");
   barIn.value = dec.good_enough_bar || "";
   barIn.addEventListener("input", () => {
     dec.good_enough_bar = barIn.value;
@@ -580,7 +580,7 @@ export function renderStepFrame(container, dec) {
   oosField.className = "field";
   const oosLbl = document.createElement("label");
   oosLbl.textContent = "Not trying to solve right now";
-  const oosIn = makeInput("text", "e.g. Don't need to figure out my whole 10-year career today");
+  const oosIn = makeInput("text", "e.g. Long-term 10-year plan");
   oosIn.value = dec.out_of_scope || "";
   oosIn.addEventListener("input", () => {
     dec.out_of_scope = oosIn.value;

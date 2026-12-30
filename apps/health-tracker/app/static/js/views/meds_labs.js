@@ -688,7 +688,7 @@ export function renderMedsLabsProfile(prof) {
         : "Following device timezone automatically.";
       tzHint.className = "muted";
     } else if (deviceTz && pinnedTz !== deviceTz) {
-      tzHint.textContent = `Pinned to ${pinnedTz} (this device is in ${deviceTz}). Click Auto to follow your device.`;
+      tzHint.textContent = `Pinned to ${pinnedTz} (device: ${deviceTz}). Select Auto to follow device.`;
       tzHint.className = "text-warm";
     } else {
       tzHint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;

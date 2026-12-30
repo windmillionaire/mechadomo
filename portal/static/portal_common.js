@@ -231,7 +231,7 @@ export function renderVmStatusBadge({
     wakeVmBtn.hidden = true;
   } else {
     vmBadgeText.textContent = "VM Asleep";
-    if (vmHint) vmHint.textContent = "Select an app to wake and open it.";
+    if (vmHint) vmHint.textContent = "";
     wakeVmBtn.hidden = false;
   }
 }

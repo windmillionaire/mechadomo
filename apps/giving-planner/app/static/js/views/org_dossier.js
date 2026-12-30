@@ -481,7 +481,7 @@ export function renderOrgDossier(org) {
       const p = document.createElement("p");
       p.className = "muted";
       p.textContent =
-        "Scorecard recorded without written notes. Click Record / Update Audit or Audit with AI to add detailed analysis.";
+        "Scorecard saved with no written notes.";
       analysisBody.append(p);
     }
 
@@ -508,11 +508,11 @@ export function renderOrgDossier(org) {
     callout.className = "audit-empty-callout";
     const msg = document.createElement("div");
     const msgTitle = document.createElement("strong");
-    msgTitle.textContent = `Ready to evaluate ${merged.name}?`;
+    msgTitle.textContent = "No effectiveness audit yet";
     const msgSub = document.createElement("div");
     msgSub.className = "meta-inline";
     msgSub.textContent =
-      "Run an AI Giving Advisor audit (990 reserves + GiveWell/GWWC/independent reviews) or enter your own 5-axis scorecard.";
+      "Run an AI audit or record a 5-axis scorecard manually.";
     msg.append(msgTitle, msgSub);
     const acts = document.createElement("div");
     acts.className = "row-inline";
@@ -556,7 +556,7 @@ export function renderOrgDossier(org) {
       pdfLink.hidden = true;
     }
   } else {
-    $("dossier-990-summary").textContent = "Not synced yet. Click Fetch 990 or link an EIN via Edit / Score.";
+    $("dossier-990-summary").textContent = "Not synced yet. Fetch 990 data or link an EIN.";
     pdfLink.hidden = true;
   }
   renderOrg990MiniChart($("dossier-990-chart-host"), merged.filings_990 || []);

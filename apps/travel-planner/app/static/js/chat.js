@@ -210,10 +210,7 @@ export function renderAssistantContent(mdWrap, pendingHost, rawMarkdown, { isFin
       label.className = "tb-proposal-title";
       label.textContent = "Formatting structured travel data…";
       head.append(spinner, label);
-      const hint = document.createElement("p");
-      hint.className = "tb-proposal-summary";
-      hint.textContent = "Structured updates apply cleanly once the turn finishes.";
-      card.append(head, hint);
+      card.append(head);
       pendingHost.append(card);
     }
   }

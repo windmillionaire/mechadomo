@@ -196,7 +196,7 @@ def compute_routine_and_nudges(
         _add_nudge(
             {
                 "id": "evening_checkin",
-                "label": "Ready for Evening Check-In?",
+                "label": "Evening Check-In",
                 "action": "open_checkin",
                 "tone": "accent",
                 "source": "routine",
@@ -236,7 +236,7 @@ def compute_routine_and_nudges(
             _add_nudge(
                 {
                     "id": "bp_am",
-                    "label": "Taken BP yet?",
+                    "label": "Log morning BP",
                     "action": "prefill_omni",
                     "prefill_text": "BP ",
                     "tone": "neutral",
@@ -248,7 +248,7 @@ def compute_routine_and_nudges(
             _add_nudge(
                 {
                     "id": "bp_pm",
-                    "label": "Evening BP?",
+                    "label": "Log evening BP",
                     "action": "prefill_omni",
                     "prefill_text": "BP ",
                     "tone": "neutral",
@@ -262,7 +262,7 @@ def compute_routine_and_nudges(
         _add_nudge(
             {
                 "id": "weight_am",
-                "label": "Morning weigh-in?",
+                "label": "Log weight",
                 "action": "prefill_omni",
                 "prefill_text": "Weight ",
                 "tone": "neutral",
@@ -274,7 +274,7 @@ def compute_routine_and_nudges(
         _add_nudge(
             {
                 "id": "sleep_am",
-                "label": "How did you sleep?",
+                "label": "Log sleep",
                 "action": "prefill_omni",
                 "prefill_text": "Slept ",
                 "tone": "neutral",
@@ -297,7 +297,7 @@ def compute_routine_and_nudges(
             _add_nudge(
                 {
                     "id": "walk_habit",
-                    "label": "Get a walk in today?",
+                    "label": "Log walk",
                     "action": "prefill_omni",
                     "prefill_text": "30m walk",
                     "tone": "neutral",

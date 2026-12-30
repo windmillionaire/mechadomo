@@ -581,8 +581,8 @@ function renderTripIndex(trips, isOffline) {
     el("p", {
       className: "hero-desc",
       textContent: isOffline
-        ? "Showing trips saved on this device. Open any trip below even while offline or while the server is asleep."
-        : "Open any trip below to cache its full itinerary, hotel addresses, flight confirmations, and offline PDFs on this device.",
+        ? "Saved trips available offline on this device."
+        : "Open a trip to cache its itinerary and confirmations offline.",
     }),
   );
   rootEl.append(intro);
@@ -593,7 +593,7 @@ function renderTripIndex(trips, isOffline) {
         el("p", {
           className: "muted",
           textContent: isOffline
-            ? "No offline trip itineraries have been cached on this device yet. Connect online once and open a trip's /plan page."
+            ? "No trips cached offline yet. Open a trip while online to save it."
             : "No trips yet. Create a trip in the main workspace first.",
         }),
         el("a", { className: "btn btn-primary", href: "/", textContent: "Go to Travel Workspace" }),
@@ -991,7 +991,7 @@ function renderTripDossier(plan) {
 
       const ul = el("ul", { className: "day-items" });
       if (!day.items?.length) {
-        ul.append(el("li", { className: "muted small-text", textContent: "Open / exploratory day — no fixed activities scheduled yet." }));
+        ul.append(el("li", { className: "muted small-text", textContent: "Open day — nothing scheduled." }));
       } else {
         for (const it of day.items) {
           const isNextItem = Boolean(isToday && nextUp?.item?.id === it.id);
@@ -1140,7 +1140,7 @@ function renderTripDossier(plan) {
 
     const allDoneNote = el("p", {
       className: "small-text muted",
-      textContent: "All checklist items checked — turn off 'Hide Checked' to review.",
+      textContent: "All items checked.",
       hidden: true,
     });
 
@@ -1334,7 +1334,7 @@ async function init() {
         rootEl.replaceChildren(
           el("section", { className: "card" },
             el("h2", { textContent: "Sign in to load your trips" }),
-            el("p", { className: "muted", textContent: "Sign in once on Travel Planner, then open /plan to save itineraries offline on this device." }),
+            el("p", { className: "muted", textContent: "Sign in on Travel Planner to load and cache itineraries." }),
             el("a", { className: "btn btn-primary", href: "/", textContent: "Sign In" }),
           ),
         );

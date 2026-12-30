@@ -147,13 +147,7 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   const headLeft = document.createElement("div");
   const h3 = document.createElement("h3");
   h3.textContent = quickScale ? "Rate One Factor at a Time" : "Score One Priority at a Time";
-  const sub = document.createElement("p");
-  sub.className = "muted tiny";
-  sub.textContent =
-    scoredCount === 0
-      ? "Rate each option on one dimension at a time, or click Draft Starting Scores."
-      : "Focus on one dimension at a time — tap any rating to adjust it.";
-  headLeft.append(h3, sub);
+  headLeft.append(h3);
 
   const headActs = document.createElement("div");
   headActs.className = "action-row";
@@ -195,8 +189,8 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
           ? "Drafting tentative starting scores for you to react to…"
           : "Drafting scores for unscored priorities…",
         scoredCount === 0
-          ? "In a moment you can step through and tweak anything that feels off."
-          : "Your existing ratings stay intact — missing bubbles will fill in shortly.",
+          ? ""
+          : "Existing ratings are preserved.",
       ),
     );
     if (scoredCount === 0) {
@@ -320,7 +314,7 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   if (crit.is_dealbreaker) {
     const hint = document.createElement("p");
     hint.className = "muted tiny";
-    hint.textContent = "Marked Must-Have — tap 'Breaks must-have' on any option that doesn't meet this minimum bar.";
+    hint.textContent = "Flag any option that fails this requirement.";
     critInfo.append(hint);
   }
 
@@ -463,7 +457,7 @@ export function renderGutCheckCard(container, dec) {
   h3.textContent = "Gut-Check Flip";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "Imagine a coin forced you to pick each option right now. Notice your first reaction — relief or dread?";
+  sub.textContent = "If a coin chose each option, what is your immediate reaction?";
   text.append(h3, sub);
   head.append(text);
   card.append(head);
@@ -533,7 +527,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
   sh3.textContent = "Optional Stress-Tests (Open Only What Helps)";
   const ssub = document.createElement("p");
   ssub.className = "muted tiny";
-  ssub.textContent = "Helpful for hard-to-reverse choices — skip if the answer is already clear.";
+  ssub.textContent = "Optional checks for hard-to-reverse decisions.";
   stressCard.append(sh3, ssub);
 
   const st = { ...dec.stress_test };
@@ -560,13 +554,13 @@ export function renderDeepScoreStep(container, dec, analysis) {
   pmSum.textContent = "Premortem · Suppose 6 months from now this went poorly — why?";
   const pmBody = document.createElement("div");
   pmBody.className = "disclosure-body";
-  const pmTa = makeTextarea("What is the most plausible way the top option could disappoint you?", 2);
+  const pmTa = makeTextarea("Most likely way the top option could fail...", 2);
   pmTa.value = st.premortem || "";
   pmTa.addEventListener("input", () => {
     st.premortem = pmTa.value;
     saveStress();
   });
-  const mitIn = makeInput("text", "One simple safeguard or exit ramp against that risk...");
+  const mitIn = makeInput("text", "Safeguard or exit plan...");
   mitIn.value = st.mitigation || "";
   mitIn.addEventListener("input", () => {
     st.mitigation = mitIn.value;
@@ -592,7 +586,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
     f.className = "field";
     const l = document.createElement("label");
     l.textContent = lbl;
-    const inp = makeInput("text", `How will this choice feel ${lbl.toLowerCase()}?`);
+    const inp = makeInput("text", `Expected impact ${lbl.toLowerCase()}`);
     inp.value = st[fieldKey] || "";
     inp.addEventListener("input", () => {
       st[fieldKey] = inp.value;
@@ -611,7 +605,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
   infoSum.textContent = "Bounded 15-Minute Info Check (Stop Research Spirals)";
   const infoBody = document.createElement("div");
   infoBody.className = "disclosure-body";
-  const infoIn = makeInput("text", "Is there ONE quick 15-minute fact to verify before committing?");
+  const infoIn = makeInput("text", "One fact to verify in 15 min...");
   infoIn.value = st.info_check || "";
   infoIn.addEventListener("input", () => {
     st.info_check = infoIn.value;

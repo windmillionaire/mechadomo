@@ -85,7 +85,7 @@ export function renderSyncBadges() {
     cardTitle.textContent = "External Sync Connector";
     cardBadge.className = "badge";
     cardBadge.textContent = "Not configured";
-    metaRows.textContent = "Optional: drop a personal connector hook in data/custom_sync_hook.py to enable automatic two-way sync.";
+    metaRows.textContent = "Add data/custom_sync_hook.py to enable two-way sync.";
     pendingList.hidden = true;
     pullBtn.hidden = true;
     fullPullBtn.hidden = true;
@@ -198,7 +198,7 @@ export function renderTasteTab() {
   if (!creators.length) {
     const p = document.createElement("p");
     p.className = "muted tiny";
-    p.textContent = "Rate a few favorites to surface your top creators.";
+    p.textContent = "Rate items to list your top creators.";
     cWrap.append(p);
   } else {
     for (const c of creators) {

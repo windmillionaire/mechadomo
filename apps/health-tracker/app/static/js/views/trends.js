@@ -70,7 +70,7 @@ export function renderBpChart(dash) {
       { key: "bp_sys_pm", label: "Systolic (PM)", color: "var(--danger)", width: 2.2 },
       { key: "bp_dia_pm", label: "Diastolic (PM)", color: "var(--accent)", width: 2.0 },
     ];
-    emptyText = "No afternoon / evening (PM) blood pressure readings in this timeframe.";
+    emptyText = "No afternoon or evening (PM) BP readings in this window.";
   } else {
     lines = [
       { key: "bp_systolic", label: "Systolic", color: "var(--danger)", width: 2.2 },
@@ -150,7 +150,7 @@ export function renderTrendsTab(dash) {
     const p = document.createElement("p");
     p.className = "muted";
     p.textContent =
-      "Log a couple weeks of varied days to unlock sample-size-guarded correlations (requires ≥4 observations in each group).";
+      "Requires at least 4 observations per group across varied days.";
     corrsEl.append(p);
   } else {
     for (const c of corrs) {
@@ -249,7 +249,7 @@ export function renderTrendsTab(dash) {
     yMin: 1,
     yMax: 5,
     markers,
-    emptyText: "Log your Energy (1–5) during Evening Check-In to chart daily trends.",
+    emptyText: "Log Energy (1–5) in Check-In to chart daily trends.",
     lines: [{ key: "energy", label: "Energy", color: "var(--ok)", width: 2.1 }],
   });
 

@@ -494,7 +494,7 @@ export function renderHabitsTab() {
     empty.className = "stack-sm";
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "Things that worked during an experiment end up here so you remember what helps.";
+    p.textContent = "No habits yet. Graduated experiments appear here.";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn btn-secondary btn-sm";
@@ -667,7 +667,7 @@ function renderDealtCards(meta) {
     card.className = "card";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No untried options match that filter. Try switching Area to All or add a custom experiment.";
+    p.textContent = "No untried options match this filter. Switch Area to All or add a custom trial.";
     card.append(p);
     box.append(card);
     return;

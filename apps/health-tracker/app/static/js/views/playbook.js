@@ -26,7 +26,7 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
   if (!playbook.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No proven habits yet. When an experiment works, click 'Keep as Habit' to track it permanently.";
+    p.textContent = "No proven habits yet. Graduate an experiment to track it here.";
     activeEl.append(p);
   }
   for (const iv of playbook) {
@@ -116,7 +116,7 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
   if (!testing.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No active experiments running right now.";
+    p.textContent = "No active experiments.";
     testEl.append(p);
   }
   for (const iv of testing) {
@@ -218,7 +218,7 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
     if (!ideas.length) {
       const p = document.createElement("p");
       p.className = "muted";
-      p.textContent = "No saved ideas yet. Add one manually or tap + Idea on any AI Advisor reply.";
+      p.textContent = "No saved ideas yet.";
       ideasEl.append(p);
     }
     for (const iv of ideas) {
@@ -418,7 +418,7 @@ export function renderProtocolsSection(protocols = []) {
   if (!visible.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No protocols saved yet. Add a situational guide manually or tap + Protocol on any AI Advisor reply.";
+    p.textContent = "No protocols saved yet.";
     listEl.append(p);
     return;
   }

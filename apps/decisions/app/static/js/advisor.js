@@ -274,19 +274,17 @@ export function initAdvisorControllers() {
       if (sub) {
         sub.textContent = dec
           ? `Helping with: ${dec.title}`
-          : "Drafts starter lists you can keep, edit, or delete";
+          : "Drafts options, priorities, and scores";
       }
     },
     starterPrompts: buildQuickChipTuples,
     renderEmptyState: () => {
       const empty = document.createElement("div");
       empty.className = "chat-empty";
-      const strong = document.createElement("strong");
-      strong.textContent = "Ready when you are.";
       const p = document.createElement("p");
       p.textContent =
-        "Tell me what you're deciding and I'll draft concrete starter lists (options, priorities, or scores) in 1-click cards you can keep, edit, or delete — no open-ended questions.";
-      empty.append(strong, p);
+        "Describe what you are weighing to draft options, priorities, or scores as reviewable cards.";
+      empty.append(p);
       return empty;
     },
     formatToolSummary: (steps, live) =>

@@ -151,8 +151,8 @@ export function renderOverviewTab() {
             style: { fontSize: "0.84rem", marginTop: "0.2rem" },
             textContent:
               ov.legacy_handling_mode === "carve_out"
-                ? "Carved out from Core rebalance targets & flyer caps. Never auto-sold — preferred for DAF gifting & planned cash attrition."
-                : "Included in Total targets (Count & Dilute mode), locked from auto-sells — preferred for DAF gifting & planned cash attrition.",
+                ? "Carved out from Core targets and flyer caps. Excluded from auto-sells; preferred for DAF gifting."
+                : "Included in Total targets (Count & Dilute), excluded from auto-sells; preferred for DAF gifting.",
           }),
         ),
         el("button", {

@@ -45,7 +45,7 @@
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Travel Planner</h1>
-      <p class="auth-subtitle">Collaborative trip exploration, staged decision boards, and offline pocket itineraries.</p>
+      <p class="auth-subtitle">Shared trip boards, schedules, and offline itineraries.</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </section>
@@ -202,7 +202,7 @@
 
           <div id="chat-empty-state" class="empty-state">
             <h2>Plan a trip together</h2>
-            <p id="empty-state-copy">Create a trip, invite participants from the allowlist, compare destinations, flights, and stays with approvals &amp; comments, and build an offline pocket itinerary.</p>
+            <p id="empty-state-copy">Create a trip to compare options, vote with your group, and build an offline itinerary.</p>
             <button id="empty-new-trip-btn" type="button" class="btn btn-primary" hidden>Create First Trip</button>
           </div>
 
@@ -233,7 +233,7 @@
               <textarea
                 id="prompt-input"
                 class="chat-input"
-                placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3… (Enter to send, Shift+Enter for newline)"
+                placeholder="Ask about the trip or refine a board…"
                 rows="1"
                 autocomplete="off"
                 data-1p-ignore="true"
@@ -299,7 +299,7 @@
           <div class="board-pane-scroll">
             <div id="board-empty" class="empty-state">
               <h2>Select or create a trip</h2>
-              <p>Each stage — Destinations, Flights &amp; Transit, Stays, and Schedule — keeps structured boards, participant approvals, comments, and locked decisions.</p>
+              <p>Boards, votes, and locked decisions for each stage appear here.</p>
             </div>
             <div id="pending-updates-host" class="pending-updates-host" hidden></div>
             <div id="board-content" class="board-content" hidden></div>
@@ -340,7 +340,7 @@
         </div>
         <label class="field" for="trip-budget-input">
           <span>Budget &amp; travel style notes (optional)</span>
-          <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Mid-upscale boutique stays, food-focused, ~10 days" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Boutique stays, ~10 days" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="trip-desc-input">
           <span>Overview / constraints (optional)</span>
@@ -348,7 +348,7 @@
         </label>
         <fieldset class="field-group">
           <legend>Participants from App Allowlist</legend>
-          <p class="muted-small">Admins see all trips automatically. Checked members gain access to this trip immediately (even before first login).</p>
+          <p class="muted-small">Admins see all trips. Checked members get immediate access.</p>
           <div id="trip-members-checklist" class="members-checklist"></div>
         </fieldset>
       </div>
@@ -378,7 +378,7 @@
         <div id="art-starter-checklist-box" class="starter-checklist-box" hidden>
           <div class="starter-checklist-head">
             <strong>Instant Starter Checklists</strong>
-            <span class="muted-small">$0 AI · ready offline in /plan immediately</span>
+            <span class="muted-small">No AI · works offline in /plan</span>
           </div>
           <div class="starter-checklist-grid">
             <button type="button" class="starter-checklist-btn" data-checklist-preset="international_flight">
@@ -398,7 +398,7 @@
               <span>Winter / Active</span>
             </button>
           </div>
-          <div class="muted-small">Or describe custom trip constraints below and click "Generate with AI".</div>
+          <div class="muted-small">Or enter custom constraints below.</div>
         </div>
         <div class="field-row">
           <label class="field" for="art-leg-select" id="art-leg-wrap">
@@ -417,7 +417,7 @@
         </div>
         <label class="field" for="art-focus-input">
           <span>Constraints / instructions (optional)</span>
-          <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in October, nonstop from NYC, walkable boutique hotels under $350/night..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in Oct, nonstop from NYC, &lt;$350/nt" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
         </label>
       </div>
       <div class="tb-dialog-foot">
@@ -458,7 +458,7 @@
                 id="opt-snippet-input"
                 rows="3"
                 maxlength="2000"
-                placeholder="Paste a hotel, restaurant, flight, or activity listing snippet or URL…"
+                placeholder="Paste a hotel, flight, or place link or snippet…"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -469,7 +469,7 @@
             <div class="extract-zone-row">
               <div class="extract-zone-copy">
                 <div class="extract-zone-title">Attach screenshot or PDF</div>
-                <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</div>
+                <div class="muted-small">Paste, drop, or choose an image or PDF.</div>
               </div>
               <div class="extract-zone-actions">
                 <button id="opt-extract-browse-btn" type="button" class="btn btn-sm">Choose file</button>
@@ -485,8 +485,8 @@
             </div>
             <input id="opt-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             <div id="opt-extract-loading" class="extract-loading" hidden>
-              <progress aria-label="Reading option details with Gemini Helium"></progress>
-              <span class="muted-small">Reading with Gemini Helium…</span>
+              <progress aria-label="Extracting details"></progress>
+              <span class="muted-small">Extracting details…</span>
             </div>
             <div id="opt-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
             <div id="opt-extract-error" class="extract-error" role="alert" hidden></div>
@@ -574,7 +574,7 @@
           <div id="dec-prefill-bar" class="decision-prefill-bar">
             <div class="decision-prefill-copy">
               <span id="dec-prefill-dot" class="pulse-dot" hidden aria-hidden="true"></span>
-              <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite">Already decided in chat or boards? Synthesize fields from trip context.</span>
+              <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite">Fill fields from trip chat and boards.</span>
             </div>
             <button id="dec-prefill-btn" type="button" class="btn btn-sm btn-ai">
               <tb-icon name="robot"></tb-icon>
@@ -589,7 +589,7 @@
                 id="dec-snippet-input"
                 rows="3"
                 maxlength="2000"
-                placeholder="Paste a flight confirmation email, hotel booking summary, or link…"
+                placeholder="Paste a booking confirmation or link…"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -600,7 +600,7 @@
             <div class="extract-zone-row">
               <div class="extract-zone-copy">
                 <div class="extract-zone-title">Attach confirmation screenshot or PDF</div>
-                <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file — it attaches automatically.</div>
+                <div class="muted-small">Paste, drop, or choose an image or PDF.</div>
               </div>
               <div class="extract-zone-actions">
                 <button id="dec-extract-browse-btn" type="button" class="btn btn-sm">Choose file</button>
@@ -620,8 +620,8 @@
             </div>
             <input id="dec-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             <div id="dec-extract-loading" class="extract-loading" hidden>
-              <progress aria-label="Reading confirmation with Gemini Helium"></progress>
-              <span class="muted-small">Reading with Gemini Helium…</span>
+              <progress aria-label="Extracting details"></progress>
+              <span class="muted-small">Extracting details…</span>
             </div>
             <div id="dec-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
             <div id="dec-extract-error" class="extract-error" role="alert" hidden></div>
@@ -793,7 +793,7 @@
                 id="sched-snippet-input"
                 rows="3"
                 maxlength="2000"
-                placeholder="Paste a restaurant confirmation, timed-entry ticket text, or booking URL…"
+                placeholder="Paste a confirmation, ticket, or link…"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -804,7 +804,7 @@
             <div class="extract-zone-row">
               <div class="extract-zone-copy">
                 <div class="extract-zone-title">Attach confirmation screenshot or PDF</div>
-                <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file — it attaches automatically.</div>
+                <div class="muted-small">Paste, drop, or choose an image or PDF.</div>
               </div>
               <div class="extract-zone-actions">
                 <button id="sched-extract-browse-btn" type="button" class="btn btn-sm">Choose file</button>
@@ -824,8 +824,8 @@
             </div>
             <input id="sched-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             <div id="sched-extract-loading" class="extract-loading" hidden>
-              <progress aria-label="Reading confirmation with Gemini Helium"></progress>
-              <span class="muted-small">Reading with Gemini Helium…</span>
+              <progress aria-label="Extracting details"></progress>
+              <span class="muted-small">Extracting details…</span>
             </div>
             <div id="sched-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
             <div id="sched-extract-error" class="extract-error" role="alert" hidden></div>

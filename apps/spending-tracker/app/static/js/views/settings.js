@@ -42,7 +42,7 @@ export function renderSettingsTab() {
   if (!state.accounts.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No accounts yet. Use the quick-add presets above or click + Add Account.";
+    p.textContent = "No accounts added yet.";
     accList.append(p);
   } else {
     for (const a of state.accounts) {
@@ -296,7 +296,7 @@ function _renderRulesManagerBody() {
   tbody.replaceChildren();
 
   if (!allRules.length) {
-    emptyEl.textContent = "No custom merchant rules yet. Rules are created automatically when you run AI Categorize or click '+ Add Rule'.";
+    emptyEl.textContent = "No merchant rules yet. Add one above or create rules via AI Categorize.";
     emptyEl.hidden = false;
     wrapEl.hidden = true;
     pagerEl.hidden = true;

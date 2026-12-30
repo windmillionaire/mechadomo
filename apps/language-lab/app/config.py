@@ -28,8 +28,7 @@ logger = logging.getLogger("language_lab.config")
 APP_KEY = "language"
 APP_NAME = "Language Lab"
 APP_TAGLINE = (
-    "Mobile-first AI language PWA with FSRS flashcards, two-pass Gemini accent coaching, "
-    "curated YouTube shadowing, and an AI Tutor"
+    "Spaced-repetition flashcards, pronunciation coaching, video shadowing, and AI tutor."
 )
 ENV_PREFIX = "LANGUAGE"
 DEFAULT_PORT = 8140

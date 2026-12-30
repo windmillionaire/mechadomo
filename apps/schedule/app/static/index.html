@@ -22,7 +22,7 @@
       </div>
       <h1>Schedule</h1>
       <p class="auth-sub muted">
-        Calm day-bucket planner for turning obligations, projects, and want-tos into realistic days.
+        Plan obligations, projects, and downtime into realistic days.
       </p>
       <div id="google-signin-slot" class="google-signin-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -91,7 +91,7 @@
             class="chat-input"
             name="message"
             rows="1"
-            placeholder="Ask to estimate time, break down homework, or reshuffle today..."
+            placeholder="Estimate time, split tasks, or rebalance..."
             enterkeyhint="send"
             autocomplete="off"
             data-1p-ignore="true"
@@ -261,7 +261,7 @@
             <!-- Empty State CTA -->
             <div id="today-empty" class="empty-card card" hidden>
               <h3>Nothing scheduled for today yet</h3>
-              <p class="muted">Add a quick item above, pull from Backlog, or walk through a 2-minute guided plan.</p>
+              <p class="muted">Add a task above, pull from Backlog, or start a plan.</p>
               <div class="empty-actions">
                 <button type="button" id="today-start-plan-btn" class="btn btn-primary"><span>Plan next few days</span></button>
                 <button type="button" id="today-open-days-btn" class="btn btn-secondary"><span>Browse Days &amp; Backlog</span></button>
@@ -338,7 +338,7 @@
             <div class="plan-header">
               <div>
                 <h2>Guided Multi-Day Plan</h2>
-                <p class="muted tiny">Turn a messy list into realistic days without overstuffing.</p>
+                <p class="muted tiny">Turn a task list into realistic daily plans.</p>
               </div>
               <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm"><span>Start Fresh</span></button>
             </div>
@@ -353,7 +353,6 @@
             <!-- Step 1: Horizon & Available Time -->
             <div id="plan-step-1" class="plan-step-card card">
               <h3>How many days are you planning?</h3>
-              <p class="muted tiny">Start with today and the next couple of days — you can always re-plan later.</p>
               <div class="horizon-picker">
                 <div class="tb-segmented" role="group" aria-label="Planning horizon">
                   <button type="button" data-horizon-days="1" aria-pressed="false"><span>Today</span></button>
@@ -377,7 +376,7 @@
 
               <div class="plan-days-capacity-head">
                 <h4>Usable time per day</h4>
-                <span class="muted tiny">Includes your realism buffer so days stay doable</span>
+                <span class="muted tiny">Includes your configured buffer.</span>
               </div>
               <div id="plan-day-cards" class="plan-day-cards"></div>
 
@@ -394,7 +393,7 @@
             <div id="plan-step-2" class="plan-step-card card" hidden>
               <h3>What needs doing — and what do you actually want to do?</h3>
               <p class="muted tiny">
-                List homework, obligations, errands, and fun/rest in plain English. The guide will estimate durations and flag anything worth splitting up.
+                List obligations, projects, and downtime to estimate durations and split large items.
               </p>
 
               <div class="tb-chip-bar starter-chips" aria-label="Starter ideas">
@@ -410,7 +409,7 @@
                   id="plan-brain-dump"
                   class="dump-textarea"
                   rows="4"
-                  placeholder="Example: AP Bio reading ch 6 (maybe 1h), start history essay due Thursday, tidy bedroom, hang out with Maya Tuesday afternoon, practice guitar, watch a movie..."
+                  placeholder="List tasks, deadlines, and rough times..."
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -433,7 +432,7 @@
                     <tb-icon name="upload" size="sm"></tb-icon>
                     <span>Attach photo / PDF</span>
                   </button>
-                  <span class="muted tiny">or paste (Ctrl/Cmd+V) or drop a whiteboard, assignment list, or syllabus</span>
+                  <span class="muted tiny">or drop / paste (Ctrl/Cmd+V) an image or PDF</span>
                 </div>
                 <div id="plan-dump-preview" class="attach-preview" hidden></div>
               </div>
@@ -564,7 +563,7 @@
               <div class="section-head">
                 <div>
                   <h3>Routine Presets</h3>
-                  <p class="muted tiny">Switch between wide-open break days and structured school/work weeks in one tap.</p>
+                  <p class="muted tiny">Switch between weekly capacity templates.</p>
                 </div>
                 <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
@@ -618,7 +617,7 @@
                     type="text"
                     id="prof-tags"
                     name="tags"
-                    placeholder="School, Work, Project, Errand, Fun, Rest"
+                    placeholder="School, Work, Errand, Fun"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -632,7 +631,7 @@
                     id="prof-notes"
                     name="notes"
                     rows="3"
-                    placeholder="e.g., I focus best after 10am, prefer keeping Friday evenings open, essays usually take me longer than I expect..."
+                    placeholder="e.g. Focus best after 10am; keep Friday evenings open"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -696,7 +695,7 @@
               rows="4"
               maxlength="4000"
               data-autofill-text="true"
-              placeholder="e.g., AP Bio Lab 4 writeup due Friday 5pm, about 90 mins, deep focus — include graph from page 42"
+              placeholder="Paste an assignment, email, or rough task note..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -708,7 +707,7 @@
           <div id="td-af-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
               <span class="autofill-dropzone-title">Attach screenshot, photo, or PDF</span>
-              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
+              <span class="muted tiny">Drop, paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), or choose a file.</span>
             </div>
             <button type="button" id="td-af-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
@@ -731,7 +730,7 @@
           <div id="td-af-chip-slot" data-autofill-chip-slot="true" hidden></div>
 
           <p class="muted tiny">
-            Extracts title, priority tier, duration, day, slot, and notes, then opens Manual so you can review and save.
+            Extracts fields into Manual for review before saving.
           </p>
         </div>
 
@@ -982,7 +981,7 @@
             type="text"
             id="dd-note"
             maxlength="300"
-            placeholder="e.g. Sleeping in, late soccer practice..."
+            placeholder="e.g. Late practice, half day"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"

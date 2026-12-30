@@ -47,7 +47,7 @@ export function renderSpeakTab() {
         p.className = "small-copy";
         p.style.margin = "0";
         p.textContent =
-          "Say anything naturally in your target language (e.g., describe your day or practice a café order). Neon will tell you what a local heard and how to sharpen clarity.";
+          "Speak naturally in your target language for a blind transcript and clarity feedback.";
         promptBox.append(p);
         modelNormal.hidden = true;
         modelSlow.hidden = true;
@@ -116,7 +116,7 @@ export function renderSpeakTab() {
         const p = document.createElement("p");
         p.className = "muted small-copy";
         p.textContent =
-          "No recurring trouble spots logged yet — record a few speaking checks and Neon will track your exact sound patterns here.";
+          "No recurring trouble spots yet. Complete speaking checks to track patterns here.";
         tList.append(p);
       } else {
         for (const ts of state.troubleSpots) {

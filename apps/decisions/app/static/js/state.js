@@ -16,7 +16,7 @@ export const REVERSIBILITY_META = {
   },
   one_way: {
     label: "Hard to undo",
-    hint: "Big commitment — take it one small step at a time, no rush.",
+    hint: "Hard to reverse — evaluate key trade-offs before committing.",
     badgeClass: "badge-danger",
   },
 };

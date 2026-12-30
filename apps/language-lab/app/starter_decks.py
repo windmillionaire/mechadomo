@@ -16,7 +16,7 @@ PRESET_CATALOG: dict[str, dict[str, Any]] = {
     "spanish_travel": {
         "key": "spanish_travel",
         "title": "General Travel Spanish",
-        "tagline": "Everyday travel Spanish for cafés, dining, transit, directions, shopping, and smooth local conversations.",
+        "tagline": "Everyday travel Spanish for dining, transit, shopping, and conversation.",
         "profile": {
             "name": "Spanish — General Travel",
             "target_lang": "es",

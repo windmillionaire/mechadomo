@@ -117,7 +117,7 @@ function applyMediumUi() {
     btn.setAttribute("aria-pressed", String(active));
   });
   $("explore-hero-title").textContent = "Suggestions";
-  $("seed-input").placeholder = "Genre, mood, or a title you liked...";
+  $("seed-input").placeholder = "Genre, mood, or favorite title...";
   $("shelf-heading").textContent = "Library";
   $("pill-consumed-label").textContent = isBook ? "Read" : "Watched";
   $("taste-heading").textContent = "Settings";

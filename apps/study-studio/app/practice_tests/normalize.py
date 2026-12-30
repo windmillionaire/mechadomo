@@ -83,7 +83,7 @@ def normalize_test_data(raw: Any, *, test_number: int) -> dict[str, Any]:
     title = str(raw.get("title") or f"Practice Test {test_number}").strip() or f"Practice Test {test_number}"
     instructions = str(
         raw.get("instructions")
-        or "Answer each question below. For short-answer and free-response problems, you may type your work or attach photos of handwritten solutions."
+        or "Type your answers or attach photos of handwritten work."
     ).strip()
     est_min = int(max(1, _safe_float(raw.get("estimated_minutes"), len(questions) * 3)))
     total_points = _clean_number(sum(float(q["points"]) for q in questions))

@@ -51,10 +51,13 @@ export function makeGeneratingCard(title, subtitle) {
   const strong = document.createElement("strong");
   strong.textContent = title;
   head.append(sp, strong);
-  const p = document.createElement("p");
-  p.className = "muted tiny";
-  p.textContent = subtitle;
-  loading.append(head, p);
+  loading.append(head);
+  if (subtitle) {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = subtitle;
+    loading.append(p);
+  }
   return loading;
 }
 

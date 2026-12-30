@@ -240,7 +240,7 @@ export function createScreenshotExtractor({
       const attachNote = res.upload?.filename ? ` · Attached ${res.upload.filename}` : "";
       const summaryText = labels.length
         ? `Autofilled — review & save (${labels.join(", ")}${attachNote})`
-        : `Read by Gemini Helium${attachNote} — review & save`;
+        : `Extracted details${attachNote} — review & save`;
       showBanner(summaryText, { tone: "ok" });
       setMode("manual");
       flashAutofilled(filled.map((f) => f.el));

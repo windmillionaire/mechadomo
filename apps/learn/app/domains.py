@@ -279,7 +279,7 @@ def merge_user_domains(
         by_key[key] = {
             "key": key,
             "name": name,
-            "blurb": str(cd.get("blurb") or "Personal curiosity domain").strip(),
+            "blurb": str(cd.get("blurb") or "Custom domain").strip(),
             "seeds": [],
             "custom": True,
             "pinned": key in pinned_set,

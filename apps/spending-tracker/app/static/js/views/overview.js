@@ -394,9 +394,10 @@ export function renderTopMerchants(ov, lbl) {
 
   const items = ov?.top_merchants || [];
   if (cap) {
+    cap.hidden = !items.length;
     cap.textContent = items.length
-      ? `Top ${items.length} merchants in ${ov.timeframe_label} · Click any row for YTD & full history`
-      : "Highest spend in active window · Click any merchant for full history";
+      ? `Top ${items.length} merchants in ${ov.timeframe_label}`
+      : "";
   }
 
   if (!items.length) {
@@ -476,7 +477,7 @@ export function renderRecurringCharges(ov, lbl) {
       : "";
     cap.textContent = items.length
       ? `${rec.count} recurring bill${rec.count === 1 ? "" : "s"} detected from cadence${creepPart} · Click to drill in`
-      : "Monthly, quarterly, and annual charges appear automatically once 2+ cycles are imported.";
+      : "Detected after 2+ billing cycles are imported";
   }
 
   if (!items.length) {
@@ -661,7 +662,7 @@ export function renderMonthlyTrendSection() {
 export function wireOverviewEvents() {
   $("portfolio-runway-ask-btn")?.addEventListener("click", () => {
     actions.openAdvisorWithPrefill(
-      `Using my live Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway WITH vs. WITHOUT ${llcLabel()} spend.`,
+      `Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without ${llcLabel()} spend.`,
     );
   });
 

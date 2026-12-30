@@ -38,7 +38,7 @@
       </div>
       <h1>Radar</h1>
       <p class="auth-sub muted">
-        Keep places you want to visit and upcoming events on your radar — find nearby saved spots, verify with Google Places, and rate on the Picks scale.
+        Save places to visit and upcoming events, locate nearby spots, and log ratings.
       </p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -93,7 +93,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Scout</span>
             </span>
-            <div id="advisor-context-subtitle" class="muted tiny">Ask what is nearby, what is on next month, or scout new spots</div>
+            <div id="advisor-context-subtitle" class="muted tiny">Nearby spots, upcoming events &amp; discovery</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
@@ -120,7 +120,7 @@
             class="chat-input"
             name="message"
             rows="1"
-            placeholder="e.g. Good Jamaican restaurants in Brooklyn, or what's on next month?"
+            placeholder="Ask what's nearby, upcoming, or to scout..."
             enterkeyhint="send"
             autocomplete="off"
             data-1p-ignore="true"
@@ -175,7 +175,6 @@
               <div class="panel-header-row">
                 <div>
                   <h1>Nearby</h1>
-                  <p id="now-places-sub" class="muted tiny">Saved places within 5 miles of your location</p>
                 </div>
                 <button type="button" id="now-locate-btn" class="btn btn-secondary btn-sm btn-loadable" data-loading="false">
                   <span class="btn-content">
@@ -188,7 +187,7 @@
 
               <!-- Location Prompt (shown until browser location is granted) -->
               <div id="now-location-prompt" class="card now-prompt-card">
-                <p class="muted">Share your location to surface saved places within 5 miles. Uses your saved coordinates only — zero external API calls.</p>
+                <p class="muted">Share your location to show saved places within 5 miles (checked locally, no external calls).</p>
                 <div>
                   <button type="button" id="now-enable-loc-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
                     <span class="btn-content">
@@ -224,7 +223,6 @@
               <div class="panel-header-row">
                 <div>
                   <h1>Coming Up</h1>
-                  <p id="now-events-sub" class="muted tiny">Your upcoming &amp; ongoing events ordered by soonest</p>
                 </div>
                 <button type="button" id="now-see-all-events-btn" class="btn btn-ghost btn-sm"><span>All Events</span></button>
               </div>
@@ -233,7 +231,7 @@
               <div id="now-wrapup-section" class="now-section" hidden>
                 <div class="section-bar">
                   <h2>Did you go?</h2>
-                  <span class="muted tiny">Recently passed events waiting for a quick rating</span>
+                  <span class="muted tiny">Past events to rate</span>
                 </div>
                 <div id="now-wrapup-list" class="shelf-list"></div>
               </div>
@@ -299,7 +297,7 @@
                       id="places-search-input"
                       class="tb-input"
                       type="search"
-                      placeholder="Search places, neighborhoods, tags..."
+                      placeholder="Search places, areas, tags..."
                       autocomplete="off"
                       data-1p-ignore="true"
                       data-lpignore="true"
@@ -369,7 +367,7 @@
                       id="events-search-input"
                       class="tb-input"
                       type="search"
-                      placeholder="Search events, venues, neighborhoods..."
+                      placeholder="Search events, venues, areas..."
                       autocomplete="off"
                       data-1p-ignore="true"
                       data-lpignore="true"
@@ -440,7 +438,7 @@
                     class="tb-input"
                     type="search"
                     enterkeyhint="go"
-                    placeholder="e.g. Good Jamaican restaurants, cozy natural wine bars..."
+                    placeholder="Cuisine, vibe, or neighborhood..."
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -628,7 +626,7 @@
             id="add-text"
             class="tb-textarea"
             rows="2"
-            placeholder="Name, Maps/event link, flyer details..."
+            placeholder="Name, link, or flyer details..."
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -665,7 +663,7 @@
 
         <!-- Pane 2: Mobile Precise My Location Chooser -->
         <div id="add-location-pane" class="tb-modal-pane" hidden>
-          <div id="nearby-chooser-sub" class="muted tiny">Finding visitable spots right where you are...</div>
+          <div id="nearby-chooser-sub" class="muted tiny">Finding spots near you...</div>
           <div class="nearby-chooser-controls">
             <div id="nearby-chooser-filters" class="tb-chip-bar" role="group" aria-label="Filter nearby spot types">
               <button type="button" class="tb-chip" data-nearby-filter="all" aria-pressed="true"><span>All</span></button>

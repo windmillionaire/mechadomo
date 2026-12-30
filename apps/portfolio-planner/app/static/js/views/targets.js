@@ -412,7 +412,7 @@ export function renderOutsideAssetsEditor() {
       el("p", {
         className: "muted",
         style: { fontSize: "0.84rem" },
-        textContent: "No outside real estate or illiquid assets listed yet. Click '+ Add Real Estate / Asset' above (or ask the AI Advisor to add them for you).",
+        textContent: "No outside assets added yet.",
       }),
     );
     return;

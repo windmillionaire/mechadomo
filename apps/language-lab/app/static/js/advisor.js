@@ -132,7 +132,7 @@ export function initAdvisorControllers() {
       const intro = document.createElement("div");
       intro.className = "chat-msg chat-msg-assistant";
       intro.textContent =
-        "¡Hola! Ask me to generate custom flashcards, build a speaking drill from your Accent Trouble Log, or run a live conversation roleplay.";
+        "Ask for flashcards, a drill from your Accent Trouble Log, or a conversation roleplay.";
       return intro;
     },
     formatToolSummary: (steps, live) => {

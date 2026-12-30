@@ -5,9 +5,9 @@ export const PROPS_FENCE = "giving-proposal";
 export const mobileMedia = window.matchMedia("(max-width: 960px)");
 
 export const QUICK_PROMPTS = [
-  "Look at the organizations I've donated to, tailor my cause buckets & target weights (pruning unused defaults if appropriate), and assign every unassigned organization to the right cause bucket.",
-  "Audit my overdue or unreviewed organizations using Form 990 reserves and independent charity evaluations (GiveWell, GWWC, Charity Navigator). Flag any orgs I should reconsider.",
-  "Compare my largest legacy recipient against 3 higher-leverage alternatives in the same cause area and propose candidates.",
+  "Tailor my cause buckets from giving history and assign unassigned orgs.",
+  "Audit overdue and unreviewed orgs using 990 reserves and independent reviews.",
+  "Compare my largest recipient against 3 higher-leverage alternatives.",
   "Draft a DAF grant slate to close my underweight cause gaps and deploy idle DAF cash.",
 ];
 

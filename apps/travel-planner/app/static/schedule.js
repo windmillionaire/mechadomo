@@ -664,7 +664,7 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
     }
     askSlot.replaceChildren(
       renderQuickAskBox({
-        placeholder: `Ask AI about "${item.title}"...`,
+        placeholder: "Ask about this item…",
         presets: [
           { label: "Booking tips & timing", prompt: `Give practical tips for "${item.title}"${item.location_name ? ` (${item.location_name})` : ""}: best time of day, whether reservations are needed, and nearby pairings.` },
           { label: "Nearby alternatives", prompt: `Suggest 2–3 strong alternatives to "${item.title}"${item.location_name ? ` near ${item.location_name}` : ""} in case we want to swap it.` },
@@ -1121,7 +1121,7 @@ export function renderScheduleStage(container, state, callbacks) {
         el("h2", { textContent: "4. Schedule & Reservations" }),
         costLines.length
           ? el("div", { className: "muted-small num", textContent: costLines.join(" · ") })
-          : el("div", { className: "muted-small", textContent: "Day-by-day schedule synced to your stays, flights, and offline /plan." }),
+          : el("div", { className: "muted-small", textContent: "Day-by-day itinerary synced to /plan." }),
       ),
       el("div", { className: "stage-header-actions schedule-primary-actions" },
         el("button", {
@@ -1608,7 +1608,7 @@ export function renderScheduleStage(container, state, callbacks) {
       if (legendGrid.childElementCount) {
         container.append(
           el("section", { className: "map-route-summary" },
-            el("div", { className: "muted-small", style: "margin-bottom:0.4rem", textContent: "Click any day to isolate its numbered stops & leg distances, or open its multi-stop route directly:" }),
+            el("div", { className: "muted-small", style: "margin-bottom:0.4rem", textContent: "Select a day to filter stops and distances." }),
             legendGrid,
           ),
         );
@@ -1622,7 +1622,7 @@ export function renderScheduleStage(container, state, callbacks) {
     const quickInput = el("input", {
       type: "text",
       className: "quick-add-input",
-      placeholder: "Quick add: Day 2 7:30pm dinner at Osteria booked #ABC $120",
+      placeholder: "Day 2 7:30pm dinner booked #ABC",
       "aria-label": "Quick add schedule item in natural language",
       maxlength: 240,
     });
@@ -1731,7 +1731,7 @@ export function renderScheduleStage(container, state, callbacks) {
       container.append(
         el("section", { className: "option-card" },
           el("strong", { textContent: "Ideas Pool is empty" }),
-          el("p", { className: "muted-small", textContent: "Save unscheduled restaurants, cafes, or sights here from '+ Add Activity' or an Activities & Food Shortlist board, then move them onto any day." }),
+          el("p", { className: "muted-small", textContent: "Save unscheduled places here to assign to days later." }),
         ),
       );
       return;
@@ -1766,7 +1766,7 @@ export function renderScheduleStage(container, state, callbacks) {
     container.append(
       el("section", { className: "option-card" },
         el("strong", { textContent: "No trip days set up yet" }),
-        el("p", { className: "muted-small", textContent: "Lock a Destination / Route decision in Stage 1 or click '+ Add Stop' above to populate your daily calendar." }),
+        el("p", { className: "muted-small", textContent: "Add a stop or lock a Stage 1 route to build your calendar." }),
       ),
     );
     return;
@@ -1795,7 +1795,7 @@ export function renderScheduleStage(container, state, callbacks) {
 
   const ideasDropStrip = el("div", {
     className: "ideas-drop-strip",
-    textContent: "Drop item here to move back to Ideas Pool (unscheduled)",
+    textContent: "Drop here to move to Ideas Pool",
   });
   ideasDropStrip.addEventListener("dragover", (ev) => {
     if (!activeScheduleDrag || activeScheduleDrag.sourceKey === "pool") return;
@@ -1845,7 +1845,7 @@ export function renderScheduleStage(container, state, callbacks) {
         );
       }
     } else {
-      ctx.append(el("span", { className: "day-context-entry" }, tbIcon("bookmark", "sm"), el("span", { textContent: "No accommodation locked for this stop yet" })));
+      ctx.append(el("span", { className: "day-context-entry" }, tbIcon("bookmark", "sm"), el("span", { textContent: "No stay locked for this stop" })));
     }
     for (const tr of day.transit || []) {
       const det = tr.details || {};
@@ -1875,7 +1875,7 @@ export function renderScheduleStage(container, state, callbacks) {
         el("div", {
           className: "muted-small",
           textContent: scheduleFilter === "all"
-            ? "Open day — ask the AI for suggestions, drag an item here, or add one."
+            ? "Open day — add an item or request suggestions."
             : "No items on this day match the active filter.",
         }),
       );

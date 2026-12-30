@@ -438,17 +438,17 @@ export function renderStageBoard(container, state, callbacks) {
   const stageMeta = {
     destinations: {
       title: "1. Destinations & Multi-Leg Routes",
-      subtitle: "Compare candidate destinations or multi-city routes, collect participant approvals & comments, and lock your trip stops.",
+      subtitle: "Compare destinations or routes, vote, and lock stops.",
       defaultTemplate: "destination_comparison",
     },
     flights: {
       title: "2. Flights & Inter-City Transit",
-      subtitle: "Compare outbound, return, and between-stop flights, trains, or ferries. Save chosen transit into the trip plan.",
+      subtitle: "Compare flights, trains, and transfers, then save chosen legs.",
       defaultTemplate: "flight_transit_matrix",
     },
     accommodations: {
       title: "3. Accommodations & Neighborhoods",
-      subtitle: "Compare hotels, ryokans, or apartments for each stop and lock your base for every leg.",
+      subtitle: "Compare stays and lock lodging for each stop.",
       defaultTemplate: "stay_comparison",
     },
     schedule: {
@@ -621,8 +621,8 @@ export function renderStageBoard(container, state, callbacks) {
     container.append(
       el("div", { className: "stage-header-card" },
         el("div", {},
-          el("strong", { textContent: "No exploration boards in this stage yet" }),
-          el("p", { className: "muted-small", textContent: "Click '+ Generate Board' to pick a template and let the AI research options for everyone to comment on and approve, or ask in the group chat." }),
+          el("strong", { textContent: "No boards yet" }),
+          el("p", { className: "muted-small", textContent: "Generate a board or ask in chat to compare options here." }),
         ),
         el("button", {
           type: "button",
@@ -857,8 +857,7 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
         el("section", { className: "option-card all-scheduled-card" },
           el("div", { className: "option-head", style: "align-items:center" },
             el("div", {},
-              el("strong", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("span", { textContent: `All ${totalItems} checklist items are done!` })),
-              el("div", { className: "muted-small", textContent: "Toggle off 'Hide checked' above to review or uncheck items." }),
+              el("strong", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("span", { textContent: `All ${totalItems} items checked.` })),
             ),
             el("button", {
               type: "button",
@@ -974,10 +973,10 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
         el("section", { className: "option-card all-scheduled-card" },
           el("div", { className: "option-head", style: "align-items:center" },
             el("div", {},
-              el("strong", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("span", { textContent: "Everything on this shortlist is now on your schedule" })),
+              el("strong", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("span", { textContent: "All shortlist items scheduled" })),
               el("div", {
                 className: "muted-small",
-                textContent: `${handledShortlist.length} item${handledShortlist.length === 1 ? "" : "s"} moved to your Timeline or Ideas Pool. Expand below to review or edit.`,
+                textContent: `${handledShortlist.length} item${handledShortlist.length === 1 ? "" : "s"} in Timeline or Ideas Pool.`,
               }),
             ),
             el("button", {
@@ -1114,7 +1113,7 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
         }
         askSlot.replaceChildren(
           renderQuickAskBox({
-            placeholder: `Ask AI about ${titleText} (or request a change)...`,
+            placeholder: "Ask about this option…",
             presets: [
               {
                 label: "Deep-dive details",
@@ -1271,7 +1270,6 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
         el("details", { className: "handled-shortlist-details" },
           el("summary", { className: "handled-shortlist-summary" },
             el("span", { textContent: summaryLabel }),
-            el("span", { className: "muted-small", textContent: "Removed from active shortlist · click to view or edit" }),
           ),
           list,
         ),
@@ -1287,13 +1285,12 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
       el("div", { className: "option-head" },
         el("div", {},
           el("h3", { textContent: "Board Notes & Discussion" }),
-          el("div", { className: "muted-small", textContent: "Post notes for fellow travelers, or click Ask AI to ask a question or update the whole board." }),
         ),
       ),
       renderCommentsBlock({
         comments: boardComments,
         currentUser: user,
-        placeholder: "Leave a note for the group, or type a question/edit and click Ask AI...",
+        placeholder: "Add a note or ask AI…",
         onSubmit: (txt) => callbacks.addComment(artifact.id, "", txt),
         onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
         onAskAI: (q) => callbacks.sendQuickPrompt(

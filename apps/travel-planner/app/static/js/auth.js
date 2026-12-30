@@ -244,7 +244,7 @@ export async function bootstrapApp() {
   editTripBtn.hidden = !isAdmin;
   deleteTripBtn.hidden = !isAdmin;
   if (!isAdmin) {
-    emptyStateCopy.textContent = "Trips your admin invites you to will appear in the sidebar. Select one to explore, chat, comment, and approve options together.";
+    emptyStateCopy.textContent = "Trips shared with you appear in the sidebar.";
   }
 
   renderSuiteMenu();

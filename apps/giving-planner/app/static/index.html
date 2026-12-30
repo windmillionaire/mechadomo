@@ -24,8 +24,7 @@
         <span>Giving Planner</span>
       </div>
       <p class="muted">
-        Private DAF &amp; charitable giving portfolio planner with drop-in Schwab CSV history,
-        live IRS Form 990 financials, multi-axis charity audits, and an AI Giving Advisor.
+        DAF and charitable giving tracker with Schwab CSV imports, IRS Form 990 data, and charity audits.
       </p>
       <div id="google-signin-slot" class="auth-btn-slot"></div>
       <div id="dev-login-wrap" hidden>
@@ -62,7 +61,7 @@
     <div id="sample-banner" class="sample-banner" hidden>
       <div class="row-inline">
         <strong>Sample Giving Data Active</strong>
-        <span class="muted">Synthetic DAF stock transfers, grants, and Form 990 snapshots are loaded. Drop your real Schwab CSVs or clear whenever ready.</span>
+        <span class="muted">Sample DAF transfers, grants, and 990 data are loaded. Clear sample data to import your own CSVs.</span>
       </div>
       <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
     </div>
@@ -101,7 +100,7 @@
             id="advisor-input"
             class="chat-input"
             rows="2"
-            placeholder="Ask to audit an org, compare alternatives, check 990 reserves, or draft a grant slate…"
+            placeholder="Audit an org, check 990s, or draft a slate…"
             aria-label="Message AI Giving Advisor"
             autocomplete="off"
             data-1p-ignore="true"
@@ -181,7 +180,7 @@
             <div class="card-head">
               <div>
                 <h2 class="card-title">Start Your Giving Portfolio</h2>
-                <p class="card-sub">Drop your Schwab Charitable / DAFgiving360 CSVs (Grant History, Contribution History, and DAF Positions) or load synthetic sample data to explore.</p>
+                <p class="card-sub">Import Schwab Charitable CSVs (Grants, Contributions, Positions) or load sample data.</p>
               </div>
               <div class="row-inline">
                 <button id="empty-goto-import-btn" type="button" class="btn btn-primary btn-sm">Import Schwab CSVs</button>
@@ -197,7 +196,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Cause Allocation (Target vs. Actual)</h2>
-                  <p id="cause-alloc-sub" class="card-sub">Click any cause to filter your organization roster.</p>
+                  <p id="cause-alloc-sub" class="card-sub">Select a cause to filter organizations.</p>
                 </div>
                 <button id="rebalance-advisor-btn" type="button" class="btn btn-ai btn-sm">
                   <tb-icon name="robot"></tb-icon>
@@ -211,7 +210,6 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Giving Mix &amp; DAF Pool</h2>
-                  <p class="card-sub">Share of grants in window + latest DAF investment holdings.</p>
                 </div>
               </div>
               <div id="cause-donut-host"></div>
@@ -227,7 +225,6 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Monthly DAF Inflows vs. Grants</h2>
-                  <p class="card-sub">Compare stock/cash transfers into your DAF against grants distributed to charities.</p>
                 </div>
               </div>
               <div id="monthly-flow-host"></div>
@@ -422,7 +419,7 @@
                   <div class="card-head">
                     <div>
                       <h3 class="card-title">Annual Reports &amp; 990 PDFs</h3>
-                      <p class="card-sub">Extracted locally for your AI Giving Advisor to inspect.</p>
+                      <p class="card-sub">Extracted locally for AI Advisor inspection.</p>
                     </div>
                     <label class="btn btn-sm" style="cursor:pointer;">
                       <tb-icon name="upload" size="sm"></tb-icon>
@@ -444,7 +441,7 @@
               <div>
                 <h2 class="card-title">Drop Schwab DAF / Brokerage CSVs or Receipts</h2>
                 <p class="card-sub">
-                  Drop one or multiple files at once: Schwab Grant History, Contribution History (auto-handles <code>01/01/2001</code> placeholder dates), DAF Positions, Schwab Brokerage Transfers, or Generic CSVs.
+                  Supports Schwab Grant History, Contributions, DAF Positions, Brokerage Transfers, and generic CSVs.
                 </p>
               </div>
               <div class="row-inline">
@@ -461,7 +458,7 @@
 
             <div id="csv-dropzone" class="dropzone">
               <p class="strong">Drag &amp; drop CSV exports here, or select files</p>
-              <p class="meta-inline">100% local deterministic parsing · duplicate-safe re-imports · donor names scrubbed automatically</p>
+              <p class="meta-inline">Parsed locally · duplicate-safe · donor names scrubbed</p>
               <label class="btn btn-primary btn-sm" style="cursor:pointer;">
                 <tb-icon name="upload" size="sm"></tb-icon>
                 <span>Choose CSV File(s)</span>
@@ -563,7 +560,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Personal Giving Thesis &amp; Targets</h2>
-                  <p class="card-sub">Guides your AI Giving Advisor and powers pacing &amp; tax-leverage estimates.</p>
+                  <p class="card-sub">Used for pacing, tax-leverage math, and AI Advisor context.</p>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">Save Policy</button>
               </div>
@@ -591,7 +588,7 @@
               </div>
               <div class="field">
                 <label for="set-thesis-notes">Giving Thesis &amp; Principles</label>
-                <textarea id="set-thesis-notes" rows="5" placeholder="Describe your cause priorities, evidence bar, local vs. global balance, and rules for sunsetting legacy orgs…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+                <textarea id="set-thesis-notes" rows="5" placeholder="Cause priorities, evidence bar, sunsetting rules…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
               </div>
             </form>
 
@@ -599,7 +596,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Cause Buckets &amp; Target Weights</h2>
-                  <p id="cause-target-sum-note" class="card-sub">Target percentages should ideally sum to 100%.</p>
+                  <p id="cause-target-sum-note" class="card-sub">Targets should sum to 100%.</p>
                 </div>
                 <button id="add-cause-btn" type="button" class="btn btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
@@ -614,7 +611,6 @@
             <div class="card-head">
               <div>
                 <h2 class="card-title">Data Portability &amp; Demo Controls</h2>
-                <p class="card-sub">Export your complete giving portfolio, audits, and history anytime.</p>
               </div>
               <div class="row-inline">
                 <a href="/api/export?format=json" class="btn btn-sm">
@@ -675,7 +671,6 @@
             <div class="card-head">
               <div>
                 <strong style="font-size:0.92rem;">Record Effectiveness Audit (1–5 Rubric)</strong>
-                <div class="meta-inline">Look beyond overhead %: score evidence, leverage, room for funding, transparency, and alignment.</div>
               </div>
               <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
                 <option value="core">Core / Increase</option>
@@ -709,7 +704,7 @@
             </div>
             <div class="field">
               <label for="audit-rationale">Audit Notes &amp; Evidence Summary (Markdown supported)</label>
-              <textarea id="audit-rationale" rows="7" placeholder="Summarize GiveWell/GWWC/independent reviews, reserve runway, leadership health, and decision rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+              <textarea id="audit-rationale" rows="7" placeholder="Independent reviews, reserves, and rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
             </div>
             <div class="row-inline" style="justify-content:flex-end;">
               <button type="submit" class="btn btn-primary btn-sm">Save Audit Scorecard</button>
@@ -737,7 +732,7 @@
                 id="org-autofill-text"
                 rows="3"
                 data-autofill-text="true"
-                placeholder="e.g. https://www.againstmalaria.com or paste a charity blurb, GiveWell page excerpt, or donation receipt email…"
+                placeholder="Charity URL, blurb, or donation receipt…"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -823,7 +818,7 @@
             <div class="card-head">
               <div>
                 <strong style="font-size:0.9rem;">Annual Reports &amp; 990 PDFs</strong>
-                <div class="meta-inline">Uploaded PDF text is extracted locally for your AI Giving Advisor to inspect.</div>
+                <div class="meta-inline">PDF text is extracted locally for the AI Advisor.</div>
               </div>
               <label class="btn btn-sm" style="cursor:pointer;">
                 <tb-icon name="upload" size="sm"></tb-icon>
@@ -871,7 +866,7 @@
               id="grant-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder="Paste a DAF grant confirmation email, charity thank-you receipt, or quick note (e.g. $1,000 DAF grant to Against Malaria Foundation on 2026-04-12)…"
+              placeholder="Paste a grant confirmation, receipt, or note…"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -880,7 +875,7 @@
             ></textarea>
           </div>
           <div id="grant-autofill-dropzone" class="autofill-dropzone">
-            <span>Paste (Ctrl/⌘+V), drop, or upload a receipt screenshot, photo, or PDF</span>
+            <span>Paste (Ctrl/⌘+V), drop, or upload image/PDF</span>
             <button type="button" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
               <span>Choose File</span>
@@ -975,7 +970,7 @@
               id="contrib-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder="Paste a Schwab Charitable / brokerage transfer confirmation (e.g. 25 shares VTI, FMV $7,250, cost basis $3,100 on 2026-04-10)…"
+              placeholder="Paste a transfer confirmation or lot details…"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -984,7 +979,7 @@
             ></textarea>
           </div>
           <div id="contrib-autofill-dropzone" class="autofill-dropzone">
-            <span>Paste (Ctrl/⌘+V), drop, or upload a confirmation screenshot, photo, or PDF</span>
+            <span>Paste (Ctrl/⌘+V), drop, or upload image/PDF</span>
             <button type="button" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
               <span>Choose File</span>
@@ -1068,7 +1063,7 @@
         </div>
         <div class="field">
           <label for="ck-notes">Notes</label>
-          <input id="ck-notes" type="text" placeholder="Or drop your Schwab DAF Positions CSV for automatic snapshots" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="ck-notes" type="text" placeholder="Optional notes" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
       </div>
       <div class="modal-foot">

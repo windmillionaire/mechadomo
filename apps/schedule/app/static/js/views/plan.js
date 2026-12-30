@@ -196,7 +196,7 @@ export function renderPlanStep1() {
     const noteInput = disableAutofill(document.createElement("input"));
     noteInput.type = "text";
     noteInput.className = "plan-day-note-input";
-    noteInput.placeholder = "Fixed plan or note (e.g. dinner 6pm)";
+    noteInput.placeholder = "Note (e.g. dinner 6pm)";
     noteInput.value = note;
     noteInput.setAttribute("aria-label", `Note for ${dIso}`);
     noteInput.addEventListener("input", () => {

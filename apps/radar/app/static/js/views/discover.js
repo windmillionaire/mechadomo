@@ -356,8 +356,8 @@ export function syncDiscoverMeta() {
   $("discover-surprise-btn").hidden = false;
   $("discover-include-saved-wrap").hidden = isEvent;
   $("discover-query-input").placeholder = isEvent
-    ? "e.g. Interesting art gallery shows, jazz concerts, food pop-ups..."
-    : "e.g. Good Jamaican restaurants, quiet cafes, natural wine bars...";
+    ? "Exhibits, concerts, or pop-ups..."
+    : "Cuisine, vibe, or neighborhood...";
   renderDiscoverAreaChips();
   renderDiscoverQuickChips();
   renderDiscoverHome();
@@ -481,7 +481,7 @@ export async function runDiscover({ surprise = false, reroll = false, refinement
       ? "Scouting surprise picks..."
       : "Scouting places...";
   $("discover-loading-sub").textContent = isEvent
-    ? "Searching Google for live upcoming events and matching against your list."
+    ? "Searching upcoming events and matching your list."
     : "Matching your taste profile and verifying addresses & status.";
   $("discover-home").hidden = true;
   $("discover-results-view").hidden = true;
@@ -894,7 +894,7 @@ export function renderDiscoverResult() {
     } else {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "No new public events found for that query. Try broadening the location or timeframe.";
+      empty.textContent = "No matching events found. Try a wider area or timeframe.";
       grid.append(empty);
     }
 
@@ -928,7 +928,7 @@ export function renderDiscoverResult() {
   if (!res.items?.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "No verified places returned for that query. Try Reroll or a wider neighborhood.";
+    empty.textContent = "No verified places found. Try Reroll or a wider area.";
     grid.append(empty);
     return;
   }

@@ -92,7 +92,7 @@ export function renderTripList() {
   if (!state.trips.length) {
     const li = document.createElement("li");
     li.className = "muted-small";
-    li.textContent = state.me?.user?.role === "admin" ? "No trips yet. Click '+ New Trip'." : "No trips shared with you yet.";
+    li.textContent = state.me?.user?.role === "admin" ? "No trips yet." : "No trips shared with you yet.";
     tripListEl.append(li);
     return;
   }

@@ -436,7 +436,7 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
   notesArea.id = notesId;
   notesArea.rows = 2;
   notesArea.maxLength = 2000;
-  notesArea.placeholder = "Add triage notes, link to a commit, or jot ideas…";
+  notesArea.placeholder = "Triage notes or commit link…";
   notesArea.value = item.admin_notes || "";
   disableAutofill(notesArea);
   notesField.append(notesLbl, notesArea);
@@ -518,7 +518,7 @@ function renderList() {
   if (visible.length === 0) {
     els.emptyMsg.textContent =
       state.items.length === 0
-        ? "No agent feedback has been logged yet. When an app advisor spots a missing tool, snag, or user wish, it will appear here."
+        ? "No feedback logged yet."
         : "No feedback items match the current filter.";
     toggleAll.sync();
     return;

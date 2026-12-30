@@ -256,8 +256,8 @@ export function initAdvisorControllers() {
       const welcome = document.createElement("div");
       welcome.className = "muted tiny";
       welcome.textContent = ctxLesson
-        ? `Ask anything about “${ctxLesson.title}”, compare it with another concept, or build an interactive visual.`
-        : "Ask a follow-up question, explore connections across topics, or ask for flashcards & book ideas.";
+        ? `Ask about “${ctxLesson.title}”, compare concepts, or build a visual.`
+        : "Ask a question, connect topics, or request flashcards and reading picks.";
       return welcome;
     },
     formatToolSummary: (steps, live) =>

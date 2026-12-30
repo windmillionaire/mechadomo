@@ -110,13 +110,13 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       if (status === "grading") {
         const banner = document.createElement("section");
         banner.className = "banner";
-        banner.innerHTML = "<strong>Grading your submission…</strong><span>Your answers and photos are saved. Watch the chat pane for live grading progress.</span>";
+        banner.innerHTML = "<strong>Grading your submission…</strong><span>Answers saved. Follow grading progress in Chat.</span>";
         root.append(banner);
       } else if (status === "grading_failed") {
         const banner = document.createElement("section");
         banner.className = "banner warn";
         const msg = document.createElement("div");
-        msg.textContent = "Grading did not finish, but your submitted answers and photos are safely saved.";
+        msg.textContent = "Grading stopped. Your answers and photos are saved.";
         const retryBtn = document.createElement("button");
         retryBtn.id = "retry-grade-btn";
         retryBtn.type = "button";
@@ -478,7 +478,7 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
           photoBtn.addEventListener("click", () => photoInput.click());
           const hint = document.createElement("span");
           hint.className = "photo-hint";
-          hint.textContent = "Optional — snap or pick photos of your steps";
+          hint.textContent = "Optional";
           controls.append(photoBtn, photoInput, hint);
 
           const previewGrid = document.createElement("div");

@@ -64,7 +64,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Advisor</span>
             </span>
-            <div class="muted tiny">Patterns, quick tweaks &amp; ideas to try</div>
+            <div class="muted tiny">Patterns, experiments &amp; log setup</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
@@ -83,10 +83,10 @@
         <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
         <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
-          <button type="button" class="tb-chip starter-chip" data-quick-prompt="Check my recent logs and tell me briefly if any rough patterns stand out — even noisy ones."><span>Any patterns lately?</span></button>
+          <button type="button" class="tb-chip starter-chip" data-quick-prompt="Review my recent logs for emerging patterns, even rough ones."><span>Any patterns lately?</span></button>
           <button type="button" class="tb-chip starter-chip" data-quick-prompt="Suggest one low-effort thing to try for a week, or a helpful tag to add."><span>Suggest something to try</span></button>
           <button type="button" class="tb-chip starter-chip" data-quick-prompt="I want to adjust my button bar labels or clean up my tags on the Log screen."><span>Adjust buttons / tags</span></button>
-          <button type="button" id="advisor-chip-meds" class="tb-chip starter-chip" data-quick-prompt="Compare my med days vs. no-med days briefly — focus, mood, or wear-off timing if there is data." hidden><span>Med effects</span></button>
+          <button type="button" id="advisor-chip-meds" class="tb-chip starter-chip" data-quick-prompt="Briefly compare my med vs. no-med days across focus, mood, and wear-off timing." hidden><span>Med effects</span></button>
         </div>
 
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Advisor">
@@ -385,7 +385,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="experiments-list-heading">My Experiments</h2>
-                  <p class="muted tiny">Short trials you're testing, paused for later, or done with. Keepers move to Habits.</p>
+                  <p class="muted tiny">Active, paused, and archived trials. Graduated trials move to Habits.</p>
                 </div>
                 <div id="experiments-filter-chips" class="chip-row compact-chips">
                   <button type="button" class="chip-btn" data-status="all" aria-pressed="true">All</button>
@@ -445,7 +445,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="habits-heading">Habits</h2>
-                  <p class="muted tiny">Things that actually helped and are worth keeping in your routine.</p>
+                  <p class="muted tiny">Practices graduated from experiments.</p>
                 </div>
                 <button type="button" id="open-add-habit-btn" class="btn btn-secondary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
@@ -491,7 +491,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="med-compare-heading">Meds vs. No-Med Days</h2>
-                  <p id="med-window-sub" class="muted tiny">Comparing days with vs. without medication.</p>
+                  <p id="med-window-sub" class="muted tiny"></p>
                 </div>
                 <button type="button" id="med-compare-ask-btn" class="btn btn-ai btn-sm advisor-only">
                   <tb-icon name="robot"></tb-icon>
@@ -520,7 +520,6 @@
               <div class="card-head">
                 <div>
                   <h2 id="trend-heading">Last 30 Days</h2>
-                  <p class="muted tiny">Daily averages from logged entries.</p>
                 </div>
                 <div class="chart-head-controls">
                   <select id="chart-exp-overlay-select" class="select-sm" aria-label="Overlay experiment on trend chart">
@@ -535,7 +534,6 @@
             <div class="two-col" id="tod-activity-grid">
               <section class="card" aria-labelledby="tod-heading">
                 <h2 id="tod-heading">Time of Day</h2>
-                <p class="muted tiny">Morning, afternoon, and evening averages.</p>
                 <div id="tod-body" class="stack-xs"></div>
               </section>
 
@@ -570,7 +568,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="setup-facets-heading">Button Bars &amp; Labels</h2>
-                  <p class="muted tiny">Rename any bar or its 3 buttons, or hide bars you don't use. You can also ask the AI Advisor to adjust these.</p>
+                  <p class="muted tiny">Rename or hide rating bars and button labels.</p>
                 </div>
                 <button type="button" id="reset-facets-btn" class="btn btn-ghost btn-sm"><span>Reset defaults</span></button>
               </div>
@@ -607,7 +605,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="setup-tags-heading">Tags</h2>
-                  <p class="muted tiny">Customize the 1-tap chips on the Log tab. Tap a tag name to rename it.</p>
+                  <p class="muted tiny">Manage Log screen chips. Select a tag to rename it.</p>
                 </div>
                 <button type="button" id="restore-tags-btn" class="btn btn-ghost btn-sm" hidden><span>Restore defaults</span></button>
               </div>
@@ -626,7 +624,7 @@
                     name="label"
                     required
                     maxlength="40"
-                    placeholder="Add tag (e.g. Exercised, Library, Headache...)"
+                    placeholder="e.g. Exercised, Library..."
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -649,7 +647,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="setup-meds-heading">Medications &amp; Supplements</h2>
-                  <p class="muted tiny">Adding a medication automatically shows the Medication bar on the Log screen.</p>
+                  <p class="muted tiny">Shows the Medication bar on Log once added.</p>
                 </div>
                 <button type="button" id="open-add-med-btn" class="btn btn-primary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
@@ -667,7 +665,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="profile-notes-heading">Profile &amp; Advisor Context</h2>
-                  <p class="muted tiny">Optional background notes shared with the AI Advisor and Doctor Summary.</p>
+                  <p class="muted tiny">Shared with AI Advisor and Doctor Summary.</p>
                 </div>
               </div>
               <form id="settings-form" class="stack-sm" autocomplete="off">
@@ -699,7 +697,7 @@
                     name="notes"
                     rows="3"
                     maxlength="1000"
-                    placeholder="Optional background context (schedule, goals, side effects you're watching...)"
+                    placeholder="Schedule, goals, or side effects to note..."
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -718,7 +716,7 @@
               <div class="card-head card-head-flush">
                 <div>
                   <h2 id="setup-doctor-heading">Doctor / Prescriber Summary</h2>
-                  <p class="muted tiny">Printable overview of logs, meds, and habits to bring to an appointment.</p>
+                  <p class="muted tiny">Printable summary of logs, meds, and habits.</p>
                 </div>
                 <button type="button" id="open-doctor-summary-btn" class="btn btn-secondary btn-sm">
                   <span>Open Summary</span>
@@ -732,7 +730,6 @@
               <div class="card-head card-head-flush">
                 <div>
                   <h2 id="export-data-heading">Your Data &amp; Account</h2>
-                  <p class="muted tiny">Download all your logs, medications, tags, and experiments at any time.</p>
                 </div>
                 <div class="summary-btns">
                   <button type="button" id="export-csv-btn" class="btn btn-secondary btn-sm"><span>Export CSV</span></button>
@@ -879,7 +876,7 @@
               id="exp-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder='e.g. "Put phone in hallway for 20 min before starting homework, try for a week"'
+              placeholder="e.g. Phone in hallway 20m before work, 7 days"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -890,7 +887,7 @@
           <div id="exp-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
               <span class="autofill-dropzone-title">Attach screenshot or PDF</span>
-              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
+              <span class="muted tiny">Drop, paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), or upload a file.</span>
             </div>
             <button type="button" id="exp-pick-file-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
@@ -1145,7 +1142,7 @@
             name="tag_label"
             required
             maxlength="40"
-            placeholder="e.g. Exercised, Good meal, Stressed..."
+            placeholder="e.g. Exercised, Stressed..."
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -1171,7 +1168,7 @@
         </button>
       </div>
       <div class="tb-dialog-body">
-        <p class="muted tiny">Renaming updates past entries that used this tag so nothing gets lost.</p>
+        <p class="muted tiny">Past entries using this tag will update automatically.</p>
         <div class="field-row">
           <label for="rename-tag-label" class="field-label">New label</label>
           <input
@@ -1225,7 +1222,7 @@
               id="med-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder='e.g. "Vyvanse 30mg every morning with protein" or paste pharmacy label text'
+              placeholder='e.g. "Vyvanse 30mg every morning with food"'
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -1236,7 +1233,7 @@
           <div id="med-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
               <span class="autofill-dropzone-title">Attach Rx bottle photo or PDF</span>
-              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file (auto-purged).</span>
+              <span class="muted tiny">Drop, paste, or upload a file (auto-purged).</span>
             </div>
             <button type="button" id="med-pick-file-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
@@ -1311,7 +1308,7 @@
                 id="med-notes"
                 name="notes"
                 maxlength="300"
-                placeholder="e.g. daily AM, as needed, with food"
+                placeholder="e.g. daily AM, with food"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"

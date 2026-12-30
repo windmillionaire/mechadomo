@@ -22,7 +22,7 @@ function renderGivingEmptyState() {
   intro.className = "muted";
   intro.style.fontSize = "0.86rem";
   intro.textContent =
-    "Your sandboxed Giving Advisor can search GiveWell, Charity Navigator, and news, inspect your cached Form 990s & uploaded annual reports, and propose 1-click audits or grant slates.";
+    "Audit charities using Form 990s, uploaded reports, and external evaluations, or draft grant slates.";
 
   const qp = document.createElement("div");
   qp.className = "quick-prompts";

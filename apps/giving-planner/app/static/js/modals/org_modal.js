@@ -56,7 +56,8 @@ export function openAddOrgModal() {
   state.pendingOrgNotes = "";
   setOrgModalEditChromeVisible(false);
   $("org-modal-title").textContent = "Add Organization";
-  $("org-modal-sub").textContent = "Paste a charity URL, blurb, or screenshot — or enter details manually.";
+  $("org-modal-sub").textContent = "";
+  $("org-modal-sub").hidden = true;
   $("org-ed-name").value = "";
   $("org-ed-ein").value = "";
   $("org-ed-cause").value = "";
@@ -84,6 +85,7 @@ export async function openOrgModal(orgId, { tab = null } = {}) {
 export function populateOrgModal(org) {
   $("org-modal-title").textContent = org.name;
   const loc = [org.city, org.state].filter(Boolean).join(", ");
+  $("org-modal-sub").hidden = false;
   $("org-modal-sub").textContent = [
     org.ein_formatted ? `EIN ${org.ein_formatted}` : "No EIN linked yet",
     loc,
@@ -126,7 +128,7 @@ export function populateOrgModal(org) {
       pdfLink.hidden = true;
     }
   } else {
-    $("org-990-summary").textContent = "Not synced yet. Search ProPublica or enter a 9-digit EIN and click Fetch 990.";
+    $("org-990-summary").textContent = "Not synced yet. Search ProPublica or enter an EIN to fetch 990 data.";
     pdfLink.hidden = true;
   }
   renderOrg990MiniChart($("org-990-chart-host"), org.filings_990 || []);
@@ -165,7 +167,7 @@ export function populateOrgModal(org) {
     msgTitle.textContent = "No audits recorded yet";
     const msgSub = document.createElement("div");
     msgSub.className = "meta-inline";
-    msgSub.textContent = "Run an AI audit or switch to Record Audit to enter a 5-axis scorecard.";
+    msgSub.textContent = "Run an AI audit or record a 5-axis scorecard manually.";
     msg.append(msgTitle, msgSub);
     const btn = document.createElement("button");
     btn.type = "button";

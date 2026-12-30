@@ -126,9 +126,11 @@ export function openArtifactDialog({ stage = state.activeStage, templateType = "
   artLegSelect.value = artifact?.leg_id || "";
 
   $("artifact-dialog-title").textContent = artifact ? `Refine "${artifact.title}"` : "Generate Travel Board";
-  $("artifact-dialog-subtitle").textContent = artifact
-    ? "Updates this board in place while preserving participant comments & approvals on unchanged options."
-    : "Choose a structured template and constraints. The AI will research and populate the board.";
+  const artSubtitle = $("artifact-dialog-subtitle");
+  artSubtitle.textContent = artifact
+    ? "Updates in place; keeps existing votes and comments."
+    : "";
+  artSubtitle.hidden = !artifact;
   const artSubmitLabel = $("art-submit-label");
   if (artSubmitLabel) artSubmitLabel.textContent = artifact ? "Refine with AI" : "Generate with AI";
   $("art-focus-input").value = "";

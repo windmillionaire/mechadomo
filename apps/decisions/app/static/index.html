@@ -22,7 +22,7 @@
       </div>
       <h1>Decisions</h1>
       <p class="auth-sub muted">
-        Calm, one-step-at-a-time workspace to unload mental loops, weigh trade-offs cleanly, and close the loop.
+        Compare options, weigh trade-offs, and record your choice.
       </p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -74,7 +74,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Adviser</span>
             </span>
-            <div id="advisor-context-subtitle" class="muted tiny">Drafts starter lists you can keep, edit, or delete</div>
+            <div id="advisor-context-subtitle" class="muted tiny">Drafts options, priorities, and scores</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New</span></button>
@@ -101,7 +101,7 @@
             class="chat-input"
             name="message"
             rows="1"
-            placeholder="Tell me what you're deciding — I'll draft options, priorities, or next steps to edit or delete..."
+            placeholder="Describe the decision or ask for options..."
             enterkeyhint="send"
             autocomplete="off"
             data-1p-ignore="true"
@@ -166,7 +166,7 @@
                 <div>
                   <h2>What decision needs to be made?</h2>
                   <p class="muted">
-                    One line is enough. The guide takes it from there: a few quick questions, options to react to, then only the trade-offs that matter.
+                    Enter a short question or context to begin.
                   </p>
                 </div>
               </div>
@@ -212,7 +212,6 @@
 
             <div class="section-head">
               <h3>Or Start From a Calibrated Template</h3>
-              <p class="muted tiny">Pre-filled with focused factors so you never start from a blank page.</p>
             </div>
             <div id="templates-grid" class="templates-grid"></div>
           </div>
@@ -312,7 +311,7 @@
               <div class="card-head">
                 <div>
                   <h3>Due for Check-In</h3>
-                  <p class="muted tiny">Take 30 seconds to note how it went and whether your main worry came true.</p>
+                  <p class="muted tiny">Record how each choice played out.</p>
                 </div>
               </div>
               <div id="revisit-due-list" class="stack-sm"></div>
@@ -322,7 +321,6 @@
               <div class="card-head">
                 <div>
                   <h3>Upcoming Revisits</h3>
-                  <p class="muted tiny">Closed loops scheduled for future review.</p>
                 </div>
               </div>
               <div id="revisit-upcoming-list" class="stack-sm"></div>
@@ -332,7 +330,6 @@
               <div class="card-head">
                 <div>
                   <h3>Past Check-Ins &amp; Takeaways</h3>
-                  <p class="muted tiny">Evidence of how your actual choices played out.</p>
                 </div>
               </div>
               <div id="recent-outcomes-list" class="stack-sm"></div>
@@ -376,7 +373,7 @@
                     id="settings-notes"
                     class="auto-textarea"
                     rows="3"
-                    placeholder="e.g. I tend to over-research reversible choices; remind me when a decision can be undone easily."
+                    placeholder="e.g. Prefer fast calls on reversible choices"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -393,7 +390,7 @@
 
             <div class="card">
               <h3>Backup &amp; Export</h3>
-              <p class="muted">Download all of your decisions, options, scores, and outcome reviews as JSON.</p>
+              <p class="muted">Export all decisions, scores, and check-ins as JSON.</p>
               <div class="action-row">
                 <a id="export-all-json-link" href="/api/export?format=json" class="btn btn-secondary" download>
                   <tb-icon name="download" size="sm"></tb-icon>
@@ -413,7 +410,6 @@
       <div class="tb-dialog-head">
         <div>
           <h2 id="new-decision-dialog-title" class="tb-dialog-title">New Decision</h2>
-          <p class="muted tiny">Paste an email, offer, message, or screenshot — or enter details manually.</p>
         </div>
         <button type="button" id="new-decision-close-btn" class="btn-icon" commandfor="new-decision-dialog" command="close" aria-label="Close dialog">
           <tb-icon name="close"></tb-icon>
@@ -441,7 +437,7 @@
               class="tb-textarea"
               rows="4"
               data-autofill-text="true"
-              placeholder="e.g. Paste a job offer email, lease renewal notice, contractor quotes, or a messy brain dump..."
+              placeholder="Paste an offer, message, quote, or notes..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -453,7 +449,7 @@
           <div id="decision-autofill-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
               <span class="autofill-dropzone-title">Attach screenshot, photo, or PDF</span>
-              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
+              <span class="muted tiny">Drop, paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), or choose a file.</span>
             </div>
             <button type="button" id="decision-autofill-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
@@ -476,7 +472,7 @@
           <div id="decision-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
 
           <p class="muted tiny">
-            Extracts the decision question, options, priorities, deadline, and worries — then opens Manual so you can review before creating.
+            Extracts fields into Manual for review before saving.
           </p>
         </div>
 
@@ -491,7 +487,7 @@
               id="new-dec-title"
               class="tb-input"
               type="text"
-              placeholder="e.g. Accept Offer A or stay at current role?"
+              placeholder="e.g. Accept Offer A or stay?"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"

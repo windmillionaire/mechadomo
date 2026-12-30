@@ -26,7 +26,7 @@ logger = logging.getLogger("decisions.config")
 APP_KEY = "decisions"
 APP_NAME = "Decisions"
 APP_TAGLINE = (
-    "Calm, one-step-at-a-time workspace to unload mental loops, weigh trade-offs cleanly, and close the loop."
+    "Compare options, weigh trade-offs, and record your choice."
 )
 ENV_PREFIX = "DECISIONS"
 

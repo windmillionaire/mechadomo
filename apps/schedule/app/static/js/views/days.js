@@ -214,7 +214,7 @@ export function renderDaysView() {
       if (!state.backlog.length) {
         const empty = document.createElement("div");
         empty.className = "day-col-empty";
-        empty.textContent = "Unscheduled ideas & tasks live here";
+        empty.textContent = "No backlog items";
         blList.append(empty);
       } else {
         state.backlog.forEach((task, idx) => {

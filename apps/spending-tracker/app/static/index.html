@@ -20,8 +20,7 @@
         <span>Spending Tracker</span>
       </div>
       <p class="muted">
-        Lightweight personal &amp; LLC cashflow tracker with local Chase/Schwab CSV parsing,
-        parallel AI categorization, and life-planning context from Portfolio Planner.
+        Personal and LLC cashflow tracking with local CSV imports and Portfolio Planner context.
       </p>
       <div id="google-signin-slot" class="auth-btn-slot"></div>
       <div id="dev-login-wrap" hidden>
@@ -61,7 +60,7 @@
     <div id="sample-banner" class="sample-banner no-print" hidden>
       <div class="row-inline">
         <strong>Sample Data Active</strong>
-        <span class="muted">Demo Chase Personal, Chase CC, LLC Business, and Schwab CSVs are loaded. Clear whenever you're ready for your real exports.</span>
+        <span class="muted">Demo accounts and transactions are loaded. Clear sample data to import your own CSVs.</span>
       </div>
       <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm"><span>Clear Sample Data</span></button>
     </div>
@@ -103,7 +102,7 @@
 
         <div class="advisor-prompts tb-chip-bar">
           <button type="button" id="quick-prompt-baseline" class="tb-chip" data-quick-prompt="Break down my true baseline annual living spend (Personal vs. LLC) excluding one-offs and taxes, and highlight the biggest drivers.">Baseline spend</button>
-          <button type="button" id="quick-prompt-runway" class="tb-chip" data-quick-prompt="Using my live Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway WITH vs. WITHOUT the LLC spend.">Runway &amp; LLC impact</button>
+          <button type="button" id="quick-prompt-runway" class="tb-chip" data-quick-prompt="Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without LLC spend.">Runway &amp; LLC impact</button>
           <button type="button" class="tb-chip" data-quick-prompt="Scan my transactions for recurring subscriptions, creeping categories, or unusual spikes over the last few months.">Spot spikes &amp; subs</button>
           <button type="button" class="tb-chip" data-quick-prompt="Check for any miscategorized, uncategorized, or suspiciously large items that should be flagged as one-offs or turned into merchant rules.">Cleanup check</button>
         </div>
@@ -114,7 +113,7 @@
             id="advisor-input"
             class="chat-input"
             rows="1"
-            placeholder="Ask how much you spent on X, test scenarios, or create rules... (Enter to send, Shift+Enter newline)"
+            placeholder="Ask about spending, scenarios, or rules…"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -194,10 +193,9 @@
           </div>
 
           <div id="empty-onboarding-card" class="card" hidden>
-            <h2>Welcome to Spending Tracker</h2>
+            <h2>Set Up Spending Tracker</h2>
             <p class="muted">
-              Add your Chase &amp; Schwab accounts and drop in CSV exports to see your Personal vs. LLC
-              spending, baseline burn rate, taxes, and net brokerage draws — or load a 6-month sample workspace right now.
+              Add accounts and import Chase or Schwab CSVs to track spending, or load sample data.
             </p>
             <div class="row-inline">
               <button type="button" class="btn btn-primary" data-jump-tab="import"><span>Upload Chase / Schwab CSV</span></button>
@@ -228,7 +226,6 @@
             <div class="card-header">
               <div>
                 <h2 id="split-card-title">Personal vs. LLC Breakdown</h2>
-                <p class="muted" id="split-caption">Side-by-side cash outflow for the active window</p>
               </div>
             </div>
             <div id="entity-split-grid" class="split-grid"></div>
@@ -239,7 +236,7 @@
               <div class="card-header">
                 <div>
                   <h2>Spending by Category</h2>
-                  <p class="muted">Baseline + One-offs · Click any category to filter transactions</p>
+                  <p class="muted">Baseline and one-offs</p>
                 </div>
               </div>
               <div id="category-bars-container"></div>
@@ -249,7 +246,6 @@
               <div class="card-header">
                 <div>
                   <h2>Category Share</h2>
-                  <p class="muted" id="donut-caption">Net spending mix · Click any slice or category to filter transactions</p>
                 </div>
               </div>
               <div id="category-donut-container"></div>
@@ -260,7 +256,7 @@
             <div class="card-header">
               <div>
                 <h2>Monthly Spend Trend</h2>
-                <p class="muted" id="trend-caption">Baseline vs. One-offs across active months · Click any bar to view its top categories</p>
+                <p class="muted" id="trend-caption">Select a month to inspect top categories</p>
               </div>
               <div class="tb-segmented tb-segmented-sm" role="group" aria-label="Trend stacking">
                 <button type="button" data-trend-mode="baseline" aria-pressed="true"><span>Baseline vs. One-off</span></button>
@@ -276,7 +272,7 @@
               <div class="card-header">
                 <div>
                   <h2>Top Merchants</h2>
-                  <p id="top-merchants-caption" class="muted">Highest spend in active window · Click any merchant for full history</p>
+                  <p id="top-merchants-caption" class="muted" hidden></p>
                 </div>
               </div>
               <div id="top-merchants-list" class="merchant-list"></div>
@@ -289,7 +285,7 @@
                     <h2>Recurring &amp; Fixed Bills</h2>
                     <span id="recurring-summary-pill" class="pill pill-accent num" hidden></span>
                   </div>
-                  <p id="recurring-caption" class="muted">Detected from cadence · Click any item to inspect history</p>
+                  <p id="recurring-caption" class="muted">Detected from billing cadence</p>
                 </div>
               </div>
               <div id="recurring-charges-list" class="merchant-list"></div>
@@ -325,7 +321,7 @@
             </div>
 
             <div class="filter-bar">
-              <input id="tx-search" type="search" placeholder="Search merchant, memo, or >$200 <$50 llc one-off..." aria-label="Search transactions (supports smart tokens like >$200, <$50, llc, personal, one-off)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="tx-search" type="search" placeholder="Search merchant, memo, >$200…" aria-label="Search transactions (supports smart tokens like >$200, <$50, llc, personal, one-off)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               <select id="tx-account-filter" aria-label="Filter by account">
                 <option value="">All Accounts</option>
               </select>
@@ -411,7 +407,7 @@
             <div class="card-header">
               <div>
                 <h2>Import Chase or Schwab CSVs</h2>
-                <p class="muted">100% local parsing with automatic deduplication across overlapping date chunks. Raw files are discarded immediately after import.</p>
+                <p class="muted">Parsed locally with automatic deduplication. Raw files are discarded after import.</p>
               </div>
               <div class="row-inline">
                 <button type="button" id="import-match-transfers-btn" class="btn btn-sm" title="Re-match cross-account and brokerage transfers"><span>Match Transfers</span></button>
@@ -423,7 +419,7 @@
             </div>
 
             <div id="quick-presets-bar" class="quick-presets" hidden>
-              <span class="muted">Quick-add your typical accounts:</span>
+              <span class="muted">Quick-add accounts:</span>
               <button type="button" class="btn btn-sm" data-preset="chase_personal_checking"><span>+ Chase Personal Checking</span></button>
               <button type="button" class="btn btn-sm" data-preset="chase_cc"><span>+ Chase Credit Card</span></button>
               <button type="button" class="btn btn-sm" data-preset="chase_llc_checking"><span>+ Chase LLC Checking</span></button>
@@ -436,8 +432,8 @@
                 <select id="import-account-select"></select>
               </label>
               <div id="csv-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CSV files here or click to browse">
-                <strong>Drop Chase / Schwab CSV file(s) here</strong>
-                <span class="muted">Auto-detects accounts by last-4 mask &amp; headers · Multi-bank batches supported · Click to browse</span>
+                <strong>Drop Chase or Schwab CSV files</strong>
+                <span class="muted">Auto-detects accounts by headers and last 4 · Multi-file batches supported</span>
                 <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple hidden>
               </div>
             </div>
@@ -445,7 +441,7 @@
               <div class="row-between">
                 <div>
                   <strong id="csv-routing-title">Multi-Account CSV Routing</strong>
-                  <p id="csv-routing-sub" class="muted" style="font-size:0.8rem;">Verify each file's detected target account, then import all in one click.</p>
+                  <p id="csv-routing-sub" class="muted" style="font-size:0.8rem;">Confirm the target account for each file.</p>
                 </div>
                 <div class="row-inline">
                   <button type="button" id="csv-routing-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
@@ -466,7 +462,7 @@
                   <span id="ai-cat-count-pill" class="pill pill-accent"></span>
                 </div>
                 <p id="ai-cat-subtitle" class="muted">
-                  Saved automatically — review at your own pace, inspect rows in Transactions, or come back anytime.
+                  Suggestions are saved automatically until applied or cleared.
                 </p>
               </div>
               <div class="row-inline">
@@ -523,7 +519,7 @@
                   <h2>Quick Triage</h2>
                   <span id="triage-summary-pill" class="pill pill-warm"></span>
                 </div>
-                <p class="muted" id="triage-subtitle">Uncategorized items plus large Checks / Zelle / Venmo / ATM withdrawals awaiting a quick note or dismissal.</p>
+                <p class="muted" id="triage-subtitle">Uncategorized items and large opaque withdrawals (Checks, Zelle, Venmo, ATM).</p>
               </div>
               <div class="row-inline">
                 <button type="button" id="run-ai-categorize-btn" class="btn btn-ai btn-sm">
@@ -568,7 +564,7 @@
               <div class="card-header">
                 <div>
                   <h2>Recent Imports</h2>
-                  <p class="muted">Undo any batch if you picked the wrong account</p>
+                  <p class="muted">Undo a batch to remove its imported rows</p>
                 </div>
               </div>
               <div id="imports-list" class="stack-list"></div>
@@ -585,7 +581,7 @@
               <div class="card-header">
                 <div>
                   <h2>Portfolio Planner Context Bridge</h2>
-                  <p class="muted">One-way read-only summary used by your AI Finance Advisor</p>
+                  <p class="muted">Read-only summary shared with the AI Advisor</p>
                 </div>
                 <button type="button" id="refresh-portfolio-btn" class="btn btn-sm"><span>Refresh</span></button>
               </div>
@@ -596,7 +592,7 @@
               <div class="card-header">
                 <div>
                   <h2>Life &amp; Planning Notes + Triage</h2>
-                  <p class="muted">Free-form context injected into AI life-planning conversations</p>
+                  <p class="muted">Context included in AI Advisor conversations</p>
                 </div>
               </div>
               <form id="settings-form" class="stack-form" autocomplete="off">
@@ -612,7 +608,7 @@
                 </div>
                 <label class="field">
                   <span>Life &amp; Planning Notes</span>
-                  <textarea id="life-notes-input" rows="5" placeholder="e.g. Business runs ~$50k/yr; planning a home project next year; rough marginal tax bracket; retirement horizon..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+                  <textarea id="life-notes-input" rows="5" placeholder="Business run rate, major plans, tax bracket…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
                 </label>
                 <div class="row-between">
                   <span id="settings-save-status" class="muted" style="font-size:0.82rem;"></span>
@@ -627,7 +623,6 @@
             <div class="card-header">
               <div>
                 <h2>Categories</h2>
-                <p id="categories-subtitle" class="muted">Editable broad buckets for Personal &amp; LLC</p>
               </div>
               <button type="button" id="open-add-category-btn" class="btn btn-sm">
                 <tb-icon name="plus" size="sm"></tb-icon>
@@ -657,7 +652,7 @@
             </div>
 
             <div class="filter-bar">
-              <input id="rules-search" type="search" placeholder="Search pattern, clean name, or category..." aria-label="Search merchant rules" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="rules-search" type="search" placeholder="Search pattern, name, category…" aria-label="Search merchant rules" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               <select id="rules-scope-filter" class="select-sm" aria-label="Filter rules by scope">
                 <option value="">All Scopes</option>
                 <option value="personal">Personal</option>
@@ -723,7 +718,6 @@
             <div class="card-header">
               <div>
                 <h2>Exports &amp; Reports</h2>
-                <p class="muted">Download your transactions, active-window tax summary, or print a clean overview report</p>
               </div>
               <div class="row-inline">
                 <button type="button" id="overview-export-tax-btn" class="btn btn-sm"><span>Tax Summary CSV</span></button>
@@ -739,7 +733,6 @@
             <div class="card-header">
               <div>
                 <h2>Workspace Utilities</h2>
-                <p class="muted">Load sample demo data or reset your spending database</p>
               </div>
               <div class="row-inline">
                 <button type="button" id="settings-seed-demo-btn" class="btn btn-sm"><span>Load Sample Data</span></button>
@@ -899,7 +892,7 @@
         </button>
       </div>
       <div class="tb-dialog-body">
-        <p id="delete-cat-body" class="muted" style="margin-bottom:0.85rem;"></p>
+        <p id="delete-cat-body" class="muted" style="margin-bottom:0.85rem;" hidden></p>
         <label class="field">
           <span>Reassign existing transactions to</span>
           <select id="delete-cat-reassign-select">
@@ -1000,7 +993,7 @@
               id="tx-nl-input"
               data-autofill-text="true"
               rows="3"
-              placeholder="e.g. $48.50 cash plumber tip yesterday, Home, one-off — or paste an order confirmation email or SMS receipt…"
+              placeholder="e.g. $48.50 plumber yesterday, Home, one-off"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -1010,7 +1003,7 @@
           </label>
           <div id="tx-receipt-dropzone" class="autofill-dropzone receipt-dropzone" tabindex="0" role="button" data-autofill-pick="true" aria-label="Paste, drop, or upload a receipt screenshot, photo, or PDF">
             <span class="receipt-drop-label"><strong>Paste (Ctrl/⌘+V), drop, or upload a receipt</strong> <span class="muted">screenshot, photo, or PDF</span></span>
-            <span id="tx-receipt-status" class="receipt-status muted">Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF</span>
+            <span id="tx-receipt-status" class="receipt-status muted">Browse · Image or PDF</span>
             <input id="tx-receipt-file-input" data-autofill-file="true" type="file" accept="image/*,application/pdf,.heic,.heif" hidden>
           </div>
           <div id="tx-autofill-file-chip" data-autofill-chip-slot="true" class="autofill-file-chip" hidden></div>

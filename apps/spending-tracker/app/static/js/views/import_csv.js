@@ -534,7 +534,7 @@ export async function startCategorizeSwarm() {
   try {
     const info = await api("/api/categorize/unknowns");
     if (info.total_groups === 0) {
-      progress.textContent = "All expense transactions are already categorized!";
+      progress.textContent = "All expense transactions are categorized.";
       return;
     }
     progress.textContent =

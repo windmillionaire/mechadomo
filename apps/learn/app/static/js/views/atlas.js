@@ -492,7 +492,7 @@ export function renderAtlasTopicDetail() {
     fT.textContent = "Find Books & Videos";
     const fS = document.createElement("span");
     fS.className = "related-row-teaser";
-    fS.textContent = `Get tailored reading & YouTube recommendations for ${lsn.title}`;
+    fS.textContent = `Curated books and videos for ${lsn.title}`;
     fCopy.append(fT, fS);
     findRow.append(fCopy, makeUiIcon("arrow-right", "related-row-arrow"));
     findRow.addEventListener("click", () => {
@@ -766,7 +766,7 @@ export function renderShelfList() {
         h.textContent = "Your Reading & Watch Shelf is empty";
         const p = document.createElement("p");
         p.className = "muted";
-        p.textContent = "Open any topic in Atlas or finish a lesson and tap “Books & Videos” to save picks here.";
+        p.textContent = "Save picks from any lesson's Books & Videos panel.";
         empty.append(h, p);
         els.shelfList.append(empty);
         return;

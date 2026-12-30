@@ -167,8 +167,8 @@ def create_retake_test(
             else f"Practice Test {new_num}: Retake Missed (#{src_num})"
         )
         instructions = (
-            f"Targeted retake of the {len(selected)} missed or partial-credit question(s) "
-            f"from Practice Test #{src_num}. Solve each cleanly from scratch."
+            f"Retake of {len(selected)} missed question(s) "
+            f"from Practice Test #{src_num}."
         )
     else:
         new_title = (

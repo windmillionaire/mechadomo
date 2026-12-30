@@ -28,8 +28,8 @@ export function renderCommitStep(container, dec, analysis) {
     bh.textContent = `Loop Closed · ${chosenTitle}`;
     const bp = document.createElement("p");
     bp.textContent = dec.revisit_date
-      ? `You've decided. You have explicit permission to stop re-running this in your head until ${dec.revisit_date}.`
-      : "You've decided. You have explicit permission to stop re-running this in your head.";
+      ? `Decision recorded. Scheduled for review on ${dec.revisit_date}.`
+      : "Decision recorded.";
     banner.append(bh, bp);
     lockedCard.append(banner);
 
@@ -117,15 +117,15 @@ export function renderCommitStep(container, dec, analysis) {
   sub.className = "muted tiny";
   sub.textContent =
     dec.mode === "guided"
-      ? "Edit the drafted summary and tiny first step below, then lock it in so your brain can let go."
-      : "Jot down your reason and tiny first step (or click Draft Summary), then lock it in so your brain can let go.";
+      ? "Review the summary and first step, then commit."
+      : "Record your rationale and first step, then commit.";
   card.append(h3, sub);
 
   if (isDraftingCommit && !state.commitDraft.decision_reason) {
     card.append(
       makeGeneratingCard(
         "Drafting your closing memo & tiny first step…",
-        "You'll be able to edit or replace anything before committing.",
+        "",
       ),
     );
   }
@@ -209,7 +209,7 @@ export function renderCommitStep(container, dec, analysis) {
   stepField.className = "field";
   const sLbl = document.createElement("label");
   sLbl.textContent = "One tiny first step (under 10 minutes)";
-  const sIn = makeInput("text", "e.g. Email the admissions advisor or schedule a visit");
+  const sIn = makeInput("text", "e.g. Email advisor or book visit");
   sIn.value = state.commitDraft.first_step || "";
   sIn.addEventListener("input", () => {
     state.commitDraft.first_step = sIn.value;
@@ -272,7 +272,7 @@ export function renderCommitStep(container, dec, analysis) {
   pivField.className = "field";
   const pLbl = document.createElement("label");
   pLbl.textContent = "I'll reconsider if…";
-  const pIn = makeInput("text", "e.g. If financial aid falls short or I dread it after a month");
+  const pIn = makeInput("text", "e.g. Costs exceed budget");
   pIn.value = state.commitDraft.pivot_trigger || "";
   pIn.addEventListener("input", () => {
     state.commitDraft.pivot_trigger = pIn.value;

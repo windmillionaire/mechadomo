@@ -1,7 +1,7 @@
 {
   "name": "Study Studio",
   "short_name": "Study",
-  "description": "Private AI study partner with interactive study tools, math verification, and graded practice tests.",
+  "description": "AI tutor with verified math, graded practice tests, and study tools.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

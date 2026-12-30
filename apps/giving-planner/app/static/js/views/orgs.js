@@ -35,7 +35,7 @@ function _renderOrgsTableInner() {
     td.className = "muted";
     td.textContent = orgs.length
       ? "No organizations match the current filter."
-      : "No organizations yet. Import your Schwab Grant History CSV or add one manually.";
+      : "No organizations yet. Import a Grant History CSV or add one above.";
     tr.append(td);
     tbody.append(tr);
     return;

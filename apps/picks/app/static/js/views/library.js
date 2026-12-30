@@ -140,7 +140,7 @@ export function renderShelfList() {
         const msg = document.createElement("p");
         msg.textContent =
           state.shelfStatus === "want"
-            ? "Your Next list is empty. Explore suggestions or import your library to fill it."
+            ? "Your Next list is empty. Add from Suggestions or import a CSV."
             : "No matching items in this view.";
         empty.append(msg);
         list.append(empty);

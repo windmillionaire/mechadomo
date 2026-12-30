@@ -300,7 +300,7 @@ def build_calibration_summary(
 
     if reviewed_count == 0:
         insight_line = (
-            "Once you review a decided choice on its revisit date, your worry-vs-reality calibration will appear here."
+            "Calibration metrics appear after your first decision check-in."
         )
     elif worry_no >= reviewed_count * 0.5:
         insight_line = (

@@ -162,7 +162,7 @@ export function renderNowTab() {
     if (!nearPlaces.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "No saved places within 5 miles yet. Tap + to add a spot or check Discover.";
+      empty.textContent = "No saved places within 5 miles.";
       nearList.append(empty);
     } else {
       for (const p of nearPlaces) {
@@ -181,7 +181,7 @@ export function renderNowTab() {
   } else {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "No Want-to-Go places saved yet. Tap + in the top bar or try Discover.";
+    empty.textContent = "No Want-to-Go places saved yet.";
     recentList.append(empty);
   }
 
@@ -219,7 +219,7 @@ export function renderNowTab() {
   } else {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "No upcoming events saved yet. Tap + to add a flyer or link, or try Discover.";
+    empty.textContent = "No upcoming events saved yet.";
     upList.append(empty);
   }
 }

@@ -173,7 +173,7 @@ export function renderPlacesList() {
       if (!state.places.length) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
-        empty.textContent = "No matching places yet. Use + to add a spot or try Discover.";
+        empty.textContent = "No matching places.";
         container.append(empty);
         return;
       }
@@ -225,7 +225,7 @@ export function renderPlacesMap() {
     const empty = document.createElement("div");
     empty.className = "map-empty";
     empty.textContent =
-      "No places in this filter have coordinates yet. Add a place with + or click Refresh Places Info.";
+      "No places here have coordinates yet. Open a place and refresh details.";
     container.append(empty);
     return;
   }
@@ -234,7 +234,7 @@ export function renderPlacesMap() {
     container.replaceChildren();
     const fallback = document.createElement("div");
     fallback.className = "map-empty";
-    fallback.textContent = "Leaflet map tiles unavailable right now. Use the Maps links on each place card.";
+    fallback.textContent = "Map unavailable. Use the Maps links on each card.";
     container.append(fallback);
     return;
   }

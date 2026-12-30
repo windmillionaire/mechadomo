@@ -13,9 +13,9 @@ import { PROPOSAL_FENCE, STORAGE_PREFIX, appHooks, loadBoard, runtime, state } f
 let _controller = null;
 
 const SCHEDULE_STARTER_PROMPTS = [
-  "Help me figure out a realistic plan for today and tomorrow",
-  "Today feels too packed — rebalance the next 3 days",
-  "Help me fit in something fun without falling behind",
+  "Plan today and tomorrow",
+  "Rebalance the next 3 days",
+  "Fit in downtime without falling behind",
   "Break my biggest task into 20–30 min pieces",
 ];
 
@@ -141,7 +141,7 @@ export function initAdvisor() {
       const empty = document.createElement("div");
       empty.className = "muted tiny";
       empty.textContent =
-        "Tell me what you need or want to get done, how much energy you have, or what ran late — I'll draft 1-click updates you can apply or undo.";
+        "List tasks, constraints, or delays to draft schedule updates you can review and apply.";
       return empty;
     },
     confirmDeleteThread: () =>

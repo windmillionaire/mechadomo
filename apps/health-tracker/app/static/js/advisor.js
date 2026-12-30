@@ -376,7 +376,7 @@ function ensureAdvisorCtrl() {
       p.className = "muted";
       p.style.fontSize = "0.86rem";
       p.textContent =
-        "Ask about your sleep, weight, blood pressure, labs, or habits. The advisor runs Python over your exact logs and can propose 1-click experiments or habits.";
+        "Ask about sleep, weight, blood pressure, labs, or habits. Runs Python over your logs and can propose experiments.";
       return p;
     },
     quickPromptSelector: "[data-quick-prompt]",

@@ -236,9 +236,7 @@ export function renderProseSafe(container, rawText, { isFinal = false } = {}) {
     const strong = document.createElement("strong");
     strong.textContent = res.titles[0] ? `Preparing ${res.titles[0]}…` : "Preparing study artifact…";
     head.append(spinner, strong);
-    const sub = document.createElement("p");
-    sub.textContent = "Formatting structured study data…";
-    card.append(head, sub);
+    card.append(head);
     container.append(card);
   }
 

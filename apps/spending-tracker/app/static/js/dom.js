@@ -55,7 +55,7 @@ export function syncEntityLabels() {
   const qpRun = $("quick-prompt-runway");
   if (qpRun) {
     qpRun.textContent = `Runway & ${lbl} impact`;
-    qpRun.dataset.quickPrompt = `Using my live Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway WITH vs. WITHOUT ${lbl} spend.`;
+    qpRun.dataset.quickPrompt = `Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without ${lbl} spend.`;
   }
   const rulesScopeOpt = $("rules-scope-llc-opt");
   if (rulesScopeOpt) rulesScopeOpt.textContent = lbl;
@@ -71,8 +71,6 @@ export function syncEntityLabels() {
   if (bulkLlcBtn) bulkLlcBtn.textContent = lbl;
   const accSub = $("accounts-subtitle");
   if (accSub) accSub.textContent = `Default Personal vs. ${lbl} scope for each bank or card`;
-  const catSub = $("categories-subtitle");
-  if (catSub) catSub.textContent = `Editable broad buckets for Personal & ${lbl}`;
   const runwayAskBtn = $("portfolio-runway-ask-btn");
   if (runwayAskBtn) {
     runwayAskBtn.replaceChildren();

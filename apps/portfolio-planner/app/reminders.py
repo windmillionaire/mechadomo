@@ -35,7 +35,7 @@ def compute_review_status(
         next_due = ref_today
         status = "never_reviewed"
         days_until = 0
-        message = f"No review logged yet. Once you finish reviewing your allocation, click 'Mark Reviewed' to start your {meta['label'].lower()} cadence."
+        message = f"No review logged yet. Mark reviewed to start your {meta['label'].lower()} cadence."
     else:
         next_due = last_date + timedelta(days=meta["days"])
         days_until = (next_due - ref_today).days

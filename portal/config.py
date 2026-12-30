@@ -26,7 +26,7 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "name": "Decisions",
         "accent_light": "#0e6478",
         "accent_dark": "#67d4ec",
-        "tagline": "Low-cognitive-load Quick & Deep decision workbench and AI Adviser",
+        "tagline": "Guided decision workbench with pairwise ranking and calibration log",
     },
     "focus": {
         "name": "Focus Lab",
@@ -56,13 +56,13 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "name": "Learn",
         "accent_light": "#7c2d8f",
         "accent_dark": "#df9bf0",
-        "tagline": "Curiosity & micro-learning PWA with structured AI lessons, FSRS flashcards, and an AI Guide",
+        "tagline": "Structured micro-lessons, flashcards, topic atlas, and reading shelf",
     },
     "picks": {
         "name": "Picks",
         "accent_light": "#7a4424",
         "accent_dark": "#e8a57d",
-        "tagline": "Interactive taste-driven book & movie suggestions with AI Curator drawer",
+        "tagline": "Book and movie recommendations matched to your library and taste",
     },
     "portfolio": {
         "name": "Portfolio Planner",
@@ -74,7 +74,7 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "name": "Radar",
         "accent_light": "#9b1c31",
         "accent_dark": "#f27c8e",
-        "tagline": "Personal places & events radar with neighborhood lookup, Leaflet maps, Google Places verification, and AI Scout discovery",
+        "tagline": "Saved places and local events with maps and neighborhood search",
     },
     "schedule": {
         "name": "Schedule",

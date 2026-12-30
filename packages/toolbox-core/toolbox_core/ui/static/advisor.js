@@ -924,7 +924,7 @@ export function syncPendingProposalPlaceholder(container, sanitized) {
       const lastTitle = sanitized.titles?.[sanitized.titles.length - 1];
       label.textContent = lastTitle
         ? `Drafting proposal: ${lastTitle}...`
-        : "Drafting structured action...";
+        : "Drafting proposal…";
       head.append(spinner, label);
       placeholder.replaceChildren(head);
     }
@@ -1008,7 +1008,7 @@ export function renderProposalCard(
     const details = /** @type {ProposalCardElement} */ (document.createElement("details"));
     details.className = "proposal-malformed tb-proposal-malformed";
     const summary = document.createElement("summary");
-    summary.textContent = proposal.title || "Malformed AI proposal (click to inspect)";
+    summary.textContent = proposal.title || "Malformed proposal";
     const pre = document.createElement("pre");
     pre.textContent = String(proposal.malformedRaw || proposal.raw || "");
     details.append(summary, pre);
@@ -1088,7 +1088,7 @@ export function renderProposalCard(
       sp.className = "tb-spinner tb-spinner-sm";
       sp.setAttribute("aria-label", "Drafting proposal");
       const txt = document.createElement("span");
-      txt.textContent = proposal?.title ? `Drafting: ${proposal.title}...` : "Drafting structured action...";
+      txt.textContent = proposal?.title ? `Drafting: ${proposal.title}...` : "Drafting proposal…";
       head.append(sp, txt);
       card.append(head);
       return;
@@ -3158,8 +3158,8 @@ export function createAdvisorController({
             if (wireProposalState.building) {
               updateActivity(
                 wireProposalState.count > 1
-                  ? "Preparing 1-click proposals..."
-                  : "Preparing 1-click proposal...",
+                  ? "Preparing proposals…"
+                  : "Preparing proposal…",
                 startedAt,
               );
             }

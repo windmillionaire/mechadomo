@@ -102,7 +102,7 @@ export function initAdvisor() {
       const empty = document.createElement("p");
       empty.className = "muted tiny";
       empty.textContent =
-        "Ask the AI Curator to compare picks, analyze your ratings, or craft a themed reading/watch run.";
+        "Ask to compare titles, analyze your ratings, or build a themed list.";
       return empty;
     },
     formatToolSummary: (steps) => {

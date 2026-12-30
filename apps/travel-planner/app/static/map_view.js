@@ -88,7 +88,7 @@ export function renderLeafletMap(container, points, { polylines = [] } = {}) {
   if (!valid.length) {
     const empty = document.createElement("div");
     empty.className = "map-empty";
-    empty.textContent = "No coordinates on these items yet — ask the AI to include coordinates or add lat/lng on an option.";
+    empty.textContent = "No map coordinates on these items yet.";
     container.append(empty);
     return;
   }

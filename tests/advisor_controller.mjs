@@ -474,7 +474,7 @@ test("Bug fix 1: unified streaming proposal placeholder never duplicates buildin
             const proposalsEl = messagesEl.children[1].querySelector(".chat-proposals");
             midStreamPlaceholders = proposalsEl.querySelectorAll(".tb-proposal").length;
             assert.equal(proposalsEl.querySelectorAll(".tb-proposal-pending-slot").length, 1);
-            assert.match(statusEl.textContent, /Preparing 1-click proposal/);
+            assert.match(statusEl.textContent, /Preparing proposal/);
             controller.enqueue(
               enc.encode('event: done\ndata: {"type":"done","clean_text":"All set."}\n\n'),
             );

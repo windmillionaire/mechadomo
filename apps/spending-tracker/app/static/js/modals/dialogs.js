@@ -51,7 +51,8 @@ export function openCategoryDialog(cat = null) {
 export function openDeleteCategoryDialog(cat) {
   $("delete-cat-id-input").value = cat.id;
   $("delete-cat-title").textContent = `Delete "${cat.name}"?`;
-  $("delete-cat-body").textContent = "Choose whether to leave matching transactions Uncategorized or move them to another category.";
+  $("delete-cat-body").textContent = "";
+  $("delete-cat-body").hidden = true;
   const sel = $("delete-cat-reassign-select");
   sel.replaceChildren(new Option("Leave as Uncategorized", ""));
   for (const other of state.categories) {

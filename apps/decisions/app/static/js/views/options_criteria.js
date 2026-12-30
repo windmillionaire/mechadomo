@@ -39,8 +39,8 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
   const sub = document.createElement("p");
   sub.className = "muted tiny";
   sub.textContent = guided
-    ? "Keep the paths that fit, edit or delete the rest, and add any options of your own."
-    : "Add the paths you're considering below, or ask the adviser to suggest options.";
+    ? "Keep, edit, or add the paths you are considering."
+    : "List the options you are considering.";
   headText.append(h3, sub);
 
   const headActs = document.createElement("div");
@@ -86,7 +86,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     card.append(
       makeGeneratingCard(
         "Drafting starter options from your question & notes…",
-        "You'll be able to keep, edit, delete, or add your own in a moment.",
+        "",
       ),
     );
   }
@@ -265,7 +265,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       const noteForm = makeForm("option-note-form");
       const noteIn = makeInput(
         "text",
-        activeKind === "pros" ? "What pulls you toward this?" : "What worries you or feels like a downside?",
+        activeKind === "pros" ? "What pulls you toward this?" : "Risk, concern, or downside",
       );
       noteIn.setAttribute(
         "aria-label",
@@ -327,7 +327,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
 
   // Add your own option
   const addForm = makeForm("textarea-add-form");
-  const titleIn = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option of your own...", 2);
+  const titleIn = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2);
   const addFoot = document.createElement("div");
   addFoot.className = "textarea-add-foot";
   const addHint = document.createElement("span");
@@ -405,7 +405,7 @@ export function renderCriterionClarifyPanel(dec, crit) {
     sp.className = "tb-spinner tb-spinner-sm";
     sp.setAttribute("aria-label", "Loading");
     const msg = document.createElement("span");
-    msg.textContent = "Checking what you mean by this so options get rated accurately…";
+    msg.textContent = "Preparing clarifying questions…";
     p.append(sp, msg);
     box.append(p);
     return box;
@@ -516,10 +516,10 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
   const sub = document.createElement("p");
   sub.className = "muted tiny";
   sub.textContent = guided
-    ? "Keep what matters, remove what doesn't, add anything missing. Next you'll choose between the ones that conflict."
+    ? "Define the criteria that separate your options."
     : dec.pairwise_completed_at
-      ? "Your priorities are ranked. You can edit, add more, or re-rank two at a time."
-      : "List the priorities that matter most (or ask the adviser to suggest some), then compare them two at a time.";
+      ? "Priorities ranked. Edit or re-rank anytime."
+      : "List key criteria, then rank them pairwise.";
   text.append(h3, sub);
 
   const headActs = document.createElement("div");
@@ -559,7 +559,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     card.append(
       makeGeneratingCard(
         "Drafting tailored priorities from your options & notes…",
-        "You'll be able to edit, delete, or add your own in a moment.",
+        "",
       ),
     );
   }
@@ -722,7 +722,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
 
   // Add your own priority
   const addForm = makeForm("textarea-add-form");
-  const nameIn = makeTextarea(criteria.length === 0 ? "Add a priority..." : "Add another priority of your own...", 2);
+  const nameIn = makeTextarea(criteria.length === 0 ? "Add a priority..." : "Add another priority...", 2);
   const addFoot = document.createElement("div");
   addFoot.className = "textarea-add-foot";
   const addHint = document.createElement("span");
@@ -773,7 +773,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     nudge.className = "calm-nudge";
     const msg = document.createElement("span");
     msg.className = "tiny";
-    msg.textContent = "Ready with this list? Compare them two at a time to unlock Step 4 — no guessing numbers.";
+    msg.textContent = "Compare priorities in pairs to set weights for Step 4.";
     const goBtn = document.createElement("button");
     goBtn.type = "button";
     goBtn.className = "btn btn-primary btn-sm";

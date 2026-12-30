@@ -147,7 +147,7 @@ export function appendSlateItemRow(host, item = {}) {
 
   const ratIn = applyNoAutofill(document.createElement("input"));
   ratIn.type = "text";
-  ratIn.placeholder = "Rationale / designation (optional)";
+  ratIn.placeholder = "Rationale (optional)";
   ratIn.className = "sl-rat";
   ratIn.value = item.rationale || item.designation || "";
 

@@ -25,8 +25,7 @@
         <span>Health Tracker</span>
       </div>
       <p class="muted">
-        Fast personal health quick-tracker with screenshot extraction, lag-aware correlations,
-        proven daily habits &amp; experiments, and an evidence-based AI Health Advisor.
+        Log meals, vitals, medications, and labs. Track trends, correlations, and habit experiments.
       </p>
       <div id="google-signin-slot" class="auth-btn-slot"></div>
       <div id="dev-login-wrap" hidden>
@@ -72,7 +71,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Health Advisor</span>
             </span>
-            <div class="muted tiny">Sandboxed agy · Python stats + Habits context</div>
+            <div class="muted tiny">Python analysis · Logs &amp; habits</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm"><span>+ New</span></button>
@@ -92,15 +91,15 @@
 
         <div id="advisor-prompts" class="advisor-prompts tb-chip-bar h-scroll-fade">
           <button type="button" id="advisor-checkin-btn" class="tb-chip"><span>Evening check-in</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Analyze my sleep data and daily logs using Python. What seems to be helping or hurting my sleep most, and what 14-day intervention should I try?"><span>Improve sleep</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Look at my weight trend, meals, protein, sodium, and activity in Python. What realistic interventions could help me lose weight faster without strict calorie counting?"><span>Lose weight faster</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Analyze my blood pressure readings (AM vs PM) against sodium, walks, alcohol, sleep, and meds. What patterns stand out, and any questions I should bring to my doctor?"><span>BP drivers</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Audit my active Habits, any slipping/regressing habits, and my running experiments. Should any experiment graduate into a permanent Habit or be adjusted?"><span>Habits audit</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="What helps or hurts my sleep most, and what 14-day experiment should I try?"><span>Improve sleep</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Review my weight, meals, and activity. What practical changes could improve my trend?"><span>Lose weight faster</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Compare my AM/PM blood pressure against sodium, activity, alcohol, sleep, and meds. What stands out?"><span>BP drivers</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Review my active habits and experiments. What should graduate, adjust, or pause?"><span>Habits audit</span></button>
         </div>
 
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
           <label for="advisor-input" class="visually-hidden">Ask the AI Health Advisor</label>
-          <textarea id="advisor-input" class="chat-input" name="message" rows="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask how to improve sleep, lose weight, lower BP, or propose an experiment... (Enter to send, Shift+Enter for newline)"></textarea>
+          <textarea id="advisor-input" class="chat-input" name="message" rows="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask about trends, labs, or experiments..."></textarea>
           <div class="row-between">
             <span id="advisor-status" class="muted tiny" role="status" aria-live="polite">Ready</span>
             <div class="row-inline">
@@ -146,7 +145,7 @@
         <div id="sample-banner" class="sample-banner no-print" hidden>
           <div class="row-inline">
             <strong>Sample Data Active</strong>
-            <span class="muted">35 days of realistic logs, correlations, labs, and a slipping-habit example are loaded.</span>
+            <span class="muted">35 days of sample logs, labs, and habits are loaded.</span>
           </div>
           <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm"><span>Clear Sample Data</span></button>
         </div>
@@ -181,8 +180,7 @@
           <div id="empty-onboarding-card" class="card" hidden>
             <h2>Welcome to Health Tracker</h2>
             <p class="muted">
-              Type a meal, workout, vital, or paste a phone screenshot below — or load 35 days of sample
-              data right now to explore lag-aware correlations, habit regression alerts, and the Doctor Summary.
+              Log a meal, workout, or vital below, or load 35 days of sample data to preview trends and reports.
             </p>
             <div class="row-inline">
               <button type="button" id="seed-demo-btn" class="btn btn-primary"><span>Load 35-Day Sample Data</span></button>
@@ -196,7 +194,7 @@
               <div class="omni-head-copy">
                 <h2>Quick Omni-Log</h2>
                 <p class="muted omni-hint">
-                  Log meals, workouts, or vitals in plain English — or paste / attach screenshots &amp; lab PDFs.
+                  Type an entry, or attach a screenshot or lab PDF.
                 </p>
               </div>
               <button type="button" id="evening-checkin-btn" class="btn btn-ai btn-sm omni-checkin-btn" title="Start or resume today's guided AI Check-In">
@@ -216,7 +214,7 @@
                 data-lpignore="true"
                 data-bwignore="true"
                 data-form-type="other"
-                placeholder="Chicken bowl, 30m walk, 184.2 lb, BP 124/79... (or paste screenshot)"
+                placeholder="Chicken bowl, 30m walk, 184.2 lb, BP 124/79..."
               ></textarea>
 
               <div id="omni-preview-wrap" class="omni-preview" hidden>
@@ -224,7 +222,7 @@
                 <div class="omni-preview-footer">
                   <label class="checkbox-inline" for="omni-keep-lab">
                     <input type="checkbox" id="omni-keep-lab" name="keep_lab_file">
-                    <span>Keep file(s) if lab report (otherwise auto-purged after extraction)</span>
+                    <span>Keep lab report file (otherwise purged after extraction)</span>
                   </label>
                   <button type="button" id="omni-clear-file-btn" class="btn btn-danger-ghost btn-sm"><span>Remove</span></button>
                 </div>
@@ -268,7 +266,7 @@
             <div class="row-between card-head">
               <div>
                 <strong>Habit Regression Watch</strong>
-                <p class="muted regression-sub">Proven habits that slipped recently — tap to stay on track.</p>
+                <p class="muted regression-sub">Proven habits with recent missed days.</p>
               </div>
               <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="playbook"><span>Open Habits</span></button>
             </div>
@@ -287,7 +285,7 @@
               <div class="row-between card-head">
                 <div>
                   <h3>Daily Habits</h3>
-                  <p class="muted sub-caption">1-tap check-offs + auto-detection · Tap any day to check off</p>
+                  <p class="muted sub-caption">Tap any day to check off.</p>
                 </div>
                 <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="playbook"><span>Manage</span></button>
               </div>
@@ -339,7 +337,7 @@
             <div>
               <h2>Habits &amp; Experiments</h2>
               <p class="muted sub-caption">
-                Test ideas as experiments, graduate winners into your permanent Habits so you don't regress, and archive what didn't work.
+                Run time-boxed trials, promote what works to Habits, and archive the rest.
               </p>
             </div>
             <button type="button" id="new-intervention-btn" class="btn btn-primary"><span>+ New Habit / Experiment</span></button>
@@ -348,7 +346,7 @@
           <div class="card">
             <div class="row-between">
               <h3>Proven</h3>
-              <span class="muted sub-caption">Protected by automatic Regression Watch · Tap any day to check off</span>
+              <span class="muted sub-caption">Monitored for slippage · Tap any day to log</span>
             </div>
             <div id="playbook-active-list" class="stack-md"></div>
           </div>
@@ -356,7 +354,7 @@
           <div class="card">
             <div class="row-between">
               <h3>Active</h3>
-              <span class="muted sub-caption">Baseline vs. During-Experiment deltas · Tap any day to check off</span>
+              <span class="muted sub-caption">Baseline vs. trial deltas · Tap any day to log</span>
             </div>
             <div id="playbook-testing-list" class="stack-md"></div>
           </div>
@@ -365,7 +363,7 @@
             <div class="row-between card-head">
               <div>
                 <h3>Ideas / Up Next</h3>
-                <p class="muted sub-caption">Saved ideas to test next — kept out of Today's checklist until you start them</p>
+                <p class="muted sub-caption">Backlog of trials not yet on Today's checklist.</p>
               </div>
               <button type="button" id="new-idea-btn" class="btn btn-secondary btn-sm"><span>+ Add Idea</span></button>
             </div>
@@ -376,7 +374,7 @@
             <div class="row-between card-head">
               <div>
                 <h3>Protocols &amp; Guides</h3>
-                <p class="muted sub-caption">Situational toolkits &amp; saved advice — pull up whenever you need them</p>
+                <p class="muted sub-caption">Saved checklists and reference guides.</p>
               </div>
               <button type="button" id="new-protocol-btn" class="btn btn-primary btn-sm"><span>+ New Protocol</span></button>
             </div>
@@ -386,7 +384,7 @@
           <div class="card">
             <div class="row-between">
               <h3>Archived</h3>
-              <span class="muted sub-caption">Remembered so the AI won't re-suggest dead ends</span>
+              <span class="muted sub-caption">Excluded from future advisor suggestions.</span>
             </div>
             <div id="playbook-archived-list" class="stack-sm"></div>
           </div>
@@ -399,7 +397,7 @@
               <div>
                 <h2>Lag-Aware Correlations</h2>
                 <p class="muted sub-caption">
-                  Sample-size-guarded comparisons across your last 90 days (showing exact n &amp; effect size).
+                  90-day comparisons with sample size and effect size.
                 </p>
               </div>
               <button type="button" id="ask-corrs-btn" class="btn btn-ai btn-sm">
@@ -413,7 +411,6 @@
           <div class="row-between trends-charts-header">
             <div>
               <h3>Trend Charts</h3>
-              <p class="muted sub-caption">Daily weight, blood pressure, sleep, activity, and check-ins over the selected window.</p>
             </div>
             <div class="row-inline trends-timeframe-wrap">
               <label for="days-select" class="muted sub-caption">Timeframe</label>
@@ -487,7 +484,7 @@
               <span class="legend-item"><span class="legend-swatch-marker swatch-exp" aria-hidden="true"></span>Experiment Started</span>
               <span class="legend-item"><span class="legend-swatch-marker swatch-habit" aria-hidden="true"></span>Proven Habit Graduated</span>
             </div>
-            <span class="muted trends-legend-tip">Hover, tap, or Tab any day to inspect values &amp; markers</span>
+            <span class="muted trends-legend-tip">Select any day to inspect values.</span>
           </div>
 
           <!-- 1-Click Weekly Review -->
@@ -495,7 +492,7 @@
             <div class="row-between">
               <div>
                 <h3>Weekly Health Review</h3>
-                <p class="muted sub-caption">Synthesizes 7-day trends, habit adherence/regressions, active experiments, and one focus for next week.</p>
+                <p class="muted sub-caption">7-day summary of trends, habits, and active experiments.</p>
               </div>
               <button type="button" id="generate-weekly-review-btn" class="btn btn-ai btn-sm">
                 <tb-icon name="robot"></tb-icon>
@@ -525,7 +522,7 @@
               <h3>Medications &amp; Supplements</h3>
               <button type="button" id="new-med-btn" class="btn btn-primary btn-sm"><span>+ Add Med / Supp</span></button>
             </div>
-            <p class="muted sub-caption">Start/stop dates appear as vertical markers on your BP, sleep, and weight charts.</p>
+            <p class="muted sub-caption">Start and stop dates appear as markers on trend charts.</p>
             <div id="meds-list" class="stack-sm"></div>
           </div>
 
@@ -542,11 +539,11 @@
               </div>
             </div>
             <div class="row-between">
-              <p class="muted sub-caption">Upload a bloodwork PDF or screenshot to auto-extract every biomarker, or filter saved panels below.</p>
+              <p class="muted sub-caption">Upload a lab PDF or screenshot to extract biomarkers.</p>
               <span id="lab-upload-status" class="muted sub-caption" role="status" aria-live="polite"></span>
             </div>
             <div class="labs-controls">
-              <input id="labs-search" type="search" placeholder="Search biomarkers, panels, or notes..." aria-label="Search lab results" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="labs-search" type="search" placeholder="Search biomarkers or panels..." aria-label="Search lab results" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               <button type="button" id="labs-latest-toggle" class="tb-chip" aria-pressed="true"><span>Latest per biomarker</span></button>
               <button type="button" id="labs-abnormal-toggle" class="tb-chip" aria-pressed="false"><span>Abnormal only</span></button>
             </div>
@@ -559,7 +556,7 @@
           <div class="row-between doctor-header no-print">
             <div>
               <h2>90-Day Doctor Visit Summary</h2>
-              <p class="muted sub-caption">Clean clinical snapshot of BP averages (AM/PM), weight, sleep, active meds &amp; adherence, labs, and questions.</p>
+              <p class="muted sub-caption">BP, weight, sleep, medications, labs, and visit questions.</p>
             </div>
             <div class="row-inline doctor-actions">
               <button type="button" id="doctor-export-json-btn" class="btn btn-secondary btn-sm"><span>Export JSON</span></button>
@@ -579,17 +576,17 @@
               <div>
                 <h3>Push Reminders</h3>
                 <p class="muted sub-caption">
-                  Nightly rundown &amp; energy check-in alerts delivered via Cloudflare Worker — works even while the server is asleep and can skip automatically once you check in.
+                  Scheduled reminders via Cloudflare Worker, even when the server is asleep.
                 </p>
               </div>
               <span id="push-status-pill" class="pill">Checking…</span>
             </div>
 
             <div id="push-ios-hint" class="push-callout" hidden>
-              <strong>iPhone / iPad tip:</strong> Tap <strong>Share → Add to Home Screen</strong> in Safari first, then open Health from your Home Screen to enable push notifications.
+              <strong>iOS:</strong> In Safari, tap <strong>Share → Add to Home Screen</strong>, then open Health from there to enable push.
             </div>
             <div id="push-unconfigured-hint" class="push-callout" hidden>
-              <strong>Server setup needed:</strong> Set <code>PUSH_API_TOKEN</code> and <code>VAPID_PUBLIC_KEY</code> in Health Tracker <code>.env</code> and deploy the Cloudflare Worker push secrets (see <code>docs/WAKE_PORTAL.md</code>).
+              <strong>Server setup needed:</strong> configure <code>PUSH_API_TOKEN</code> and <code>VAPID_PUBLIC_KEY</code> (see <code>docs/WAKE_PORTAL.md</code>).
             </div>
 
             <div class="row-between push-device-bar">
@@ -621,7 +618,7 @@
                   <input id="push-morning-enabled" name="morning_enabled" type="checkbox" role="switch">
                   <span class="tb-switch-copy">
                     <strong>Morning Reminder</strong>
-                    <span class="muted push-sub">Optional nudge for morning BP, weigh-in, or meds</span>
+                    <span class="muted push-sub">Morning BP, weight, or medications</span>
                   </span>
                 </label>
                 <label class="push-time-wrap" for="push-morning-time">
@@ -635,7 +632,6 @@
                   <input id="push-skip-done" name="skip_if_done" type="checkbox" role="switch" checked>
                   <span class="tb-switch-copy">
                     <strong>Skip if already done today</strong>
-                    <span class="muted push-sub">Automatically silences tonight's alert once you check in</span>
                   </span>
                 </label>
               </div>
@@ -702,11 +698,11 @@
               </div>
               <div class="field field-full">
                 <label for="prof-goals">Goals</label>
-                <textarea id="prof-goals" name="goals_text" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="What are your top health goals over the next 3–6 months?"></textarea>
+                <textarea id="prof-goals" name="goals_text" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="3–6 month health goals..."></textarea>
               </div>
               <div class="field field-full">
                 <label for="prof-notes">Health Notes (shared with AI Advisor)</label>
-                <textarea id="prof-notes" name="health_notes" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Patterns you've noticed, food sensitivities, injuries, context for the AI..."></textarea>
+                <textarea id="prof-notes" name="health_notes" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Sensitivities, injuries, or medical context..."></textarea>
               </div>
               <div class="field field-full">
                 <label for="prof-doc-q">Questions for Next Doctor Visit (one per line)</label>
@@ -902,7 +898,7 @@
               id="if-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder='e.g. "Walk 30 min after dinner for 14 days to lower post-meal glucose" or paste doctor notes / URL'
+              placeholder="Describe a habit, paste doctor notes, or a URL..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -917,7 +913,7 @@
                 <tb-icon name="upload" size="sm"></tb-icon>
                 <span>Upload Photo / PDF</span>
               </button>
-              <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a screenshot or handout</span>
+              <span class="muted tiny">or drop / paste (Ctrl/⌘+V) an image or PDF</span>
             </div>
             <div id="if-file-preview" data-autofill-chip-slot="true" hidden></div>
           </div>
@@ -931,7 +927,7 @@
             </div>
             <div class="field field-full">
               <label for="if-rule">Concrete Daily Rule</label>
-              <input id="if-rule" name="rule_text" type="text" required placeholder="e.g. Finish all coffee/tea before 1:00 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="if-rule" name="rule_text" type="text" required placeholder="e.g. No coffee/tea after 1 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field">
               <label for="if-status">Stage</label>
@@ -1051,7 +1047,7 @@
               id="mf-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder='e.g. "Metformin 500mg twice daily with meals" or "Magnesium Glycinate 400mg before bed"'
+              placeholder='e.g. "Metformin 500mg twice daily with meals"'
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -1066,7 +1062,7 @@
                 <tb-icon name="upload" size="sm"></tb-icon>
                 <span>Upload Bottle Photo / PDF</span>
               </button>
-              <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a bottle photo (auto-purged)</span>
+              <span class="muted tiny">or drop / paste a bottle photo (auto-purged)</span>
             </div>
             <div id="mf-file-preview" data-autofill-chip-slot="true" hidden></div>
           </div>
@@ -1076,7 +1072,7 @@
           <div class="form-grid">
             <div class="field field-full">
               <label for="mf-name">Name</label>
-              <input id="mf-name" name="name" type="text" required placeholder="e.g. Vitamin D3, Magnesium Glycinate, or Omega-3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="mf-name" name="name" type="text" required placeholder="e.g. Vitamin D3, Magnesium" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field">
               <label for="mf-kind">Type</label>
@@ -1170,7 +1166,7 @@
               id="lf-autofill-text"
               rows="3"
               data-autofill-text="true"
-              placeholder='e.g. "LDL Cholesterol 118 mg/dL (Ref <100, High), collected 2026-03-10"'
+              placeholder="e.g. LDL 118 mg/dL (Ref <100), 2026-03-10"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -1185,7 +1181,7 @@
                 <tb-icon name="upload" size="sm"></tb-icon>
                 <span>Upload Screenshot / PDF</span>
               </button>
-              <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a MyChart screenshot or lab PDF</span>
+              <span class="muted tiny">or drop / paste a screenshot or lab PDF</span>
             </div>
             <div id="lf-file-preview" data-autofill-chip-slot="true" hidden></div>
           </div>
@@ -1194,7 +1190,7 @@
         <div id="lf-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
           <div id="lf-multi-strip" class="autofill-multi-strip" hidden>
             <div class="row-between">
-              <span id="lf-multi-label" class="muted tiny">Multiple biomarkers detected — select to review or save all:</span>
+              <span id="lf-multi-label" class="muted tiny">Multiple biomarkers detected — review or save all:</span>
               <button type="button" id="lf-save-all-btn" class="btn btn-primary btn-sm"><span>Save All</span></button>
             </div>
             <div id="lf-multi-chips" class="tb-chip-bar autofill-multi-chips" role="group" aria-label="Extracted biomarkers"></div>
@@ -1289,7 +1285,7 @@
               id="pf-autofill-text"
               rows="4"
               data-autofill-text="true"
-              placeholder="Paste clinical instructions, physical therapy routine, or sleep guide notes..."
+              placeholder="Paste clinical instructions or guide notes..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -1304,7 +1300,7 @@
                 <tb-icon name="upload" size="sm"></tb-icon>
                 <span>Upload Handout / PDF</span>
               </button>
-              <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a discharge sheet or PT handout photo</span>
+              <span class="muted tiny">or drop / paste a handout photo or PDF</span>
             </div>
             <div id="pf-file-preview" data-autofill-chip-slot="true" hidden></div>
           </div>
@@ -1314,11 +1310,11 @@
           <div class="form-grid">
             <div class="field field-full">
               <label for="pf-title">Title</label>
-              <input id="pf-title" name="title" type="text" required maxlength="160" placeholder="e.g. 2:30 AM Circuit Breaker Protocol (CBT-I)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="pf-title" name="title" type="text" required maxlength="160" placeholder="e.g. Night-Waking Protocol" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field field-full">
               <label for="pf-when">When to use</label>
-              <input id="pf-when" name="when_to_use" type="text" maxlength="240" placeholder="e.g. Awake in the middle of the night unable to drift back off" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="pf-when" name="when_to_use" type="text" maxlength="240" placeholder="e.g. Awake at night, can't sleep" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field field-full">
               <label for="pf-tags">Tags (comma separated)</label>
@@ -1326,7 +1322,7 @@
             </div>
             <div class="field field-full">
               <label for="pf-body">Protocol / Notes (Markdown)</label>
-              <textarea id="pf-body" name="body_md" rows="9" maxlength="20000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Write crisp step-by-step instructions, checklists, or key reminders..."></textarea>
+              <textarea id="pf-body" name="body_md" rows="9" maxlength="20000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Step-by-step instructions or checklist..."></textarea>
             </div>
           </div>
         </div>

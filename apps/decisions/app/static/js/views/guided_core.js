@@ -181,7 +181,7 @@ export function guideLoadingText(step, dec) {
   return (
     {
       frame: "Reading your question…",
-      rank: "Rating each option against your priorities and finding where they pull against each other… this can take a little while.",
+      rank: "Rating options and identifying priority trade-offs…",
       check: "Finding the few ratings that decide the result…",
       decide: "Looking at where this landed…",
     }[step] || "Thinking…"

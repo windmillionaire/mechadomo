@@ -308,7 +308,7 @@ function _renderTriageCardBody() {
     const memoIn = disableAutofill(document.createElement("input"));
     memoIn.className = "tx-memo-input";
     memoIn.value = tx.memo || "";
-    memoIn.placeholder = tx.is_opaque ? "Quick note (Enter to save)..." : "Optional memo (Enter to save)...";
+    memoIn.placeholder = tx.is_opaque ? "Add note…" : "Optional memo…";
     memoIn.setAttribute("aria-label", `Memo for ${tx.merchant_name}`);
 
     const rowActions = document.createElement("div");

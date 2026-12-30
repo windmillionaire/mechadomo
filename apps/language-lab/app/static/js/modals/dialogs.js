@@ -358,7 +358,7 @@ export async function openPlacementDialog() {
       ta.rows = 2;
       ta.dataset.itemId = item.id;
       ta.dataset.prompt = item.prompt;
-      ta.placeholder = "Type how you'd answer naturally (or leave blank if unsure)...";
+      ta.placeholder = "Your response (optional)...";
       box.append(lbl, ta);
       host.append(box);
     }

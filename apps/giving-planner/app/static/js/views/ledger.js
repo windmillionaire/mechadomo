@@ -25,7 +25,7 @@ function _renderLedgerTablesInner() {
     const tdEmpty = document.createElement("td");
     tdEmpty.colSpan = 6;
     tdEmpty.className = "muted";
-    tdEmpty.textContent = 'No grants recorded yet. Drop your Schwab Grant History CSV above or click "+ Grant".';
+    tdEmpty.textContent = 'No grants recorded yet. Import a CSV or add a grant above.';
     tr.append(tdEmpty);
     gBody.append(tr);
   } else {
@@ -121,7 +121,7 @@ function _renderLedgerTablesInner() {
     tdEmpty.colSpan = 6;
     tdEmpty.className = "muted";
     tdEmpty.textContent =
-      'No DAF contributions logged yet. Drop your Schwab Contribution History CSV above or click "+ DAF Transfer".';
+      'No DAF contributions yet. Import a CSV or log a transfer above.';
     tr.append(tdEmpty);
     cBody.append(tr);
   } else {
@@ -246,7 +246,7 @@ function _renderLedgerTablesInner() {
     const tdEmpty = document.createElement("td");
     tdEmpty.colSpan = 5;
     tdEmpty.className = "muted";
-    tdEmpty.textContent = 'No balance snapshots yet. Drop a Schwab DAF Positions CSV or click "+ Balance".';
+    tdEmpty.textContent = 'No balance snapshots yet. Import a Positions CSV or add a balance.';
     tr.append(tdEmpty);
     ckBody.append(tr);
   } else {
@@ -317,7 +317,7 @@ export function renderSlates() {
     const p = document.createElement("p");
     p.className = "muted";
     p.textContent =
-      'No Grant Slates yet. Click "+ New Grant Slate" or ask the AI Giving Advisor to draft a balanced DAF grant batch.';
+      'No grant slates yet. Create one manually or draft one with the AI Advisor.';
     div.append(p);
     host.append(div);
     return;

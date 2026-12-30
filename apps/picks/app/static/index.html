@@ -22,7 +22,7 @@
       </div>
       <h1>Picks</h1>
       <p class="auth-sub muted">
-        Interactive book &amp; movie suggestions tuned to your library — start with a genre or mood, refine from there, and log ratings back to your library.
+        Book and movie recommendations tuned to your library and ratings.
       </p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -79,7 +79,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Curator</span>
             </span>
-            <div id="advisor-context-subtitle" class="muted tiny">Compare picks, riff on moods, or plan a mini-marathon</div>
+            <div id="advisor-context-subtitle" class="muted tiny">Compare titles, moods, or themed runs</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
@@ -106,7 +106,7 @@
             class="chat-input"
             name="message"
             rows="1"
-            placeholder="Ask for comparisons, blind spots, or a custom triple-feature..."
+            placeholder="Ask for comparisons or themed picks..."
             enterkeyhint="send"
             autocomplete="off"
             data-1p-ignore="true"
@@ -167,7 +167,7 @@
                   id="seed-input"
                   class="tb-input"
                   type="search"
-                  placeholder="Genre, mood, or a title you liked..."
+                  placeholder="Genre, mood, or favorite title..."
                   enterkeyhint="go"
                   autocomplete="off"
                   data-1p-ignore="true"
@@ -374,7 +374,6 @@
           <div class="panel-header-row">
             <div>
               <h1 id="taste-heading">Settings</h1>
-              <p id="taste-subheading" class="muted tiny">Sync settings, personal taste notes, and rating stats.</p>
             </div>
             <div class="panel-header-actions">
               <button type="button" id="open-csv-btn" class="btn btn-secondary btn-sm">
@@ -398,7 +397,7 @@
               <div class="card-head-row">
                 <div>
                   <h2 id="sync-card-title">External Sync Connector</h2>
-                  <p id="sync-card-sub" class="muted tiny">Write-back triggers only when you mark an item Read/Watched + rated.</p>
+                  <p id="sync-card-sub" class="muted tiny">Syncs back when marked Read/Watched with a rating.</p>
                 </div>
                 <span id="sync-status-badge" class="badge">Not configured</span>
               </div>
@@ -415,14 +414,14 @@
             <!-- Personal Taste Notes -->
             <section class="card" aria-label="Personal taste notes">
               <h2>Personal Taste Notes</h2>
-              <p class="muted tiny">Always injected into recommendations (e.g. pacing preferences, favorite eras, hard nos).</p>
+              <p class="muted tiny">Applied to all recommendations.</p>
               <form id="taste-notes-form" class="taste-notes-form" autocomplete="off">
                 <label for="taste-notes-input" class="visually-hidden">Personal taste notes</label>
                 <textarea
                   id="taste-notes-input"
                   class="tb-textarea"
                   rows="4"
-                  placeholder="e.g. Love procedural competence, tight dialogue, and noir atmosphere. Bounce off bloated trilogies and over-explained twists."
+                  placeholder="Pacing, favorite eras, tone, or dealbreakers..."
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -450,7 +449,7 @@
 
             <!-- Top Creators -->
             <section class="card taste-wide-card" aria-label="Favorite creators">
-              <h2>Top Creators <span class="muted tiny">(click any to explore similar picks)</span></h2>
+              <h2>Top Creators <span class="muted tiny">Select any creator to explore</span></h2>
               <div id="taste-creators-chips" class="tb-chip-bar creator-chips"></div>
             </section>
           </div>
@@ -640,7 +639,7 @@
         </button>
       </div>
       <div class="tb-dialog-body">
-        <p class="muted tiny">Supports Goodreads, Letterboxd, or generic CSVs with Title/Name, Author/Director, Genre, Read/Watched, and Rating columns.</p>
+        <p class="muted tiny">Supports Goodreads, Letterboxd, or CSVs with Title, Creator, Genre, Status, and Rating.</p>
         <label class="tb-field" for="csv-medium-select">
           <span>Medium</span>
           <select id="csv-medium-select" class="tb-select">

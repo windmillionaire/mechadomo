@@ -36,11 +36,11 @@ export function renderGuidedFrameStep(container, dec) {
 
   const card = document.createElement("div");
   card.className = "card";
-  card.append(stepCardHead("Step 1 · What decision needs to be made?", "One line is enough. The guide asks a few quick questions next."));
+  card.append(stepCardHead("Step 1 · What decision needs to be made?", "Enter the core decision in one line."));
 
   const qField = document.createElement("div");
   qField.className = "field";
-  const qIn = makeInput("text", "e.g. Should I transfer to art school this fall?");
+  const qIn = makeInput("text", "e.g. Transfer schools this fall?");
   qIn.setAttribute("aria-label", "Decision question");
   _guidedQuestionInput = qIn;
   qIn.className = "guided-question-input";
@@ -104,7 +104,7 @@ export function renderGuidedFrameStep(container, dec) {
       trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { brain_dump: val }).catch(() => {}));
     }, 600);
   });
-  const dlIn = makeInput("text", "Deadline, if any (e.g. Application due March 15)");
+  const dlIn = makeInput("text", "Deadline (e.g. March 15)");
   dlIn.setAttribute("aria-label", "Decision deadline");
   dlIn.value = dec.deadline || "";
   dlIn.addEventListener("change", () =>
@@ -353,7 +353,7 @@ export function renderGuidedRankStep(container, dec) {
           hint.className = "muted tiny";
           hint.textContent =
             qs.length > 0
-              ? "Set from your comparisons — drag any slider to fine-tune."
+              ? "Adjust sliders to fine-tune weights."
               : "Drag any slider to adjust importance (1–5).";
           res.append(h, hint);
           const sorted = (cur.criteria || []).toSorted((a, b) => Number(b.weight) - Number(a.weight));
@@ -512,7 +512,7 @@ export function renderGuidedCheckStep(container, dec, analysis) {
           more.className = "calm-nudge";
           const t = document.createElement("span");
           t.className = "tiny";
-          t.textContent = "The standings above now reflect your calls. Check the next-closest ones, or move on.";
+          t.textContent = "Standings updated. Check more pairs or continue.";
           const b = document.createElement("button");
           b.type = "button";
           b.className = "btn btn-secondary btn-sm";

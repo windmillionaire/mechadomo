@@ -250,7 +250,7 @@ export function renderQuizPanel(quiz, { expandCompleted = false, expandActive = 
     } else {
       const hintLine = document.createElement("span");
       hintLine.className = "muted tiny";
-      hintLine.textContent = "Optional 1-sentence synthesis (leave blank to skip when scrolling one-handed).";
+      hintLine.textContent = "Optional 1-sentence answer (leave blank to skip).";
       qCard.append(hintLine);
 
       const ta = disableAutofill(document.createElement("textarea"));

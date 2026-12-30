@@ -235,7 +235,7 @@ export function attachAutofillPane(
   function setAttachment(file) {
     if (!file) return;
     if (!isAcceptedFile(file)) {
-      setStatus("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.", { tone: "danger" });
+      setStatus("Unsupported file. Use an image or PDF.", { tone: "danger" });
       return;
     }
     attachedFile = file;
@@ -283,7 +283,7 @@ export function attachAutofillPane(
   async function runExtract() {
     const rawText = String(textInput()?.value || "").trim();
     if (!rawText && !attachedFile) {
-      setStatus("Paste text/URL or attach a screenshot, photo, or PDF first.", { tone: "danger" });
+      setStatus("Paste text or attach an image or PDF first.", { tone: "danger" });
       textInput()?.focus();
       return;
     }
@@ -540,7 +540,7 @@ export class TbAutofillModalElement extends BaseElement {
     const title = this.getAttribute("modal-title") || "Add Entry";
     const endpoint = this.getAttribute("endpoint") || "";
     const placeholder =
-      this.getAttribute("placeholder") || "Paste receipt text, URL, or screenshot (Ctrl/Cmd+V)...";
+      this.getAttribute("placeholder") || "Receipt, confirmation, or link…";
     const saveLabel = this.getAttribute("save-label") || "Save";
 
     const manualTemplate = /** @type {HTMLTemplateElement | null} */ (
@@ -620,7 +620,7 @@ export class TbAutofillModalElement extends BaseElement {
     const dz = document.createElement("div");
     dz.className = "autofill-dropzone";
     const dzText = document.createElement("span");
-    dzText.textContent = "Drop PNG, JPEG, WebP, GIF, HEIC, or PDF here";
+    dzText.textContent = "Drop an image or PDF";
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
     pickBtn.className = "btn btn-secondary btn-sm";

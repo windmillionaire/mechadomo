@@ -783,7 +783,7 @@ def generate_reality_check(
     if not active_tasks:
         return {
             "headline": "Add at least one task to check fit",
-            "observation": "Your draft list is empty right now. Add a few items or pull from Backlog to compare against your open time.",
+            "observation": "No tasks in draft. Add items or pull from Backlog to check capacity.",
             "suggestions": ["Add 2–4 things you need or want to do over these days."],
             "used_ai": False,
         }, {}

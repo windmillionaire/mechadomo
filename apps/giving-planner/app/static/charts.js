@@ -143,7 +143,7 @@ export function renderCauseAllocationBars(container, causes, onSelectCause) {
   if (!visible.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Import your Schwab Grant History or add grants to see Cause Allocation vs. Target.";
+    p.textContent = "Import Grant History or add grants to compare cause allocation against targets.";
     container.append(p);
     return;
   }
@@ -336,7 +336,7 @@ export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
   if (!rows.length && undatedCount === 0) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Drop your Schwab Grants & Contributions CSVs to chart monthly giving rhythm.";
+    p.textContent = "Import Grants and Contributions CSVs to chart monthly inflows and grants.";
     container.append(p);
     return;
   }
@@ -520,7 +520,7 @@ export function renderOrg990MiniChart(container, filings) {
   if (!ordered.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No Form 990 filings cached yet. Click 'Enrich 990' to pull from ProPublica.";
+    p.textContent = "No Form 990 filings cached yet.";
     container.append(p);
     return;
   }

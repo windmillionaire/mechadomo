@@ -20,7 +20,7 @@
   <div id="signin-view" class="portal-shell portal-shell-narrow" hidden>
     <main class="card center-card">
       <h1 id="signin-title">Admin Sign-In</h1>
-      <p class="muted">Sign in with a super-admin Google account to manage apps and allowlists.</p>
+      <p class="muted">Super-admin access required.</p>
       <div id="gsi-slot" class="gsi-slot"></div>
       <div id="signin-error" class="banner" data-tone="danger" role="alert" hidden></div>
     </main>
@@ -89,7 +89,7 @@
       <section id="admin-apps-list" class="disclosure-list" aria-label="Configured apps"></section>
 
       <div id="admin-empty" class="card center-card" hidden>
-        <p class="muted">No apps configured yet. Add your first app to start managing allowlists.</p>
+        <p class="muted">No apps configured.</p>
       </div>
 
       <div class="footer-actions">
@@ -118,7 +118,7 @@
       <div class="modal-body">
         <div class="field">
           <label for="new-app-key">App key (slug) <span aria-hidden="true">*</span></label>
-          <span id="new-app-key-hint" class="hint">Lowercase letters, digits, hyphens (e.g. study, notes). Used in ?next= and sync filenames.</span>
+          <span id="new-app-key-hint" class="hint">Lowercase letters, numbers, hyphens (e.g. study).</span>
           <input
             id="new-app-key"
             name="key"
@@ -210,7 +210,7 @@
 
         <div class="field">
           <label for="new-app-health">Health URL (optional)</label>
-          <span id="new-app-health-hint" class="hint">Defaults to &lt;App URL&gt;/healthz if left blank.</span>
+          <span id="new-app-health-hint" class="hint">Defaults to &lt;App URL&gt;/healthz.</span>
           <input
             id="new-app-health"
             name="health_url"

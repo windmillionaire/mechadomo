@@ -124,7 +124,7 @@ export async function startExploration({ genre = "", query = "", label = "", sur
   setExploreLoading(
     true,
     `Curating 4 ${state.medium === "book" ? "books" : "movies"} for ${displayLabel}...`,
-    "Checking your ratings, filtering out what you've already seen, and verifying metadata.",
+    "Matching your ratings and verifying metadata.",
   );
   try {
     const data = await apiJson("/api/explore/start", {
@@ -269,7 +269,7 @@ export function renderTrailView() {
         const empty = document.createElement("div");
         empty.className = "empty-state";
         const msg = document.createElement("p");
-        msg.textContent = "All suggestions in this round are handled — deal 4 fresh picks or refine above.";
+        msg.textContent = "All picks handled. Reroll or refine above.";
         const rerollNow = document.createElement("button");
         rerollNow.type = "button";
         rerollNow.className = "btn btn-ai btn-sm";

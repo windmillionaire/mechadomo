@@ -131,7 +131,7 @@ export function renderWatchTab() {
     const p = document.createElement("p");
     p.className = "muted";
     p.textContent =
-      "Tap a curation chip above (with YOUTUBE_API_KEY) or paste any public YouTube URL to build your first study sheet.";
+      "Pick a topic above or paste a YouTube URL to add a clip.";
     empty.append(h, p);
     grid.append(empty);
     return;
@@ -268,7 +268,7 @@ export function renderTheaterHeaderAndSheet() {
     const p = document.createElement("p");
     p.className = "muted small-copy";
     p.textContent =
-      "Tap 'Break Down with Gemini' to listen natively to this video and extract timestamped key phrases, dialect notes, and shadowing loops.";
+      "Select Break Down to extract timestamped phrases and dialect notes.";
     box.append(p);
     sheet.append(box);
     return;

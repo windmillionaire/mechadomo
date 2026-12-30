@@ -194,7 +194,7 @@ function renderNearbyChooserList() {
   $("nearby-widen-label").textContent = nc.radiusM >= 150 ? "Narrow to 75 m" : "Widen to 150 m";
 
   if (nc.loading) {
-    $("nearby-chooser-sub").textContent = "Pinpointing visitable spots right where you are...";
+    $("nearby-chooser-sub").textContent = "Finding spots near you...";
     for (let i = 0; i < 2; i += 1) {
       const sk = document.createElement("div");
       sk.className = "nearby-spot-card tb-skeleton";
@@ -229,8 +229,8 @@ function renderNearbyChooserList() {
     empty.className = "empty-state";
     empty.textContent =
       nc.radiusM < 150
-        ? `No visitable places found within ${nc.radiusM} m. Tap 'Widen to 150 m' or switch to Autofill.`
-        : "No visitable places matched that filter right here. Try 'All' or switch to Autofill.";
+        ? `No places found within ${nc.radiusM} m. Widen radius or use Autofill.`
+        : "No places match this filter here. Try All or use Autofill.";
     list.append(empty);
     return;
   }

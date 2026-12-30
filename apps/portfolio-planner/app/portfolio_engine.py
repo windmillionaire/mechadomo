@@ -1275,8 +1275,8 @@ def analyze_whatif_scenario(
 
     # Account placement tip
     account_tip = (
-        "Tax-Free (Roth IRA / HSA) shields big asymmetric upside from capital gains tax, though you cannot harvest losses if the flyer drops. "
-        "Taxable lets you deduct capital losses against gains if it goes south, but taxes big winners."
+        "Roth/HSA shields upside from capital gains tax but disallows loss harvesting. "
+        "Taxable allows loss harvesting but taxes gains."
     )
 
     return {

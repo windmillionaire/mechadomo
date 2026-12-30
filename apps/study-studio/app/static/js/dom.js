@@ -214,13 +214,13 @@ export function setMobileView(panel) {
 
 export function updateComposerPlaceholder() {
   if (!state.activeTopic) {
-    els.promptInput.placeholder = "Ask a question, paste an image, or request a study helper…";
+    els.promptInput.placeholder = "Ask a question, or attach a photo or PDF…";
     return;
   }
   const { text: shortTitle, truncated } = truncateAtWord(state.activeTopic.title || "this topic", 34);
   els.promptInput.placeholder = state.turns.length > 0
     ? (truncated ? `Reply in "${shortTitle}"` : `Reply in "${shortTitle}"…`)
-    : `Ask in "${shortTitle}" — question, photo, or study tool…`;
+    : `Ask about "${shortTitle}"…`;
 }
 
 export function syncComposerBusyControls() {

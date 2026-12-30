@@ -261,7 +261,7 @@ async function startWakeAndRedirect(app, { allowBackToChooser }) {
       const status = await fetchStatus();
       if (!status) return;
       if (status.apps?.[app.key]?.healthy) {
-        els.wakingMessage.textContent = "Ready! Redirecting…";
+        els.wakingMessage.textContent = "Ready. Redirecting…";
         announce(`${app.name} is ready. Redirecting.`, els.announcer);
         window.location.replace(app.url);
         return;

@@ -22,8 +22,7 @@
         <span>Portfolio Planner</span>
       </div>
       <p class="muted">
-        Private asset allocation, tax-aware rebalancing, and What-If sizing workbench.
-        Sign in with an allowlisted Google account to open your isolated workspace.
+        Asset allocation, tax-aware rebalancing, and What-If sizing. Sign in to open your workspace.
       </p>
       <div id="google-signin-slot" class="auth-btn-slot"></div>
       <div id="dev-login-wrap" hidden>
@@ -61,7 +60,7 @@
     <div id="sample-banner" class="sample-banner" hidden>
       <div class="row-inline">
         <strong>Sample Portfolio Active</strong>
-        <span class="muted">You're viewing demo accounts. Clear sample data whenever you're ready to import your real statements.</span>
+        <span class="muted">Viewing demo accounts. Clear sample data to import your own statements.</span>
       </div>
       <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
     </div>
@@ -89,8 +88,8 @@
 
         <div class="advisor-prompts">
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves."><tb-icon name="robot"></tb-icon><span>Explain drift</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I need to raise some cash right now — ask me how much I need and any remaining capital-gains tax headroom for the year, then compare using cash/maturing Treasuries vs. loss lots vs. Legacy attrition vs. overweight Core sleeves."><tb-icon name="robot"></tb-icon><span>Raise cash</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have idle cash to deploy — review my uninvested cash across Taxable, Roth/HSA, and IRA/401(k) accounts against my Cash target, and suggest the cleanest tax-aware buys to close my underweight target sleeves."><tb-icon name="robot"></tb-icon><span>Deploy cash</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Help me raise cash: ask my target amount and remaining capital-gains headroom, then compare cash/maturing Treasuries, loss lots, Legacy attrition, and overweight Core sleeves."><tb-icon name="robot"></tb-icon><span>Raise cash</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review uninvested cash across my accounts against my Cash target and suggest tax-aware buys for underweight sleeves."><tb-icon name="robot"></tb-icon><span>Deploy cash</span></button>
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are."><tb-icon name="robot"></tb-icon><span>Review bonds</span></button>
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules."><tb-icon name="robot"></tb-icon><span>Formalize plan</span></button>
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?"><tb-icon name="robot"></tb-icon><span>Review What-If</span></button>
@@ -103,7 +102,7 @@
             id="advisor-input"
             class="chat-input"
             rows="2"
-            placeholder="Ask about drift, paste Schwab bond-finder tables or screenshots (Ctrl/Cmd+V), or attach notes..."
+            placeholder="Ask about drift, or paste a table or screenshot…"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -174,10 +173,9 @@
         <!-- TAB 1: OVERVIEW -->
         <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-body">
           <div id="empty-onboarding-card" class="card" hidden>
-            <h2>Welcome to Portfolio Planner</h2>
+            <h2>Set Up Your Portfolio</h2>
             <p class="muted">
-              Drop in your latest broker CSV/PDF statement, add accounts manually, or load a realistic sample
-              portfolio to try out drift bands, tax-aware rebalancing, and the What-If flyer sizing lab right away.
+              Upload a broker CSV or PDF statement, add accounts manually, or load sample data.
             </p>
             <div class="row-inline">
               <button type="button" class="btn btn-primary" data-jump-tab="holdings">Upload Statement</button>
@@ -262,8 +260,7 @@
               <div>
                 <h2>Drop Statement to Import</h2>
                 <p class="muted">
-                  Brokerage CSVs parse 100% locally without AI. Digital PDFs extract text locally and mask SSNs
-                  &amp; full account numbers (keeping last 4 digits) before sandboxed AI extraction.
+                  CSVs parse locally. Digital PDFs mask SSNs and account numbers (keeping last 4) before extraction.
                 </p>
               </div>
               <div class="row-inline">
@@ -273,22 +270,22 @@
             </div>
 
             <div id="statement-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload brokerage statements">
-              <strong>Drop brokerage CSV(s), quarterly PDF statement(s), or screenshots here</strong>
-              <span class="muted">Supports Schwab All-Accounts CSV export, Fidelity, Vanguard, E*TRADE, multi-file PDFs, and PNG/JPG/HEIC</span>
+              <strong>Drop brokerage CSVs, PDF statements, or screenshots</strong>
+              <span class="muted">Schwab, Fidelity, Vanguard, E*TRADE CSVs · PDFs · PNG/JPG/HEIC</span>
               <input id="statement-file-input" type="file" accept=".csv,.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif" multiple hidden>
               <button type="button" id="choose-file-btn" class="btn btn-sm">Choose File(s)</button>
             </div>
 
             <label class="row-inline tb-switch-inline" style="font-size:0.86rem; cursor:pointer;">
               <input type="checkbox" role="switch" id="delete-raw-default" checked>
-              <span>Delete raw statement file from disk automatically after confirming import (keep structured holdings only)</span>
+              <span>Delete raw statement file after import (keep structured holdings only)</span>
             </label>
 
             <div id="quick-paste-box" class="quick-paste-box">
               <div class="quick-paste-head">
                 <div>
                   <strong>Quick Paste Rows or Screenshot</strong>
-                  <span class="muted" style="font-size:0.82rem;">Paste brokerage HTML tables, TSV/CSV, lines like <code>VTI 120 $34,200</code> / <code>MSFT 50 shares cost $15,000</code>, or press <kbd>Ctrl/⌘+V</kbd> with a screenshot.</span>
+                  <span class="muted" style="font-size:0.82rem;">Paste tables, CSV/TSV, or a screenshot (<kbd>Ctrl/⌘+V</kbd>).</span>
                 </div>
                 <select id="quick-paste-account" aria-label="Target account for quick paste" style="width:auto; max-width:260px;">
                   <option value="__new__">+ New Account (Quick Paste)</option>
@@ -297,7 +294,7 @@
               <textarea
                 id="quick-paste-input"
                 rows="3"
-                placeholder="Paste holdings rows here (HTML table, TSV/CSV, or lines like 'VTI 120 $34,200') — or press Ctrl/⌘+V with a brokerage screenshot..."
+                placeholder="Paste rows (e.g. VTI 120 $34,200) or screenshot…"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -305,7 +302,7 @@
                 data-form-type="other"
               ></textarea>
               <div class="row-between">
-                <span id="quick-paste-preview" class="muted" style="font-size:0.82rem;">Paste rows or a screenshot to stage into Review &amp; Confirm.</span>
+                <span id="quick-paste-preview" class="muted" style="font-size:0.82rem;"></span>
                 <div class="row-inline">
                   <input id="quick-paste-shot-input" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif" hidden>
                   <button type="button" id="quick-paste-shot-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span>Extract Screenshot</span></button>
@@ -334,7 +331,7 @@
                 <input
                   id="holdings-search"
                   type="search"
-                  placeholder="Filter by ticker, security, account, or bucket..."
+                  placeholder="Filter ticker, account, bucket…"
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -393,7 +390,7 @@
               <div>
                 <h2>Target Asset-Class Buckets</h2>
                 <p class="muted">
-                  Flat or nested buckets. Mark your speculative/individual-stock sleeve so What-If sizing checks against it.
+                  Mark your speculative sleeve so What-If sizing checks against it.
                 </p>
               </div>
               <div class="row-inline">
@@ -412,7 +409,7 @@
               <div>
                 <h2>Policy Guardrails, Tax Assumptions &amp; Cadence</h2>
                 <p class="muted">
-                  Taxable lots default to Long-Term (LTCG); flag individual holdings as short-term in Holdings &amp; Import when needed.
+                  Taxable lots default to LTCG; override short-term lots per holding.
                 </p>
               </div>
               <div class="row-inline">
@@ -478,7 +475,7 @@
             </form>
             <div class="field">
               <label for="pol-ips">Investment Policy Statement (IPS) Notes</label>
-              <textarea id="pol-ips" placeholder="e.g., Rebalance quarterly using new cash first; keep flyers under 5% total and individual names under 2.5%; hold bonds in 401(k)/IRA." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+              <textarea id="pol-ips" placeholder="Rebalancing rules, sleeve caps, tax placement…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
             </div>
 
             <div id="review-cadence-bar" class="review-cadence-bar">
@@ -498,7 +495,7 @@
               <div>
                 <h2>Life Context &amp; Outside Balance Sheet (Optional)</h2>
                 <p class="muted">
-                  Excluded from brokerage allocation &amp; drift math — shared with the AI Advisor for safe spending rates, fixed-income runway, and real-estate exposure context.
+                  Excluded from drift math; used for spending runway and advisor context.
                 </p>
               </div>
               <div class="row-inline">
@@ -516,11 +513,11 @@
               </div>
               <div class="field">
                 <label for="ctx-spending">Target Annual Spending ($/yr)</label>
-                <input id="ctx-spending" type="number" min="0" step="5000" placeholder="Optional — for safe withdrawal &amp; runway math" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="ctx-spending" type="number" min="0" step="5000" placeholder="e.g. 120000 (optional)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="ctx-income">Other Annual Income ($/yr)</label>
-                <input id="ctx-income" type="number" min="0" step="1000" placeholder="e.g. rent, consulting, pension (0 if none)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="ctx-income" type="number" min="0" step="1000" placeholder="e.g. 25000 (0 if none)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
             </div>
 
@@ -534,7 +531,7 @@
             <div class="card-header">
               <div>
                 <h2>Execution To-Do Checklists</h2>
-                <p class="muted">Build and refine trades with the AI Advisor, What-If Lab, or + Add Trade. Check off trades as you execute at your broker and optionally apply them as an interim snapshot.</p>
+                <p class="muted">Check off executed trades and optionally apply them as an interim snapshot.</p>
               </div>
               <div class="row-inline">
                 <button type="button" id="plan-with-ai-btn" class="btn btn-ai btn-sm" title="Generate tax-aware trades with AI Advisor"><tb-icon name="robot"></tb-icon><span>Plan Trades</span></button>
@@ -563,7 +560,7 @@
               <div>
                 <h2>What-If / Flyer Sizing Lab</h2>
                 <p class="muted">
-                  Size a speculative position (e.g. NVDA), check hidden ETF/sector overlap, test volatility &amp; drawdowns, and send live state to AI Advisor.
+                  Size a position, check ETF/sector overlap, and test drawdown impact.
                 </p>
               </div>
               <div class="row-inline">
@@ -631,7 +628,6 @@
             <div class="card-header">
               <div>
                 <h3>Saved Scenarios Comparison</h3>
-                <p class="muted" style="font-size:0.82rem;">Compare sizing, overlap, volatility impact, -50% drawdown stress, and guardrail status side-by-side.</p>
               </div>
               <button type="button" id="whatif-compare-advisor-btn" class="btn btn-ai btn-sm" hidden><tb-icon name="robot"></tb-icon><span>Compare Saved</span></button>
             </div>
@@ -692,7 +688,7 @@
         </div>
         <label class="row-inline tb-switch-inline" style="cursor:pointer; font-size:0.88rem;">
           <input type="checkbox" role="switch" id="acc-auto-rebalancing">
-          <span>Auto-rebalancing / managed account (include in allocation totals, exclude from manual Buy/Sell trades)</span>
+          <span>Managed / auto-rebalancing (count in totals, exclude from manual trades)</span>
         </label>
         <div class="field">
           <label for="acc-notes">Notes</label>
@@ -736,7 +732,7 @@
               id="hld-autofill-text"
               data-autofill-text
               rows="3"
-              placeholder="e.g. 'VTI 120 shares @ $285, value $34,200, cost basis $24,000' — or press Ctrl/⌘+V to paste a brokerage screenshot..."
+              placeholder="e.g. VTI 120 sh @ $285, basis $24,000"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -749,7 +745,7 @@
             <div class="autofill-dropzone-row">
               <div class="autofill-dropzone-copy">
                 <strong>Screenshot, photo, or PDF</strong>
-                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse (PNG, JPEG, WebP, GIF, HEIC, PDF)</span>
+                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop, or browse · Image or PDF</span>
               </div>
               <button type="button" id="hld-autofill-browse-btn" data-autofill-pick class="btn btn-sm">Choose File</button>
             </div>
@@ -779,7 +775,7 @@
             </div>
             <div class="field">
               <label for="hld-name">Security Name</label>
-              <input id="hld-name" type="text" required placeholder="e.g. Vanguard Total Stock Market ETF" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="hld-name" type="text" required placeholder="e.g. Vanguard Total Stock ETF" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
           </div>
           <div class="form-grid form-grid-2">
@@ -925,7 +921,7 @@
         </div>
         <div class="field">
           <label for="trd-rationale">Rationale</label>
-          <input id="trd-rationale" type="text" placeholder="e.g. Rebalance underweight international sleeve" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="trd-rationale" type="text" placeholder="e.g. Close international drift" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
         <div class="field">
           <label for="trd-tax-note">Tax Note (optional)</label>

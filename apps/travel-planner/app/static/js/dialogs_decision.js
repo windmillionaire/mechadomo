@@ -353,7 +353,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     if (decPrefillStatus) {
       decPrefillStatus.textContent = decision
         ? "Refresh details from your trip chat & boards."
-        : "Already decided in chat or boards? Synthesize fields from trip context.";
+        : "Fill fields from trip chat and boards.";
     }
     if (decPrefillBtn) {
       decPrefillBtn.disabled = false;

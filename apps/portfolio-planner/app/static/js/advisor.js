@@ -418,11 +418,11 @@ function ensureAdvisorCtrl() {
       el(
         "div",
         { className: "chat-msg chat-msg-assistant" },
-        el("strong", { textContent: "Portfolio Advisor Ready" }),
+        el("strong", { textContent: "Portfolio Advisor" }),
         el("p", {
           className: "muted",
           textContent:
-            "Ask me to explain your drift, formalize your existing target plan into buckets & IPS guardrails, research a weird 401(k) ticker, or critique your active What-If flyer.",
+            "Ask about allocation drift, target buckets, IPS rules, fund look-throughs, or your What-If scenario.",
         }),
       ),
     quickPromptSelector: "[data-quick-prompt]",

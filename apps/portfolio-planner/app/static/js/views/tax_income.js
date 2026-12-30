@@ -670,7 +670,7 @@ export function renderFixedIncomeCard(ov) {
       el("span", {
         className: "muted",
         style: { fontSize: "0.74rem" },
-        textContent: "Source: U.S. Department of the Treasury (home.treasury.gov) · Hover, tap, or focus points for breakeven inflation.",
+        textContent: "Source: U.S. Treasury (home.treasury.gov)",
       }),
     );
   }
@@ -772,7 +772,7 @@ export function renderFixedIncomeCard(ov) {
       el("p", {
         className: "muted",
         style: { fontSize: "0.78rem" },
-        textContent: "Individual Treasury/bond CUSIPs with maturity dates in their descriptions automatically populate a yearly maturity ladder here.",
+        textContent: "Dated bond CUSIPs automatically populate a yearly maturity ladder.",
       }),
     );
   }

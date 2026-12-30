@@ -279,7 +279,7 @@ export async function openInspectRowsDialog(suggestion) {
     const rows = res.transactions || [];
     const totalExact = rows.reduce((acc, r) => acc + Math.abs(Number(r.amount_usd || 0)), 0);
     $("inspect-rows-pill").textContent = `${rows.length} Tx · ${fmtUsd(totalExact)}`;
-    statusEl.textContent = rows.length ? "Edit any row individually below, or click Done to return." : "All rows in this group are already categorized!";
+    statusEl.textContent = rows.length ? "Edit any row individually below, or click Done to return." : "All rows in this group are categorized.";
     renderInspectDialogRows(rows, tbody, statusEl, "No remaining uncategorized rows in this group.");
   } catch (err) {
     statusEl.textContent = `Failed to load rows: ${err.message}`;
