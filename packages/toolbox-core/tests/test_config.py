@@ -14,6 +14,7 @@ from toolbox_core.config import (
     derive_suite_app_url,
     find_monorepo_root,
     get_suite_apps_for_user,
+    load_base_settings,
     load_catalog_suite_apps,
     touch_activity,
     validate_https_runtime,
@@ -397,3 +398,52 @@ def test_touch_activity_and_default_path(tmp_path: Path, monkeypatch: pytest.Mon
     assert default_activity_file("spending-tracker") == tmp_path / "xdg" / "spending-tracker" / "last-active"
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     assert default_activity_file("spending-tracker") == Path("/run/spending-tracker/last-active")
+
+
+def test_load_base_settings_risk_tiered_egress_and_allow_hosts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys as sys_mod
+
+    for var in (
+        "TOOLBOX_SANDBOX_EGRESS",
+        "SPENDING_SANDBOX_EGRESS",
+        "RADAR_SANDBOX_EGRESS",
+        "TOOLBOX_EGRESS_ALLOW_HOSTS",
+        "GIVING_EGRESS_ALLOW_HOSTS",
+        "TOOLBOX_SANDBOX_RESTRICTED_NETWORK",
+        "GIVING_SANDBOX_RESTRICTED_NETWORK",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setattr(sys_mod, "platform", "linux")
+    sp_cfg = load_base_settings("spending", "Spending", "Tag", "SPENDING", 8110, app_dir=tmp_path)
+    assert sp_cfg.sandbox_egress == "restricted"
+
+    radar_cfg = load_base_settings("radar", "Radar", "Tag", "RADAR", 8210, app_dir=tmp_path)
+    assert radar_cfg.sandbox_egress == "open"
+
+    # Per-app <PREFIX>_SANDBOX_EGRESS overrides global TOOLBOX_SANDBOX_EGRESS.
+    monkeypatch.setenv("TOOLBOX_SANDBOX_EGRESS", "restricted")
+    monkeypatch.setenv("RADAR_SANDBOX_EGRESS", "open")
+    radar_override = load_base_settings("radar", "Radar", "Tag", "RADAR", 8210, app_dir=tmp_path)
+    assert radar_override.sandbox_egress == "open"
+
+    # Per-app <PREFIX>_EGRESS_ALLOW_HOSTS merges cleanly with TOOLBOX_EGRESS_ALLOW_HOSTS.
+    monkeypatch.setenv("TOOLBOX_EGRESS_ALLOW_HOSTS", "api.global.example.com., shared.example.com")
+    monkeypatch.setenv("GIVING_EGRESS_ALLOW_HOSTS", "projects.propublica.org, shared.example.com")
+    monkeypatch.setenv("GIVING_SANDBOX_RESTRICTED_NETWORK", "custom_strict_net")
+    giving_cfg = load_base_settings("giving", "Giving", "Tag", "GIVING", 8150, app_dir=tmp_path)
+    assert giving_cfg.egress_allow_hosts == (
+        "api.global.example.com",
+        "shared.example.com",
+        "projects.propublica.org",
+    )
+    assert giving_cfg.restricted_network == "custom_strict_net"
+
+    # macOS falls back to "open" even for PII apps when no override env var is set.
+    monkeypatch.delenv("TOOLBOX_SANDBOX_EGRESS", raising=False)
+    monkeypatch.setattr(sys_mod, "platform", "darwin")
+    mac_sp = load_base_settings("spending", "Spending", "Tag", "SPENDING", 8110, app_dir=tmp_path)
+    assert mac_sp.sandbox_egress == "open"

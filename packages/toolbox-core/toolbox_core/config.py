@@ -1068,6 +1068,21 @@ def parse_csv_emails(raw: str | None) -> frozenset[str]:
     return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
 
 
+def _parse_csv_hosts(*raw_values: str | None) -> tuple[str, ...]:
+    """Parse one or more comma-separated host allowlist strings into a deduplicated tuple."""
+    hosts: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        if not raw:
+            continue
+        for item in raw.split(","):
+            clean = item.strip().lower().rstrip(".")
+            if clean and clean not in seen:
+                seen.add(clean)
+                hosts.append(clean)
+    return tuple(hosts)
+
+
 def _safe_int_env(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -1132,6 +1147,9 @@ class BaseToolboxSettings:
     sentry_backend_dsn: str = ""
     sentry_environment: str = "development"
     sentry_release: str = ""
+    sandbox_egress: str = ""
+    restricted_network: str = ""
+    egress_allow_hosts: tuple[str, ...] = ()
     _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -1255,6 +1273,18 @@ def load_base_settings_kwargs(
     else:
         admin_gemini_dir = None
 
+    from toolbox_core.sandbox import resolve_egress_mode
+
+    sandbox_egress = resolve_egress_mode(None, app_key=app_key, env_prefix=prefix)
+    restricted_network = (
+        os.environ.get(f"{prefix}_SANDBOX_RESTRICTED_NETWORK", "").strip()
+        or os.environ.get("TOOLBOX_SANDBOX_RESTRICTED_NETWORK", "").strip()
+    )
+    egress_allow_hosts = _parse_csv_hosts(
+        os.environ.get("TOOLBOX_EGRESS_ALLOW_HOSTS"),
+        os.environ.get(f"{prefix}_EGRESS_ALLOW_HOSTS"),
+    )
+
     return {
         "app_key": app_key,
         "app_name": app_name,
@@ -1280,6 +1310,9 @@ def load_base_settings_kwargs(
         or "study-agent:latest",
         "sandbox_network": os.environ.get(f"{prefix}_SANDBOX_NETWORK", "study_sandbox_net").strip()
         or "study_sandbox_net",
+        "sandbox_egress": sandbox_egress,
+        "restricted_network": restricted_network,
+        "egress_allow_hosts": egress_allow_hosts,
         "admin_auth_mode": admin_auth_mode,
         "admin_default_model": os.environ.get("ADMIN_DEFAULT_MODEL", "auto").strip() or "auto",
         "admin_default_effort": os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip() or "high",

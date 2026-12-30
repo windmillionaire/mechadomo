@@ -802,6 +802,11 @@ def _docker_image_needs_build(image_name: str, root: Path | None = None) -> bool
     return False
 
 
+RESTRICTED_SANDBOX_NETWORK = "study_sandbox_restricted_net"
+RESTRICTED_SANDBOX_BRIDGE = "br-sbx-strict"
+INSTALLED_FIREWALL_SCRIPT = Path("/usr/local/sbin/toolbox-sandbox-firewall")
+
+
 def _docker_network_exists(network_name: str) -> bool:
     return (
         subprocess.run(
@@ -810,6 +815,39 @@ def _docker_network_exists(network_name: str) -> bool:
             check=False,
         ).returncode
         == 0
+    )
+
+
+def _docker_restricted_network_ready(
+    network_name: str = RESTRICTED_SANDBOX_NETWORK,
+    *,
+    expected_bridge: str = RESTRICTED_SANDBOX_BRIDGE,
+) -> bool:
+    """Return True when the internal restricted sandbox Docker network has expected options."""
+    try:
+        proc = subprocess.run(
+            [
+                "docker",
+                "network",
+                "inspect",
+                network_name,
+                "--format",
+                '{{.Internal}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    if proc.returncode != 0:
+        return False
+    parts = [p.strip() for p in (proc.stdout or "").strip().split("|")]
+    return (
+        len(parts) == 3
+        and parts[0].lower() == "true"
+        and parts[1] == expected_bridge
+        and parts[2].lower() == "false"
     )
 
 
@@ -1125,6 +1163,7 @@ def _compute_host_apply_reasons(
     system_systemd_dir: Path,
     pre_shutdown_hook_path: Path,
     dry_run: bool,
+    installed_firewall_script_path: Path | None = None,
 ) -> list[str]:
     """Check live host state (unit existence/content hash & firewall) to see if apply-host.sh is needed."""
     reasons: list[str] = []
@@ -1142,16 +1181,43 @@ def _compute_host_apply_reasons(
             return not dst_path.is_file() or (gen_path.is_file() and not _files_match(gen_path, dst_path))
         return not _files_match(gen_path, dst_path)
 
-    # 1. Sandbox firewall network & service
+    # 1. Sandbox firewall networks (open + restricted internal), installed script hash, & service
     if setup_firewall:
+        fw_src = root / cat.sandbox.firewall_script
+        fw_dst = (
+            installed_firewall_script_path
+            if installed_firewall_script_path is not None
+            else INSTALLED_FIREWALL_SCRIPT
+        )
         fw_gen = out_dir / "study-sandbox-firewall.service"
         fw_sys = system_systemd_dir / "study-sandbox-firewall.service"
         net_missing = check_docker and not _docker_network_exists(cat.sandbox.network)
-        fw_unit_needed = install_systemd and (
-            _needs_file(fw_gen, fw_sys) or not _systemctl_is_active("study-sandbox-firewall.service")
+        restricted_net_missing = check_docker and not _docker_restricted_network_ready(
+            RESTRICTED_SANDBOX_NETWORK,
+            expected_bridge=RESTRICTED_SANDBOX_BRIDGE,
         )
-        if net_missing or fw_unit_needed:
-            reasons.append("study-sandbox-firewall.service / Docker sandbox network")
+        fw_script_stale = install_systemd and fw_src.is_file() and _needs_file(fw_src, fw_dst)
+        fw_unit_needed = install_systemd and (
+            _needs_file(fw_gen, fw_sys)
+            or fw_script_stale
+            or not _systemctl_is_active("study-sandbox-firewall.service")
+        )
+        if net_missing or restricted_net_missing or fw_unit_needed:
+            detail_parts: list[str] = []
+            if net_missing:
+                detail_parts.append(f"missing {cat.sandbox.network}")
+            if restricted_net_missing:
+                detail_parts.append(
+                    f"missing/misconfigured {RESTRICTED_SANDBOX_NETWORK} ({RESTRICTED_SANDBOX_BRIDGE})"
+                )
+            if fw_script_stale:
+                detail_parts.append(f"stale {fw_dst}")
+            if detail_parts:
+                reasons.append(
+                    f"study-sandbox-firewall.service / Docker sandbox network ({', '.join(detail_parts)})"
+                )
+            else:
+                reasons.append("study-sandbox-firewall.service / Docker sandbox network")
 
     # 2. System app units (ONLY when service_scope == "system" and install_systemd)
     if install_systemd and service_scope == "system":

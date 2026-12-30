@@ -1583,3 +1583,240 @@ def test_catalog_driven_tmdb_youtube_routing_secret_scanner_backup_preserve_and_
         upsert_env_file(env_p, {"TRICKY_VAL": tricky}, ensure_app_secret=False)
         parsed = parse_env_file(env_p)
         assert parsed["TRICKY_VAL"] == tricky
+
+
+def test_doctor_restricted_network_bridge_ip_and_firewall_script_hash_checks(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    import os
+
+    import suite.doctor as doc_mod
+    from toolbox_core.sandbox import RESTRICTED_DEFAULT_APPS
+
+    assert doc_mod._RESTRICTED_DEFAULT_APPS == RESTRICTED_DEFAULT_APPS
+
+    root = _make_mini_toolbox(tmp_path / "repo")
+    fw_repo = root / "host" / "setup-firewall.sh"
+    fw_repo.parent.mkdir(parents=True, exist_ok=True)
+    fw_repo.write_text("#!/usr/bin/env bash\necho firewall v2\n", encoding="utf-8")
+
+    # Configure spending (restricted default) and study (open default)
+    allowlist_dir = tmp_path / "allowlists"
+    allowlist_dir.mkdir()
+    for app_key, app_dir_name in (("spending", "spending-tracker"), ("study", "study-studio")):
+        (allowlist_dir / f"{app_key}.json").write_text(
+            json.dumps({"admins": ["alice@example.com"], "members": []}),
+            encoding="utf-8",
+        )
+        env_p = root / "apps" / app_dir_name / ".env"
+        env_p.write_text(
+            f"ALLOWLIST_FILE={allowlist_dir / f'{app_key}.json'}\n"
+            f"APP_SECRET_KEY={'c' * 64}\n"
+            f"GEMINI_API_KEY=AIzaSyFakeDoctorKey1234567890abcdef\n"
+            f"GOOGLE_OAUTH_CLIENT_ID=123456-abc.apps.googleusercontent.com\n",
+            encoding="utf-8",
+        )
+        os.chmod(env_p, 0o600)
+
+    monkeypatch.delenv("TOOLBOX_SANDBOX_EGRESS", raising=False)
+    monkeypatch.delenv("SPENDING_SANDBOX_EGRESS", raising=False)
+    monkeypatch.delenv("STUDY_SANDBOX_EGRESS", raising=False)
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    monkeypatch.setattr(doc_mod.shutil, "which", lambda name: f"/usr/bin/{name}" if name in {"docker", "ip"} else None)
+
+    installed_fw = tmp_path / "toolbox-sandbox-firewall"
+    installed_fw.write_text(fw_repo.read_text(encoding="utf-8"), encoding="utf-8")
+
+    mock_state: dict[str, tuple[int, str]] = {
+        "docker_info": (0, "27.0.0"),
+        "image": (0, f"{os.getuid()}:{os.getgid()}"),
+        "open_net": (0, "[]"),
+        "strict_net": (0, "true|br-sbx-strict|false"),
+        "ip_addr": (0, "4: br-sbx-strict    inet 172.31.0.1/24 brd 172.31.0.255 scope global br-sbx-strict"),
+    }
+
+    def _fake_quiet(cmd: list[str], *, timeout: float = 10.0) -> tuple[int, str]:
+        if cmd[:2] == ["docker", "info"]:
+            return mock_state["docker_info"]
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return mock_state["image"]
+        if cmd[:3] == ["docker", "network", "inspect"] and "study_sandbox_restricted_net" in cmd:
+            return mock_state["strict_net"]
+        if cmd[:3] == ["docker", "network", "inspect"]:
+            return mock_state["open_net"]
+        if cmd[:4] == ["ip", "-4", "addr", "show"]:
+            return mock_state["ip_addr"]
+        return 0, ""
+
+    monkeypatch.setattr(doc_mod, "_run_quiet", _fake_quiet)
+
+    # 1. All green: restricted network valid, 172.31.0.1 present, firewall script SHA-256 matches.
+    rep_ok = run_doctor(
+        root,
+        apps=["spending"],
+        check_runtime=False,
+        installed_firewall_script_path=installed_fw,
+    )
+    shared_ok = {c["name"]: c for c in rep_ok["shared_checks"]}
+    assert shared_ok["sandbox_restricted_network"]["status"] == "ok"
+    assert "172.31.0.1" in shared_ok["sandbox_restricted_network"]["detail"]
+    assert shared_ok["sandbox_firewall_script_sync"]["status"] == "ok"
+
+    # 2. Stale installed firewall script -> warn with clear remediation.
+    installed_fw.write_text("#!/usr/bin/env bash\necho old firewall v1\n", encoding="utf-8")
+    rep_stale = run_doctor(
+        root,
+        apps=["spending"],
+        check_runtime=False,
+        installed_firewall_script_path=installed_fw,
+    )
+    shared_stale = {c["name"]: c for c in rep_stale["shared_checks"]}
+    assert shared_stale["sandbox_firewall_script_sync"]["status"] == "warn"
+    assert "apply-host.sh" in shared_stale["sandbox_firewall_script_sync"]["detail"]
+    assert "host/setup-firewall.sh" in shared_stale["sandbox_firewall_script_sync"]["detail"]
+
+    # 3. Missing installed firewall script -> warn (never crashes/errors on dev hosts).
+    installed_fw.unlink()
+    rep_missing_fw = run_doctor(
+        root,
+        apps=["spending"],
+        check_runtime=False,
+        installed_firewall_script_path=installed_fw,
+    )
+    shared_mfw = {c["name"]: c for c in rep_missing_fw["shared_checks"]}
+    assert shared_mfw["sandbox_firewall_script_sync"]["status"] == "warn"
+    assert "apply-host.sh" in shared_mfw["sandbox_firewall_script_sync"]["detail"]
+
+    # 4. Missing 172.31.0.1 on br-sbx-strict -> error for restricted app, warn for open-only app.
+    mock_state["ip_addr"] = (1, 'Device "br-sbx-strict" does not exist.')
+    rep_no_ip = run_doctor(root, apps=["spending"], check_runtime=False, installed_firewall_script_path=installed_fw)
+    shared_no_ip = {c["name"]: c for c in rep_no_ip["shared_checks"]}
+    assert shared_no_ip["sandbox_restricted_network"]["status"] == "error"
+    assert "172.31.0.1" in shared_no_ip["sandbox_restricted_network"]["detail"]
+    assert "setup-firewall.sh" in shared_no_ip["sandbox_restricted_network"]["detail"]
+
+    rep_open_only = run_doctor(root, apps=["study"], check_runtime=False, installed_firewall_script_path=installed_fw)
+    shared_open = {c["name"]: c for c in rep_open_only["shared_checks"]}
+    assert shared_open["sandbox_restricted_network"]["status"] == "warn"
+
+    # 5. Misconfigured restricted network (Internal=false) -> error for spending.
+    mock_state["strict_net"] = (0, "false|br-sbx-strict|true")
+    rep_bad_opts = run_doctor(root, apps=["spending"], check_runtime=False, installed_firewall_script_path=installed_fw)
+    shared_bad = {c["name"]: c for c in rep_bad_opts["shared_checks"]}
+    assert shared_bad["sandbox_restricted_network"]["status"] == "error"
+    assert "misconfigured" in shared_bad["sandbox_restricted_network"]["detail"]
+
+    # 6. macOS host with missing restricted network -> warn only, no crash or error.
+    monkeypatch.setattr(doc_mod.sys, "platform", "darwin")
+    mock_state["strict_net"] = (1, "Error: No such network: study_sandbox_restricted_net")
+    rep_mac = run_doctor(root, apps=["spending"], check_runtime=False, installed_firewall_script_path=installed_fw)
+    shared_mac = {c["name"]: c for c in rep_mac["shared_checks"]}
+    assert shared_mac["sandbox_restricted_network"]["status"] == "warn"
+    assert "sandbox_firewall_script_sync" not in shared_mac
+
+
+def test_agent_mode_compute_host_apply_reasons_checks_restricted_net_and_firewall_hash(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    import subprocess as sp
+
+    import suite.agent_mode as am
+    from suite.catalog import load_catalog
+
+    root = _make_mini_toolbox(tmp_path / "repo")
+    cat = load_catalog(root)
+    fw_repo = root / cat.sandbox.firewall_script
+    fw_repo.parent.mkdir(parents=True, exist_ok=True)
+    fw_repo.write_text("#!/usr/bin/env bash\necho firewall v2\n", encoding="utf-8")
+
+    out_dir = root / "ops" / "generated"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fw_gen = out_dir / "study-sandbox-firewall.service"
+    fw_gen.write_text("[Unit]\nDescription=fw\n", encoding="utf-8")
+
+    sys_sd = tmp_path / "sys_sd"
+    sys_sd.mkdir()
+    (sys_sd / "study-sandbox-firewall.service").write_text("[Unit]\nDescription=fw\n", encoding="utf-8")
+
+    installed_fw = tmp_path / "toolbox-sandbox-firewall"
+    installed_fw.write_text(fw_repo.read_text(encoding="utf-8"), encoding="utf-8")
+    hook_bin = tmp_path / "pre-shutdown-hook"
+
+    state = {
+        "open_ok": True,
+        "strict_out": "true|br-sbx-strict|false",
+        "strict_rc": 0,
+        "svc_active": True,
+    }
+
+    def _fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> sp.CompletedProcess[str]:
+        if cmd[:3] == ["docker", "network", "inspect"] and "study_sandbox_restricted_net" in cmd:
+            return sp.CompletedProcess(cmd, state["strict_rc"], stdout=state["strict_out"], stderr="")
+        if cmd[:3] == ["docker", "network", "inspect"]:
+            return sp.CompletedProcess(cmd, 0 if state["open_ok"] else 1, stdout="[]", stderr="")
+        if cmd[:2] == ["systemctl", "is-active"]:
+            return sp.CompletedProcess(cmd, 0 if state["svc_active"] else 3, stdout="active\n", stderr="")
+        return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(am.subprocess, "run", _fake_run)
+
+    # All healthy & matching -> zero apply reasons.
+    reasons_ok = am._compute_host_apply_reasons(
+        root,
+        cat,
+        union_apps=["spending"],
+        service_scope="user",
+        setup_firewall=True,
+        install_systemd=True,
+        check_docker=True,
+        backup_cfg=None,
+        wake_mode="none",
+        system_systemd_dir=sys_sd,
+        pre_shutdown_hook_path=hook_bin,
+        dry_run=False,
+        installed_firewall_script_path=installed_fw,
+    )
+    assert reasons_ok == []
+
+    # Missing restricted network triggers apply-host.sh even though open network exists!
+    state["strict_rc"] = 1
+    state["strict_out"] = ""
+    reasons_no_strict = am._compute_host_apply_reasons(
+        root,
+        cat,
+        union_apps=["spending"],
+        service_scope="user",
+        setup_firewall=True,
+        install_systemd=True,
+        check_docker=True,
+        backup_cfg=None,
+        wake_mode="none",
+        system_systemd_dir=sys_sd,
+        pre_shutdown_hook_path=hook_bin,
+        dry_run=False,
+        installed_firewall_script_path=installed_fw,
+    )
+    assert any("study_sandbox_restricted_net" in r for r in reasons_no_strict)
+
+    # Restore restricted net, make installed firewall script stale -> triggers apply-host.sh!
+    state["strict_rc"] = 0
+    state["strict_out"] = "true|br-sbx-strict|false"
+    installed_fw.write_text("#!/usr/bin/env bash\necho old firewall v1\n", encoding="utf-8")
+    reasons_stale_fw = am._compute_host_apply_reasons(
+        root,
+        cat,
+        union_apps=["spending"],
+        service_scope="user",
+        setup_firewall=True,
+        install_systemd=True,
+        check_docker=True,
+        backup_cfg=None,
+        wake_mode="none",
+        system_systemd_dir=sys_sd,
+        pre_shutdown_hook_path=hook_bin,
+        dry_run=False,
+        installed_firewall_script_path=installed_fw,
+    )
+    assert any("stale" in r for r in reasons_stale_fw)

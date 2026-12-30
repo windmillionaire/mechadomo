@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,164 @@ from suite.ops_render import (
 )
 
 _HOOK_SUPPORTED_APPS = frozenset({"spending", "portfolio", "giving"})
+_RESTRICTED_DEFAULT_APPS = frozenset({"spending", "portfolio", "health", "giving"})
+RESTRICTED_SANDBOX_NETWORK = "study_sandbox_restricted_net"
+RESTRICTED_SANDBOX_BRIDGE = "br-sbx-strict"
+RESTRICTED_SANDBOX_PROXY_IP = "172.31.0.1"
+INSTALLED_FIREWALL_SCRIPT = Path("/usr/local/sbin/toolbox-sandbox-firewall")
+
+
+def _file_sha256_hex(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _effective_app_egress(
+    app_key: str,
+    env_prefix: str,
+    env_map: Mapping[str, str],
+    *,
+    is_linux: bool,
+) -> str:
+    clean_key = (app_key or "").strip().lower()
+    prefix = (env_prefix or clean_key.upper().replace("-", "_")).strip().upper()
+    per_app = (
+        env_map.get(f"{prefix}_SANDBOX_EGRESS")
+        or os.environ.get(f"{prefix}_SANDBOX_EGRESS")
+        or ""
+    ).strip().lower()
+    if per_app:
+        return per_app
+    global_mode = (
+        env_map.get("TOOLBOX_SANDBOX_EGRESS")
+        or os.environ.get("TOOLBOX_SANDBOX_EGRESS")
+        or ""
+    ).strip().lower()
+    if global_mode:
+        return global_mode
+    if is_linux and clean_key in _RESTRICTED_DEFAULT_APPS:
+        return "restricted"
+    return "open"
+
+
+def _check_restricted_sandbox_network(
+    cat: Catalog,
+    *,
+    is_linux: bool,
+    is_macos: bool,
+    uses_restricted: bool,
+) -> dict[str, str]:
+    remediation = f"Run sudo ops/generated/apply-host.sh or sudo ./{cat.sandbox.firewall_script}."
+    fail_status = "error" if (is_linux and uses_restricted) else "warn"
+    rnet_rc, rnet_out = _run_quiet(
+        [
+            "docker",
+            "network",
+            "inspect",
+            RESTRICTED_SANDBOX_NETWORK,
+            "--format",
+            '{{.Internal}}|{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}',
+        ]
+    )
+    if rnet_rc != 0:
+        if is_macos:
+            return _check(
+                "sandbox_restricted_network",
+                "warn",
+                f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' not present (macOS defaults to open egress; Linux hosts require it for restricted apps).",
+            )
+        return _check(
+            "sandbox_restricted_network",
+            fail_status,
+            f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' missing. {remediation}",
+        )
+
+    parts = [p.strip() for p in rnet_out.split("|")]
+    valid_opts = (
+        len(parts) == 3
+        and parts[0].lower() == "true"
+        and parts[1] == RESTRICTED_SANDBOX_BRIDGE
+        and parts[2].lower() == "false"
+    )
+    if not valid_opts:
+        return _check(
+            "sandbox_restricted_network",
+            fail_status,
+            f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' misconfigured (got '{rnet_out}', "
+            f"expected 'true|{RESTRICTED_SANDBOX_BRIDGE}|false'). Recreate network and {remediation}",
+        )
+
+    if is_macos:
+        return _check(
+            "sandbox_restricted_network",
+            "warn",
+            f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' exists (Internal=true, bridge={RESTRICTED_SANDBOX_BRIDGE}, enable_icc=false), "
+            "but macOS Docker Desktop does not expose host bridge IP 172.31.0.1.",
+        )
+
+    if is_linux and shutil.which("ip") is not None:
+        ip_rc, ip_out = _run_quiet(["ip", "-4", "addr", "show", "dev", RESTRICTED_SANDBOX_BRIDGE])
+        has_proxy_ip = ip_rc == 0 and bool(
+            re.search(rf"\binet\s+{re.escape(RESTRICTED_SANDBOX_PROXY_IP)}(?:/|\s|$)", ip_out)
+        )
+        if not has_proxy_ip:
+            return _check(
+                "sandbox_restricted_network",
+                fail_status,
+                f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' exists, but interface "
+                f"'{RESTRICTED_SANDBOX_BRIDGE}' is missing {RESTRICTED_SANDBOX_PROXY_IP}. {remediation}",
+            )
+        return _check(
+            "sandbox_restricted_network",
+            "ok",
+            f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' ready "
+            f"(Internal=true, bridge={RESTRICTED_SANDBOX_BRIDGE} @ {RESTRICTED_SANDBOX_PROXY_IP}, enable_icc=false)",
+        )
+
+    return _check(
+        "sandbox_restricted_network",
+        "ok",
+        f"Docker network '{RESTRICTED_SANDBOX_NETWORK}' ready "
+        f"(Internal=true, bridge={RESTRICTED_SANDBOX_BRIDGE}, enable_icc=false)",
+    )
+
+
+def _check_firewall_script_sync(
+    root: Path,
+    cat: Catalog,
+    *,
+    installed_firewall_script: Path,
+    is_linux: bool,
+) -> dict[str, str] | None:
+    repo_fw = root / cat.sandbox.firewall_script
+    if not is_linux or not repo_fw.is_file():
+        return None
+    remediation = f"Run sudo ops/generated/apply-host.sh or sudo ./{cat.sandbox.firewall_script}."
+    repo_sha = _file_sha256_hex(repo_fw)
+    if not installed_firewall_script.is_file():
+        return _check(
+            "sandbox_firewall_script_sync",
+            "warn",
+            f"{installed_firewall_script} not installed (repo {cat.sandbox.firewall_script} sha256:{(repo_sha or '')[:12]}). {remediation}",
+        )
+    inst_sha = _file_sha256_hex(installed_firewall_script)
+    if repo_sha and inst_sha and repo_sha == inst_sha:
+        return _check(
+            "sandbox_firewall_script_sync",
+            "ok",
+            f"{installed_firewall_script} matches {cat.sandbox.firewall_script} (sha256:{repo_sha[:12]})",
+        )
+    return _check(
+        "sandbox_firewall_script_sync",
+        "warn",
+        f"{installed_firewall_script} is stale vs {cat.sandbox.firewall_script} "
+        f"(installed sha256:{(inst_sha or 'unreadable')[:12]} != repo sha256:{(repo_sha or 'unreadable')[:12]}). "
+        f"{remediation}",
+    )
 
 
 def _check(name: str, status: str, detail: str) -> dict[str, str]:
@@ -89,6 +249,7 @@ def run_doctor(
     user_systemd_dir: Path | None = None,
     system_systemd_dir: Path | None = None,
     pre_shutdown_hook_path: Path | None = None,
+    installed_firewall_script_path: Path | None = None,
 ) -> dict[str, Any]:
     """Inspect Personal Toolbox configuration, Docker sandbox, apps, hooks, bridges, and timers without secrets."""
     root = root_dir.resolve()
@@ -101,10 +262,27 @@ def run_doctor(
         if pre_shutdown_hook_path is not None
         else Path("/usr/local/bin/toolbox-pre-shutdown-backup")
     )
+    installed_fw = (
+        installed_firewall_script_path
+        if installed_firewall_script_path is not None
+        else INSTALLED_FIREWALL_SCRIPT
+    )
 
     is_linux = sys.platform.startswith("linux")
     is_macos = sys.platform == "darwin"
     has_systemctl = is_linux and shutil.which("systemctl") is not None
+
+    restricted_apps: list[str] = []
+    for key in target_keys:
+        spec = cat.get(key)
+        env_p = spec.env_path(root)
+        env_m = parse_env_file(env_p) if env_p.is_file() else {}
+        if _effective_app_egress(key, spec.env_prefix, env_m, is_linux=is_linux) == "restricted":
+            restricted_apps.append(key)
+    uses_restricted = is_linux and (
+        bool(restricted_apps)
+        or os.environ.get("TOOLBOX_SANDBOX_EGRESS", "").strip().lower() == "restricted"
+    )
 
     shared_checks: list[dict[str, str]] = []
     warnings: list[str] = []
@@ -172,6 +350,24 @@ def run_doctor(
                 shared_checks.append(
                     _check("sandbox_network", "ok", f"Docker network '{cat.sandbox.network}' exists")
                 )
+
+            shared_checks.append(
+                _check_restricted_sandbox_network(
+                    cat,
+                    is_linux=is_linux,
+                    is_macos=is_macos,
+                    uses_restricted=uses_restricted,
+                )
+            )
+
+    fw_sync_check = _check_firewall_script_sync(
+        root,
+        cat,
+        installed_firewall_script=installed_fw,
+        is_linux=is_linux,
+    )
+    if fw_sync_check is not None:
+        shared_checks.append(fw_sync_check)
 
     if is_linux and has_systemctl and check_runtime:
         fw_rc, fw_state = _run_quiet(["systemctl", "is-active", "study-sandbox-firewall.service"])

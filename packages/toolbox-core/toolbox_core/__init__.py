@@ -140,12 +140,14 @@ from toolbox_core.runtime import (
 )
 from toolbox_core.sandbox import (
     KEEP_AWAKE_LABEL,
+    RESTRICTED_DEFAULT_APPS,
     SANDBOX_BIN_CONTAINER_PATH,
     StreamingProposalSanitizer,
     build_docker_sandbox_args,
     load_suite_feedback,
     normalize_usage,
     prepare_isolated_oauth_dir,
+    resolve_egress_mode,
     summarize_tool_step,
     write_private_env_file,
 )
@@ -357,12 +359,14 @@ __all__ = [
     "serve_uvicorn_servers",
     # sandbox
     "KEEP_AWAKE_LABEL",
+    "RESTRICTED_DEFAULT_APPS",
     "SANDBOX_BIN_CONTAINER_PATH",
     "StreamingProposalSanitizer",
     "build_docker_sandbox_args",
     "load_suite_feedback",
     "normalize_usage",
     "prepare_isolated_oauth_dir",
+    "resolve_egress_mode",
     "summarize_tool_step",
     "write_private_env_file",
     # sqlite

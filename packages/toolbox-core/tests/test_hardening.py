@@ -789,3 +789,206 @@ def test_agent_runner_does_not_retry_on_unrelated_errors(tmp_path: Path) -> None
     events = asyncio.run(_run())
     assert calls == 1
     assert any(e.get("type") == "error" and "quota exceeded" in e.get("error", "") for e in events)
+
+
+def test_agent_runner_risk_tiered_egress_allow_hosts_and_actionable_startup_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+    import sys as sys_mod
+
+    from toolbox_core.agent_runner import SwarmItemSpec
+    from toolbox_core.egress_proxy import DEFAULT_EGRESS_ALLOW_HOSTS
+
+    for var in (
+        "TOOLBOX_SANDBOX_EGRESS",
+        "SPENDING_SANDBOX_EGRESS",
+        "GIVING_SANDBOX_EGRESS",
+        "TOOLBOX_EGRESS_ALLOW_HOSTS",
+        "GIVING_EGRESS_ALLOW_HOSTS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setattr(sys_mod, "platform", "linux")
+    monkeypatch.setenv("TOOLBOX_EGRESS_ALLOW_HOSTS", "global.example.com")
+    monkeypatch.setenv("GIVING_EGRESS_ALLOW_HOSTS", "projects.propublica.org, www.givewell.org")
+
+    giving_runner = ToolboxAgentRunner(
+        app_key="giving",
+        backend="docker",
+        enable_feedback=False,
+        write_manifest=False,
+        admin_auth_mode="api_key",
+        gemini_api_key="test-key",
+        users_dir=tmp_path / "users",
+        extra_egress_hosts=("extra.example.org",),
+    )
+    assert giving_runner.sandbox_egress == "restricted"
+    assert DEFAULT_EGRESS_ALLOW_HOSTS.issubset(giving_runner.egress_allow_hosts)
+    assert "global.example.com" in giving_runner.egress_allow_hosts
+    assert "projects.propublica.org" in giving_runner.egress_allow_hosts
+    assert "www.givewell.org" in giving_runner.egress_allow_hosts
+    assert "extra.example.org" in giving_runner.egress_allow_hosts
+
+    learn_runner = ToolboxAgentRunner(
+        app_key="learn",
+        backend="docker",
+        enable_feedback=False,
+        write_manifest=False,
+        admin_auth_mode="api_key",
+        gemini_api_key="test-key",
+        users_dir=tmp_path / "users",
+    )
+    assert learn_runner.sandbox_egress == "open"
+
+    # 1. Proxy start failure with EADDRNOTAVAIL (wrapped as SandboxEgressProxy.start does) -> actionable error.
+    seen_allowed_hosts: list[frozenset[str]] = []
+
+    class _FailBindProxy:
+        def __init__(self, allowed_hosts: Any) -> None:
+            seen_allowed_hosts.append(frozenset(allowed_hosts or ()))
+
+        async def start(self) -> str:
+            raise OSError(
+                f"No free egress proxy port in 38100-38199: "
+                f"[Errno {errno.EADDRNOTAVAIL}] Cannot assign requested address"
+            )
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "toolbox_core.agent_runner.SandboxEgressProxy.for_sandbox",
+        classmethod(lambda cls, *, allowed_hosts=None: _FailBindProxy(allowed_hosts)),
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    async def _run_bind_fail() -> list[dict[str, Any]]:
+        return [
+            ev
+            async for ev in giving_runner.stream_turn(
+                prompt="audit",
+                scope_id="bind-fail",
+                user_id="u1",
+                user_role="member",
+                workspace_dir=ws,
+            )
+        ]
+
+    bind_events = asyncio.run(_run_bind_fail())
+    err_ev = next(e for e in bind_events if e.get("type") == "error")
+    assert "study_sandbox_restricted_net" in err_ev["error"]
+    assert "sudo ./host/setup-firewall.sh" in err_ev["error"]
+    assert "TOOLBOX_SANDBOX_EGRESS=open" in err_ev["error"]
+    assert seen_allowed_hosts and "projects.propublica.org" in seen_allowed_hosts[0]
+
+    # Oneshot also surfaces the actionable error on EADDRNOTAVAIL.
+    with pytest.raises(RuntimeError, match="sudo ./host/setup-firewall.sh"):
+        asyncio.run(
+            giving_runner.run_managed_docker_oneshot(
+                scope_id="oneshot-bind-fail",
+                container_name="app-run-giving-fail",
+                user_id="u1",
+                user_role="member",
+                workspace_dir=ws,
+                prompt="parse",
+            )
+        )
+
+    # Swarm also surfaces the actionable error on EADDRNOTAVAIL.
+    async def _run_swarm_bind_fail() -> list[dict[str, Any]]:
+        return [
+            ev
+            async for ev in giving_runner.run_managed_swarm(
+                swarm_key="sw-fail",
+                items=["a"],
+                max_workers=1,
+                build_item_spec=lambda i, _x: SwarmItemSpec(
+                    container_name=f"c-{i}",
+                    workspace_dir=ws,
+                    prompt="p",
+                    user_id="u1",
+                    user_role="member",
+                    scope_id="s1",
+                ),
+            )
+        ]
+
+    swarm_events = asyncio.run(_run_swarm_bind_fail())
+    assert any(
+        e.get("type") == "error" and "sudo ./host/setup-firewall.sh" in str(e.get("error", ""))
+        for e in swarm_events
+    )
+
+    # 2. Missing Docker restricted network stderr -> actionable error naming setup-firewall.sh.
+    class _OkProxy:
+        async def start(self) -> str:
+            return "http://toolbox:tok@172.31.0.1:38100"
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "toolbox_core.agent_runner.SandboxEgressProxy.for_sandbox",
+        classmethod(lambda cls, *, allowed_hosts=None: _OkProxy()),
+    )
+
+    async def _fake_missing_net(*, cmd: list[str], **_kwargs: Any):
+        assert cmd[cmd.index("--network") + 1] == "study_sandbox_restricted_net"
+        assert "--read-only" in cmd
+        yield {
+            "kind": "process_exit",
+            "returncode": 125,
+            "stderr": "docker: Error response from daemon: network study_sandbox_restricted_net not found.",
+        }
+
+    giving_runner._stream_docker_backend = _fake_missing_net  # type: ignore[method-assign]
+
+    async def _run_missing_net() -> list[dict[str, Any]]:
+        return [
+            ev
+            async for ev in giving_runner.stream_turn(
+                prompt="audit",
+                scope_id="missing-net",
+                user_id="u1",
+                user_role="member",
+                workspace_dir=ws,
+            )
+        ]
+
+    net_events = asyncio.run(_run_missing_net())
+    net_err = next(e for e in net_events if e.get("type") == "error")
+    assert "study_sandbox_restricted_net" in net_err["error"]
+    assert "sudo ./host/setup-firewall.sh" in net_err["error"]
+    assert "TOOLBOX_SANDBOX_EGRESS=open" in net_err["error"]
+
+    # 3. EADDRINUSE (port exhaustion) is NOT misreported as a missing firewall.
+    class _InUseProxy:
+        async def start(self) -> str:
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "toolbox_core.agent_runner.SandboxEgressProxy.for_sandbox",
+        classmethod(lambda cls, *, allowed_hosts=None: _InUseProxy()),
+    )
+    inuse_events = asyncio.run(_run_bind_fail())
+    inuse_err = next(e for e in inuse_events if e.get("type") == "error")
+    assert "Address already in use" in inuse_err["error"]
+    assert "setup-firewall.sh" not in inuse_err["error"]
+
+
+def test_giving_planner_prompt_prefers_builtin_web_search() -> None:
+    from toolbox_core.config import find_monorepo_root
+
+    root = find_monorepo_root(Path(__file__))
+    assert root is not None
+    prompts_text = (root / "apps" / "giving-planner" / "app" / "prompts.py").read_text(encoding="utf-8")
+    assert "You have outbound web access" not in prompts_text
+    assert "search_web" in prompts_text
+    assert "/workspace/organizations_990.json" in prompts_text

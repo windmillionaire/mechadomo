@@ -13,6 +13,8 @@ Replaces per-app ``DockerAgyRunner`` copies with a single configurable, subclass
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import inspect
 import json
 import logging
@@ -23,7 +25,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -31,7 +33,12 @@ from typing import Any, Literal
 import httpx
 
 from toolbox_core.bridges import BridgeHub, write_workspace_manifest
-from toolbox_core.egress_proxy import DEFAULT_RESTRICTED_NETWORK, SandboxEgressProxy, proxy_environment
+from toolbox_core.egress_proxy import (
+    DEFAULT_RESTRICTED_NETWORK,
+    SandboxEgressProxy,
+    proxy_environment,
+    resolve_egress_allow_hosts,
+)
 from toolbox_core.gemini_extract import DEFAULT_GEMINI_MODEL, GEMINI_API_BASE
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalRegistry, extract_proposals_from_text
@@ -41,6 +48,7 @@ from toolbox_core.sandbox import (
     load_suite_feedback,
     normalize_usage,
     prepare_isolated_oauth_dir,
+    resolve_egress_mode,
     summarize_tool_step,
 )
 
@@ -233,6 +241,49 @@ def _normalize_gemini_usage(raw: Mapping[str, Any] | None) -> dict[str, int]:
     }
 
 
+def _parse_egress_hosts(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    items: Iterable[Any] = raw.split(",") if isinstance(raw, str) else raw
+    out: list[str] = []
+    for entry in items:
+        clean = str(entry).strip().lower().rstrip(".")
+        if clean and clean not in out:
+            out.append(clean)
+    return out
+
+
+def _is_restricted_network_bind_error(exc: BaseException) -> bool:
+    if not isinstance(exc, OSError):
+        return False
+    err_no = getattr(exc, "errno", None)
+    if err_no == errno.EADDRINUSE:
+        return False
+    if err_no in {errno.EADDRNOTAVAIL, errno.ENETUNREACH, errno.EHOSTUNREACH}:
+        return True
+    msg = str(exc).lower()
+    if "address already in use" in msg:
+        return False
+    return any(
+        marker in msg
+        for marker in (
+            "cannot assign requested address",
+            "can't assign requested address",
+            "eaddrnotavail",
+            f"[errno {errno.EADDRNOTAVAIL}]",
+            "network is unreachable",
+        )
+    )
+
+
+def _is_missing_restricted_network_stderr(stderr_text: str, network_name: str) -> bool:
+    low = (stderr_text or "").lower()
+    net = (network_name or DEFAULT_RESTRICTED_NETWORK).strip().lower()
+    if not low or net not in low:
+        return False
+    return ("not found" in low) or ("no such network" in low)
+
+
 async def _kill_container_async(container_name: str, *, timeout: float = 5.0) -> None:
     """Force-remove a Docker container asynchronously without blocking the event loop."""
     if not container_name:
@@ -363,6 +414,7 @@ class ToolboxAgentRunner:
         sandbox_network: str = "",
         sandbox_egress: str = "",
         restricted_network: str = "",
+        extra_egress_hosts: Iterable[str] | None = None,
         users_dir: Path | str | None = None,
         admin_gemini_dir: Path | str | None = None,
         admin_auth_mode: str = "",
@@ -414,18 +466,49 @@ class ToolboxAgentRunner:
         self.sandbox_network = (
             sandbox_network or str(getattr(settings, "sandbox_network", "") or "study_sandbox_net")
         ).strip()
-        self.sandbox_egress = (
-            sandbox_egress
-            or str(getattr(settings, "sandbox_egress", "") or "")
-            or os.environ.get("TOOLBOX_SANDBOX_EGRESS", "")
-            or "open"
-        ).strip().lower()
+        self._env_prefix = str(getattr(settings, "env_prefix", "") or "").strip().upper()
+        prefix_for_env = (
+            self._env_prefix
+            or (self.app_key.upper().replace("-", "_") if self.app_key else "")
+        )
+        explicit_egress = (
+            (sandbox_egress or "").strip()
+            or str(getattr(settings, "sandbox_egress", "") or "").strip()
+            or None
+        )
+        self.sandbox_egress = resolve_egress_mode(
+            explicit_egress,
+            app_key=self.app_key,
+            env_prefix=self._env_prefix,
+        )
+        per_app_restricted_net = (
+            os.environ.get(f"{prefix_for_env}_SANDBOX_RESTRICTED_NETWORK", "").strip()
+            if prefix_for_env
+            else ""
+        )
         self.restricted_network = (
-            restricted_network
-            or str(getattr(settings, "restricted_network", "") or "")
-            or os.environ.get("TOOLBOX_SANDBOX_RESTRICTED_NETWORK", "")
+            (restricted_network or "").strip()
+            or str(getattr(settings, "restricted_network", "") or "").strip()
+            or per_app_restricted_net
+            or os.environ.get("TOOLBOX_SANDBOX_RESTRICTED_NETWORK", "").strip()
             or DEFAULT_RESTRICTED_NETWORK
-        ).strip()
+        )
+        combined_extra_hosts: list[str] = []
+        for host in (
+            *_parse_egress_hosts(getattr(settings, "egress_allow_hosts", ())),
+            *_parse_egress_hosts(
+                os.environ.get(f"{prefix_for_env}_EGRESS_ALLOW_HOSTS", "")
+                if prefix_for_env
+                else ""
+            ),
+            *_parse_egress_hosts(extra_egress_hosts),
+        ):
+            if host not in combined_extra_hosts:
+                combined_extra_hosts.append(host)
+        self._extra_egress_hosts: tuple[str, ...] = tuple(combined_extra_hosts)
+        self.egress_allow_hosts: frozenset[str] = resolve_egress_allow_hosts(
+            self._extra_egress_hosts
+        )
 
         raw_users_dir = users_dir if users_dir is not None else getattr(settings, "users_dir", None)
         self.users_dir = Path(raw_users_dir).expanduser() if raw_users_dir else None
@@ -575,6 +658,30 @@ class ToolboxAgentRunner:
         )
         return ws_path
 
+    def _format_restricted_network_error(self, *, detail: str = "") -> str:
+        base = (
+            f"Restricted sandbox network '{self.restricted_network}' is not active. "
+            "Run: sudo ./host/setup-firewall.sh "
+            "(or set TOOLBOX_SANDBOX_EGRESS=open temporarily)."
+        )
+        clean_detail = (detail or "").strip()
+        if clean_detail:
+            return f"{base} ({clean_detail})"
+        return base
+
+    async def _start_egress_proxy(self) -> tuple[SandboxEgressProxy, str]:
+        allowed_hosts = resolve_egress_allow_hosts(self._extra_egress_hosts)
+        proxy = SandboxEgressProxy.for_sandbox(allowed_hosts=allowed_hosts)
+        try:
+            proxy_url = await proxy.start()
+        except OSError as exc:
+            with contextlib.suppress(Exception):
+                await proxy.close()
+            if _is_restricted_network_bind_error(exc):
+                raise RuntimeError(self._format_restricted_network_error(detail=str(exc))) from exc
+            raise
+        return proxy, proxy_url
+
     def build_docker_cmd(
         self,
         *,
@@ -595,6 +702,7 @@ class ToolboxAgentRunner:
         extra_mounts: Sequence[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = (),
         egress_mode: str | None = None,
         proxy_url: str | None = None,
+        read_only: bool | None = None,
     ) -> tuple[list[str], Path | None, str]:
         """Build hardened Docker sandbox + ``agy`` CLI invocation args."""
         use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
@@ -602,7 +710,11 @@ class ToolboxAgentRunner:
         safe_uid = _safe_path_component(user_id, "user")
         safe_scope = _safe_path_component(scope_id, "default")
         base_users_dir = self.users_dir or (workspace_dir.parent / ".toolbox-users")
-        eff_egress = (egress_mode if egress_mode is not None else self.sandbox_egress).strip().lower() or "open"
+        eff_egress = (
+            resolve_egress_mode(egress_mode, app_key=self.app_key, env_prefix=self._env_prefix)
+            if egress_mode is not None
+            else self.sandbox_egress
+        )
         env_lines: list[str] = []
 
         if use_admin_oauth:
@@ -668,6 +780,9 @@ class ToolboxAgentRunner:
             env_file=env_file_path,
             egress_mode=eff_egress,
             restricted_network=self.restricted_network,
+            read_only=read_only,
+            app_key=self.app_key,
+            env_prefix=self._env_prefix,
         )
         cmd.extend(
             [
@@ -1222,8 +1337,7 @@ class ToolboxAgentRunner:
                 if ws_path is None:
                     raise RuntimeError("workspace_dir is required for Docker sandbox runs.")
                 if self.sandbox_egress == "restricted":
-                    egress_proxy = SandboxEgressProxy.for_sandbox()
-                    proxy_url = await egress_proxy.start()
+                    egress_proxy, proxy_url = await self._start_egress_proxy()
 
             raw_parts: list[str] = []
             final_response = ""
@@ -1457,7 +1571,14 @@ class ToolboxAgentRunner:
             if result_error or returncode not in (0, None):
                 turn_completed = True
                 await _ingest_feedback_async()
-                err_msg = result_error or stderr_text[-400:] or f"Agent exited with code {returncode}."
+                if (
+                    self.sandbox_egress == "restricted"
+                    and returncode not in (0, None)
+                    and _is_missing_restricted_network_stderr(stderr_text, self.restricted_network)
+                ):
+                    err_msg = self._format_restricted_network_error(detail=stderr_text[-240:])
+                else:
+                    err_msg = result_error or stderr_text[-400:] or f"Agent exited with code {returncode}."
                 yield {
                     "type": "error",
                     "error": err_msg,
@@ -1563,7 +1684,11 @@ class ToolboxAgentRunner:
 
         ws_path = Path(workspace_dir).expanduser()
         cleanup_path = Path(cleanup_dir).expanduser() if cleanup_dir is not None else None
-        eff_egress = (egress_mode if egress_mode is not None else self.sandbox_egress).strip().lower() or "open"
+        eff_egress = (
+            resolve_egress_mode(egress_mode, app_key=self.app_key, env_prefix=self._env_prefix)
+            if egress_mode is not None
+            else self.sandbox_egress
+        )
 
         killed_containers: set[str] = set()
         created_env_files: list[Path] = []
@@ -1590,8 +1715,7 @@ class ToolboxAgentRunner:
 
         try:
             if eff_egress == "restricted":
-                egress_proxy = SandboxEgressProxy.for_sandbox()
-                proxy_url = await egress_proxy.start()
+                egress_proxy, proxy_url = await self._start_egress_proxy()
 
             def _build_oneshot_cmd() -> tuple[list[str], Path | None, str]:
                 built_cmd, built_env, built_auth = self.build_docker_cmd(
@@ -1663,6 +1787,13 @@ class ToolboxAgentRunner:
             else:
                 await _consume()
 
+            if (
+                eff_egress == "restricted"
+                and rc not in (0, None)
+                and _is_missing_restricted_network_stderr(stderr_text, self.restricted_network)
+            ):
+                result_error = self._format_restricted_network_error(detail=stderr_text[-240:])
+
             was_cancelled = bool((self._active_runs.get(scope_id) or {}).get("cancelled"))
             return {
                 "text": final_text or accumulated,
@@ -1721,7 +1852,11 @@ class ToolboxAgentRunner:
             yield {"type": "error", "error": already_running_error}
             return
 
-        eff_egress = (egress_mode if egress_mode is not None else self.sandbox_egress).strip().lower() or "open"
+        eff_egress = (
+            resolve_egress_mode(egress_mode, app_key=self.app_key, env_prefix=self._env_prefix)
+            if egress_mode is not None
+            else self.sandbox_egress
+        )
         job_root_path = Path(job_root).expanduser() if job_root is not None else None
         started = time.monotonic()
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -1745,8 +1880,7 @@ class ToolboxAgentRunner:
                 await _to_thread_wait_on_cancel(job_root_path.mkdir, parents=True, exist_ok=True)
 
             if eff_egress == "restricted":
-                egress_proxy = SandboxEgressProxy.for_sandbox()
-                proxy_url = await egress_proxy.start()
+                egress_proxy, proxy_url = await self._start_egress_proxy()
 
             async def _run_item(idx: int, item: Any) -> None:
                 nonlocal auth_mode_used
@@ -1832,6 +1966,13 @@ class ToolboxAgentRunner:
                             aclose = getattr(raw_stream, "aclose", None)
                             if callable(aclose):
                                 await _run_cleanup_shielded(aclose())
+
+                        if (
+                            eff_egress == "restricted"
+                            and rc not in (0, None)
+                            and _is_missing_restricted_network_stderr(stderr_text, self.restricted_network)
+                        ):
+                            result_error = self._format_restricted_network_error(detail=stderr_text[-240:])
 
                         item_result = {
                             "text": final_text or accumulated,

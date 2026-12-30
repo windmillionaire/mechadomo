@@ -25,9 +25,24 @@ DEFAULT_SANDBOX_MEMORY = "2g"
 DEFAULT_SANDBOX_CPUS = "1.5"
 DEFAULT_SANDBOX_PIDS_LIMIT = "256"
 DEFAULT_SANDBOX_TMPFS_SIZE = "256m"
+DEFAULT_SANDBOX_VAR_TMP_SIZE = "64m"
 DEFAULT_SANDBOX_EGRESS = "open"
+RESTRICTED_DEFAULT_APPS: frozenset[str] = frozenset({"spending", "portfolio", "health", "giving"})
 KEEP_AWAKE_LABEL = "wake-hub.keep-awake=true"
 SANDBOX_BIN_CONTAINER_PATH = "/usr/local/toolbox-bin"
+
+_READ_ONLY_CONTAINER_ENV: Mapping[str, str] = {
+    "MPLCONFIGDIR": "/tmp/mpl",
+    "XDG_CONFIG_HOME": "/tmp/xdg-config",
+    "XDG_CACHE_HOME": "/tmp/xdg-cache",
+    "XDG_DATA_HOME": "/tmp/xdg-data",
+    "XDG_STATE_HOME": "/tmp/xdg-state",
+    "npm_config_cache": "/tmp/npm-cache",
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
+
+_NON_LINUX_EGRESS_WARNED_LOCK = threading.Lock()
+_NON_LINUX_EGRESS_WARNED: set[str] = set()
 
 _TOP_LEVEL_CRED_FILES = (
     "oauth_creds.json",
@@ -342,9 +357,67 @@ def write_private_env_file(path: Path | str, env_map: Mapping[str, str]) -> Path
     return target
 
 
-def resolve_egress_mode(egress_mode: str | None) -> str:
-    mode = egress_mode if egress_mode is not None else os.environ.get("TOOLBOX_SANDBOX_EGRESS", "")
-    return mode.strip().lower() or DEFAULT_SANDBOX_EGRESS
+def resolve_egress_mode(
+    egress_mode: str | None = None,
+    *,
+    app_key: str = "",
+    env_prefix: str = "",
+    platform: str | None = None,
+) -> str:
+    """Resolve effective sandbox egress mode (``"restricted"`` or ``"open"``).
+
+    Precedence:
+    1. Explicit non-empty ``egress_mode`` argument.
+    2. Per-app ``<ENV_PREFIX>_SANDBOX_EGRESS`` env var (when ``app_key`` or ``env_prefix`` is set).
+    3. Global ``TOOLBOX_SANDBOX_EGRESS`` env var.
+    4. Risk-tiered Linux default: ``"restricted"`` on Linux when ``app_key`` is in
+       :data:`RESTRICTED_DEFAULT_APPS`, else ``"open"``.
+    """
+    if egress_mode is not None:
+        explicit = egress_mode.strip().lower()
+        if explicit:
+            return explicit
+
+    clean_app_key = (app_key or "").strip().lower()
+    clean_prefix = (env_prefix or "").strip().upper()
+    if not clean_prefix and clean_app_key:
+        clean_prefix = clean_app_key.upper().replace("-", "_")
+
+    if clean_prefix:
+        per_app = os.environ.get(f"{clean_prefix}_SANDBOX_EGRESS", "").strip().lower()
+        if per_app:
+            return per_app
+
+    global_mode = os.environ.get("TOOLBOX_SANDBOX_EGRESS", "").strip().lower()
+    if global_mode:
+        return global_mode
+
+    eff_platform = (platform if platform is not None else sys.platform).lower()
+    if clean_app_key in RESTRICTED_DEFAULT_APPS:
+        if eff_platform.startswith("linux"):
+            return "restricted"
+        with _NON_LINUX_EGRESS_WARNED_LOCK:
+            if clean_app_key not in _NON_LINUX_EGRESS_WARNED:
+                _NON_LINUX_EGRESS_WARNED.add(clean_app_key)
+                logger.warning(
+                    "App '%s' defaults to restricted sandbox egress on Linux, but platform '%s' "
+                    "lacks host bridge iptables isolation; falling back to 'open' egress.",
+                    clean_app_key,
+                    eff_platform,
+                )
+
+    return DEFAULT_SANDBOX_EGRESS
+
+
+def _resolve_read_only(read_only: bool | None, *, is_restricted: bool) -> bool:
+    raw = os.environ.get("TOOLBOX_SANDBOX_READ_ONLY", "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if read_only is not None:
+        return bool(read_only)
+    return is_restricted
 
 
 def build_docker_sandbox_args(
@@ -366,15 +439,20 @@ def build_docker_sandbox_args(
     restricted_network: str | None = None,
     proxy_url: str | None = None,
     tmpfs_size: str | None = None,
+    read_only: bool | None = None,
+    app_key: str = "",
+    env_prefix: str = "",
 ) -> list[str]:
     """Build hardened ``docker run`` arguments for Personal Toolbox agent sandboxes.
 
     - Always adds ``--label wake-hub.keep-awake=true``.
     - Honors ``TOOLBOX_SANDBOX_MEMORY``, ``TOOLBOX_SANDBOX_CPUS``,
-      ``TOOLBOX_SANDBOX_PIDS_LIMIT``, and ``TOOLBOX_SANDBOX_EGRESS`` overrides.
+      ``TOOLBOX_SANDBOX_PIDS_LIMIT``, ``TOOLBOX_SANDBOX_EGRESS``, and
+      ``TOOLBOX_SANDBOX_READ_ONLY`` overrides.
     - Enforces ``--memory-swap=<memory>`` and a bounded ``/tmp`` tmpfs mount.
     - When ``egress_mode == "restricted"``, attaches to the ``--internal`` restricted
-      network and routes outbound API requests via ``proxy_url``.
+      network, defaults to ``--read-only`` rootfs (escape hatch: ``TOOLBOX_SANDBOX_READ_ONLY=0``),
+      and routes outbound API requests via ``proxy_url``.
     - Automatically bind-mounts ``~/.config/toolbox/sandbox-bin`` to
       ``/usr/local/toolbox-bin:ro`` whenever that host directory exists.
     """
@@ -398,7 +476,10 @@ def build_docker_sandbox_args(
         or (str(tmpfs_size).strip() if tmpfs_size else "")
         or DEFAULT_SANDBOX_TMPFS_SIZE
     )
-    is_restricted = resolve_egress_mode(egress_mode) == "restricted"
+    is_restricted = (
+        resolve_egress_mode(egress_mode, app_key=app_key, env_prefix=env_prefix) == "restricted"
+    )
+    eff_read_only = _resolve_read_only(read_only, is_restricted=is_restricted)
     eff_network = (
         (
             (restricted_network or "").strip()
@@ -446,6 +527,14 @@ def build_docker_sandbox_args(
             f"/tmp:rw,noexec,nosuid,size={eff_tmpfs}",
         ]
     )
+    if eff_read_only:
+        cmd.extend(
+            [
+                "--read-only",
+                "--tmpfs",
+                f"/var/tmp:rw,noexec,nosuid,size={DEFAULT_SANDBOX_VAR_TMP_SIZE}",
+            ]
+        )
 
     formatted_mounts: list[str] = []
     mounted_targets: set[str] = set()
@@ -468,6 +557,9 @@ def build_docker_sandbox_args(
         cmd.extend(["-v", spec])
 
     merged_env: dict[str, str] = dict(env or {})
+    if eff_read_only:
+        for key, value in _READ_ONLY_CONTAINER_ENV.items():
+            merged_env.setdefault(key, value)
     if is_restricted and proxy_url:
         for key, value in proxy_environment(proxy_url).items():
             merged_env.setdefault(key, value)
@@ -646,3 +738,24 @@ class StreamingProposalSanitizer:
             self._raw = text
         cleaned, _ = self._sanitize(is_final=True)
         return cleaned.strip()
+
+
+__all__ = [
+    "DEFAULT_SANDBOX_CPUS",
+    "DEFAULT_SANDBOX_EGRESS",
+    "DEFAULT_SANDBOX_MEMORY",
+    "DEFAULT_SANDBOX_PIDS_LIMIT",
+    "DEFAULT_SANDBOX_TMPFS_SIZE",
+    "DEFAULT_SANDBOX_VAR_TMP_SIZE",
+    "KEEP_AWAKE_LABEL",
+    "RESTRICTED_DEFAULT_APPS",
+    "SANDBOX_BIN_CONTAINER_PATH",
+    "StreamingProposalSanitizer",
+    "build_docker_sandbox_args",
+    "load_suite_feedback",
+    "normalize_usage",
+    "prepare_isolated_oauth_dir",
+    "resolve_egress_mode",
+    "summarize_tool_step",
+    "write_private_env_file",
+]
