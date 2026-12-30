@@ -4,12 +4,15 @@ import base64
 import builtins
 import json
 import sys
+import threading
 import types
 from io import BytesIO
 from typing import Any
 
 import pytest
 import requests
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from toolbox_core.gemini_extract import (
     DEFAULT_GEMINI_MODEL,
@@ -17,6 +20,7 @@ from toolbox_core.gemini_extract import (
     ExtractionError,
     extract_structured_json,
     prepare_media_part,
+    register_extract_endpoint,
     resolve_media_mime,
 )
 
@@ -417,3 +421,109 @@ def test_extract_structured_json_malformed_and_non_object_json_errors(
             text="hello",
         )
     assert empty_resp.value.status_code == 502
+
+
+def test_register_extract_endpoint_enforces_check_budget_and_records_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = FastAPI()
+    gemini_calls = {"count": 0}
+    recorded: list[tuple[dict[str, Any], str, dict[str, int], int]] = []
+    budget_threads: list[int] = []
+    budget_state = {"blocked": True}
+
+    def _fake_post(*_args: Any, **_kwargs: Any) -> _FakeResponse:
+        gemini_calls["count"] += 1
+        return _FakeResponse(200, _gemini_ok_body({"title": "Receipt", "amount": 19.5}))
+
+    monkeypatch.setattr("toolbox_core.gemini_extract.requests.post", _fake_post)
+
+    def _check_budget(user: dict[str, Any]) -> None:
+        budget_threads.append(threading.get_ident())
+        if budget_state["blocked"]:
+            raise HTTPException(status_code=429, detail="Monthly limit reached.")
+
+    def _record_usage(user: dict[str, Any], model: str, usage: dict[str, int]) -> None:
+        recorded.append((user, model, dict(usage), threading.get_ident()))
+
+    register_extract_endpoint(
+        app,
+        "/api/extract-metered",
+        schema=SAMPLE_SCHEMA,
+        system_prompt="Extract fields.",
+        get_current_user=lambda: {"email": "member@example.com", "role": "member"},
+        api_key="test-key",
+        model="gemini-helium",
+        check_budget=_check_budget,
+        record_usage=_record_usage,
+    )
+
+    # Also test async check_budget & record_usage hooks
+    async_recorded: list[tuple[str, dict[str, int]]] = []
+
+    async def _async_budget(_user: dict[str, Any]) -> None:
+        return None
+
+    async def _async_record(_user: dict[str, Any], model: str, usage: dict[str, int]) -> None:
+        async_recorded.append((model, dict(usage)))
+
+    register_extract_endpoint(
+        app,
+        "/api/extract-async-hooks",
+        schema=SAMPLE_SCHEMA,
+        system_prompt="Extract fields.",
+        get_current_user=lambda: {"email": "member@example.com", "role": "member"},
+        api_key="test-key",
+        model="gemini-4-neon",
+        check_budget=_async_budget,
+        record_usage=_async_record,
+    )
+
+    client = TestClient(app)
+
+    # 1. Over budget -> HTTP 429 BEFORE calling Gemini!
+    r_denied = client.post("/api/extract-metered", json={"text": "Coffee $5"})
+    assert r_denied.status_code == 429
+    assert gemini_calls["count"] == 0
+    assert recorded == []
+
+    # 2. Under budget -> calls Gemini with usage capture and invokes record_usage
+    budget_state["blocked"] = False
+    r_ok = client.post("/api/extract-metered", json={"text": "Dinner $19.50"})
+    assert r_ok.status_code == 200
+    assert r_ok.json()["fields"] == {"title": "Receipt", "amount": 19.5}
+    assert gemini_calls["count"] == 1
+    assert len(recorded) == 1
+    rec_user, rec_model, rec_usage, _ = recorded[0]
+    assert rec_user["email"] == "member@example.com"
+    assert rec_model == "gemini-helium"
+    assert rec_usage == {
+        "input_tokens": 50,
+        "output_tokens": 20,
+        "cached_tokens": 0,
+        "total_tokens": 70,
+    }
+
+    # 3. Async hooks + base64 JSON media work seamlessly
+    b64_png = base64.b64encode(b"\x89PNG\r\n\x1a\npayload").decode("ascii")
+    r_async = client.post(
+        "/api/extract-async-hooks",
+        json={"media_base64": b64_png, "mime_type": "image/png", "filename": "shot.png"},
+    )
+    assert r_async.status_code == 200
+    assert async_recorded == [("gemini-4-neon", rec_usage)]
+
+    # 4. Invalid base64, control-char URL, and unsupported Content-Type rejected cleanly
+    assert client.post("/api/extract-metered", json={"media_base64": "!!!not-base64!!!"}).status_code == 400
+    assert (
+        client.post("/api/extract-metered", json={"url": "https://example.com/\r\nbad"}).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/extract-metered",
+            content=b"plain",
+            headers={"content-type": "text/plain"},
+        ).status_code
+        == 415
+    )

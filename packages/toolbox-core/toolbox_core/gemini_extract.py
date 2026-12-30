@@ -19,7 +19,13 @@ from typing import Any
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from toolbox_core.uploads import _init_pil_pixel_limit
+from toolbox_core.uploads import (
+    _init_pil_pixel_limit,
+    parse_multipart_or_json,
+    read_request_body_capped,
+    read_upload_capped,
+)
+from toolbox_core.url_safe import sanitize_http_url
 
 logger = logging.getLogger("toolbox_core.gemini_extract")
 
@@ -519,38 +525,8 @@ def extract_structured_json_with_usage(
     return parsed, usage_holder
 
 
-async def _read_request_body_capped(request: Request, max_total_bytes: int) -> bytes:
-    """Read request body incrementally while enforcing a hard byte ceiling before buffering."""
-    cl_header = (request.headers.get("content-length") or "").strip()
-    if cl_header.isdigit() and int(cl_header) > max_total_bytes:
-        limit_mib = max(1, round(max_total_bytes / (1024 * 1024)))
-        raise HTTPException(status_code=413, detail=f"Request payload exceeds {limit_mib} MiB limit.")
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > max_total_bytes:
-            limit_mib = max(1, round(max_total_bytes / (1024 * 1024)))
-            raise HTTPException(status_code=413, detail=f"Request payload exceeds {limit_mib} MiB limit.")
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-async def _read_upload_capped(upload: Any, max_bytes: int) -> bytes:
-    """Read an UploadFile in chunks so oversized uploads fail fast with HTTP 413."""
-    buf = bytearray()
-    while True:
-        chunk = await upload.read(256 * 1024)
-        if not chunk:
-            break
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
-            limit_mib = max(1, round(max_bytes / (1024 * 1024)))
-            raise HTTPException(
-                status_code=413,
-                detail=f"File is too large for extraction ({limit_mib} MiB max).",
-            )
-    return bytes(buf)
+_read_request_body_capped = read_request_body_capped
+_read_upload_capped = read_upload_capped
 
 
 def _call_with_optional_user(fn: Callable[..., Any], *args: Any) -> Any:
@@ -567,40 +543,13 @@ def _call_with_optional_user(fn: Callable[..., Any], *args: Any) -> Any:
     return fn(*args[: len(positional)])
 
 
-async def _parse_multipart_stdlib(request: Request, *, max_bytes: int = DEFAULT_MAX_MEDIA_BYTES) -> tuple[str, str, bytes | None, str, str]:
-    """Stdlib multipart/form-data fallback when ``python-multipart`` is not installed."""
-    from email.parser import BytesParser
-    from email.policy import default as email_default_policy
-
-    raw_body = await _read_request_body_capped(request, max_bytes + 512 * 1024)
-    content_type = request.headers.get("content-type") or ""
-    header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-    msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-
-    text = ""
-    url = ""
-    media_bytes: bytes | None = None
-    mime_type = ""
-    filename = ""
-    if msg.is_multipart():
-        for part in msg.iter_parts():
-            raw_disp_name = part.get_param("name", header="content-disposition")
-            if isinstance(raw_disp_name, tuple):
-                raw_disp_name = raw_disp_name[2]
-            disp_name = raw_disp_name.strip().lower() if isinstance(raw_disp_name, str) else ""
-            part_filename = part.get_filename() or ""
-            raw_payload = part.get_payload(decode=True)
-            payload = raw_payload if isinstance(raw_payload, bytes) else b""
-            if part_filename or disp_name in {"file", "image", "media"}:
-                if media_bytes is None and payload:
-                    media_bytes = payload
-                    mime_type = part.get_content_type() or ""
-                    filename = part_filename
-            elif disp_name == "text":
-                text = payload.decode("utf-8", errors="replace").strip()
-            elif disp_name == "url":
-                url = payload.decode("utf-8", errors="replace").strip()
-    return text, url, media_bytes, mime_type, filename
+async def _invoke_hook(fn: Callable[..., Any], *args: Any) -> Any:
+    if inspect.iscoroutinefunction(fn):
+        return await _call_with_optional_user(fn, *args)
+    res = await asyncio.to_thread(_call_with_optional_user, fn, *args)
+    if inspect.isawaitable(res):
+        return await res
+    return res
 
 
 async def _parse_extract_request(
@@ -609,69 +558,45 @@ async def _parse_extract_request(
     max_bytes: int,
 ) -> tuple[str, bytes | None, str, str]:
     content_type = (request.headers.get("content-type") or "").lower()
-    text = ""
-    url = ""
+    is_json_like = "application/json" in content_type or not content_type
+    # Base64 expands binary payload by ~4/3; multipart adds small header/boundary framing.
+    total_cap = (
+        int(max_bytes * 1.45) + 512 * 1024
+        if is_json_like
+        else max_bytes + 1024 * 1024
+    )
+
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=max_bytes,
+        max_total_bytes=total_cap,
+        max_files=4,
+        allow_json=True,
+        file_field_hints=("file", "image", "media"),
+        lowercase_field_names=True,
+    )
+
+    text = parsed.first_field("text").strip()
+    url = parsed.first_field("url").strip()
     media_bytes: bytes | None = None
     mime_type = ""
     filename = ""
 
-    if "application/json" in content_type or not content_type:
-        # Base64 expands binary payload by ~4/3; cap total JSON envelope before parsing.
-        raw_json_bytes = await _read_request_body_capped(request, int(max_bytes * 1.45) + 512 * 1024)
-        try:
-            body = json.loads(raw_json_bytes.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(body, Mapping):
-            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-        text = str(body.get("text") or "").strip()
-        url = str(body.get("url") or "").strip()
-        raw_b64 = body.get("media_base64")
-        if isinstance(raw_b64, str) and raw_b64.strip():
+    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
+    if upload is not None:
+        if upload.data:
+            media_bytes = upload.data
+            mime_type = upload.content_type
+            filename = upload.filename
+    else:
+        raw_b64 = parsed.first_field("media_base64").strip()
+        if raw_b64:
             try:
-                media_bytes = base64.b64decode(raw_b64.strip(), validate=True)
+                media_bytes = base64.b64decode(raw_b64, validate=True)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="Invalid base64 media payload.") from exc
-            mime_type = str(body.get("mime_type") or "").strip()
-            filename = str(body.get("filename") or "").strip()
-    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        cl_header = (request.headers.get("content-length") or "").strip()
-        if cl_header.isdigit() and int(cl_header) > max_bytes + 1024 * 1024:
-            limit_mib = max(1, round(max_bytes / (1024 * 1024)))
-            raise HTTPException(
-                status_code=413,
-                detail=f"File is too large for extraction ({limit_mib} MiB max).",
-            )
-        try:
-            form = await request.form()
-            text = str(form.get("text") or "").strip()
-            url = str(form.get("url") or "").strip()
-            upload = form.get("file") or form.get("image") or form.get("media")
-            if upload is not None and hasattr(upload, "read"):
-                media_bytes = await _read_upload_capped(upload, max_bytes)
-                mime_type = str(getattr(upload, "content_type", "") or "")
-                filename = str(getattr(upload, "filename", "") or "")
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" in str(exc):
-                if "multipart/form-data" in content_type:
-                    text, url, media_bytes, mime_type, filename = await _parse_multipart_stdlib(
-                        request,
-                        max_bytes=max_bytes,
-                    )
-                else:
-                    from urllib.parse import parse_qs
-
-                    raw_qs = (await _read_request_body_capped(request, 256 * 1024)).decode("utf-8", errors="replace")
-                    parsed_qs = parse_qs(raw_qs, keep_blank_values=False)
-                    text = (parsed_qs.get("text") or [""])[0].strip()
-                    url = (parsed_qs.get("url") or [""])[0].strip()
-            else:
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-    else:
-        raise HTTPException(
-            status_code=415,
-            detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
-        )
+            mime_type = parsed.first_field("mime_type").strip()
+            filename = parsed.first_field("filename").strip()
 
     if media_bytes is not None and len(media_bytes) > max_bytes:
         limit_mib = max(1, round(max_bytes / (1024 * 1024)))
@@ -681,9 +606,10 @@ async def _parse_extract_request(
         )
 
     if url:
-        if not url.lower().startswith(("http://", "https://")):
+        safe_url = sanitize_http_url(url, max_len=2048)
+        if not safe_url:
             raise HTTPException(status_code=400, detail="URL must start with http:// or https://.")
-        text = f"{text}\n\nReference URL: {url}".strip() if text else f"Reference URL: {url}"
+        text = f"{text}\n\nReference URL: {safe_url}".strip() if text else f"Reference URL: {safe_url}"
 
     if not text and not media_bytes:
         raise HTTPException(
@@ -705,6 +631,8 @@ def register_extract_endpoint(
     postprocess: Callable[..., dict[str, Any]] | None = None,
     api_key: str | None = None,
     api_key_getter: Callable[[], str] | None = None,
+    check_budget: Callable[..., Any] | None = None,
+    record_usage: Callable[..., Any] | None = None,
     timeout: float = 45.0,
     temperature: float = 0.1,
     max_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
@@ -716,8 +644,9 @@ def register_extract_endpoint(
 
     Accepts either ``application/json`` (``{text, url}``) or ``multipart/form-data``
     (``file``/``image``/``media`` plus optional ``text``/``url``), delegates media conversion
-    (EXIF/HEIC/PDF) and structured JSON extraction to :func:`extract_structured_json`, and
-    returns ``{"ok": True, "fields": {...}, "warnings": [...], "model": "..."}``.
+    (EXIF/HEIC/PDF) and structured JSON extraction to :func:`extract_structured_json_with_usage`,
+    optionally enforces ``check_budget`` and calls ``record_usage``, and returns
+    ``{"ok": True, "fields": {...}, "warnings": [...], "model": "..."}``.
     """
 
     user_dep = Depends(get_current_user)
@@ -729,6 +658,9 @@ def register_extract_endpoint(
     ) -> dict[str, Any]:
         if user is None:
             raise HTTPException(status_code=401, detail="Sign in required.")
+
+        if check_budget is not None:
+            await _invoke_hook(check_budget, user, request)
 
         text, media_bytes, mime_type, filename = await _parse_extract_request(
             request,
@@ -752,8 +684,8 @@ def register_extract_endpoint(
         )
 
         try:
-            raw_fields = await asyncio.to_thread(
-                extract_structured_json,
+            raw_fields, usage = await asyncio.to_thread(
+                extract_structured_json_with_usage,
                 api_key=resolved_key,
                 system_prompt=resolved_prompt,
                 response_schema=schema,
@@ -771,6 +703,9 @@ def register_extract_endpoint(
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if record_usage is not None and usage:
+            await _invoke_hook(record_usage, user, resolved_model, usage)
 
         warnings: list[str] = []
         fields: dict[str, Any] = dict(raw_fields)

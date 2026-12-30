@@ -5,6 +5,12 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from toolbox_core.advisor_store import (
+    AdvisorStoreConfig,
+    AdvisorStoreMixin,
+    build_advisor_schema_sql,
+    estimate_gemini_cost_usd,
+)
 from toolbox_core.agent_runner import (
     CANONICAL_SSE_EVENTS,
     ToolboxAgentRunner,
@@ -146,7 +152,11 @@ from toolbox_core.sandbox import (
 from toolbox_core.sqlite import (
     DEFAULT_BUSY_TIMEOUT_MS,
     DEFAULT_SQLITE_TIMEOUT,
+    Migration,
+    SQLiteDatabase,
+    ensure_columns,
     init_wal_mode,
+    run_migrations,
     sqlite_connection,
 )
 from toolbox_core.testing import (
@@ -185,11 +195,17 @@ from toolbox_core.ui import (
     ui_asset_url,
 )
 from toolbox_core.uploads import (
+    ParsedFormRequest,
+    ParsedUpload,
     UploadError,
+    parse_multipart_or_json,
     process_image_bytes,
+    read_request_body_capped,
+    read_upload_capped,
     sanitize_filename,
     save_upload_file,
 )
+from toolbox_core.url_safe import sanitize_http_url
 
 _UI_EXPORTS: frozenset[str] = frozenset(
     {
@@ -221,6 +237,11 @@ __version__ = "1.0.0"
 
 __all__ = [
     "__version__",
+    # advisor_store
+    "AdvisorStoreConfig",
+    "AdvisorStoreMixin",
+    "build_advisor_schema_sql",
+    "estimate_gemini_cost_usd",
     # agent_runner
     "CANONICAL_SSE_EVENTS",
     "ToolboxAgentRunner",
@@ -347,7 +368,11 @@ __all__ = [
     # sqlite
     "DEFAULT_BUSY_TIMEOUT_MS",
     "DEFAULT_SQLITE_TIMEOUT",
+    "Migration",
+    "SQLiteDatabase",
+    "ensure_columns",
     "init_wal_mode",
+    "run_migrations",
     "sqlite_connection",
     # testing
     "assert_toolbox_app_contract",
@@ -382,8 +407,15 @@ __all__ = [
     "toolbox_ui_head_tags",
     "ui_asset_url",
     # uploads
+    "ParsedFormRequest",
+    "ParsedUpload",
     "UploadError",
+    "parse_multipart_or_json",
     "process_image_bytes",
+    "read_request_body_capped",
+    "read_upload_capped",
     "sanitize_filename",
     "save_upload_file",
+    # url_safe
+    "sanitize_http_url",
 ]
