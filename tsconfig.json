@@ -21,9 +21,7 @@
     "types/toolbox-globals.d.ts",
     "packages/toolbox-core/toolbox_core/ui/static/*.js",
     "portal/static/**/*.js",
-    "apps/*/app/static/js/advisor.js",
-    "apps/*/app/static/js/chat.js",
-    "apps/*/app/static/js/auth.js"
+    "apps/*/app/static/**/*.js"
   ],
   "exclude": [
     "worker/**",
