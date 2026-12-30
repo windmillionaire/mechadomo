@@ -25,7 +25,6 @@ from app.routes.deps import (
     public_config_payload,
     touch_app_activity,
 )
-from app.routes.sw import HEALTH_SW_EXTRA_JS
 from toolbox_core.app_routes import register_shell_routes
 from toolbox_core.auth import TokenSigner, check_queue_owner, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
@@ -93,7 +92,7 @@ def create_health_app(
             "/static/icon-512.png",
             "/static/badge-96.png",
         ],
-        extra_sw_routes_js=HEALTH_SW_EXTRA_JS,
+        extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
     )
 

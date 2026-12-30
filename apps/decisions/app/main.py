@@ -82,9 +82,7 @@ def create_decisions_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=(
-            'self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/decisions", "/api/templates", "/api/calibration"];'
-        ),
+        sw_cacheable_api_paths=["/api/decisions", "/api/templates", "/api/calibration"],
         auto_precache_static=True,
         html_transform=_rewrite_icon_urls,
     )

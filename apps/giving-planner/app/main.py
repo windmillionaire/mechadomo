@@ -27,7 +27,6 @@ from app.routes.deps import (
     user_bootstrap_extra,
     user_capabilities,
 )
-from app.routes.sw import GIVING_SW_ROUTES_JS
 from toolbox_core.app_routes import register_shell_routes
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
@@ -72,7 +71,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=GIVING_SW_ROUTES_JS,
+        extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
         html_transform=_inject_boot_and_icon,
     )

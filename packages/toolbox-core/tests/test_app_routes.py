@@ -1119,3 +1119,47 @@ def test_advisor_proposal_cache_concurrent_thread_safety(tmp_path: Path) -> None
         t.join()
 
     assert errors == []
+
+
+def test_register_shell_routes_declarative_sw_config_and_extra_file(tmp_path: Path) -> None:
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><html><head><!-- TOOLBOX_UI_HEAD --></head></html>", encoding="utf-8")
+    (static / "styles.css").write_text("body {}\n", encoding="utf-8")
+    (static / "app.js").write_text("console.log('ok');\n", encoding="utf-8")
+    (static / "manifest.json").write_text(json.dumps({"name": "Demo", "start_url": "/"}), encoding="utf-8")
+    (static / "sw-extra.js").write_text('const EXTRA_TAG = "from-sw-extra";\n', encoding="utf-8")
+
+    cfg = _make_demo_settings(tmp_path)
+
+    # Path traversal rejected eagerly during register_shell_routes
+    bad_app = FastAPI()
+    with pytest.raises(ValueError):
+        register_shell_routes(bad_app, settings=cfg, static_dir=static, extra_sw_routes_file="../escape.js")
+
+    app = FastAPI()
+    register_shell_routes(
+        app,
+        settings=cfg,
+        static_dir=static,
+        sw_cacheable_api_paths=["/api/items", "/api/tags"],
+        sw_offline_header="X-Demo-Offline-Cache",
+        sw_extra_keep_caches=["demo-media-v1"],
+        extra_sw_routes_file="sw-extra.js",
+    )
+    client = TestClient(app)
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    sw_text = sw_resp.text
+    assert 'const EXTRA_TAG = "from-sw-extra";' in sw_text
+
+    import re
+
+    m = re.search(r"self\.__TOOLBOX_SW__ = (\{[\s\S]*?\n\});", sw_text)
+    assert m is not None
+    sw_cfg = json.loads(m.group(1))
+    assert sw_cfg["cacheableApiPaths"] == ["/api/items", "/api/tags"]
+    assert sw_cfg["offlineHeader"] == "X-Demo-Offline-Cache"
+    assert sw_cfg["extraKeepCaches"] == ["demo-media-v1"]
+    assert any(u.endswith("/app.js") for u in sw_cfg["extraPrecache"])
+    assert not any(u.endswith("/sw-extra.js") for u in sw_cfg["extraPrecache"])

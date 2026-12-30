@@ -1,4 +1,4 @@
-"""Shared route dependencies, multipart/JSON parser, usage caps, and SW rules for Language Lab."""
+"""Shared route dependencies, multipart/JSON parser, and usage caps for Language Lab."""
 
 from __future__ import annotations
 
@@ -22,43 +22,6 @@ from toolbox_core.config import check_usage_budget
 from toolbox_core.proposals import ProposalRegistry
 
 RECORDING_RETENTION_SECONDS = 30 * 24 * 3600
-
-LANGUAGE_SW_EXTRA_JS = """
-self.__TOOLBOX_SW__.cacheableApiPaths = [
-  "/api/review/queue",
-  "/api/cards",
-  "/api/speak/drills",
-  "/api/videos",
-  "/api/profiles"
-];
-self.__TOOLBOX_SW__.extraKeepCaches = ["language-data-audio-v1"];
-self.__TOOLBOX_SW__.offlineHeader = "X-Language-Offline-Cache";
-self.__TOOLBOX_SW__.offlineMessage = "Server asleep or offline; review grades will queue locally.";
-self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
-  const req = event.request;
-  if (req.method !== "GET") return false;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin || !url.pathname.startsWith("/api/tts/card/")) {
-    return false;
-  }
-  event.respondWith((async () => {
-    const cache = await caches.open("language-data-audio-v1");
-    const cached = await cache.match(req);
-    if (cached) return cached;
-    try {
-      const resp = await fetch(req);
-      if (resp && resp.status === 200) cache.put(req, resp.clone());
-      return resp;
-    } catch {
-      return new Response(JSON.stringify({ error: "Audio unavailable offline." }), {
-        status: 503,
-        headers: { "Content-Type": "application/json" }
-      });
-    }
-  })());
-  return true;
-};
-""".strip()
 
 
 @dataclass

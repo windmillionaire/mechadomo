@@ -15,7 +15,7 @@ import mimetypes
 import os
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -675,7 +675,7 @@ def manifest_response(
     )
 
 
-def _app_static_digest(app_static_dir: Path | None) -> str:
+def _app_static_digest(app_static_dir: Path | str | None) -> str:
     if app_static_dir is None:
         return "0"
     root = Path(app_static_dir).expanduser()
@@ -684,12 +684,57 @@ def _app_static_digest(app_static_dir: Path | None) -> str:
     return _get_dir_version_hash(root)
 
 
+def _resolve_extra_sw_routes_file(
+    extra_sw_routes_file: Path | str | None,
+    *,
+    app_static_dir: Path | str | None,
+) -> Path | None:
+    if extra_sw_routes_file is None:
+        return None
+    raw_str = str(extra_sw_routes_file).strip()
+    if not raw_str:
+        return None
+    if "\x00" in raw_str:
+        raise ValueError("extra_sw_routes_file must not contain NUL bytes.")
+
+    candidate = Path(raw_str).expanduser()
+    if candidate.is_absolute():
+        return candidate.resolve()
+
+    if "\\" in raw_str:
+        raise ValueError(f"Relative extra_sw_routes_file must use POSIX separators: {raw_str!r}")
+    posix = PurePosixPath(raw_str)
+    if not posix.parts or any(part in {"..", "."} for part in posix.parts):
+        raise ValueError(f"Relative extra_sw_routes_file must not traverse directories: {raw_str!r}")
+    if app_static_dir is None:
+        raise ValueError("Relative extra_sw_routes_file requires app_static_dir.")
+
+    static_root = Path(app_static_dir).expanduser().resolve()
+    resolved = (static_root / raw_str).resolve()
+    if resolved == static_root or not resolved.is_relative_to(static_root):
+        raise ValueError(f"extra_sw_routes_file escapes static directory: {raw_str!r}")
+    return resolved
+
+
+def _read_extra_sw_routes_file(
+    extra_sw_routes_file: Path | str | None,
+    *,
+    app_static_dir: Path | str | None,
+) -> str:
+    target = _resolve_extra_sw_routes_file(extra_sw_routes_file, app_static_dir=app_static_dir)
+    if target is None:
+        return ""
+    if not target.is_file():
+        raise FileNotFoundError(f"Service worker extra routes file not found: {target}")
+    return target.read_text(encoding="utf-8")
+
+
 def app_static_asset_urls(
     static_dir: Path | str,
     static_url: Callable[[str], str],
     *,
     extensions: tuple[str, ...] = (".js", ".css"),
-    exclude_names: tuple[str, ...] = ("sw.js",),
+    exclude_names: tuple[str, ...] = ("sw.js", "sw-extra.js"),
 ) -> list[str]:
     """Return sorted content-hashed ``static_url(...)`` paths for all matching static assets (recursive)."""
     root = Path(static_dir).expanduser()
@@ -714,9 +759,13 @@ def app_static_asset_urls(
 def sw_response(
     app_key: str,
     *,
-    app_static_dir: Path | None = None,
+    app_static_dir: Path | str | None = None,
     extra_precache: list[str] | None = None,
     extra_routes_js: str = "",
+    extra_sw_routes_file: Path | str | None = None,
+    sw_cacheable_api_paths: Sequence[str] | None = None,
+    sw_offline_header: str = "",
+    sw_extra_keep_caches: Sequence[str] | None = None,
     prefix: str = "/_toolbox/ui",
     static_prefix: str = "/static",
     static_url: Callable[[str], str] | None = None,
@@ -743,19 +792,30 @@ def sw_response(
             if url not in seen:
                 extra_list.append(url)
                 seen.add(url)
-    extra_js = str(extra_routes_js or "").strip()
+    file_js = _read_extra_sw_routes_file(extra_sw_routes_file, app_static_dir=app_static_dir).strip()
+    inline_js = str(extra_routes_js or "").strip()
+    extra_js = "\n".join(part for part in (file_js, inline_js) if part)
 
-    digest_input = json.dumps(
-        {
-            "app_key": clean_key,
-            "ui_hash": ui_hash,
-            "app_digest": app_digest,
-            "static_prefix": clean_static_prefix,
-            "extra_precache": extra_list,
-            "extra_routes_js": extra_js,
-        },
-        sort_keys=True,
-    ).encode()
+    cacheable_paths = [str(p).strip() for p in (sw_cacheable_api_paths or ()) if str(p).strip()]
+    offline_header = str(sw_offline_header or "").strip()
+    extra_keep_caches = [str(c).strip() for c in (sw_extra_keep_caches or ()) if str(c).strip()]
+
+    digest_payload: dict[str, Any] = {
+        "app_key": clean_key,
+        "ui_hash": ui_hash,
+        "app_digest": app_digest,
+        "static_prefix": clean_static_prefix,
+        "extra_precache": extra_list,
+        "extra_routes_js": extra_js,
+    }
+    if cacheable_paths:
+        digest_payload["cacheable_api_paths"] = cacheable_paths
+    if offline_header:
+        digest_payload["offline_header"] = offline_header
+    if extra_keep_caches:
+        digest_payload["extra_keep_caches"] = extra_keep_caches
+
+    digest_input = json.dumps(digest_payload, sort_keys=True).encode()
     shell_digest = hashlib.sha256(digest_input).hexdigest()[:12]
     shell_cache = f"{clean_key}-shell-{shell_digest}"
     data_cache = f"{clean_key}-data-v1"
@@ -776,6 +836,12 @@ def sw_response(
     }
     if app_digest != "0":
         sw_config["appStaticHash"] = app_digest
+    if cacheable_paths:
+        sw_config["cacheableApiPaths"] = cacheable_paths
+    if offline_header:
+        sw_config["offlineHeader"] = offline_header
+    if extra_keep_caches:
+        sw_config["extraKeepCaches"] = extra_keep_caches
 
     lines = [
         f"/* Generated by toolbox_core.ui.sw_response for {clean_key} (ui={ui_hash}) */",

@@ -54,12 +54,6 @@ _CACHEABLE_API_PATHS: tuple[str, ...] = (
     "/api/categories",
 )
 
-_SPENDING_SW_EXTRA_JS = (
-    f"self.__TOOLBOX_SW__.cacheableApiPaths = {json.dumps(list(_CACHEABLE_API_PATHS))};\n"
-    'self.__TOOLBOX_SW__.offlineHeader = "X-Toolbox-Offline-Cache";\n'
-    'self.__TOOLBOX_SW__.offlineMessage = "Server asleep or offline; cached data unavailable.";'
-)
-
 
 class DevLoginRequest(BaseModel):
     email: str = ""
@@ -169,7 +163,8 @@ def create_spending_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json"],
-        extra_sw_routes_js=_SPENDING_SW_EXTRA_JS,
+        sw_cacheable_api_paths=_CACHEABLE_API_PATHS,
+        sw_offline_header="X-Toolbox-Offline-Cache",
         auto_precache_static=True,
         html_transform=_transform_index_html,
     )

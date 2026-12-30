@@ -40,14 +40,6 @@ from toolbox_core.config import touch_activity
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-_EXTRA_SW_ROUTES_JS = (
-    'self.__TOOLBOX_SW__.cacheableApiPaths = ['
-    '"/api/portfolio/overview", '
-    '"/api/rebalance/plans", '
-    '"/api/whatif/scenarios"'
-    "];"
-)
-
 
 def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
@@ -126,7 +118,11 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=_EXTRA_SW_ROUTES_JS,
+        sw_cacheable_api_paths=[
+            "/api/portfolio/overview",
+            "/api/rebalance/plans",
+            "/api/whatif/scenarios",
+        ],
         auto_precache_static=True,
         html_transform=_transform_index_html,
     )

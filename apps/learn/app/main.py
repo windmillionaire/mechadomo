@@ -14,7 +14,6 @@ from app.db import Database
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, public_config_payload
-from app.routes.sw import LEARN_SW_EXTRA_ROUTES_JS
 from toolbox_core.app_routes import register_shell_routes
 from toolbox_core.auth import check_queue_owner, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
@@ -55,7 +54,7 @@ def create_learn_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=LEARN_SW_EXTRA_ROUTES_JS,
+        extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
         html_transform=lambda html, static_url: html.replace(
             'href="/static/icon.svg"', f'href="{static_url("icon.svg")}"'
@@ -147,7 +146,6 @@ create_app = create_learn_app
 
 __all__ = [
     "ADMIN_MODELS",
-    "LEARN_SW_EXTRA_ROUTES_JS",
     "MEMBER_MODELS",
     "STATIC_DIR",
     "create_app",

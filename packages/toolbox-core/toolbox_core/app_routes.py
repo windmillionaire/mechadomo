@@ -44,6 +44,7 @@ from toolbox_core.proposals import (
 )
 from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from toolbox_core.ui import (
+    _resolve_extra_sw_routes_file,
     get_ui_version_hash,
     manifest_response,
     mount_app_static,
@@ -212,6 +213,10 @@ def register_shell_routes(
     include_advisor: bool = True,
     extra_precache: list[str] | None = None,
     extra_sw_routes_js: str = "",
+    extra_sw_routes_file: Path | str | None = None,
+    sw_cacheable_api_paths: Sequence[str] | None = None,
+    sw_offline_header: str = "",
+    sw_extra_keep_caches: Sequence[str] | None = None,
     auto_precache_static: bool = True,
     html_transform: Callable[[str, Callable[[str], str]], str] | None = None,
     ui_prefix: str = "/_toolbox/ui",
@@ -223,6 +228,8 @@ def register_shell_routes(
     Returns the ``static_url(filename)`` helper (also stored on ``app.state.static_url``).
     """
     static_root = Path(static_dir).expanduser().resolve()
+    if extra_sw_routes_file is not None:
+        _resolve_extra_sw_routes_file(extra_sw_routes_file, app_static_dir=static_root)
     mount_toolbox_ui(app, prefix=ui_prefix)
     static_url = mount_app_static(app, static_root, prefix=static_prefix)
     app.state.static_url = static_url
@@ -278,6 +285,10 @@ def register_shell_routes(
             app_static_dir=static_root,
             extra_precache=base_precache,
             extra_routes_js=extra_sw_routes_js,
+            extra_sw_routes_file=extra_sw_routes_file,
+            sw_cacheable_api_paths=sw_cacheable_api_paths,
+            sw_offline_header=sw_offline_header,
+            sw_extra_keep_caches=sw_extra_keep_caches,
             prefix=ui_prefix,
             static_prefix=static_prefix,
             static_url=static_url,

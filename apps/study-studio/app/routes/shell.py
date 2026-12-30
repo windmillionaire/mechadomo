@@ -48,7 +48,7 @@ def register_study_shell_routes(
         static_dir=static_dir,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/topics"];',
+        sw_cacheable_api_paths=["/api/topics"],
         auto_precache_static=True,
         html_transform=_transform_index_html,
     )

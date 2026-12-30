@@ -21,7 +21,7 @@ from app.agent_runner import PicksAgentRunner
 from app.config import Settings, load_settings
 from app.db import PicksDB
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS, PICKS_SW_EXTRA_JS, register_picks_advisor_routes
+from app.routes import ALL_ROUTERS, register_picks_advisor_routes
 from app.sync_hooks import ExternalSyncManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -84,7 +84,7 @@ def create_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=PICKS_SW_EXTRA_JS,
+        sw_cacheable_api_paths=["/api/taste", "/api/library", "/api/trails"],
         auto_precache_static=True,
     )
 

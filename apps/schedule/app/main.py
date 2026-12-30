@@ -65,7 +65,7 @@ def create_schedule_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/board", "/api/profile", "/api/presets"];',
+        sw_cacheable_api_paths=["/api/board", "/api/profile", "/api/presets"],
         auto_precache_static=True,
     )
 

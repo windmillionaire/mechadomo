@@ -33,7 +33,6 @@ from app.proposals import build_proposal_registry
 from app.radar_ai import discover_events, discover_places
 from app.routes import (
     ALL_ROUTERS,
-    RADAR_SW_EXTRA_JS,
     register_radar_advisor_routes,
     register_radar_extract_route,
 )
@@ -102,7 +101,7 @@ def create_app(
             "/static/icon-192.png",
             "/static/icon-512.png",
         ],
-        extra_sw_routes_js=RADAR_SW_EXTRA_JS,
+        extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
     )
 

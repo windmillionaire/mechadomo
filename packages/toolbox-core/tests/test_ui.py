@@ -1453,6 +1453,96 @@ suiteCtrl.destroy();
     assert res.returncode == 0, f"url.js / consumer sanitization test failed:\n{res.stderr}\n{res.stdout}"
 
 
+def test_sw_response_declarative_config_extra_file_and_exclusion(tmp_path: Path) -> None:
+    from toolbox_core.ui import app_static_asset_urls
+
+    app_static = tmp_path / "static"
+    (app_static / "js").mkdir(parents=True)
+    (app_static / "app.js").write_text("export const x = 1;\n", encoding="utf-8")
+    (app_static / "js" / "mod.js").write_text("export const y = 2;\n", encoding="utf-8")
+    sw_extra = app_static / "sw-extra.js"
+    sw_extra.write_text(
+        'const CUSTOM_CACHE = "demo-custom-v1";\n'
+        'self.__TOOLBOX_SW__.extraFetchHandler = () => false;\n',
+        encoding="utf-8",
+    )
+    outside = tmp_path / "outside.js"
+    outside.write_text('self.__TOOLBOX_SW__.offlineMessage = "external";\n', encoding="utf-8")
+
+    # 1. app_static_asset_urls excludes sw.js and sw-extra.js by default
+    urls = app_static_asset_urls(app_static, lambda rel: f"/static/v/abc/{rel}")
+    assert "/static/v/abc/app.js" in urls
+    assert "/static/v/abc/js/mod.js" in urls
+    assert not any(u.endswith("/sw-extra.js") for u in urls)
+
+    # 2. Declarative sw_* config emits directly into self.__TOOLBOX_SW__ JSON and rotates SHELL_CACHE
+    r_decl = sw_response(
+        "demo",
+        app_static_dir=app_static,
+        sw_cacheable_api_paths=["/api/items", "/api/profile"],
+        sw_offline_header="X-Demo-Offline",
+        sw_extra_keep_caches=["demo-media-v1"],
+        static_url=lambda rel: f"/static/v/abc/{rel}",
+        auto_precache_static=True,
+    )
+    body_decl = bytes(r_decl.body).decode("utf-8")
+    m_cfg = re.search(r"self\.__TOOLBOX_SW__ = (\{[\s\S]*?\n\});", body_decl)
+    assert m_cfg is not None
+    cfg_decl = json.loads(m_cfg.group(1))
+    assert cfg_decl["cacheableApiPaths"] == ["/api/items", "/api/profile"]
+    assert cfg_decl["offlineHeader"] == "X-Demo-Offline"
+    assert cfg_decl["extraKeepCaches"] == ["demo-media-v1"]
+    assert not any(u.endswith("/sw-extra.js") for u in cfg_decl["extraPrecache"])
+
+    r_decl_changed = sw_response(
+        "demo",
+        app_static_dir=app_static,
+        sw_cacheable_api_paths=["/api/items"],
+        sw_offline_header="X-Demo-Offline",
+        sw_extra_keep_caches=["demo-media-v1"],
+        static_url=lambda rel: f"/static/v/abc/{rel}",
+        auto_precache_static=True,
+    )
+    m_shell_1 = re.search(r'const SHELL_CACHE = "([^"]+)";', body_decl)
+    m_shell_2 = re.search(r'const SHELL_CACHE = "([^"]+)";', bytes(r_decl_changed.body).decode("utf-8"))
+    assert m_shell_1 is not None and m_shell_2 is not None
+    assert m_shell_1.group(1) != m_shell_2.group(1)
+
+    # 3. extra_sw_routes_file resolves relative to app_static_dir and stays compatible with extra_routes_js
+    r_file = sw_response(
+        "demo",
+        app_static_dir=app_static,
+        extra_sw_routes_file="sw-extra.js",
+        extra_routes_js='self.__TOOLBOX_SW__.offlineMessage = "inline-fallback";',
+    )
+    body_file = bytes(r_file.body).decode("utf-8")
+    assert 'const CUSTOM_CACHE = "demo-custom-v1";' in body_file
+    assert 'self.__TOOLBOX_SW__.offlineMessage = "inline-fallback";' in body_file
+    gen_sw = tmp_path / "gen_sw.js"
+    gen_sw.write_text(body_file, encoding="utf-8")
+    assert subprocess.run(["node", "--check", str(gen_sw)], capture_output=True, text=True).returncode == 0
+
+    # 4. Absolute Path is accepted for extra_sw_routes_file
+    r_abs = sw_response("demo", extra_sw_routes_file=outside)
+    assert 'self.__TOOLBOX_SW__.offlineMessage = "external";' in bytes(r_abs.body).decode("utf-8")
+
+    # 5. Path-traversal, symlink escape, missing static_dir, and missing file are rejected
+    for bad in ("../outside.js", "js/../../outside.js", "sub\\sw-extra.js", "sw-extra.js\x00"):
+        with pytest.raises(ValueError):
+            sw_response("demo", app_static_dir=app_static, extra_sw_routes_file=bad)
+
+    link_escape = app_static / "escape-link.js"
+    link_escape.symlink_to(outside)
+    with pytest.raises(ValueError, match="escapes"):
+        sw_response("demo", app_static_dir=app_static, extra_sw_routes_file="escape-link.js")
+
+    with pytest.raises(ValueError, match="app_static_dir"):
+        sw_response("demo", extra_sw_routes_file="sw-extra.js")
+
+    with pytest.raises(FileNotFoundError):
+        sw_response("demo", app_static_dir=app_static, extra_sw_routes_file="does-not-exist.js")
+
+
 def test_pyproject_packages_toolbox_core_ui() -> None:
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")

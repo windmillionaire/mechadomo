@@ -115,7 +115,7 @@ def test_sw_precaches_all_split_static_modules_and_serves_200(tmp_path: Path) ->
     expected_assets = sorted(
         static_url(p.relative_to(STATIC_DIR).as_posix())
         for p in STATIC_DIR.rglob("*")
-        if p.is_file() and p.suffix in {".js", ".css"}
+        if p.is_file() and p.suffix in {".js", ".css"} and p.name not in {"sw.js", "sw-extra.js"}
     )
     assert len(expected_assets) >= 16, f"Expected split static JS/CSS modules, got {expected_assets}"
     for url in expected_assets:
@@ -127,6 +127,7 @@ def test_sw_precaches_all_split_static_modules_and_serves_200(tmp_path: Path) ->
     sw_cfg_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw_js)
     assert sw_cfg_match is not None, "Missing self.__TOOLBOX_SW__ payload in /sw.js"
     sw_cfg = json.loads(sw_cfg_match.group(1))
+    assert not any(u.endswith("/sw-extra.js") for u in sw_cfg.get("extraPrecache", []))
     precache_urls = [*sw_cfg.get("uiAssets", []), *sw_cfg.get("extraPrecache", [])]
     assert len(precache_urls) >= len(expected_assets)
     for url in precache_urls:

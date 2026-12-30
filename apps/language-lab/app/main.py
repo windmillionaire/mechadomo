@@ -19,7 +19,7 @@ from app.config import (
 )
 from app.db import Database
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS, LANGUAGE_SW_EXTRA_JS
+from app.routes import ALL_ROUTERS
 from app.routes.deps import AppRuntime, public_boot_config
 from app.starter_decks import PRESET_CATALOG
 from app.youtube import YouTubeCurator
@@ -90,7 +90,7 @@ def create_language_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=LANGUAGE_SW_EXTRA_JS,
+        extra_sw_routes_file="sw-extra.js",
         auto_precache_static=True,
     )
 

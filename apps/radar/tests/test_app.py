@@ -125,8 +125,9 @@ def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
     sw_cfg = json.loads(sw_match.group(1))
     extra_precache = sw_cfg["extraPrecache"]
     static_root = APP_DIR / "app" / "static"
+    assert not any(u.endswith("/sw-extra.js") for u in extra_precache)
     for asset in sorted(static_root.rglob("*")):
-        if asset.is_file() and asset.suffix in {".js", ".css"}:
+        if asset.is_file() and asset.suffix in {".js", ".css"} and asset.name not in {"sw.js", "sw-extra.js"}:
             rel = asset.relative_to(static_root).as_posix()
             assert any(u.endswith("/" + rel) for u in extra_precache), f"{rel} missing from /sw.js extraPrecache"
     for precached_url in extra_precache:

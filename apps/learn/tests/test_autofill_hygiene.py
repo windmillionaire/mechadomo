@@ -90,7 +90,10 @@ def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> Non
 
     precached_urls = re.findall(r'"(/(?:static|_toolbox/ui)/v/[^"]+)"', sw_js)
     assert precached_urls, "Expected precached asset URLs in /sw.js"
+    assert not any(u.endswith("/sw-extra.js") for u in precached_urls)
     for js_file in sorted(STATIC_DIR.rglob("*.js")):
+        if js_file.name in {"sw.js", "sw-extra.js"}:
+            continue
         rel = js_file.relative_to(STATIC_DIR).as_posix()
         assert any(u.endswith(f"/{rel}") for u in precached_urls), f"{rel} missing from /sw.js precache"
     for asset_url in sorted(set(precached_urls)):

@@ -87,12 +87,14 @@ def create_focus_app(
         static_dir=static_dir,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        extra_sw_routes_js=(
-            'self.__TOOLBOX_SW__.cacheableApiPaths = ['
-            '"/api/dashboard", "/api/pulses", "/api/catalog/deal", "/api/catalog/all", "/api/experiments"'
-            '];\n'
-            'self.__TOOLBOX_SW__.offlineHeader = "X-Focus-Offline-Cache";'
-        ),
+        sw_cacheable_api_paths=[
+            "/api/dashboard",
+            "/api/pulses",
+            "/api/catalog/deal",
+            "/api/catalog/all",
+            "/api/experiments",
+        ],
+        sw_offline_header="X-Focus-Offline-Cache",
         auto_precache_static=True,
         html_transform=_rewrite_icons,
     )

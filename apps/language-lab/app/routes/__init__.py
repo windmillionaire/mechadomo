@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from app.routes.cards_review import router as cards_review_router
-from app.routes.deps import LANGUAGE_SW_EXTRA_JS
 from app.routes.export_admin import router as export_admin_router
 from app.routes.profiles import router as profiles_router
 from app.routes.speaking import router as speaking_router
@@ -19,4 +18,4 @@ ALL_ROUTERS = (
     export_admin_router,
 )
 
-__all__ = ["ALL_ROUTERS", "LANGUAGE_SW_EXTRA_JS"]
+__all__ = ["ALL_ROUTERS"]
