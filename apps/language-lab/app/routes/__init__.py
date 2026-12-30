@@ -6,7 +6,7 @@ from app.routes.cards_review import router as cards_review_router
 from app.routes.export_admin import router as export_admin_router
 from app.routes.profiles import router as profiles_router
 from app.routes.speaking import router as speaking_router
-from app.routes.tutor import router as tutor_router
+from app.routes.tutor import register_tutor_routes
 from app.routes.videos import router as videos_router
 
 ALL_ROUTERS = (
@@ -14,8 +14,7 @@ ALL_ROUTERS = (
     cards_review_router,
     speaking_router,
     videos_router,
-    tutor_router,
     export_admin_router,
 )
 
-__all__ = ["ALL_ROUTERS"]
+__all__ = ["ALL_ROUTERS", "register_tutor_routes"]

@@ -193,8 +193,8 @@ async def api_quick_add(
             status_code=400,
             detail="Enter a place/event name, link, details, or attach a photo/PDF first.",
         )
-    check_radar_usage_budget(cfg, db, user)
-    prefs = db.get_preferences(user["email"])
+    await asyncio.to_thread(check_radar_usage_budget, cfg, db, user)
+    prefs = await asyncio.to_thread(db.get_preferences, user["email"])
     hint = req_data["entity_hint"]
     if hint not in {"auto", "place", "event"}:
         hint = "auto"
@@ -223,7 +223,8 @@ async def api_quick_add(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if usage:
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["email"],
             workflow="quick_add",
             model=cfg.fast_model,
@@ -254,82 +255,92 @@ async def api_quick_add(
         if req_status == "visited":
             ev_status = "attended"
         ev_rating = req_rating if ev_status == "attended" else ""
-        saved_event, created = db.upsert_event(
-            user["email"],
-            title=item_name,
-            category=fields.get("category") or "Exhibit & Art",
-            tags=fields.get("tags_list") or [],
-            venue_name=fields.get("venue_name") or "",
-            city=fields.get("city") or prefs.get("home_city", ""),
-            area=fields.get("area") or "",
-            neighborhood=fields.get("neighborhood") or "",
-            address=fields.get("address") or "",
-            lat=fields.get("lat"),
-            lng=fields.get("lng"),
-            start_date=fields.get("start_date") or "",
-            end_date=fields.get("end_date") or "",
-            start_time=fields.get("start_time") or "",
-            end_time=fields.get("end_time") or "",
-            recurrence_note=fields.get("recurrence_note") or "",
-            ticket_deadline=fields.get("ticket_deadline") or "",
-            ticket_url=sanitize_http_url(fields.get("ticket_url"), blocked_hosts=_BLOCKED_EVENT_HOSTS),
-            info_url=sanitize_http_url(fields.get("info_url"), blocked_hosts=_BLOCKED_EVENT_HOSTS),
-            cost_note=fields.get("cost_note") or "",
-            status=ev_status,
-            rating=ev_rating,
-            recommended_by=fields.get("recommended_by") or "",
-            source="quick_add",
-            description=fields.get("description") or "",
-            notes=fields.get("notes") or "",
-        )
+
+        def _save_event_and_facets() -> tuple[dict[str, Any], bool, dict[str, Any]]:
+            saved_ev, was_created = db.upsert_event(
+                user["email"],
+                title=item_name,
+                category=fields.get("category") or "Exhibit & Art",
+                tags=fields.get("tags_list") or [],
+                venue_name=fields.get("venue_name") or "",
+                city=fields.get("city") or prefs.get("home_city", ""),
+                area=fields.get("area") or "",
+                neighborhood=fields.get("neighborhood") or "",
+                address=fields.get("address") or "",
+                lat=fields.get("lat"),
+                lng=fields.get("lng"),
+                start_date=fields.get("start_date") or "",
+                end_date=fields.get("end_date") or "",
+                start_time=fields.get("start_time") or "",
+                end_time=fields.get("end_time") or "",
+                recurrence_note=fields.get("recurrence_note") or "",
+                ticket_deadline=fields.get("ticket_deadline") or "",
+                ticket_url=sanitize_http_url(fields.get("ticket_url"), blocked_hosts=_BLOCKED_EVENT_HOSTS),
+                info_url=sanitize_http_url(fields.get("info_url"), blocked_hosts=_BLOCKED_EVENT_HOSTS),
+                cost_note=fields.get("cost_note") or "",
+                status=ev_status,
+                rating=ev_rating,
+                recommended_by=fields.get("recommended_by") or "",
+                source="quick_add",
+                description=fields.get("description") or "",
+                notes=fields.get("notes") or "",
+            )
+            return saved_ev, was_created, db.get_facets(user["email"])
+
+        saved_event, created, facets = await asyncio.to_thread(_save_event_and_facets)
         return {
             "ok": True,
             "entity_type": "event",
             "event": _sanitize_url_dict(saved_event, block_grounding=True),
             "created": created,
             "warnings": warnings,
-            "facets": db.get_facets(user["email"]),
+            "facets": facets,
         }
 
     pl_status = req_status if req_status in {"want", "visited", "passed"} else "want"
     if req_status == "attended":
         pl_status = "visited"
     pl_rating = req_rating if pl_status == "visited" else ""
-    saved_place, created = db.upsert_place(
-        user["email"],
-        name=item_name,
-        category=fields.get("category") or "Restaurant",
-        tags=fields.get("tags_list") or [],
-        city=fields.get("city") or prefs.get("home_city", ""),
-        area=fields.get("area") or "",
-        neighborhood=fields.get("neighborhood") or "",
-        address=fields.get("address") or "",
-        lat=fields.get("lat"),
-        lng=fields.get("lng"),
-        google_place_id=fields.get("google_place_id") or "",
-        google_maps_url=sanitize_http_url(fields.get("google_maps_url")),
-        website_url=sanitize_http_url(fields.get("website_url")),
-        price_level=fields.get("price_level") or "",
-        business_status=fields.get("business_status") or "unknown",
-        status=pl_status,
-        rating=pl_rating,
-        recommended_by=fields.get("recommended_by") or "",
-        source="quick_add",
-        description=fields.get("description") or "",
-        notes=fields.get("notes") or "",
-    )
+
+    def _save_place_and_facets() -> tuple[dict[str, Any], bool, dict[str, Any]]:
+        saved_pl, was_created = db.upsert_place(
+            user["email"],
+            name=item_name,
+            category=fields.get("category") or "Restaurant",
+            tags=fields.get("tags_list") or [],
+            city=fields.get("city") or prefs.get("home_city", ""),
+            area=fields.get("area") or "",
+            neighborhood=fields.get("neighborhood") or "",
+            address=fields.get("address") or "",
+            lat=fields.get("lat"),
+            lng=fields.get("lng"),
+            google_place_id=fields.get("google_place_id") or "",
+            google_maps_url=sanitize_http_url(fields.get("google_maps_url")),
+            website_url=sanitize_http_url(fields.get("website_url")),
+            price_level=fields.get("price_level") or "",
+            business_status=fields.get("business_status") or "unknown",
+            status=pl_status,
+            rating=pl_rating,
+            recommended_by=fields.get("recommended_by") or "",
+            source="quick_add",
+            description=fields.get("description") or "",
+            notes=fields.get("notes") or "",
+        )
+        return saved_pl, was_created, db.get_facets(user["email"])
+
+    saved_place, created, facets = await asyncio.to_thread(_save_place_and_facets)
     return {
         "ok": True,
         "entity_type": "place",
         "place": _sanitize_url_dict(saved_place),
         "created": created,
         "warnings": warnings,
-        "facets": db.get_facets(user["email"]),
+        "facets": facets,
     }
 
 
 @router.post("/api/discover")
-async def api_discover(
+def api_discover(
     body: DiscoverRequest,
     user: dict[str, Any] = Depends(get_current_user),
     cfg: Settings = Depends(get_settings),
@@ -341,8 +352,7 @@ async def api_discover(
     try:
         if kind == "event":
             discover_events_fn = resolve_main_hook("discover_events", discover_events)
-            res = await asyncio.to_thread(
-                discover_events_fn,
+            res = discover_events_fn(
                 settings=cfg,
                 db=db,
                 user_email=user["email"],
@@ -361,8 +371,7 @@ async def api_discover(
             )
             return _sanitize_discover_response(res, is_event=True)
         discover_places_fn = resolve_main_hook("discover_places", discover_places)
-        res = await asyncio.to_thread(
-            discover_places_fn,
+        res = discover_places_fn(
             settings=cfg,
             db=db,
             user_email=user["email"],

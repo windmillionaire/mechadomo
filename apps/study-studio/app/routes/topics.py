@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
@@ -334,15 +335,22 @@ async def delete_topic(
     cfg = get_settings(request)
     db = get_db(request)
     agent_runner = get_runner(request)
-    if not db.get_topic(topic_id, user["id"]):
+    existing = await asyncio.to_thread(db.get_topic, topic_id, user["id"])
+    if not existing:
         raise HTTPException(status_code=404, detail="Topic not found.")
     if agent_runner.is_running(topic_id):
         await agent_runner.cancel(topic_id)
-    if not db.delete_topic(topic_id, user["id"]):
+
+    def _delete_and_purge() -> bool:
+        if not db.delete_topic(topic_id, user["id"]):
+            return False
+        topic_dir = (cfg.users_dir / user["id"] / "topics" / topic_id).resolve()
+        if topic_dir.is_dir():
+            shutil.rmtree(topic_dir, ignore_errors=True)
+        return True
+
+    if not await asyncio.to_thread(_delete_and_purge):
         raise HTTPException(status_code=404, detail="Topic not found.")
-    topic_dir = (cfg.users_dir / user["id"] / "topics" / topic_id).resolve()
-    if topic_dir.is_dir():
-        shutil.rmtree(topic_dir, ignore_errors=True)
     return {"ok": True}
 
 

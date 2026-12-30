@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -105,7 +104,7 @@ def delete_trail(
 
 
 @router.post("/api/explore/start")
-async def explore_start(
+def explore_start(
     request: Request,
     body: ExploreStartPayload,
     user: dict[str, Any] = Depends(get_current_user),
@@ -122,8 +121,7 @@ async def explore_start(
             "Surprise me with an unexpected, high-craft direction based on the edges of my Great favorites."
         )
     use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-    deal = await asyncio.to_thread(
-        deal_recommendations,
+    deal = deal_recommendations(
         cfg,
         db,
         user["email"],
@@ -169,7 +167,7 @@ async def explore_start(
 
 
 @router.post("/api/explore/refine")
-async def explore_refine(
+def explore_refine(
     request: Request,
     body: ExploreRefinePayload,
     user: dict[str, Any] = Depends(get_current_user),
@@ -211,8 +209,7 @@ async def explore_refine(
     )
 
     use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-    deal = await asyncio.to_thread(
-        deal_recommendations,
+    deal = deal_recommendations(
         cfg,
         db,
         user["email"],
@@ -270,7 +267,7 @@ async def explore_refine(
 
 
 @router.post("/api/explore/deep-look")
-async def explore_deep_look(
+def explore_deep_look(
     request: Request,
     body: DeepLookPayload,
     user: dict[str, Any] = Depends(get_current_user),
@@ -281,8 +278,7 @@ async def explore_deep_look(
     if body.medium not in VALID_MEDIA:
         raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
     use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-    info = await asyncio.to_thread(
-        explain_pick_deep_look,
+    info = explain_pick_deep_look(
         cfg,
         db,
         user["email"],

@@ -47,7 +47,7 @@ async def speak_evaluate(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    enforce_usage_caps(rt, user)
+    await asyncio.to_thread(enforce_usage_caps, rt, user)
     fields, files = await parse_form_or_json(request, max_file_bytes=MAX_AUDIO_BYTES)
     audio_tuple = files.get("audio") or files.get("file")
     if audio_tuple is None or not audio_tuple[0]:
@@ -66,7 +66,7 @@ async def speak_evaluate(
         duration_sec = 0.0
     mode = fields.get("mode", "")
 
-    prof = rt.db.get_active_profile(user["id"])
+    prof = await asyncio.to_thread(rt.db.get_active_profile, user["id"])
     eval_mode = mode.strip().lower() or user.get("accent_mode") or "neon"
 
     try:
@@ -85,40 +85,45 @@ async def speak_evaluate(
 
     clean_mime = normalize_audio_mime(raw_mime)
     ext = MIME_TO_EXT.get(clean_mime, ".webm")
-    rec_dir = rt.cfg.user_recordings_dir(user["id"])
-    prune_old_recordings(rec_dir)
-    rec_name = f"rec_{uuid.uuid4().hex[:12]}{ext}"
-    (rec_dir / rec_name).write_bytes(raw_bytes)
 
-    usage = result.pop("usage", {})
-    rt.db.log_usage(
-        user_id=user["id"],
-        workflow=f"accent_{result['eval_mode']}",
-        model=str(result.get("model_used") or rt.cfg.accent_model),
-        input_tokens=usage.get("input_tokens", 0),
-        output_tokens=usage.get("output_tokens", 0),
-        cached_tokens=usage.get("cached_tokens", 0),
-    )
-    attempt = rt.db.record_speaking_attempt(
-        user["id"],
-        prof["id"],
-        card_id=card_id,
-        video_id=video_id,
-        drill_id=drill_id,
-        prompt_text=prompt_text,
-        target_text=target_text,
-        audio_filename=rec_name,
-        audio_mime=clean_mime,
-        duration_sec=duration_sec,
-        blind_heard=result["blind_heard"],
-        intelligibility=result["intelligibility"],
-        headline=result["headline"],
-        fixes=result["fixes"],
-        natural_alt=result["natural_alt"],
-        trouble_tags=result["trouble_tags"],
-        model_used=result["model_used"],
-        eval_mode=result["eval_mode"],
-    )
+    def _persist_recording_and_attempt() -> tuple[str, dict[str, Any]]:
+        rec_dir = rt.cfg.user_recordings_dir(user["id"])
+        prune_old_recordings(rec_dir)
+        rec_filename = f"rec_{uuid.uuid4().hex[:12]}{ext}"
+        (rec_dir / rec_filename).write_bytes(raw_bytes)
+
+        usage = result.pop("usage", {})
+        rt.db.log_usage(
+            user_id=user["id"],
+            workflow=f"accent_{result['eval_mode']}",
+            model=str(result.get("model_used") or rt.cfg.accent_model),
+            input_tokens=usage.get("input_tokens", 0),
+            output_tokens=usage.get("output_tokens", 0),
+            cached_tokens=usage.get("cached_tokens", 0),
+        )
+        saved_attempt = rt.db.record_speaking_attempt(
+            user["id"],
+            prof["id"],
+            card_id=card_id,
+            video_id=video_id,
+            drill_id=drill_id,
+            prompt_text=prompt_text,
+            target_text=target_text,
+            audio_filename=rec_filename,
+            audio_mime=clean_mime,
+            duration_sec=duration_sec,
+            blind_heard=result["blind_heard"],
+            intelligibility=result["intelligibility"],
+            headline=result["headline"],
+            fixes=result["fixes"],
+            natural_alt=result["natural_alt"],
+            trouble_tags=result["trouble_tags"],
+            model_used=result["model_used"],
+            eval_mode=result["eval_mode"],
+        )
+        return rec_filename, saved_attempt
+
+    rec_name, attempt = await asyncio.to_thread(_persist_recording_and_attempt)
     return {
         "ok": True,
         "attempt": attempt,
@@ -184,11 +189,15 @@ async def extract_drill_route(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    enforce_usage_caps(rt, user)
+    await asyncio.to_thread(enforce_usage_caps, rt, user)
     fields, files = await parse_form_or_json(request, max_file_bytes=DEFAULT_MAX_MEDIA_BYTES)
     text = fields.get("text", "")
     pid = fields.get("profile_id", "").strip()
-    prof = (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])
+
+    def _resolve_profile() -> dict[str, Any]:
+        return (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])
+
+    prof = await asyncio.to_thread(_resolve_profile)
     media_tuple = files.get("file") or files.get("image") or files.get("media")
     media_bytes = media_tuple[0] if media_tuple else None
     mime_type = media_tuple[1] if media_tuple else ""

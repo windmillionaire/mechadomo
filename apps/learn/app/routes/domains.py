@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import random
 from typing import Any
 
@@ -60,7 +59,7 @@ def patch_preferences(
 
 
 @router.post("/api/domains/{domain_key}/deal")
-async def api_deal_topics(
+def api_deal_topics(
     domain_key: str,
     body: DealTopicsRequest,
     request: Request,
@@ -80,8 +79,7 @@ async def api_deal_topics(
             "seeds": [],
         }
     explored = db.list_explored_titles(user["id"], domain_key=str(domain["key"]), limit=50)
-    picks, usage, model_used = await asyncio.to_thread(
-        learn_ai.deal_topics,
+    picks, usage, model_used = learn_ai.deal_topics(
         cfg,
         domain=domain,
         explored_titles=explored,
@@ -97,7 +95,7 @@ async def api_deal_topics(
 
 
 @router.post("/api/surprise")
-async def api_surprise_lesson(
+def api_surprise_lesson(
     body: SurpriseRequest,
     request: Request,
     user: dict[str, Any] = Depends(require_user),
@@ -117,8 +115,7 @@ async def api_surprise_lesson(
         domain = random.SystemRandom().choice(visible)
 
     explored = db.list_explored_titles(user["id"], domain_key=str(domain["key"]), limit=50)
-    picks, deal_usage, deal_model = await asyncio.to_thread(
-        learn_ai.deal_topics,
+    picks, deal_usage, deal_model = learn_ai.deal_topics(
         cfg,
         domain=domain,
         explored_titles=explored,
@@ -130,8 +127,7 @@ async def api_surprise_lesson(
     chosen = random.SystemRandom().choice(picks)
     use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
     use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
-    generated, usage, model_used, auth_mode = await asyncio.to_thread(
-        learn_ai.generate_lesson,
+    generated, usage, model_used, auth_mode = learn_ai.generate_lesson(
         cfg,
         topic=chosen["title"],
         domain_key=str(domain["key"]),
@@ -165,8 +161,7 @@ async def api_surprise_lesson(
         model_used=model_used,
     )
     if generated.get("wikimedia_queries"):
-        await asyncio.to_thread(
-            maybe_fetch_wikimedia,
+        maybe_fetch_wikimedia(
             cfg,
             db,
             user["id"],

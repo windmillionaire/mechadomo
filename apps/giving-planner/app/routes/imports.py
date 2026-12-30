@@ -190,19 +190,15 @@ def _commit_import_files(
     return {"files": [results[i] for i in sorted(results)], "created_org_ids": created_org_ids}
 
 
-@router.post("/api/import/preview")
-async def api_import_preview(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
+def _build_import_previews(
+    db: Database,
+    uid: str,
+    uploaded_files: list[tuple[str, str, bytes, str]],
+    cmap: dict[str, str] | None,
 ) -> dict[str, Any]:
-    db = get_db(request)
-    fields, uploaded_files = await parse_form_and_files(request)
-    if not uploaded_files:
-        raise HTTPException(status_code=400, detail="Provide at least one CSV file to preview.")
-    cmap = _parse_column_map(fields.get("column_map") or "")
-    existing_g_fps = db.existing_grant_fingerprints(user["id"])
-    matcher = ContributionMatcher(db.contribution_import_rows(user["id"]))
-    existing_orgs = db.list_orgs(user["id"])
+    existing_g_fps = db.existing_grant_fingerprints(uid)
+    matcher = ContributionMatcher(db.contribution_import_rows(uid))
+    existing_orgs = db.list_orgs(uid)
     known_eins = {o["ein"] for o in existing_orgs if o.get("ein")}
     known_keys = {o["canonical_key"] for o in existing_orgs}
 
@@ -259,6 +255,19 @@ async def api_import_preview(
     return {"files": [previews[i] for i in sorted(previews)]}
 
 
+@router.post("/api/import/preview")
+async def api_import_preview(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    fields, uploaded_files = await parse_form_and_files(request)
+    if not uploaded_files:
+        raise HTTPException(status_code=400, detail="Provide at least one CSV file to preview.")
+    cmap = _parse_column_map(fields.get("column_map") or "")
+    return await asyncio.to_thread(_build_import_previews, db, user["id"], uploaded_files, cmap)
+
+
 @router.post("/api/import/commit")
 async def api_import_commit(
     request: Request,
@@ -269,9 +278,13 @@ async def api_import_commit(
     if not uploaded_files:
         raise HTTPException(status_code=400, detail="Provide at least one CSV file to import.")
     cmap = _parse_column_map(fields.get("column_map") or "")
-    files = _parse_import_files(uploaded_files, cmap)
-    with db.transaction():
-        return _commit_import_files(db, user["id"], files)
+
+    def _run_commit() -> dict[str, Any]:
+        files = _parse_import_files(uploaded_files, cmap)
+        with db.transaction():
+            return _commit_import_files(db, user["id"], files)
+
+    return await asyncio.to_thread(_run_commit)
 
 
 @router.post("/api/extract-receipt")
@@ -281,7 +294,7 @@ async def api_extract_receipt(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    check_usage_limits(cfg, db, user, auth_mode="api_key")
+    await asyncio.to_thread(check_usage_limits, cfg, db, user, auth_mode="api_key")
     fields, uploaded_files = await parse_form_and_files(
         request,
         max_file_bytes=MAX_EXTRACT_BYTES,
@@ -324,7 +337,8 @@ async def api_extract_receipt(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if usage.get("input_tokens") or usage.get("output_tokens"):
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["id"],
             model=GEMINI_MODEL,
             auth_mode="api_key",

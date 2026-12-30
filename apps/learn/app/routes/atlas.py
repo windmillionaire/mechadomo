@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,7 +20,7 @@ def api_atlas(request: Request, user: dict[str, Any] = Depends(require_user)) ->
 
 
 @router.post("/api/recommendations")
-async def api_generate_recommendations(
+def api_generate_recommendations(
     body: RecommendationsRequest,
     request: Request,
     user: dict[str, Any] = Depends(require_user),
@@ -84,8 +83,7 @@ async def api_generate_recommendations(
                 f"- {item['title']} ({item['domain_name']}): {item['subtitle'] or item['hook'][:120]}"
             )
 
-    recs, usage, model_used = await asyncio.to_thread(
-        generate_recommendations,
+    recs, usage, model_used = generate_recommendations(
         cfg,
         scope_label=scope_label,
         context_summary="\n".join(ctx_lines) or scope_label,

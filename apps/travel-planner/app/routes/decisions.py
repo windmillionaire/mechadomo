@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -32,7 +31,7 @@ router = APIRouter()
 
 
 @router.post("/api/trips/{trip_id}/decisions/prefill")
-async def prefill_decision_with_helium(
+def prefill_decision_with_helium(
     request: Request,
     trip_id: str,
     body: DecisionPrefillRequest,
@@ -91,8 +90,7 @@ async def prefill_decision_with_helium(
     }
 
     try:
-        result = await asyncio.to_thread(
-            booking_extractor.prefill_decision,
+        result = booking_extractor.prefill_decision(
             stage=stage,
             option=option_obj,
             artifact=artifact,

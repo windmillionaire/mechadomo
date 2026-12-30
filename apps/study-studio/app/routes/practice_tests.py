@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -80,49 +82,63 @@ async def generate_practice_test(
     artifact_signer = get_artifact_signer(request)
     agent_runner = get_runner(request)
 
-    topic = db.get_topic(topic_id, user["id"])
-    if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found.")
-    if agent_runner.is_running(topic_id):
-        raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
+    def _prepare_generate() -> tuple[dict[str, Any], Path, str, int, Path, str, str, str, str]:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
 
-    check_member_budget(cfg, db, user)
+        check_member_budget(cfg, db, user)
 
-    question_count = max(3, min(15, int(body.question_count or 5)))
-    model = resolve_model(cfg, user, body.model, topic["model"], "test_generate")
-    effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
-    topic_level = normalize_study_level(topic.get("level"))
-    topic_dir = ensure_topic_workspace(
-        cfg.users_dir,
-        user["id"],
-        topic_id,
-        topic_title=topic["title"],
-        topic_description=topic["description"],
-        topic_level=topic_level,
-    )
+        question_count = max(3, min(15, int(body.question_count or 5)))
+        model = resolve_model(cfg, user, body.model, topic["model"], "test_generate")
+        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_level = normalize_study_level(topic.get("level"))
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic_level,
+        )
 
-    slug, test_number = next_practice_test_slug(topic_dir)
-    test_dir = topic_dir / "artifacts" / slug
-    test_dir.mkdir(parents=True, exist_ok=True)
+        slug, test_number = next_practice_test_slug(topic_dir)
+        test_dir = topic_dir / "artifacts" / slug
+        test_dir.mkdir(parents=True, exist_ok=True)
 
-    prior_slugs = list_prior_test_paths(topic_dir, exclude_slug=slug)
-    upload_filenames = [u["filename"] for u in db.list_uploads(topic_id)]
-    is_first_turn = not bool(topic["agy_conversation_id"])
+        prior_slugs = list_prior_test_paths(topic_dir, exclude_slug=slug)
+        upload_filenames = [u["filename"] for u in db.list_uploads(topic_id)]
+        is_first_turn = not bool(topic["agy_conversation_id"])
 
-    display_prompt, effective_prompt = build_generate_test_prompts(
-        slug=slug,
-        test_number=test_number,
-        question_count=question_count,
-        difficulty=body.difficulty,
-        question_mix=body.question_mix,
-        focus=body.focus,
-        topic_title=topic["title"],
-        topic_description=topic["description"],
-        topic_level=topic_level,
-        is_first_turn=is_first_turn,
-        prior_slugs=prior_slugs,
-        upload_filenames=upload_filenames,
-    )
+        display_prompt, effective_prompt = build_generate_test_prompts(
+            slug=slug,
+            test_number=test_number,
+            question_count=question_count,
+            difficulty=body.difficulty,
+            question_mix=body.question_mix,
+            focus=body.focus,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic_level,
+            is_first_turn=is_first_turn,
+            prior_slugs=prior_slugs,
+            upload_filenames=upload_filenames,
+        )
+        return topic, topic_dir, slug, test_number, test_dir, display_prompt, effective_prompt, model, effort
+
+    (
+        topic,
+        topic_dir,
+        slug,
+        test_number,
+        test_dir,
+        display_prompt,
+        effective_prompt,
+        model,
+        effort,
+    ) = await asyncio.to_thread(_prepare_generate)
 
     def _finalize() -> str | None:
         meta = finalize_generated_test(topic_dir, slug, test_number)
@@ -132,7 +148,7 @@ async def generate_practice_test(
             shutil.rmtree(test_dir, ignore_errors=True)
         return None
 
-    return stream_topic_turn(
+    return await stream_topic_turn(
         cfg=cfg,
         db=db,
         artifact_signer=artifact_signer,
@@ -212,72 +228,78 @@ async def submit_practice_test(
     if not is_valid_practice_test_slug(slug):
         raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
 
-    topic = db.get_topic(topic_id, user["id"])
-    if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found.")
-    if agent_runner.is_running(topic_id):
-        raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
+    def _prepare_submit() -> tuple[dict[str, Any], Path, list[str], str, str, str, str]:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
 
-    check_member_budget(cfg, db, user)
+        check_member_budget(cfg, db, user)
 
-    model = resolve_model(cfg, user, body.model, topic["model"], "test_grade")
-    effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
-    topic_level = normalize_study_level(topic.get("level"))
-    topic_dir = ensure_topic_workspace(
-        cfg.users_dir,
-        user["id"],
-        topic_id,
-        topic_title=topic["title"],
-        topic_description=topic["description"],
-        topic_level=topic_level,
-    )
+        model = resolve_model(cfg, user, body.model, topic["model"], "test_grade")
+        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_level = normalize_study_level(topic.get("level"))
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic_level,
+        )
 
-    known_files = {u["filename"] for u in db.list_uploads(topic_id)}
-    attached_photos: list[str] = []
-    seen_photos: set[str] = set()
+        known_files = {u["filename"] for u in db.list_uploads(topic_id)}
+        attached_photos: list[str] = []
+        seen_photos: set[str] = set()
 
-    try:
-        if body.retry:
-            test_data, submission = load_test_and_submission(topic_dir, slug)
-            for ans in (submission.get("answers") or {}).values():
-                for fname in (ans or {}).get("photos") or []:
-                    if fname in known_files and fname not in seen_photos:
-                        seen_photos.add(fname)
-                        attached_photos.append(fname)
-        else:
-            cleaned_answers: dict[str, dict[str, Any]] = {}
-            for qid, payload in body.answers.items():
-                valid_photos: list[str] = []
-                for fname in payload.photos:
-                    if fname in known_files:
-                        valid_photos.append(fname)
-                        if fname not in seen_photos:
+        try:
+            if body.retry:
+                test_data, submission = load_test_and_submission(topic_dir, slug)
+                for ans in (submission.get("answers") or {}).values():
+                    for fname in (ans or {}).get("photos") or []:
+                        if fname in known_files and fname not in seen_photos:
                             seen_photos.add(fname)
                             attached_photos.append(fname)
-                cleaned_answers[str(qid)] = {
-                    "choice": payload.choice.strip(),
-                    "text": payload.text.strip(),
-                    "photos": valid_photos,
-                }
-            test_data, submission = save_submission_and_mark_grading(topic_dir, slug, cleaned_answers)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid practice test data: {exc}") from exc
+            else:
+                cleaned_answers: dict[str, dict[str, Any]] = {}
+                for qid, payload in body.answers.items():
+                    valid_photos: list[str] = []
+                    for fname in payload.photos:
+                        if fname in known_files:
+                            valid_photos.append(fname)
+                            if fname not in seen_photos:
+                                seen_photos.add(fname)
+                                attached_photos.append(fname)
+                    cleaned_answers[str(qid)] = {
+                        "choice": payload.choice.strip(),
+                        "text": payload.text.strip(),
+                        "photos": valid_photos,
+                    }
+                test_data, submission = save_submission_and_mark_grading(topic_dir, slug, cleaned_answers)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid practice test data: {exc}") from exc
 
-    display_prompt, effective_prompt = build_grade_test_prompts(
-        slug=slug,
-        test_data=test_data,
-        submission=submission,
-        attached_photos=attached_photos,
-        is_retry=body.retry,
+        display_prompt, effective_prompt = build_grade_test_prompts(
+            slug=slug,
+            test_data=test_data,
+            submission=submission,
+            attached_photos=attached_photos,
+            is_retry=body.retry,
+        )
+        return topic, topic_dir, attached_photos, display_prompt, effective_prompt, model, effort
+
+    topic, topic_dir, attached_photos, display_prompt, effective_prompt, model, effort = await asyncio.to_thread(
+        _prepare_submit
     )
 
     def _finalize() -> str | None:
         meta = finalize_graded_test(topic_dir, slug)
         return f"artifacts/{slug}/index.html" if meta is not None else None
 
-    return stream_topic_turn(
+    return await stream_topic_turn(
         cfg=cfg,
         db=db,
         artifact_signer=artifact_signer,

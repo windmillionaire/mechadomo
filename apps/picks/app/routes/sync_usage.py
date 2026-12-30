@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -23,17 +22,17 @@ def sync_status(
 
 
 @router.post("/api/sync/flush")
-async def sync_flush(
+def sync_flush(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     sync_mgr = get_sync_mgr(request)
-    result = await asyncio.to_thread(sync_mgr.flush_push, user["email"])
+    result = sync_mgr.flush_push(user["email"])
     return {"result": result, "sync": sync_mgr.get_status(user["email"])}
 
 
 @router.post("/api/sync/pull")
-async def sync_pull(
+def sync_pull(
     request: Request,
     body: PullSyncPayload,
     user: dict[str, Any] = Depends(get_current_user),
@@ -42,7 +41,7 @@ async def sync_pull(
     if body.full:
         result = sync_mgr.pull_now(user["email"], full=True, background=True)
     else:
-        result = await asyncio.to_thread(sync_mgr.pull_now, user["email"], full=False)
+        result = sync_mgr.pull_now(user["email"], full=False)
     return {"result": result, "sync": sync_mgr.get_status(user["email"])}
 
 

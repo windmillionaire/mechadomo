@@ -90,6 +90,7 @@ def test_giving_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -
     client = _make_client(tmp_path)
     assert client.post("/api/auth/dev-login").status_code == 200
     thr = client.post("/api/advisor/threads", json={"title": "Undo Check"}).json()
+    assert thr["id"] == thr["thread"]["id"]
     db = client.app.state.db
 
     # 1. Apply add_candidate_org -> undo deletes the newly added org
@@ -194,3 +195,88 @@ def test_giving_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -
     assert "Evidence Action Lab" in org_names
     assert "Climate Grid Initiative" in org_names
     assert "Should Not Be Added" not in org_names
+
+
+def test_giving_advisor_sse_stream_non_phantom_404_and_usage(tmp_path: Path) -> None:
+    from collections.abc import AsyncIterator
+    from typing import Any
+
+    client = _make_client(tmp_path)
+    assert client.post("/api/auth/dev-login").status_code == 200
+    db = client.app.state.db
+    user = db.get_user_by_email("alice@example.com")
+    assert user is not None
+
+    # Non-existent thread returns 404 without inserting a phantom row
+    assert client.get("/api/advisor/threads/thr_missing").status_code == 404
+    assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
+    assert db.list_threads(user["id"]) == []
+
+    seen: dict[str, Any] = {}
+
+    async def _fake_stream_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        yield {"type": "text_delta", "text": "Your giving allocation is concentrated in global health."}
+        yield {
+            "type": "done",
+            "clean_text": "Your giving allocation is concentrated in global health.",
+            "proposals": [
+                {
+                    "id": "prop_give_sse_1",
+                    "action": "add_candidate_org",
+                    "title": "Add GiveDirectly",
+                    "summary": "Direct cash transfers",
+                    "payload": {"name": "GiveDirectly", "status": "candidate"},
+                }
+            ],
+            "conversation_id": "conv_give_1",
+            "model": "gemini-helium-medium",
+            "auth_mode": "api_key",
+            "steps": [],
+            "usage": {"input_tokens": 200, "output_tokens": 100, "cached_tokens": 0},
+        }
+
+    client.app.state.runner.stream_turn = _fake_stream_turn
+    empty_threads = client.get("/api/advisor/threads").json()
+    assert isinstance(empty_threads, list)
+    assert empty_threads == []
+
+    thr = client.post("/api/advisor/threads", json={"title": "New Giving Audit"}).json()
+    assert thr["ok"] is True
+    assert thr["id"]
+    assert thr["thread"]["id"] == thr["id"]
+
+    listed_threads = client.get("/api/advisor/threads").json()
+    assert isinstance(listed_threads, list)
+    assert [t["id"] for t in listed_threads] == [thr["id"]]
+
+    with client.stream(
+        "POST",
+        f"/api/advisor/threads/{thr['id']}/messages",
+        json={"message": "Audit my grants", "timeframe": "12m", "client_context": {"active_tab": "overview"}},
+    ) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+
+    assert "event: done" in body
+    assert "prop_give_sse_1" in body
+    assert seen["active_tab"] == "overview"
+    assert (Path(seen["workspace_dir"]) / "giving_state.json").is_file()
+    assert (Path(seen["workspace_dir"]) / "organizations_990.json").is_file()
+
+    reloaded = client.get(f"/api/advisor/threads/{thr['id']}").json()["thread"]
+    assert reloaded["conversation_id"] == "conv_give_1"
+    asst = next(m for m in reloaded["messages"] if m["role"] == "assistant")
+    assert asst["proposals"][0]["id"] == "prop_give_sse_1"
+    assert asst["proposals"][0]["action"] == "add_candidate_org"
+    assert db.get_monthly_usage(user["id"])["total_tokens"] == 300
+
+    applied = client.post("/api/advisor/proposals/prop_give_sse_1/apply")
+    assert applied.status_code == 200
+    assert applied.json()["ok"] is True
+    assert any(o["name"] == "GiveDirectly" for o in client.get("/api/orgs").json())
+
+    undone = client.post("/api/advisor/proposals/prop_give_sse_1/undo")
+    assert undone.status_code == 200
+    assert undone.json()["ok"] is True
+    assert all(o["name"] != "GiveDirectly" for o in client.get("/api/orgs").json())

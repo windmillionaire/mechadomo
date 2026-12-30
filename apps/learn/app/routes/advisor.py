@@ -1,434 +1,300 @@
-"""AI Guide drawer threads, SSE chat streaming, and Canonical Proposals v1 routes."""
+"""AI Guide advisor routes backed by ``toolbox_core.app_routes.register_advisor_routes``."""
 
 from __future__ import annotations
 
-import asyncio
-import logging
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict
 
+from app.artifact_auth import LearnTokenSigner
+from app.config import Settings
+from app.db import Database
 from app.prompts import list_lesson_artifacts, write_workspace_context
-from app.routes.deps import (
-    check_usage_caps,
-    get_applied_proposals_cache,
-    get_db,
-    get_proposal_registry,
-    get_runner,
-    get_settings,
-    get_signer,
-    make_proposal_ctx,
-    require_user,
-)
-from app.routes.schemas import (
-    AdvisorChatRequest,
-    AdvisorThreadCreateRequest,
-    BatchApplyProposalsRequest,
-    DismissProposalsRequest,
-    ProposalApplyRequest,
-)
-from toolbox_core.agent_runner import (
-    ToolboxAgentRunner,
-    format_recovery_transcript,
-    format_sse_event,
-)
-from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
-
-logger = logging.getLogger("learn.routes.advisor")
-
-router = APIRouter()
+from app.proposals import LearnProposalContext
+from app.routes.deps import check_usage_caps, make_proposal_ctx
+from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
+from toolbox_core.proposals import ProposalError, ProposalRegistry
 
 
-def _remember_proposal(
-    request: Request,
-    user_id: str,
-    proposal: dict[str, Any],
-) -> None:
-    db = get_db(request)
-    cache = get_applied_proposals_cache(request)
-    pid = str(proposal.get("id") or "")
-    if not pid:
-        return
-    db.replace_advisor_proposal(user_id, pid, proposal)
-    cache[(user_id, pid)] = dict(proposal)
-    if len(cache) > 400:
-        oldest_key = next(iter(cache))
-        cache.pop(oldest_key, None)
+class _LearnApplyProposalAliasPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    proposal: dict[str, Any] | None = None
+    proposal_id: str = ""
+    id: str = ""
+    action: str = ""
+    proposal_type: str = ""
+    action_type: str = ""
+    title: str = ""
+    summary: str = ""
+    payload: dict[str, Any] | None = None
 
 
-def _load_proposal_for_user(
-    request: Request,
-    user_id: str,
-    proposal_id: str,
-) -> dict[str, Any] | None:
-    db = get_db(request)
-    cache = get_applied_proposals_cache(request)
-    pid = (proposal_id or "").strip()
-    if not pid:
-        return None
-    found = db.find_advisor_proposal(user_id, pid)
-    if found is not None:
-        return found[1]
-    cached = cache.get((user_id, pid))
-    return dict(cached) if cached is not None else None
+class _LearnAdvisorRunnerProxy(ToolboxAgentRunner):
+    """Delegates dynamically to ``app.state.runner`` while preserving ``ToolboxAgentRunner`` hooks."""
 
+    def __init__(self, app: FastAPI) -> None:
+        self._app = app
 
-@router.get("/api/advisor/threads")
-def api_list_threads(
-    request: Request,
-    lesson_id: str | None = None,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    return {"threads": db.list_advisor_threads(user["id"], lesson_id=lesson_id)}
+    def auth_mode_for_role(self, user_role: str) -> str:
+        target = self._app.state.runner
+        if hasattr(target, "auth_mode_for_role") and callable(target.auth_mode_for_role):
+            return str(target.auth_mode_for_role(user_role))
+        return "api_key"
 
+    def is_running(self, scope_id: str) -> bool:
+        target = self._app.state.runner
+        if hasattr(target, "is_running") and callable(target.is_running):
+            return bool(target.is_running(scope_id))
+        return False
 
-@router.post("/api/advisor/threads")
-def api_create_thread(
-    body: AdvisorThreadCreateRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    thread = db.create_advisor_thread(
-        user["id"],
-        lesson_id=body.lesson_id,
-        title=body.title,
-    )
-    return {"thread": thread}
+    async def cancel(self, scope_id: str) -> bool:
+        target = self._app.state.runner
+        if hasattr(target, "cancel"):
+            return bool(await target.cancel(scope_id))
+        return False
 
-
-@router.get("/api/advisor/threads/{thread_id}")
-def api_get_thread(
-    thread_id: str,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    thread = db.get_advisor_thread(user["id"], thread_id)
-    if not thread:
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    return {"thread": thread}
-
-
-@router.delete("/api/advisor/threads/{thread_id}")
-def api_delete_thread(
-    thread_id: str,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, bool]:
-    db = get_db(request)
-    if not db.delete_advisor_thread(user["id"], thread_id):
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    return {"ok": True}
-
-
-@router.post("/api/advisor/threads/{thread_id}/cancel")
-async def api_cancel_thread(
-    thread_id: str,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, bool]:
-    db = get_db(request)
-    runner = get_runner(request)
-    if not db.get_advisor_thread(user["id"], thread_id):
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    cancelled = await runner.cancel(thread_id)
-    return {"cancelled": cancelled}
-
-
-@router.post("/api/advisor/threads/{thread_id}/chat")
-async def api_advisor_chat(
-    thread_id: str,
-    body: AdvisorChatRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> StreamingResponse:
-    cfg = get_settings(request)
-    db = get_db(request)
-    signer = get_signer(request)
-    runner = get_runner(request)
-    check_usage_caps(cfg, db, user)
-    thread = db.get_advisor_thread(user["id"], thread_id)
-    if not thread:
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    if runner.is_running(thread_id):
-        raise HTTPException(status_code=409, detail="A guide turn is already running on this thread.")
-
-    active_lesson_id = body.lesson_id or thread.get("lesson_id")
-    lesson_bundle = (
-        db.get_lesson_bundle(user["id"], active_lesson_id)
-        if active_lesson_id
-        else None
-    )
-    workspace_dir = (
-        cfg.lesson_dir(user["id"], active_lesson_id)
-        if active_lesson_id and lesson_bundle
-        else cfg.user_workspace_dir(user["id"])
-    )
-    atlas_snap = None if lesson_bundle else db.get_atlas_payload(user["id"])["stats"]
-    write_workspace_context(
-        workspace_dir,
-        data_dir=cfg.data_dir,
-        lesson_bundle=lesson_bundle,
-        atlas_summary=atlas_snap,
-    )
-
-    db.add_advisor_message(user["id"], thread_id, role="user", content=body.message.strip())
-
-    role = user["role"]
-    req_model = (body.model or "auto").strip()
-    if req_model == "auto":
-        resolved_model = "gemini-helium-medium"
-    else:
-        resolved_model = req_model
-    effort = "medium"
-
-    prompt_parts = [body.message.strip()]
-    if body.artifact_context:
-        prompt_parts.append(f"\n[Current interactive artifact state: {body.artifact_context.strip()}]")
-    if body.build_artifact and lesson_bundle:
-        prompt_parts.append(
-            "\nPlease create a clean, phone-and-desktop-responsive interactive HTML artifact at "
-            "`artifacts/<slug>/index.html` and `artifacts/<slug>/meta.json` that makes this topic click visually."
-        )
-    full_prompt = "\n".join(prompt_parts)
-    prior_msgs = list(thread.get("messages") or [])
-
-    def _build_recovery_prompt() -> str:
-        transcript = format_recovery_transcript(prior_msgs)
-        return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
-
-    async def _sse() -> AsyncIterator[str]:
-        try:
-            stream_kwargs: dict[str, Any] = {
-                "user_id": user["id"],
-                "user_role": role,
-                "scope_id": thread_id,
-                "workspace_dir": workspace_dir,
-                "prompt": full_prompt,
-                "conversation_id": str(thread.get("conversation_id") or ""),
-                "model": resolved_model,
-                "effort": effort,
-                "active_tab": body.active_tab or ("explore" if lesson_bundle else ""),
-            }
-            if isinstance(runner, ToolboxAgentRunner):
-                stream_kwargs["fallback_prompt"] = _build_recovery_prompt
-            async for ev in runner.stream_turn(**stream_kwargs):
-                if ev.get("type") == "done":
-                    clean_text = str(ev.get("clean_text") or ev.get("content") or "")
-                    proposals_list = list(ev.get("proposals") or [])
-                    final_model = str(ev.get("model") or resolved_model)
-                    saved_msg = db.add_advisor_message(
-                        user["id"],
-                        thread_id,
-                        role="assistant",
-                        content=clean_text,
-                        proposals=proposals_list,
-                        steps=list(ev.get("steps") or []),
-                        model=final_model,
-                    )
-                    db.update_advisor_thread(
-                        user["id"],
-                        thread_id,
-                        conversation_id=str(ev.get("conversation_id") or ""),
-                        model=final_model,
-                    )
-                    if ev.get("usage"):
-                        db.record_usage(
-                            user["id"],
-                            workflow="advisor_artifact" if body.build_artifact else "advisor_chat",
-                            model=final_model,
-                            usage=ev["usage"],
-                            auth_mode=str(
-                                ev.get("auth_mode")
-                                or (
-                                    "subscription"
-                                    if (role == "admin" and cfg.admin_auth_mode != "api_key")
-                                    else "api_key"
-                                )
-                            ),
-                        )
-                    done_ev = {**ev, "message": saved_msg}
-                    if active_lesson_id and lesson_bundle:
-                        arts = list_lesson_artifacts(workspace_dir)
-                        done_ev["artifacts"] = arts
-                        done_ev["artifact_token"] = signer.sign_artifact_scope(user["id"], active_lesson_id)
-                        done_ev["artifact_origin"] = cfg.artifact_origin
-                    yield format_sse_event(done_ev)
-                else:
-                    yield format_sse_event(ev)
-        except Exception as exc:
-            logger.exception("Advisor stream failed")
-            yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
-
-    return StreamingResponse(
-        _sse(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@router.post("/api/proposals/apply")
-@router.post("/api/advisor/proposals/apply")
-async def api_apply_proposal(
-    body: ProposalApplyRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    signer = get_signer(request)
-    proposal_registry = get_proposal_registry(request)
-
-    lookup_id = (body.proposal_id or body.id or "").strip()
-    stored = _load_proposal_for_user(request, user["id"], lookup_id) if lookup_id else None
-    if stored is not None:
-        envelope = stored
-    else:
-        raw: dict[str, Any] = {
-            "action": body.action.strip(),
-            "payload": body.payload or {},
+    async def stream_turn(
+        self,
+        *,
+        prompt: str,
+        scope_id: str,
+        user_id: str = "user",
+        user_role: str = "member",
+        workspace_dir: Path | str | None = None,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+        active_tab: str = "",
+        turn_id: str = "",
+        timeout_str: str | None = None,
+        memory: str | None = None,
+        cpus: str | None = None,
+        isolate_gemini_dir: Path | str | None = None,
+        extra_mounts: Sequence[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = (),
+        bridges_status: Mapping[str, Any] | None = None,
+        capabilities: Mapping[str, Any] | Sequence[str] | None = None,
+        system_prompt: str = "",
+        backend: Literal["docker", "gemini_api"] | None = None,
+        fallback_prompt: str | Callable[[], str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        target = self._app.state.runner
+        call_kwargs: dict[str, Any] = {
+            "prompt": prompt,
+            "scope_id": scope_id,
+            "user_id": user_id,
+            "user_role": user_role,
+            "workspace_dir": workspace_dir,
+            "conversation_id": conversation_id,
+            "model": model,
+            "effort": effort,
+            "active_tab": active_tab,
         }
-        if lookup_id:
-            raw["id"] = lookup_id
-        if body.title.strip():
-            raw["title"] = body.title.strip()
-        if body.summary.strip():
-            raw["summary"] = body.summary.strip()
-        try:
-            envelope = normalize_proposal(raw)
-        except ProposalError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        if turn_id:
+            call_kwargs["turn_id"] = turn_id
+        if timeout_str is not None:
+            call_kwargs["timeout_str"] = timeout_str
+        if memory is not None:
+            call_kwargs["memory"] = memory
+        if cpus is not None:
+            call_kwargs["cpus"] = cpus
+        if isolate_gemini_dir is not None:
+            call_kwargs["isolate_gemini_dir"] = isolate_gemini_dir
+        if extra_mounts:
+            call_kwargs["extra_mounts"] = extra_mounts
+        if bridges_status is not None:
+            call_kwargs["bridges_status"] = bridges_status
+        if capabilities is not None:
+            call_kwargs["capabilities"] = capabilities
+        if system_prompt:
+            call_kwargs["system_prompt"] = system_prompt
+        if backend is not None:
+            call_kwargs["backend"] = backend
+        if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
+            call_kwargs["fallback_prompt"] = fallback_prompt
 
-    ctx = make_proposal_ctx(cfg, db, signer, user, lesson_id=body.lesson_id)
-    try:
-        res = await asyncio.to_thread(
-            proposal_registry.apply_one,
-            envelope,
-            context=ctx,
-            raise_on_error=True,
+        async for ev in target.stream_turn(**call_kwargs):
+            yield ev
+
+
+def register_learn_advisor_routes(
+    app: FastAPI,
+    *,
+    cfg: Settings,
+    db: Database,
+    signer: LearnTokenSigner,
+    proposal_registry: ProposalRegistry,
+    get_current_user_dep: Callable[..., Any],
+) -> APIRouter:
+    """Register Learn's AI Guide routes via ``toolbox_core.app_routes.register_advisor_routes``."""
+    runner_proxy = _LearnAdvisorRunnerProxy(app)
+
+    def _thread_list_filter(_user: dict[str, Any], request: Request) -> dict[str, Any] | None:
+        raw_lid = (request.query_params.get("lesson_id") or "").strip()
+        return {"lesson_id": raw_lid} if raw_lid else None
+
+    def _proposal_ctx(
+        user: dict[str, Any],
+        _request: Request,
+        body: Any = None,
+    ) -> LearnProposalContext:
+        extra = dict(getattr(body, "model_extra", None) or {}) if body is not None else {}
+        raw_lid = extra.get("lesson_id")
+        clean_lid = str(raw_lid).strip() if raw_lid else None
+        return make_proposal_ctx(cfg, db, signer, user, lesson_id=clean_lid or None)
+
+    def _proposal_error_status(exc: ProposalError, ctx: Any) -> int:
+        return int(getattr(ctx, "last_http_status", 0) or exc.status_code)
+
+    def _prepare_turn(
+        user: dict[str, Any],
+        body: Any,
+        workspace_dir: Path,
+        thread: dict[str, Any] | None,
+    ) -> TurnPrepResult:
+        thread_id = str((thread or {}).get("id") or "")
+        if thread_id and runner_proxy.is_running(thread_id):
+            raise HTTPException(status_code=409, detail="A guide turn is already running on this thread.")
+
+        extra = dict(getattr(body, "model_extra", None) or {})
+        raw_lid = extra.get("lesson_id") or (thread.get("lesson_id") if thread else None)
+        active_lesson_id = str(raw_lid).strip() if raw_lid else ""
+        lesson_bundle = (
+            db.get_lesson_bundle(user["id"], active_lesson_id)
+            if active_lesson_id
+            else None
         )
-    except ProposalError as exc:
-        status = ctx.last_http_status or exc.status_code
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
+        eff_workspace = (
+            cfg.lesson_dir(user["id"], active_lesson_id)
+            if active_lesson_id and lesson_bundle
+            else workspace_dir
+        )
+        atlas_snap = None if lesson_bundle else db.get_atlas_payload(user["id"])["stats"]
+        write_workspace_context(
+            eff_workspace,
+            data_dir=cfg.data_dir,
+            lesson_bundle=lesson_bundle,
+            atlas_summary=atlas_snap,
+        )
 
-    applied_prop = res["proposal"]
-    _remember_proposal(request, user["id"], applied_prop)
-    extra_data = dict(res.get("data") or {})
-    return {
-        "ok": True,
-        "action": applied_prop["action"],
-        "proposal": applied_prop,
-        "summary": res.get("summary", ""),
-        "undoable": bool(res.get("undoable")),
-        "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
-        "refresh_hints": list(res.get("refresh_hints") or []),
-        **extra_data,
-    }
+        req_model = (getattr(body, "model", "") or "auto").strip()
+        resolved_model = "gemini-helium-medium" if req_model in {"", "auto"} else req_model
+        artifact_context = str(extra.get("artifact_context") or "").strip()
+        build_artifact = bool(extra.get("build_artifact"))
 
+        prompt_parts = [body.message.strip()]
+        if artifact_context:
+            prompt_parts.append(f"\n[Current interactive artifact state: {artifact_context}]")
+        if build_artifact and lesson_bundle:
+            prompt_parts.append(
+                "\nPlease create a clean, phone-and-desktop-responsive interactive HTML artifact at "
+                "`artifacts/<slug>/index.html` and `artifacts/<slug>/meta.json` that makes this topic click visually."
+            )
+        full_prompt = "\n".join(prompt_parts)
+        active_tab = (getattr(body, "active_tab", "") or "").strip() or (
+            "explore" if lesson_bundle else ""
+        )
+        return TurnPrepResult(
+            prompt=full_prompt,
+            workspace_dir=eff_workspace,
+            model=resolved_model,
+            effort="medium",
+            active_tab=active_tab,
+        )
 
-@router.post("/api/advisor/proposals/batch-apply")
-async def api_batch_apply_proposals(
-    body: BatchApplyProposalsRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    signer = get_signer(request)
-    proposal_registry = get_proposal_registry(request)
+    def _record_usage(
+        user: dict[str, Any],
+        used_model: str,
+        usage: dict[str, Any],
+        *,
+        auth_mode: str = "",
+        body: Any = None,
+    ) -> None:
+        extra = dict(getattr(body, "model_extra", None) or {}) if body is not None else {}
+        build_artifact = bool(extra.get("build_artifact"))
+        role = str(user.get("role") or "member")
+        resolved_mode = auth_mode or (
+            "subscription" if (role == "admin" and cfg.admin_auth_mode != "api_key") else "api_key"
+        )
+        db.record_usage(
+            user["id"],
+            workflow="advisor_artifact" if build_artifact else "advisor_chat",
+            model=used_model,
+            usage=usage,
+            auth_mode=resolved_mode,
+        )
 
-    targets: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for pid in body.proposal_ids:
-        clean_pid = str(pid or "").strip()
-        if not clean_pid or clean_pid in seen_ids:
-            continue
-        found = _load_proposal_for_user(request, user["id"], clean_pid)
-        if found is not None:
-            targets.append(found)
-            seen_ids.add(clean_pid)
-    for raw_prop in body.proposals:
-        if not isinstance(raw_prop, dict):
-            continue
-        pid = str(raw_prop.get("id") or "").strip()
-        if pid and pid in seen_ids:
-            continue
-        stored = _load_proposal_for_user(request, user["id"], pid) if pid else None
-        targets.append(stored if stored is not None else raw_prop)
-        if pid:
-            seen_ids.add(pid)
+    def _on_turn_done(
+        user: dict[str, Any],
+        body: Any,
+        done_ev: dict[str, Any],
+        thread: dict[str, Any] | None,
+        workspace_dir: Path,
+    ) -> dict[str, Any] | None:
+        final_model = str(done_ev.get("model") or "")
+        if thread and thread.get("id") and final_model:
+            db.update_advisor_thread(
+                user["id"],
+                str(thread["id"]),
+                conversation_id=str(done_ev.get("conversation_id") or "") or None,
+                model=final_model,
+            )
+        extra = dict(getattr(body, "model_extra", None) or {}) if body is not None else {}
+        raw_lid = extra.get("lesson_id") or (thread.get("lesson_id") if thread else None)
+        active_lesson_id = str(raw_lid).strip() if raw_lid else ""
+        if active_lesson_id and db.get_lesson_bundle(user["id"], active_lesson_id):
+            return {
+                "artifacts": list_lesson_artifacts(workspace_dir),
+                "artifact_token": signer.sign_artifact_scope(user["id"], active_lesson_id),
+                "artifact_origin": cfg.artifact_origin,
+            }
+        return None
 
-    if not targets:
-        raise HTTPException(status_code=400, detail="No proposals provided to apply.")
+    primary_router = register_advisor_routes(
+        app,
+        settings=cfg,
+        get_current_user=get_current_user_dep,
+        runner=runner_proxy,
+        proposal_registry=proposal_registry,
+        store=db,
+        owner_key_fn=lambda user: str(user["id"]),
+        thread_list_filter=_thread_list_filter,
+        proposal_context_builder=_proposal_ctx,
+        prepare_turn=_prepare_turn,
+        default_thread_title="Curiosity Guide",
+        check_budget=lambda user, _auth_mode: check_usage_caps(cfg, db, user),
+        record_usage=_record_usage,
+        on_turn_done=_on_turn_done,
+        proposal_error_status=_proposal_error_status,
+        async_apply=True,
+    )
 
-    ctx = make_proposal_ctx(cfg, db, signer, user, lesson_id=body.lesson_id)
-    batch_res = await asyncio.to_thread(proposal_registry.apply_batch, targets, context=ctx)
-    for prop in batch_res.get("applied") or []:
-        _remember_proposal(request, user["id"], prop)
-    for prop in batch_res.get("failed") or []:
-        if isinstance(prop, dict) and prop.get("id"):
-            _remember_proposal(request, user["id"], prop)
-    return batch_res
+    def _find_route_endpoint(router: APIRouter, suffix: str) -> Callable[..., Any]:
+        stack = list(router.routes)
+        while stack:
+            route = stack.pop()
+            if isinstance(route, APIRoute) and route.path.endswith(suffix):
+                return route.endpoint
+            nested = getattr(route, "original_router", None)
+            if nested is not None and hasattr(nested, "routes"):
+                stack.extend(nested.routes)
+        raise RuntimeError(f"Expected advisor route ending with {suffix!r} was not registered.")
 
+    apply_endpoint = _find_route_endpoint(primary_router, "/proposals/apply")
+    alias_router = APIRouter()
 
-@router.post("/api/advisor/proposals/dismiss")
-def api_dismiss_proposals(
-    body: DismissProposalsRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    proposal_registry = get_proposal_registry(request)
-    ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
-    if body.proposal_id.strip():
-        ids.insert(0, body.proposal_id.strip())
-    ids = list(dict.fromkeys(ids))
-    if not ids:
-        raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+    @alias_router.post("/api/proposals/apply")
+    async def apply_proposal_legacy_alias(
+        body: _LearnApplyProposalAliasPayload,
+        request: Request,
+        user: dict[str, Any] = Depends(get_current_user_dep),
+    ) -> dict[str, Any]:
+        return await apply_endpoint(body=body, request=request, user=user)
 
-    dismissed: list[dict[str, Any]] = []
-    for pid in ids:
-        stored = _load_proposal_for_user(request, user["id"], pid)
-        if stored is None or stored.get("status") != "pending":
-            continue
-        res = proposal_registry.dismiss_one(stored, reason=body.reason)
-        updated = res["proposal"]
-        _remember_proposal(request, user["id"], updated)
-        dismissed.append(updated)
-    return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
-
-
-@router.post("/api/advisor/proposals/{proposal_id}/undo")
-async def api_undo_proposal(
-    proposal_id: str,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    signer = get_signer(request)
-    proposal_registry = get_proposal_registry(request)
-
-    stored = _load_proposal_for_user(request, user["id"], proposal_id)
-    if stored is None:
-        raise HTTPException(status_code=404, detail="Proposal not found.")
-    ctx = make_proposal_ctx(cfg, db, signer, user)
-    try:
-        res = await asyncio.to_thread(proposal_registry.undo_applied, stored, context=ctx)
-    except ProposalUndoExpiredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ProposalError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-    updated = res["proposal"]
-    _remember_proposal(request, user["id"], updated)
-    return {
-        "ok": True,
-        "proposal": updated,
-        "summary": res.get("summary", ""),
-        "refresh_hints": list(res.get("refresh_hints") or []),
-        "data": dict(res.get("data") or {}),
-    }
+    app.include_router(alias_router)
+    return primary_router

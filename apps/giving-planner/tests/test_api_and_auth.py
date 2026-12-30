@@ -240,7 +240,10 @@ def test_zero_leak_streaming_sanitizer_and_proposal_apply(tmp_path: Path) -> Non
     # Persist into advisor message and apply via API
     client = _make_app(tmp_path)
     assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.get("/api/advisor/threads/thr_missing").status_code == 404
+    assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
     thr = client.post("/api/advisor/threads", json={"title": "Audit"}).json()
+    assert thr["id"] == thr["thread"]["id"]
     db = client.app.state.db
     saved_msg = db.add_advisor_message(thr["id"], role="assistant", content=cleaned, proposals=props)
     pid = saved_msg["proposals"][0]["id"]

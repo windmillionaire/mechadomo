@@ -16,7 +16,7 @@ from app.config import Settings, load_settings
 from app.db import Database
 from app.portfolio_bridge import build_bridge_hub
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_giving_advisor_routes
 from app.routes.deps import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
@@ -48,7 +48,6 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     proposal_registry = build_proposal_registry()
     bridge_hub = build_bridge_hub(cfg)
     runner = GivingAgentRunner(cfg, proposal_registry=proposal_registry, bridge_hub=bridge_hub)
-    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     app = FastAPI(title="Giving Planner", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
@@ -57,7 +56,6 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     app.state.runner = runner
     app.state.proposal_registry = proposal_registry
     app.state.bridge_hub = bridge_hub
-    app.state.applied_proposals_cache = applied_proposals_cache
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.giving_origin,))
 
@@ -144,6 +142,15 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         public_config_extra=lambda request: public_boot_config(cfg, request=request),
         public_config_aliases=("/api/config",),
         dev_login_aliases=("/api/auth/dev-login",),
+    )
+
+    register_giving_advisor_routes(
+        app,
+        cfg=cfg,
+        db=db,
+        proposal_registry=proposal_registry,
+        bridge_hub=bridge_hub,
+        get_current_user_dep=_current_user,
     )
 
     for router in ALL_ROUTERS:

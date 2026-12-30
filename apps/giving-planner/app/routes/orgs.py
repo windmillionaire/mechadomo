@@ -68,7 +68,7 @@ async def api_extract_org(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    check_usage_limits(cfg, db, user, auth_mode="api_key")
+    await asyncio.to_thread(check_usage_limits, cfg, db, user, auth_mode="api_key")
     fields, uploaded_files = await parse_form_and_files(
         request,
         max_file_bytes=MAX_EXTRACT_BYTES,
@@ -95,7 +95,7 @@ async def api_extract_org(
             detail="Provide a charity name, URL, blurb, or screenshot/PDF to extract.",
         )
 
-    causes = db.list_causes(user["id"])
+    causes = await asyncio.to_thread(db.list_causes, user["id"])
     usage: dict[str, int] = {}
     try:
         extracted = await asyncio.to_thread(
@@ -112,7 +112,8 @@ async def api_extract_org(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if usage.get("input_tokens") or usage.get("output_tokens"):
-        db.record_usage(
+        await asyncio.to_thread(
+            db.record_usage,
             user["id"],
             model=GEMINI_MODEL,
             auth_mode="api_key",
@@ -353,7 +354,7 @@ async def api_upload_org_doc(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    org = db.get_org(user["id"], org_id)
+    org = await asyncio.to_thread(db.get_org, user["id"], org_id)
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found.")
     fields, uploaded_files = await parse_form_and_files(
@@ -381,28 +382,32 @@ async def api_upload_org_doc(
             ),
         )
     safe_name = SAFE_FILENAME_RE.sub("_", orig_name)[:120] or f"report{ext}"
-    docs_dir = cfg.user_org_docs_dir(user["id"])
-    stored = docs_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-    stored.write_bytes(raw)
-    os.chmod(stored, 0o600)
-
     mime = (raw_mime or "application/pdf").split(";")[0].strip().lower()
-    if mime == "application/pdf" or ext == ".pdf":
-        extracted = extract_pdf_text_local(raw)
-    elif mime.startswith("text/") or ext in {".txt", ".csv"}:
-        extracted = raw.decode("utf-8", errors="replace")[:100_000]
-    else:
-        extracted = ""
 
-    doc = db.add_org_document(
-        user["id"],
-        org_id,
-        filename=orig_name,
-        stored_path=str(stored),
-        mime_type=mime,
-        extracted_text=extracted,
-        doc_kind=doc_kind,
-    )
+    def _save_and_index_doc() -> dict[str, Any]:
+        docs_dir = cfg.user_org_docs_dir(user["id"])
+        stored = docs_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
+        stored.write_bytes(raw)
+        os.chmod(stored, 0o600)
+
+        if mime == "application/pdf" or ext == ".pdf":
+            extracted = extract_pdf_text_local(raw)
+        elif mime.startswith("text/") or ext in {".txt", ".csv"}:
+            extracted = raw.decode("utf-8", errors="replace")[:100_000]
+        else:
+            extracted = ""
+
+        return db.add_org_document(
+            user["id"],
+            org_id,
+            filename=orig_name,
+            stored_path=str(stored),
+            mime_type=mime,
+            extracted_text=extracted,
+            doc_kind=doc_kind,
+        )
+
+    doc = await asyncio.to_thread(_save_and_index_doc)
     return {
         "id": doc["id"],
         "filename": doc["filename"],

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from typing import Any
 
@@ -196,7 +195,7 @@ def api_delete_event(
 
 
 @router.post("/api/events/{event_id}/save-venue")
-async def api_event_save_venue(
+def api_event_save_venue(
     event_id: str,
     user: dict[str, Any] = Depends(get_current_user),
     cfg: Settings = Depends(get_settings),
@@ -208,8 +207,7 @@ async def api_event_save_venue(
     if not ev["venue_name"]:
         raise HTTPException(status_code=400, detail="Event has no venue name to save.")
     verify_fn = resolve_main_hook("verify_place_candidate", verify_place_candidate)
-    cand = await asyncio.to_thread(
-        verify_fn,
+    cand = verify_fn(
         {
             "name": ev["venue_name"],
             "city": ev["city"],

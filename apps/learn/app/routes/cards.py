@@ -17,7 +17,7 @@ router = APIRouter()
 
 
 @router.post("/api/lessons/{lesson_id}/cards/generate")
-async def api_generate_lesson_cards(
+def api_generate_lesson_cards(
     lesson_id: str,
     request: Request,
     user: dict[str, Any] = Depends(require_user),
@@ -28,8 +28,7 @@ async def api_generate_lesson_cards(
     bundle = db.get_lesson_bundle(user["id"], lesson_id)
     if not bundle:
         raise HTTPException(status_code=404, detail="Lesson not found.")
-    drafts, usage, model_used = await asyncio.to_thread(
-        learn_ai.generate_lesson_cards,
+    drafts, usage, model_used = learn_ai.generate_lesson_cards(
         cfg,
         lesson_bundle=bundle,
     )
@@ -45,7 +44,7 @@ async def api_draft_card(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    check_usage_caps(cfg, db, user)
+    await asyncio.to_thread(check_usage_caps, cfg, db, user)
     content_type = (request.headers.get("content-type") or "").lower()
 
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
@@ -55,7 +54,7 @@ async def api_draft_card(
         lesson_title = ""
         domain_name = ""
         if lesson_id:
-            row = db.get_lesson_row(user["id"], lesson_id)
+            row = await asyncio.to_thread(db.get_lesson_row, user["id"], lesson_id)
             if row:
                 lesson_title = str(row["title"])
                 domain_name = str(row["domain_name"])
@@ -93,7 +92,7 @@ async def api_draft_card(
     lesson_title = "Topic"
     domain_name = "General"
     if body.lesson_id:
-        row = db.get_lesson_row(user["id"], body.lesson_id)
+        row = await asyncio.to_thread(db.get_lesson_row, user["id"], body.lesson_id)
         if row:
             lesson_title = str(row["title"])
             domain_name = str(row["domain_name"])
@@ -106,7 +105,13 @@ async def api_draft_card(
         source_text=body.source_text,
     )
     if usage.get("total_tokens"):
-        db.record_usage(user["id"], workflow="card_draft", model=model_used, usage=usage)
+        await asyncio.to_thread(
+            db.record_usage,
+            user["id"],
+            workflow="card_draft",
+            model=model_used,
+            usage=usage,
+        )
     return {"draft": draft, "model_used": model_used}
 
 

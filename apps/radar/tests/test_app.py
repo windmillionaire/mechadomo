@@ -686,6 +686,16 @@ def test_advisor_stream_post_verification_apply_and_10s_undo(tmp_path: Path) -> 
     assert client.get("/api/places").json()["places"] == []
 
 
+def test_advisor_missing_thread_404_creates_zero_phantom_rows(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    assert app.state.db.list_threads("admin@example.com") == []
+    assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
+    assert client.get("/api/advisor/threads/thr_missing").status_code == 404
+    assert app.state.db.list_threads("admin@example.com") == []
+
+
 # ── Loopback Internal Bridge (/internal/context) ─────────────────────────────
 
 

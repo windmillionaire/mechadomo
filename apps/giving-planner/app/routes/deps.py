@@ -53,10 +53,6 @@ def get_bridge_hub(request: Request) -> BridgeHub:
     return request.app.state.bridge_hub
 
 
-def get_applied_proposals_cache(request: Request) -> dict[tuple[str, str], dict[str, Any]]:
-    return request.app.state.applied_proposals_cache
-
-
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:
     return request.app.state.current_user(request, response)
 

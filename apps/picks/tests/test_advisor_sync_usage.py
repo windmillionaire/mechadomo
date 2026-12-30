@@ -255,10 +255,17 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
 
 
 def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_path: Path) -> None:
+    import json
+
+    import app.routes.advisor as advisor_routes_mod
+
+    assert not hasattr(advisor_routes_mod, "threads_router")
     settings = make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    seen_kwargs: dict[str, Any] = {}
 
     class _FakeRunner(PicksAgentRunner):
-        async def stream_turn(self, **_kwargs: Any):
+        async def stream_turn(self, **kwargs: Any):
+            seen_kwargs.update(kwargs)
             yield {"type": "status", "status": "running", "model": "mock-model"}
             yield {"type": "text_delta", "text": "Here is a sharp noir pick."}
             yield {"type": "proposal_building", "building": True, "count": 1, "titles": ["Save Thief"]}
@@ -290,6 +297,11 @@ def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_pa
     app = create_app(settings=settings, agent_runner=_FakeRunner(settings))
     client = TestClient(app)
 
+    # Missing thread lookups return 404 without creating phantom rows
+    assert client.get("/api/advisor/threads/thr_missing").status_code == 404
+    assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
+    assert app.state.db.list_threads("admin@example.com") == []
+
     thr = client.post("/api/advisor/threads", json={"medium": "movie", "title": "Curator Chat"}).json()["thread"]
     resp = client.post(
         f"/api/advisor/threads/{thr['id']}/chat",
@@ -301,6 +313,11 @@ def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_pa
     assert "event: proposals" in resp.text
     assert "event: done" in resp.text
     assert "mock-model" in resp.text
+
+    # Dynamic medium from request body reached workspace context (not hardcoded "book")
+    ctx_path = Path(seen_kwargs["workspace_dir"]) / "taste_context.json"
+    assert ctx_path.is_file()
+    assert json.loads(ctx_path.read_text(encoding="utf-8"))["active_medium"] == "movie"
 
     # Persisted thread has normalized proposal & dismiss persists across reloads
     loaded = client.get(f"/api/advisor/threads/{thr['id']}").json()["thread"]

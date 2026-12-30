@@ -21,6 +21,10 @@ class SettingsUpdateRequest(BaseModel):
     thesis_notes: str | None = None
 
 
+class ClearSampleRequest(BaseModel):
+    force: bool = False
+
+
 class CauseCreateRequest(BaseModel):
     name: str
     target_pct: float = 0.0

@@ -1,15 +1,17 @@
-"""AI Language Tutor threads, SSE streaming, and canonical proposal apply/batch/dismiss/undo routes."""
+"""AI Language Tutor routes backed by ``toolbox_core.app_routes.register_advisor_routes``."""
 
 from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.prompts import (
     StreamingProposalSanitizer,
@@ -17,399 +19,357 @@ from app.prompts import (
     extract_proposals_with_malformed,
 )
 from app.proposals import VALID_PROPOSAL_ACTIONS, LanguageProposalContext
-from app.routes.deps import AppRuntime, enforce_usage_caps, get_current_user, get_runtime
-from toolbox_core.agent_runner import (
-    ToolboxAgentRunner,
-    format_recovery_transcript,
-    format_sse_event,
-)
+from app.routes.deps import AppRuntime, enforce_usage_caps
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
+from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
 from toolbox_core.tz import resolve_request_tz
 
-router = APIRouter()
 
+class _TutorStreamAliasPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
 
-class ThreadCreatePayload(BaseModel):
-    title: str = "Language Tutor"
-
-
-class TutorTurnPayload(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=32000)
+    thread_id: str = ""
     model: str = ""
+    effort: str = ""
     active_tab: str = ""
+    today: str = ""
 
 
-class ProposalActionPayload(BaseModel):
-    message_id: str = ""
-    proposal_id: str = ""
-    proposal_ids: list[str] = Field(default_factory=list)
-    reason: str = ""
+class _ProfileScopedTutorStore:
+    """Thin adapter scoping Language Lab's tutor threads to the active learner profile."""
 
+    def __init__(self, db: Any) -> None:
+        self._db = db
 
-@router.get("/api/tutor/threads")
-def list_tutor_threads(
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
-    threads = rt.db.list_threads(user["id"], prof["id"])
-    if not threads:
-        threads = [rt.db.create_thread(user["id"], prof["id"], f"{prof['name']} Tutor")]
-    return {"threads": threads}
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._db, name)
 
+    def list_threads(
+        self,
+        owner: str,
+        *,
+        limit: int = 40,
+        filters: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        threads = self._db.list_threads(owner, limit=limit, filters=filters)
+        if not threads and filters and filters.get("profile_id"):
+            prof = self._db.get_active_profile(owner)
+            created = self._db.create_thread(owner, prof["id"], f"{prof['name']} Tutor")
+            return [created]
+        return threads
 
-@router.post("/api/tutor/threads")
-def create_tutor_thread(
-    body: ThreadCreatePayload,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
-    thread = rt.db.create_thread(user["id"], prof["id"], body.title or f"{prof['name']} Tutor")
-    return {"ok": True, "thread": thread}
-
-
-@router.get("/api/tutor/threads/{thread_id}/messages")
-def get_tutor_messages(
-    thread_id: str,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    thread = rt.db.get_thread(user["id"], thread_id)
-    if not thread:
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    return {"thread": thread, "messages": rt.db.list_messages(user["id"], thread_id)}
-
-
-@router.delete("/api/tutor/threads/{thread_id}")
-def delete_tutor_thread(
-    thread_id: str,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    if not rt.db.delete_thread(user["id"], thread_id):
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    return {"ok": True}
-
-
-@router.post("/api/tutor/cancel")
-async def cancel_tutor_turn(
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    ok = await rt.agy_runner.cancel(user["id"])
-    return {"ok": ok}
-
-
-@router.post("/api/tutor/threads/{thread_id}/stream")
-async def stream_tutor_turn(
-    request: Request,
-    thread_id: str,
-    body: TutorTurnPayload,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> StreamingResponse:
-    enforce_usage_caps(rt, user)
-    thread = rt.db.get_thread(user["id"], thread_id)
-    if not thread:
-        raise HTTPException(status_code=404, detail="Thread not found.")
-    msg_text = body.message.strip()
-    if not msg_text:
-        raise HTTPException(status_code=400, detail="Message cannot be empty.")
-
-    prof = rt.db.get_active_profile(user["id"])
-    rt.db.add_message(user["id"], thread_id, role="user", content=msg_text)
-
-    existing_msgs = rt.db.list_messages(user["id"], thread_id)
-    if len(existing_msgs) <= 1 and thread["title"].endswith("Tutor"):
-        short_title = msg_text.splitlines()[0][:52].strip()
-        if len(short_title) >= 4:
-            rt.db.update_thread(user["id"], thread_id, title=short_title)
-
-    tz = resolve_request_tz(request)
-    custom_prompt = load_custom_prompt(rt.cfg.data_dir)
-    ws = export_tutor_workspace(
-        rt.cfg.user_workspace_dir(user["id"]),
-        profile=prof,
-        trouble_spots=rt.db.list_trouble_spots(user["id"], prof["id"]),
-        review_stats=rt.db.get_due_queue(user["id"], prof["id"], limit=10, tz_name=tz),
-        recent_speaking=rt.db.list_speaking_attempts(user["id"], prof["id"], limit=10),
-        recent_videos=rt.db.list_videos(user["id"], prof["id"], status="all"),
-        custom_prompt=custom_prompt,
-    )
-    turn_prompt = (
-        f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
-        if custom_prompt and not thread.get("conversation_id")
-        else msg_text
-    )
-    chosen_model = body.model.strip() or rt.cfg.resolve_auto_model(user["role"], workflow="chat")
-    turn_id = uuid.uuid4().hex[:10]
-
-    def _finalize_assistant_message(ev: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        raw_proposals = ev.get("proposals")
-        malformed: list[str] = list(ev.get("malformed_proposals") or [])
-        if isinstance(raw_proposals, list) and "clean_text" in ev:
-            clean_prose = str(ev.get("clean_text") or "")
-            proposals: list[dict[str, Any]] = []
-            for p in raw_proposals:
-                if not isinstance(p, dict):
-                    continue
-                act = str(p.get("action") or p.get("kind") or "").strip().lower()
-                if act not in VALID_PROPOSAL_ACTIONS:
-                    malformed.append(json.dumps(p, ensure_ascii=False))
-                    continue
-                item = dict(p)
-                item["action"] = act
-                item["kind"] = act
-                proposals.append(item)
-        else:
-            raw_out = str(ev.get("raw_text") or ev.get("content") or "")
-            clean_prose, proposals, parsed_malformed = extract_proposals_with_malformed(raw_out)
-            malformed.extend(parsed_malformed)
-
-        saved_msg = rt.db.add_message(
-            user["id"],
-            thread_id,
-            role="assistant",
-            content=clean_prose,
-            proposals=proposals,
-            steps=list(ev.get("steps") or []),
-            model=str(ev.get("model") or chosen_model),
-            duration_seconds=float(ev.get("duration_seconds") or 0.0),
+    def create_thread(
+        self,
+        owner: str,
+        *,
+        title: str | None = None,
+        thread_id: str | None = None,
+        conversation_id: str = "",
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        merged_extra = dict(extra or {})
+        prof = self._db.get_active_profile(owner)
+        profile_id = str(merged_extra.get("profile_id") or prof["id"])
+        merged_extra["profile_id"] = profile_id
+        clean_title = (title or "").strip()
+        if not clean_title or clean_title == "Language Tutor":
+            clean_title = f"{prof['name']} Tutor"
+        return self._db.create_thread(
+            owner,
+            profile_id,
+            clean_title,
+            thread_id=thread_id,
+            conversation_id=conversation_id,
+            extra=merged_extra,
         )
-        if ev.get("conversation_id"):
-            rt.db.update_thread(user["id"], thread_id, conversation_id=str(ev["conversation_id"]))
-        usage = ev.get("usage") or {}
+
+    def replace_advisor_proposal(
+        self,
+        owner: str,
+        proposal_id: str,
+        updated_envelope: Mapping[str, Any],
+        *,
+        applied_result: Mapping[str, Any] | None = None,
+    ) -> bool:
+        updated = dict(updated_envelope)
+        action = str(updated.get("action") or updated.get("kind") or "").strip().lower()
+        if action:
+            updated["action"] = action
+            updated["kind"] = action
+        meta = updated.get("meta")
+        if isinstance(meta, Mapping) and meta.get("result_summary"):
+            updated["applied_summary"] = str(meta["result_summary"])
+        return bool(
+            self._db.replace_advisor_proposal(
+                owner,
+                proposal_id,
+                updated,
+                applied_result=applied_result,
+            )
+        )
+
+
+class _LanguageTutorRunnerProxy(ToolboxAgentRunner):
+    """Bridges ``ToolboxAgentRunner`` and legacy test fakes exposing ``run_turn``."""
+
+    def __init__(self, rt: AppRuntime) -> None:
+        self._rt = rt
+
+    def auth_mode_for_role(self, user_role: str) -> str:
+        target = self._rt.agy_runner
+        if hasattr(target, "auth_mode_for_role") and callable(target.auth_mode_for_role):
+            return str(target.auth_mode_for_role(user_role))
+        admin_auth = str(getattr(self._rt.cfg, "admin_auth_mode", "antigravity") or "antigravity")
+        return "subscription" if (user_role == "admin" and admin_auth != "api_key") else "api_key"
+
+    async def cancel(self, scope_id: str) -> bool:
+        target = self._rt.agy_runner
+        if hasattr(target, "cancel"):
+            return bool(await target.cancel(scope_id))
+        return False
+
+    async def stream_turn(
+        self,
+        *,
+        prompt: str,
+        scope_id: str,
+        user_id: str = "user",
+        user_role: str = "member",
+        workspace_dir: Path | str | None = None,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+        active_tab: str = "",
+        turn_id: str = "",
+        timeout_str: str | None = None,
+        memory: str | None = None,
+        cpus: str | None = None,
+        isolate_gemini_dir: Path | str | None = None,
+        extra_mounts: Sequence[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = (),
+        bridges_status: Mapping[str, Any] | None = None,
+        capabilities: Mapping[str, Any] | Sequence[str] | None = None,
+        system_prompt: str = "",
+        backend: Literal["docker", "gemini_api"] | None = None,
+        fallback_prompt: str | Callable[[], str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        target = self._rt.agy_runner
+        eff_turn_id = turn_id or uuid.uuid4().hex[:10]
+        if isinstance(target, ToolboxAgentRunner):
+            call_kwargs: dict[str, Any] = {
+                "prompt": prompt,
+                "scope_id": scope_id,
+                "turn_id": eff_turn_id,
+                "user_id": user_id,
+                "user_role": user_role,
+                "workspace_dir": workspace_dir,
+                "conversation_id": conversation_id,
+                "model": model,
+                "effort": effort,
+                "active_tab": active_tab,
+            }
+            if fallback_prompt is not None:
+                call_kwargs["fallback_prompt"] = fallback_prompt
+            async for ev in target.stream_turn(**call_kwargs):
+                yield ev
+            return
+
+        sanitizer = StreamingProposalSanitizer()
+        async for ev in target.run_turn(
+            scope_key=scope_id,
+            turn_id=eff_turn_id,
+            user_id=user_id,
+            user_role=user_role,
+            workspace_dir=workspace_dir,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            model=model,
+            active_tab=active_tab,
+        ):
+            kind = ev.get("type")
+            if kind == "delta":
+                safe_text, prop_ev = sanitizer.feed_snapshot(str(ev.get("content") or ""))
+                yield {"type": "delta", "content": safe_text}
+                if prop_ev is not None:
+                    yield {"type": "proposal_building", **prop_ev}
+            elif kind == "done":
+                raw_proposals = ev.get("proposals")
+                malformed: list[str] = list(ev.get("malformed_proposals") or [])
+                if isinstance(raw_proposals, list) and "clean_text" in ev:
+                    clean_prose = str(ev.get("clean_text") or "")
+                    proposals: list[dict[str, Any]] = []
+                    for prop in raw_proposals:
+                        if not isinstance(prop, dict):
+                            continue
+                        act = str(prop.get("action") or prop.get("kind") or "").strip().lower()
+                        if act not in VALID_PROPOSAL_ACTIONS:
+                            malformed.append(json.dumps(prop, ensure_ascii=False))
+                            continue
+                        item = dict(prop)
+                        item["action"] = act
+                        item["kind"] = act
+                        proposals.append(item)
+                else:
+                    raw_out = str(ev.get("raw_text") or ev.get("content") or "")
+                    clean_prose, proposals, parsed_malformed = extract_proposals_with_malformed(raw_out)
+                    malformed.extend(parsed_malformed)
+                yield {
+                    **ev,
+                    "type": "done",
+                    "clean_text": clean_prose,
+                    "content": clean_prose,
+                    "proposals": proposals,
+                    "malformed_proposals": malformed,
+                }
+            else:
+                yield ev
+
+
+def register_tutor_routes(
+    app: FastAPI,
+    *,
+    rt: AppRuntime,
+    get_current_user_dep: Callable[..., Any],
+) -> APIRouter:
+    """Register Language Lab's AI Tutor routes via ``toolbox_core.app_routes.register_advisor_routes``."""
+    scoped_store = _ProfileScopedTutorStore(rt.db)
+    runner_proxy = _LanguageTutorRunnerProxy(rt)
+
+    def _prepare_turn(
+        user: dict[str, Any],
+        body: Any,
+        workspace_dir: Path,
+        thread: dict[str, Any] | None,
+        request: Request,
+    ) -> TurnPrepResult:
+        uid = str(user["id"])
+        msg_text = body.message.strip()
+        prof = rt.db.get_active_profile(uid)
+        tid = str((thread or {}).get("id") or "")
+        existing_msgs = rt.db.list_messages(uid, tid) if tid else []
+        if tid and len(existing_msgs) <= 1 and str((thread or {}).get("title") or "").endswith("Tutor"):
+            short_title = msg_text.splitlines()[0][:52].strip()
+            if len(short_title) >= 4:
+                rt.db.update_thread(uid, tid, title=short_title)
+
+        tz = resolve_request_tz(request)
+        custom_prompt = load_custom_prompt(rt.cfg.data_dir)
+        ws = export_tutor_workspace(
+            workspace_dir,
+            profile=prof,
+            trouble_spots=rt.db.list_trouble_spots(uid, prof["id"]),
+            review_stats=rt.db.get_due_queue(uid, prof["id"], limit=10, tz_name=tz),
+            recent_speaking=rt.db.list_speaking_attempts(uid, prof["id"], limit=10),
+            recent_videos=rt.db.list_videos(uid, prof["id"], status="all"),
+            custom_prompt=custom_prompt,
+        )
+        turn_prompt = (
+            f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
+            if custom_prompt and not (thread or {}).get("conversation_id")
+            else msg_text
+        )
+        chosen_model = body.model.strip() or rt.cfg.resolve_auto_model(user["role"], workflow="chat")
+        effort = (
+            rt.cfg.admin_default_effort if user["role"] == "admin" else rt.cfg.member_default_effort
+        )
+        prior = existing_msgs[:-1] if existing_msgs else []
+
+        def _build_recovery_prompt() -> str:
+            transcript = format_recovery_transcript(prior)
+            base = (
+                f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
+                if custom_prompt
+                else msg_text
+            )
+            return f"{transcript}\n\n{base}" if transcript else base
+
+        return TurnPrepResult(
+            prompt=turn_prompt,
+            workspace_dir=ws,
+            model=chosen_model,
+            effort=effort,
+            active_tab=str(getattr(body, "active_tab", "") or ""),
+            fallback_prompt=_build_recovery_prompt,
+        )
+
+    def _enrich_proposals(
+        raw_props: list[dict[str, Any]],
+        _user: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for prop in raw_props:
+            item = dict(prop)
+            act = str(item.get("action") or item.get("kind") or "").strip().lower()
+            item["action"] = act
+            item["kind"] = act
+            out.append(item)
+        return out
+
+    def _record_usage(
+        user: dict[str, Any],
+        used_model: str,
+        usage: dict[str, Any],
+        *,
+        auth_mode: str = "",
+    ) -> None:
         rt.db.log_usage(
             user_id=user["id"],
             workflow="tutor_chat",
-            model=str(ev.get("model") or chosen_model),
-            auth_mode=str(ev.get("auth_mode") or "api_key"),
-            input_tokens=usage.get("input_tokens", 0),
-            output_tokens=usage.get("output_tokens", 0),
-            cached_tokens=usage.get("cached_tokens", 0),
+            model=used_model,
+            auth_mode=auth_mode or "api_key",
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cached_tokens=int(usage.get("cached_tokens") or 0),
         )
-        return saved_msg, malformed
 
-    def _build_recovery_prompt() -> str:
-        prior = existing_msgs[:-1] if existing_msgs else []
-        transcript = format_recovery_transcript(prior)
-        base = (
-            f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
-            if custom_prompt
-            else msg_text
-        )
-        return f"{transcript}\n\n{base}" if transcript else base
-
-    async def _sse() -> AsyncIterator[str]:
-        sanitizer = StreamingProposalSanitizer()
-        if isinstance(rt.agy_runner, ToolboxAgentRunner):
-            stream_iter = rt.agy_runner.stream_turn(
-                scope_id=user["id"],
-                turn_id=turn_id,
-                user_id=user["id"],
-                user_role=user["role"],
-                workspace_dir=ws,
-                prompt=turn_prompt,
-                conversation_id=thread.get("conversation_id") or "",
-                model=chosen_model,
-                effort=rt.cfg.admin_default_effort if user["role"] == "admin" else rt.cfg.member_default_effort,
-                active_tab=body.active_tab,
-                fallback_prompt=_build_recovery_prompt,
-            )
-        else:
-            stream_iter = rt.agy_runner.run_turn(
-                scope_key=user["id"],
-                turn_id=turn_id,
-                user_id=user["id"],
-                user_role=user["role"],
-                workspace_dir=ws,
-                prompt=turn_prompt,
-                conversation_id=thread.get("conversation_id") or "",
-                model=chosen_model,
-                active_tab=body.active_tab,
-            )
-
-        try:
-            async for ev in stream_iter:
-                kind = ev.get("type")
-                if kind == "delta":
-                    safe_text, prop_ev = sanitizer.feed_snapshot(str(ev.get("content") or ""))
-                    yield format_sse_event({"type": "delta", "content": safe_text})
-                    if prop_ev is not None:
-                        yield format_sse_event({"type": "proposal_building", **prop_ev})
-                elif kind == "done":
-                    saved_msg, malformed = _finalize_assistant_message(ev)
-                    yield format_sse_event(
-                        {
-                            **ev,
-                            "type": "done",
-                            "clean_text": saved_msg["content"],
-                            "proposals": saved_msg["proposals"],
-                            "malformed_proposals": malformed,
-                            "message": saved_msg,
-                        }
-                    )
-                else:
-                    yield format_sse_event(ev)
-        except Exception as exc:
-            yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
-
-    return StreamingResponse(
-        _sse(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    primary_router = register_advisor_routes(
+        app,
+        settings=rt.cfg,
+        get_current_user=get_current_user_dep,
+        runner=runner_proxy,
+        proposal_registry=rt.proposal_registry,
+        store=scoped_store,
+        prefix="/api/tutor",
+        owner_key_fn=lambda user: str(user["id"]),
+        scope_id_builder=lambda user, _tid: str(user["id"]),
+        thread_list_filter=lambda user, _req: {"profile_id": rt.db.get_active_profile(user["id"])["id"]},
+        proposal_context_builder=lambda user: LanguageProposalContext(
+            user_id=user["id"],
+            profile_id=rt.db.get_active_profile(user["id"])["id"],
+            db=rt.db,
+        ),
+        prepare_turn=_prepare_turn,
+        enrich_proposals=_enrich_proposals,
+        default_thread_title="Language Tutor",
+        check_budget=lambda user, _auth_mode: enforce_usage_caps(rt, user),
+        record_usage=_record_usage,
+        proposal_filter=lambda p: str(p.get("action") or p.get("kind") or "").strip().lower()
+        in VALID_PROPOSAL_ACTIONS,
     )
 
+    def _find_route_endpoint(router: APIRouter, suffix: str) -> Callable[..., Any]:
+        stack = list(router.routes)
+        while stack:
+            route = stack.pop()
+            if isinstance(route, APIRoute) and route.path.endswith(suffix):
+                return route.endpoint
+            nested = getattr(route, "original_router", None)
+            if nested is not None and hasattr(nested, "routes"):
+                stack.extend(nested.routes)
+        raise RuntimeError(f"Expected tutor route ending with {suffix!r} was not registered.")
 
-@router.post("/api/tutor/proposals/apply")
-def apply_proposal(
-    body: ProposalActionPayload,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    found = rt.db.find_proposal(user["id"], body.proposal_id, message_id=body.message_id)
-    if found is None:
-        raise HTTPException(status_code=404, detail="Proposal not found.")
-    mid, proposals, idx = found
-    target = proposals[idx]
-    if target.get("status") == "applied":
-        return {"ok": True, "already_applied": True, "proposal": target}
+    chat_endpoint = _find_route_endpoint(primary_router, "/threads/{thread_id}/chat")
+    alias_router = APIRouter()
 
-    prof = rt.db.get_active_profile(user["id"])
-    ctx = LanguageProposalContext(user_id=user["id"], profile_id=prof["id"], db=rt.db)
-    try:
-        res = rt.proposal_registry.apply_one(target, context=ctx, raise_on_error=True)
-    except ProposalError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    @alias_router.post("/api/tutor/threads/{thread_id}/stream")
+    async def stream_tutor_thread_alias(
+        thread_id: str,
+        body: _TutorStreamAliasPayload,
+        request: Request,
+        user: dict[str, Any] = Depends(get_current_user_dep),
+    ) -> StreamingResponse:
+        return await chat_endpoint(thread_id=thread_id, body=body, request=request, user=user)
 
-    updated = dict(res["proposal"])
-    updated["kind"] = updated["action"]
-    updated["applied_summary"] = res.get("summary", "")
-    proposals[idx] = updated
-    rt.db.update_message_proposals(user["id"], mid, proposals)
-    return {
-        "ok": True,
-        "summary": res.get("summary", ""),
-        "proposal": updated,
-        "undoable": bool(res.get("undoable")),
-        "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
-        "refresh_hints": list(res.get("refresh_hints") or []),
-        "data": dict(res.get("data") or {}),
-    }
-
-
-@router.post("/api/tutor/proposals/batch-apply")
-def batch_apply_proposals(
-    body: ProposalActionPayload,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
-    if body.proposal_id.strip():
-        ids.insert(0, body.proposal_id.strip())
-    ids = list(dict.fromkeys(ids))
-    if not ids:
-        raise HTTPException(status_code=400, detail="No proposal_ids provided to apply.")
-
-    prof = rt.db.get_active_profile(user["id"])
-    ctx = LanguageProposalContext(user_id=user["id"], profile_id=prof["id"], db=rt.db)
-
-    targets: list[tuple[str, dict[str, Any]]] = []
-    for pid in ids:
-        found = rt.db.find_proposal(user["id"], pid, message_id=body.message_id)
-        if found is not None:
-            mid, proposals, idx = found
-            targets.append((mid, proposals[idx]))
-
-    if not targets:
-        raise HTTPException(status_code=404, detail="No matching proposals found.")
-
-    batch_res = rt.proposal_registry.apply_batch([p for _, p in targets], context=ctx)
-    mid_by_pid = {str(p.get("id") or ""): mid for mid, p in targets}
-    for prop in [*(batch_res.get("applied") or []), *(batch_res.get("failed") or [])]:
-        if isinstance(prop, dict) and prop.get("id"):
-            updated = dict(prop)
-            updated["kind"] = updated.get("action") or updated.get("kind") or ""
-            if updated.get("meta", {}).get("result_summary"):
-                updated["applied_summary"] = updated["meta"]["result_summary"]
-            rt.db.replace_proposal(
-                user["id"],
-                str(updated["id"]),
-                updated,
-                message_id=mid_by_pid.get(str(updated["id"]), body.message_id),
-            )
-    return batch_res
-
-
-@router.post("/api/tutor/proposals/dismiss")
-def dismiss_proposal(
-    body: ProposalActionPayload,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
-    if body.proposal_id.strip():
-        ids.insert(0, body.proposal_id.strip())
-    ids = list(dict.fromkeys(ids))
-    if not ids:
-        raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
-
-    dismissed: list[dict[str, Any]] = []
-    for pid in ids:
-        found = rt.db.find_proposal(user["id"], pid, message_id=body.message_id)
-        if found is None:
-            if len(ids) == 1:
-                raise HTTPException(status_code=404, detail="Proposal not found.")
-            continue
-        mid, proposals, idx = found
-        target = proposals[idx]
-        if target.get("status") != "pending":
-            continue
-        res = rt.proposal_registry.dismiss_one(target, reason=body.reason)
-        updated = dict(res["proposal"])
-        updated["kind"] = updated["action"]
-        proposals[idx] = updated
-        rt.db.update_message_proposals(user["id"], mid, proposals)
-        dismissed.append(updated)
-
-    return {
-        "ok": True,
-        "proposal": dismissed[0] if dismissed else None,
-        "dismissed": dismissed,
-        "count": len(dismissed),
-    }
-
-
-@router.post("/api/tutor/proposals/{proposal_id}/undo")
-def undo_proposal(
-    proposal_id: str,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    found = rt.db.find_proposal(user["id"], proposal_id)
-    if found is None:
-        raise HTTPException(status_code=404, detail="Proposal not found.")
-    mid, proposals, idx = found
-    target = proposals[idx]
-    prof = rt.db.get_active_profile(user["id"])
-    ctx = LanguageProposalContext(user_id=user["id"], profile_id=prof["id"], db=rt.db)
-    try:
-        res = rt.proposal_registry.undo_applied(target, context=ctx)
-    except ProposalUndoExpiredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ProposalError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-    updated = dict(res["proposal"])
-    updated["kind"] = updated["action"]
-    proposals[idx] = updated
-    rt.db.update_message_proposals(user["id"], mid, proposals)
-    return {
-        "ok": True,
-        "proposal": updated,
-        "summary": res.get("summary", ""),
-        "refresh_hints": list(res.get("refresh_hints") or []),
-        "data": dict(res.get("data") or {}),
-    }
+    app.include_router(alias_router)
+    return primary_router

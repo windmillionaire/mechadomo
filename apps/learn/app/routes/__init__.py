@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.routes.advisor import router as advisor_router
+from app.routes.advisor import register_learn_advisor_routes
 from app.routes.atlas import router as atlas_router
 from app.routes.auth import router as auth_router
 from app.routes.cards import router as cards_router
@@ -19,7 +19,6 @@ ALL_ROUTERS: tuple[APIRouter, ...] = (
     shares_router,
     cards_router,
     atlas_router,
-    advisor_router,
 )
 
-__all__ = ["ALL_ROUTERS"]
+__all__ = ["ALL_ROUTERS", "register_learn_advisor_routes"]

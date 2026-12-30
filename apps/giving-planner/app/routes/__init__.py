@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.routes.advisor import router as advisor_router
+from app.routes.advisor import register_giving_advisor_routes
 from app.routes.auth import router as auth_router
 from app.routes.imports import router as imports_router
 from app.routes.ledger import router as ledger_router
@@ -15,15 +15,14 @@ ALL_ROUTERS = (
     orgs_router,
     imports_router,
     ledger_router,
-    advisor_router,
 )
 
 __all__ = [
     "ALL_ROUTERS",
-    "advisor_router",
     "auth_router",
     "imports_router",
     "ledger_router",
     "orgs_router",
     "overview_router",
+    "register_giving_advisor_routes",
 ]

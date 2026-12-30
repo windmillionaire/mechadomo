@@ -21,7 +21,11 @@ from tests.conftest import (
 
 def test_tutor_streaming_zero_leak_and_proposal_apply_plus_placement_and_export(tmp_path: Path) -> None:
     client, _, _ = signed_in_client(tmp_path)
+    # Missing thread lookups return 404 without creating phantom rows
+    assert client.get("/api/tutor/threads/thr_missing/messages").status_code == 404
+    assert client.get("/api/tutor/threads/thr_missing").status_code == 404
     threads = client.get("/api/tutor/threads").json()["threads"]
+    assert len(threads) == 1
     tid = threads[0]["id"]
 
     with client.stream("POST", f"/api/tutor/threads/{tid}/stream", json={"message": "Add bakery cards"}) as resp:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -45,32 +46,41 @@ async def upload_files(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    topic = db.get_topic(topic_id, user["id"])
-    if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found.")
-    topic_dir = ensure_topic_workspace(
-        cfg.users_dir,
-        user["id"],
-        topic_id,
-        topic_title=topic["title"],
-        topic_description=topic["description"],
-        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
-    )
-    incoming = await _extract_multipart_uploads(request)
-    saved = []
-    for original_name, raw in incoming:
-        try:
-            filename, mime, size = save_upload(topic_dir, original_name, raw)
-        except UploadError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        rec = db.add_upload(
-            topic_id=topic_id,
-            filename=filename,
-            original_name=original_name or filename,
-            mime_type=mime,
-            size_bytes=size,
+
+    def _prepare_topic_dir() -> Path:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        return ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
         )
-        saved.append(rec)
+
+    topic_dir = await asyncio.to_thread(_prepare_topic_dir)
+    incoming = await _extract_multipart_uploads(request)
+
+    def _save_all() -> list[dict[str, Any]]:
+        saved_records: list[dict[str, Any]] = []
+        for original_name, raw in incoming:
+            try:
+                filename, mime, size = save_upload(topic_dir, original_name, raw)
+            except UploadError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            rec = db.add_upload(
+                topic_id=topic_id,
+                filename=filename,
+                original_name=original_name or filename,
+                mime_type=mime,
+                size_bytes=size,
+            )
+            saved_records.append(rec)
+        return saved_records
+
+    saved = await asyncio.to_thread(_save_all)
     return {"uploads": saved}
 
 

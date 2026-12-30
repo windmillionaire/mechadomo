@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -46,7 +45,7 @@ def _sanitize_event_payload(item: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/api/places/autocomplete")
-async def api_places_autocomplete(
+def api_places_autocomplete(
     q: str = Query(..., min_length=2, max_length=140),
     city: str = Query(default=""),
     lat: float | None = Query(default=None),
@@ -58,8 +57,7 @@ async def api_places_autocomplete(
     prefs = db.get_preferences(user["email"])
     city_hint = city.strip() or prefs.get("home_city", "")
     autocomplete_fn = resolve_main_hook("autocomplete_places", autocomplete_places)
-    suggestions = await asyncio.to_thread(
-        autocomplete_fn,
+    suggestions = autocomplete_fn(
         q,
         api_key=cfg.google_places_api_key,
         city_hint=city_hint,
@@ -82,7 +80,7 @@ async def api_places_autocomplete(
 
 
 @router.get("/api/places/google-details")
-async def api_places_google_details(
+def api_places_google_details(
     place_id: str = Query(..., min_length=2, max_length=200),
     _user: dict[str, Any] = Depends(get_current_user),
     cfg: Settings = Depends(get_settings),
@@ -90,8 +88,7 @@ async def api_places_google_details(
     if not cfg.google_places_configured:
         raise HTTPException(status_code=503, detail="GOOGLE_PLACES_API_KEY is not configured.")
     details_fn = resolve_main_hook("get_place_details", get_place_details)
-    details = await asyncio.to_thread(
-        details_fn,
+    details = details_fn(
         place_id,
         api_key=cfg.google_places_api_key,
     )
@@ -101,18 +98,18 @@ async def api_places_google_details(
 
 
 @router.get("/api/places/reverse-geocode")
-async def api_places_reverse_geocode(
+def api_places_reverse_geocode(
     lat: float = Query(..., ge=-90.0, le=90.0),
     lng: float = Query(..., ge=-180.0, le=180.0),
     _user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     reverse_fn = resolve_main_hook("reverse_geocode_area", reverse_geocode_area)
-    resolved = await asyncio.to_thread(reverse_fn, lat, lng)
+    resolved = reverse_fn(lat, lng)
     return {"ok": True, **resolved}
 
 
 @router.get("/api/places/nearby")
-async def api_places_nearby(
+def api_places_nearby(
     lat: float = Query(..., ge=-90.0, le=90.0),
     lng: float = Query(..., ge=-180.0, le=180.0),
     radius_m: float = Query(default=75.0, ge=30.0, le=1500.0),
@@ -121,8 +118,7 @@ async def api_places_nearby(
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
     nearby_fn = resolve_main_hook("search_nearby_visitable_places", search_nearby_visitable_places)
-    spots, source = await asyncio.to_thread(
-        nearby_fn,
+    spots, source = nearby_fn(
         lat,
         lng,
         radius_m=radius_m,
@@ -192,7 +188,7 @@ def api_list_places(
 
 
 @router.post("/api/places")
-async def api_create_place(
+def api_create_place(
     body: PlaceCreateRequest,
     user: dict[str, Any] = Depends(get_current_user),
     cfg: Settings = Depends(get_settings),
@@ -208,8 +204,7 @@ async def api_create_place(
     verification_warning = ""
     if body.verify:
         verify_fn = resolve_main_hook("verify_place_candidate", verify_place_candidate)
-        verified = await asyncio.to_thread(
-            verify_fn,
+        verified = verify_fn(
             data,
             api_key=cfg.google_places_api_key,
         )
@@ -322,7 +317,7 @@ def api_delete_place(
 
 
 @router.post("/api/places/{place_id}/verify")
-async def api_verify_place(
+def api_verify_place(
     place_id: str,
     user: dict[str, Any] = Depends(get_current_user),
     cfg: Settings = Depends(get_settings),
@@ -332,8 +327,7 @@ async def api_verify_place(
     if existing is None:
         raise HTTPException(status_code=404, detail="Place not found.")
     verify_fn = resolve_main_hook("verify_place_candidate", verify_place_candidate)
-    verified = await asyncio.to_thread(
-        verify_fn,
+    verified = verify_fn(
         existing,
         api_key=cfg.google_places_api_key,
     )

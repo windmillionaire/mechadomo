@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import sentry_sdk
@@ -45,7 +47,7 @@ from toolbox_core.overrides import load_custom_prompt
 router = APIRouter()
 
 
-def _stream_trip_turn(
+async def _stream_trip_turn(
     *,
     cfg: Settings,
     db: Database,
@@ -63,25 +65,28 @@ def _stream_trip_turn(
     preferred_leg_id: str = "",
 ) -> StreamingResponse:
     trip_id = trip["id"]
-    trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
-    before_mtimes = snapshot_artifact_mtimes(trip_dir)
     auth_mode = agent_runner.auth_mode_for_role(user["role"])
 
-    session = db.get_agent_session(trip_id, user["id"])
-    existing_conv_id = session["agy_conversation_id"] if session else ""
+    def _init_turn() -> tuple[Path, dict[str, int], str, dict[str, Any]]:
+        t_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+        mtimes = snapshot_artifact_mtimes(t_dir)
+        sess = db.get_agent_session(trip_id, user["id"])
+        conv = sess["agy_conversation_id"] if sess else ""
+        created_turn = db.create_turn(
+            trip_id=trip_id,
+            user_id=user["id"],
+            user_email=user["email"],
+            user_name=user["name"],
+            auth_mode=auth_mode,
+            stage_context=stage_context,
+            user_prompt=display_prompt,
+            attachments=attachments,
+            model=model,
+            effort=effort,
+        )
+        return t_dir, mtimes, conv, created_turn
 
-    turn = db.create_turn(
-        trip_id=trip_id,
-        user_id=user["id"],
-        user_email=user["email"],
-        user_name=user["name"],
-        auth_mode=auth_mode,
-        stage_context=stage_context,
-        user_prompt=display_prompt,
-        attachments=attachments,
-        model=model,
-        effort=effort,
-    )
+    trip_dir, before_mtimes, existing_conv_id, turn = await asyncio.to_thread(_init_turn)
 
     async def event_stream() -> AsyncIterator[str]:
         started_payload = {
@@ -133,12 +138,13 @@ def _stream_trip_turn(
 
         try:
             async for ev in agent_runner.run_turn(**run_kwargs):
-                touch_app_activity(cfg)
+                await asyncio.to_thread(touch_app_activity, cfg)
                 etype = ev.get("type")
                 if etype == "init":
                     if ev.get("conversation_id"):
                         conv_id = ev["conversation_id"]
-                        db.upsert_agent_session(
+                        await asyncio.to_thread(
+                            db.upsert_agent_session,
                             trip_id,
                             user["id"],
                             agy_conversation_id=conv_id,
@@ -178,7 +184,8 @@ def _stream_trip_turn(
                 elif etype == "result":
                     if ev.get("conversation_id"):
                         conv_id = ev["conversation_id"]
-                        db.upsert_agent_session(
+                        await asyncio.to_thread(
+                            db.upsert_agent_session,
                             trip_id,
                             user["id"],
                             agy_conversation_id=conv_id,
@@ -189,7 +196,12 @@ def _stream_trip_turn(
                     final_error = str(ev.get("error") or "")
                     raw_usage = ev.get("usage") or {}
                     if ev.get("usage_is_cumulative"):
-                        prior = db.session_token_totals(trip_id, user["id"], exclude_turn_id=turn["id"])
+                        prior = await asyncio.to_thread(
+                            db.session_token_totals,
+                            trip_id,
+                            user["id"],
+                            exclude_turn_id=turn["id"],
+                        )
                         usage_obj = {
                             k: (
                                 int(raw_usage.get(k) or 0) - prior[k]
@@ -207,45 +219,71 @@ def _stream_trip_turn(
             final_error = str(exc)
             yield sse_event("error", {"turn_id": turn["id"], "error": final_error})
         finally:
-            db.finish_turn(
-                turn["id"],
-                status=final_status,
-                response_md=final_response or "".join(deltas),
-                steps=steps,
-                error=final_error,
-                input_tokens=int(usage_obj.get("input_tokens") or 0),
-                output_tokens=int(usage_obj.get("output_tokens") or 0),
-                thinking_tokens=int(usage_obj.get("thinking_tokens") or 0),
-                cache_read_tokens=int(usage_obj.get("cache_read_tokens") or 0),
-                duration_seconds=duration_s,
-            )
-            if conv_id:
-                db.upsert_agent_session(
-                    trip_id,
-                    user["id"],
-                    agy_conversation_id=conv_id,
-                    last_synced_seq=turn["seq"],
+
+            def _finish_db() -> None:
+                db.finish_turn(
+                    turn["id"],
+                    status=final_status,
+                    response_md=final_response or "".join(deltas),
+                    steps=steps,
+                    error=final_error,
+                    input_tokens=int(usage_obj.get("input_tokens") or 0),
+                    output_tokens=int(usage_obj.get("output_tokens") or 0),
+                    thinking_tokens=int(usage_obj.get("thinking_tokens") or 0),
+                    cache_read_tokens=int(usage_obj.get("cache_read_tokens") or 0),
+                    duration_seconds=duration_s,
                 )
+                if conv_id:
+                    db.upsert_agent_session(
+                        trip_id,
+                        user["id"],
+                        agy_conversation_id=conv_id,
+                        last_synced_seq=turn["seq"],
+                    )
 
-        artifacts, open_artifact_id = sync_workspace_artifacts_to_db(
-            db,
-            trip_id,
-            trip_dir,
-            actor_email=user["email"],
-            actor_name=user["name"],
-            before_mtimes=before_mtimes,
-            preferred_slug=preferred_slug,
-            preferred_leg_id=preferred_leg_id,
-        )
+            await asyncio.to_thread(_finish_db)
 
-        plan_result = consume_workspace_plan_updates(
-            db,
-            trip_id,
-            trip_dir,
-            turn_id=turn["id"],
-            actor_email=user["email"],
-            actor_name=user["name"],
-            actor_role=user["role"],
+        def _post_process_workspace() -> tuple[
+            list[dict[str, Any]],
+            str | None,
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+            list[dict[str, Any]] | None,
+        ]:
+            synced_artifacts, opened_id = sync_workspace_artifacts_to_db(
+                db,
+                trip_id,
+                trip_dir,
+                actor_email=user["email"],
+                actor_name=user["name"],
+                before_mtimes=before_mtimes,
+                preferred_slug=preferred_slug,
+                preferred_leg_id=preferred_leg_id,
+            )
+            plan_res = consume_workspace_plan_updates(
+                db,
+                trip_id,
+                trip_dir,
+                turn_id=turn["id"],
+                actor_email=user["email"],
+                actor_name=user["name"],
+                actor_role=user["role"],
+            )
+            bundle_res: dict[str, Any] | None = None
+            fresh_trip_res: dict[str, Any] | None = None
+            pending_list_res: list[dict[str, Any]] | None = None
+            if plan_res:
+                ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+                if plan_res["mode"] == "applied":
+                    bundle_res = schedule_bundle(db, trip_id)
+                    fresh_trip_res = db.get_trip(trip_id)
+                elif plan_res["mode"] == "pending":
+                    pending_list_res = db.list_pending_plan_updates(trip_id)
+            return synced_artifacts, opened_id, plan_res, bundle_res, fresh_trip_res, pending_list_res
+
+        artifacts, open_artifact_id, plan_result, bundle, fresh_trip, pending_list = await asyncio.to_thread(
+            _post_process_workspace
         )
 
         done_payload: dict[str, Any] = {
@@ -266,10 +304,7 @@ def _stream_trip_turn(
         }
 
         if plan_result:
-            ensure_trip_workspace(cfg.trips_dir, db, trip_id)
-            if plan_result["mode"] == "applied":
-                bundle = schedule_bundle(db, trip_id)
-                fresh_trip = db.get_trip(trip_id)
+            if plan_result["mode"] == "applied" and bundle is not None:
                 done_payload["plan_applied"] = plan_result
                 done_payload["schedule_bundle"] = bundle
                 if fresh_trip:
@@ -277,8 +312,7 @@ def _stream_trip_turn(
                 event_hub.publish(trip_id, "decision_updated", bundle)
                 if fresh_trip and plan_result.get("current_stage"):
                     event_hub.publish(trip_id, "trip_updated", {"trip": fresh_trip})
-            elif plan_result["mode"] == "pending":
-                pending_list = db.list_pending_plan_updates(trip_id)
+            elif plan_result["mode"] == "pending" and pending_list is not None:
                 done_payload["pending_plan_updates"] = pending_list
                 done_payload["pending_update_created"] = plan_result["pending_update"]
                 event_hub.publish(
@@ -313,39 +347,43 @@ async def create_turn_stream(
     if not prompt_text:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
-    trip = require_trip(request, trip_id, user)
-    if agent_runner.is_running(trip_id):
-        raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
+    def _prepare_turn() -> tuple[dict[str, Any], str, str, list[str], str, str]:
+        trip = require_trip(request, trip_id, user)
+        if agent_runner.is_running(trip_id):
+            raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
 
-    check_member_budget(cfg, db, user)
+        check_member_budget(cfg, db, user)
 
-    known_files = {u["filename"] for u in db.list_uploads(trip_id)}
-    attachments = [name for name in body.attachments if name in known_files]
-    stage = body.stage_context if body.stage_context in STAGES else trip["current_stage"]
-    model = resolve_model(cfg, user, body.model, trip["model"], "chat")
-    effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
+        known_files = {u["filename"] for u in db.list_uploads(trip_id)}
+        attachments = [name for name in body.attachments if name in known_files]
+        stage = body.stage_context if body.stage_context in STAGES else trip["current_stage"]
+        model = resolve_model(cfg, user, body.model, trip["model"], "chat")
+        effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
 
-    session = db.get_agent_session(trip_id, user["id"])
-    last_seq = session["last_synced_seq"] if session else 0
-    intervening = db.turns_after_seq(trip_id, last_seq)
-    viewer_tz = resolve_request_tz(request)
+        session = db.get_agent_session(trip_id, user["id"])
+        last_seq = session["last_synced_seq"] if session else 0
+        intervening = db.turns_after_seq(trip_id, last_seq)
+        viewer_tz = resolve_request_tz(request)
 
-    custom_prompt = load_custom_prompt(cfg.data_dir)
-    effective_prompt = build_turn_prompt(
-        speaker_name=user["name"],
-        speaker_role=user["role"],
-        stage_context=stage,
-        user_prompt=prompt_text,
-        attachments=attachments,
-        viewing_context=body.viewing_context,
-        intervening_turns=intervening,
-        is_first_for_speaker=session is None,
-        viewer_date=today_iso_in_tz(viewer_tz),
-        viewer_tz=viewer_tz,
-        custom_prompt=custom_prompt if session is None else "",
-    )
+        custom_prompt = load_custom_prompt(cfg.data_dir)
+        effective_prompt = build_turn_prompt(
+            speaker_name=user["name"],
+            speaker_role=user["role"],
+            stage_context=stage,
+            user_prompt=prompt_text,
+            attachments=attachments,
+            viewing_context=body.viewing_context,
+            intervening_turns=intervening,
+            is_first_for_speaker=session is None,
+            viewer_date=today_iso_in_tz(viewer_tz),
+            viewer_tz=viewer_tz,
+            custom_prompt=custom_prompt if session is None else "",
+        )
+        return trip, stage, effective_prompt, attachments, model, effort
 
-    return _stream_trip_turn(
+    trip, stage, effective_prompt, attachments, model, effort = await asyncio.to_thread(_prepare_turn)
+
+    return await _stream_trip_turn(
         cfg=cfg,
         db=db,
         agent_runner=agent_runner,
@@ -373,71 +411,77 @@ async def generate_artifact_stream(
     agent_runner = get_runner(request)
     event_hub = get_event_hub(request)
 
-    trip = require_trip(request, trip_id, user)
-    if agent_runner.is_running(trip_id):
-        raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
+    def _prepare_artifact() -> tuple[dict[str, Any], str, str, str, str, str, str, str]:
+        trip = require_trip(request, trip_id, user)
+        if agent_runner.is_running(trip_id):
+            raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
 
-    check_member_budget(cfg, db, user)
+        check_member_budget(cfg, db, user)
 
-    existing = db.get_artifact(trip_id, body.artifact_id) if body.artifact_id else None
-    if body.artifact_id and not existing:
-        raise HTTPException(status_code=404, detail="Artifact to refine not found.")
+        existing = db.get_artifact(trip_id, body.artifact_id) if body.artifact_id else None
+        if body.artifact_id and not existing:
+            raise HTTPException(status_code=404, detail="Artifact to refine not found.")
 
-    tpl = existing["template_type"] if existing else body.template_type
-    if tpl not in TEMPLATE_CATALOG:
-        raise HTTPException(status_code=400, detail=f"Unknown template '{tpl}'.")
+        tpl = existing["template_type"] if existing else body.template_type
+        if tpl not in TEMPLATE_CATALOG:
+            raise HTTPException(status_code=400, detail=f"Unknown template '{tpl}'.")
 
-    stage = body.stage if body.stage in STAGES else (existing["stage"] if existing else TEMPLATE_CATALOG[tpl]["stage"])
-    leg_id = body.leg_id or (existing["leg_id"] if existing else "")
-    leg_name = ""
-    if leg_id:
-        for leg in db.list_legs(trip_id):
-            if leg["id"] == leg_id:
-                leg_name = leg["name"]
-                break
+        stage = body.stage if body.stage in STAGES else (existing["stage"] if existing else TEMPLATE_CATALOG[tpl]["stage"])
+        leg_id = body.leg_id or (existing["leg_id"] if existing else "")
+        leg_name = ""
+        if leg_id:
+            for leg in db.list_legs(trip_id):
+                if leg["id"] == leg_id:
+                    leg_name = leg["name"]
+                    break
 
-    if existing:
-        slug = existing["slug"]
-    else:
-        existing_slugs = {a["slug"] for a in db.list_artifacts(trip_id)}
-        hint = f"{leg_name}-{tpl.replace('_', '-')}" if leg_name else tpl.replace("_", "-")
-        slug = next_artifact_slug(existing_slugs, tpl, hint)
+        if existing:
+            slug = existing["slug"]
+        else:
+            existing_slugs = {a["slug"] for a in db.list_artifacts(trip_id)}
+            hint = f"{leg_name}-{tpl.replace('_', '-')}" if leg_name else tpl.replace("_", "-")
+            slug = next_artifact_slug(existing_slugs, tpl, hint)
 
-    option_count = max(2, min(10, int(body.option_count or 4)))
-    display_prompt, gen_instructions = build_generate_artifact_prompts(
-        template_type=tpl,
-        slug=slug,
-        stage=stage,
-        focus=body.focus,
-        option_count=option_count,
-        leg_name=leg_name,
-        existing_artifact=existing,
+        option_count = max(2, min(10, int(body.option_count or 4)))
+        display_prompt, gen_instructions = build_generate_artifact_prompts(
+            template_type=tpl,
+            slug=slug,
+            stage=stage,
+            focus=body.focus,
+            option_count=option_count,
+            leg_name=leg_name,
+            existing_artifact=existing,
+        )
+
+        session = db.get_agent_session(trip_id, user["id"])
+        last_seq = session["last_synced_seq"] if session else 0
+        intervening = db.turns_after_seq(trip_id, last_seq)
+        viewer_tz = resolve_request_tz(request)
+
+        custom_prompt = load_custom_prompt(cfg.data_dir)
+        effective_prompt = build_turn_prompt(
+            speaker_name=user["name"],
+            speaker_role=user["role"],
+            stage_context=stage,
+            user_prompt=gen_instructions,
+            attachments=[],
+            intervening_turns=intervening,
+            is_first_for_speaker=session is None,
+            viewer_date=today_iso_in_tz(viewer_tz),
+            viewer_tz=viewer_tz,
+            custom_prompt=custom_prompt if session is None else "",
+        )
+
+        workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")
+        model = resolve_model(cfg, user, body.model, trip["model"], workflow)
+        effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
+        return trip, stage, display_prompt, effective_prompt, model, effort, slug, leg_id
+
+    trip, stage, display_prompt, effective_prompt, model, effort, slug, leg_id = await asyncio.to_thread(
+        _prepare_artifact
     )
 
-    session = db.get_agent_session(trip_id, user["id"])
-    last_seq = session["last_synced_seq"] if session else 0
-    intervening = db.turns_after_seq(trip_id, last_seq)
-    viewer_tz = resolve_request_tz(request)
-
-    custom_prompt = load_custom_prompt(cfg.data_dir)
-    effective_prompt = build_turn_prompt(
-        speaker_name=user["name"],
-        speaker_role=user["role"],
-        stage_context=stage,
-        user_prompt=gen_instructions,
-        attachments=[],
-        intervening_turns=intervening,
-        is_first_for_speaker=session is None,
-        viewer_date=today_iso_in_tz(viewer_tz),
-        viewer_tz=viewer_tz,
-        custom_prompt=custom_prompt if session is None else "",
-    )
-
-    workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")
-    model = resolve_model(cfg, user, body.model, trip["model"], workflow)
-    effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
-
-    return _stream_trip_turn(
+    return await _stream_trip_turn(
         cfg=cfg,
         db=db,
         agent_runner=agent_runner,
@@ -462,7 +506,7 @@ async def cancel_turn(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, bool]:
     agent_runner = get_runner(request)
-    require_trip(request, trip_id, user)
+    await asyncio.to_thread(require_trip, request, trip_id, user)
     active = agent_runner.active_turn_info(trip_id)
     if not active:
         return {"canceled": False}

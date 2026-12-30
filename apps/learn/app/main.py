@@ -12,7 +12,7 @@ from app.artifact_auth import LearnTokenSigner
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_learn_advisor_routes
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, public_config_payload
 from toolbox_core.app_routes import (
     make_current_user_dependency,
@@ -36,7 +36,6 @@ def create_learn_app(
     signer = LearnTokenSigner(cfg.app_secret_key)
     proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
     runner = agent_runner or LearnAgentRunner(cfg, proposal_registry=proposal_registry)
-    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     app = FastAPI(title="Learn", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
@@ -44,7 +43,6 @@ def create_learn_app(
     app.state.signer = signer
     app.state.proposal_registry = proposal_registry
     app.state.runner = runner
-    app.state.applied_proposals_cache = applied_proposals_cache
 
     install_origin_csrf_middleware(
         app,
@@ -150,6 +148,15 @@ def create_learn_app(
         include_dev_login=True,
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
+    )
+
+    register_learn_advisor_routes(
+        app,
+        cfg=cfg,
+        db=db,
+        signer=signer,
+        proposal_registry=proposal_registry,
+        get_current_user_dep=_require_user,
     )
 
     for router in ALL_ROUTERS:

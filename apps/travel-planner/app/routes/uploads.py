@@ -59,29 +59,34 @@ async def upload_files(
     cfg = get_settings(request)
     db = get_db(request)
     event_hub = get_event_hub(request)
-    require_trip(request, trip_id, user)
+    await asyncio.to_thread(require_trip, request, trip_id, user)
     _, uploaded_files = await _parse_request_form(request)
     if not uploaded_files:
         raise HTTPException(status_code=422, detail="At least one file is required.")
-    trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
-    saved = []
-    for _field_name, orig_name, _ct, raw in uploaded_files:
-        try:
-            filename, mime, size = save_upload(trip_dir, orig_name or "upload", raw)
-        except UploadError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        rec = db.add_upload(
-            trip_id=trip_id,
-            uploaded_by_email=user["email"],
-            uploaded_by_name=user["name"],
-            filename=filename,
-            original_name=orig_name or filename,
-            mime_type=mime,
-            size_bytes=size,
-            offline_include=mime == "application/pdf",
-        )
-        saved.append(rec)
-    event_hub.publish(trip_id, "uploads_updated", {"uploads": db.list_uploads(trip_id)})
+
+    def _save_all() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+        saved_records: list[dict[str, Any]] = []
+        for _field_name, orig_name, _ct, raw in uploaded_files:
+            try:
+                filename, mime, size = save_upload(trip_dir, orig_name or "upload", raw)
+            except UploadError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            rec = db.add_upload(
+                trip_id=trip_id,
+                uploaded_by_email=user["email"],
+                uploaded_by_name=user["name"],
+                filename=filename,
+                original_name=orig_name or filename,
+                mime_type=mime,
+                size_bytes=size,
+                offline_include=mime == "application/pdf",
+            )
+            saved_records.append(rec)
+        return saved_records, db.list_uploads(trip_id)
+
+    saved, all_uploads = await asyncio.to_thread(_save_all)
+    event_hub.publish(trip_id, "uploads_updated", {"uploads": all_uploads})
     return {"uploads": saved}
 
 
@@ -166,9 +171,14 @@ async def extract_booking_from_screenshot(
     db = get_db(request)
     event_hub = get_event_hub(request)
     booking_extractor = get_extractor(request)
-    trip = require_trip(request, trip_id, user)
-    check_member_budget(cfg, db, user, api_key_call=True)
-    trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+
+    def _preflight() -> tuple[dict[str, Any], Any]:
+        loaded_trip = require_trip(request, trip_id, user)
+        check_member_budget(cfg, db, user, api_key_call=True)
+        loaded_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+        return loaded_trip, loaded_dir
+
+    trip, trip_dir = await asyncio.to_thread(_preflight)
 
     form_fields, form_files = await _parse_request_form(
         request,
@@ -182,79 +192,96 @@ async def extract_booking_from_screenshot(
     template_type = form_fields.get("template_type", "")
     existing_title = form_fields.get("existing_title", "")
     first_file = form_files[0] if form_files else None
-
-    upload_record: dict[str, Any] | None = None
-    file_bytes = b""
-    mime = ""
     clean_snippet = snippet_text.strip()[:8000]
-    if first_file is not None:
-        _field_name, orig_name, _ct, raw = first_file
-        try:
-            saved_name, mime, size = save_upload(trip_dir, orig_name or "screenshot.png", raw)
-        except UploadError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if mime not in SUPPORTED_EXTRACT_MIMES:
-            (trip_dir / "uploads" / saved_name).unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=400,
-                detail="Please paste or select an image (PNG, JPEG, WebP, GIF, HEIC) or PDF confirmation.",
-            )
-        saved_path = (trip_dir / "uploads" / saved_name).resolve()
-        file_bytes = saved_path.read_bytes()
-        upload_record = db.add_upload(
-            trip_id=trip_id,
-            uploaded_by_email=user["email"],
-            uploaded_by_name=user["name"],
-            filename=saved_name,
-            original_name=orig_name or saved_name,
-            mime_type=mime,
-            size_bytes=size,
-            offline_include=True,
-        )
-        all_uploads = db.list_uploads(trip_id)
-        event_hub.publish(trip_id, "uploads_updated", {"uploads": all_uploads})
-    elif existing_filename.strip():
-        clean_name = existing_filename.strip()
-        if "/" in clean_name or "\\" in clean_name or ".." in clean_name or clean_name.startswith("."):
-            raise HTTPException(status_code=400, detail="Invalid filename.")
-        uploads_root = (cfg.trips_dir / trip_id / "uploads").resolve()
-        candidate = (uploads_root / clean_name).resolve()
-        try:
-            candidate.relative_to(uploads_root)
-        except ValueError as exc:
-            raise HTTPException(status_code=403, detail="Invalid path.") from exc
-        if not candidate.is_file():
-            raise HTTPException(status_code=404, detail="Attached file not found.")
-        all_uploads = db.list_uploads(trip_id)
-        upload_record = next((u for u in all_uploads if u["filename"] == clean_name), None)
-        mime = (
-            upload_record["mime_type"]
-            if upload_record and upload_record.get("mime_type")
-            else (mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
-        )
-        if mime not in SUPPORTED_EXTRACT_MIMES:
-            raise HTTPException(
-                status_code=400,
-                detail="Selected attachment is not an image or PDF that Helium can read.",
-            )
-        file_bytes = candidate.read_bytes()
-    elif clean_snippet:
-        all_uploads = db.list_uploads(trip_id)
-    else:
-        raise HTTPException(status_code=400, detail="Paste or choose a screenshot, PDF, or text snippet first.")
 
-    legs = db.list_legs(trip_id)
-    decisions = db.list_decisions(trip_id)
-    schedule_items = db.list_schedule_items(trip_id)
-    days = resolve_trip_days(legs, decisions, schedule_items)
-    trip_context = {
-        "trip_title": trip.get("title", ""),
-        "legs": legs,
-        "days": days,
-        "stage": stage.strip(),
-        "template_type": template_type.strip(),
-        "existing_title": existing_title.strip()[:160],
-    }
+    def _stage_input_and_context() -> tuple[
+        bytes,
+        str,
+        dict[str, Any] | None,
+        list[dict[str, Any]],
+        dict[str, Any],
+        bool,
+    ]:
+        upload_rec: dict[str, Any] | None = None
+        raw_file_bytes = b""
+        resolved_mime = ""
+        publish_uploads = False
+
+        if first_file is not None:
+            _field_name, orig_name, _ct, raw = first_file
+            try:
+                saved_name, resolved_mime, size = save_upload(trip_dir, orig_name or "screenshot.png", raw)
+            except UploadError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if resolved_mime not in SUPPORTED_EXTRACT_MIMES:
+                (trip_dir / "uploads" / saved_name).unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please paste or select an image (PNG, JPEG, WebP, GIF, HEIC) or PDF confirmation.",
+                )
+            saved_path = (trip_dir / "uploads" / saved_name).resolve()
+            raw_file_bytes = saved_path.read_bytes()
+            upload_rec = db.add_upload(
+                trip_id=trip_id,
+                uploaded_by_email=user["email"],
+                uploaded_by_name=user["name"],
+                filename=saved_name,
+                original_name=orig_name or saved_name,
+                mime_type=resolved_mime,
+                size_bytes=size,
+                offline_include=True,
+            )
+            uploads_list = db.list_uploads(trip_id)
+            publish_uploads = True
+        elif existing_filename.strip():
+            clean_name = existing_filename.strip()
+            if "/" in clean_name or "\\" in clean_name or ".." in clean_name or clean_name.startswith("."):
+                raise HTTPException(status_code=400, detail="Invalid filename.")
+            uploads_root = (cfg.trips_dir / trip_id / "uploads").resolve()
+            candidate = (uploads_root / clean_name).resolve()
+            try:
+                candidate.relative_to(uploads_root)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail="Invalid path.") from exc
+            if not candidate.is_file():
+                raise HTTPException(status_code=404, detail="Attached file not found.")
+            uploads_list = db.list_uploads(trip_id)
+            upload_rec = next((u for u in uploads_list if u["filename"] == clean_name), None)
+            resolved_mime = (
+                upload_rec["mime_type"]
+                if upload_rec and upload_rec.get("mime_type")
+                else (mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
+            )
+            if resolved_mime not in SUPPORTED_EXTRACT_MIMES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Selected attachment is not an image or PDF that Helium can read.",
+                )
+            raw_file_bytes = candidate.read_bytes()
+        elif clean_snippet:
+            uploads_list = db.list_uploads(trip_id)
+        else:
+            raise HTTPException(status_code=400, detail="Paste or choose a screenshot, PDF, or text snippet first.")
+
+        legs = db.list_legs(trip_id)
+        decisions = db.list_decisions(trip_id)
+        schedule_items = db.list_schedule_items(trip_id)
+        days = resolve_trip_days(legs, decisions, schedule_items)
+        ctx = {
+            "trip_title": trip.get("title", ""),
+            "legs": legs,
+            "days": days,
+            "stage": stage.strip(),
+            "template_type": template_type.strip(),
+            "existing_title": existing_title.strip()[:160],
+        }
+        return raw_file_bytes, resolved_mime, upload_rec, uploads_list, ctx, publish_uploads
+
+    file_bytes, mime, upload_record, all_uploads, trip_context, should_publish = await asyncio.to_thread(
+        _stage_input_and_context
+    )
+    if should_publish:
+        event_hub.publish(trip_id, "uploads_updated", {"uploads": all_uploads})
 
     extract_kwargs: dict[str, Any] = {
         "raw_bytes": file_bytes,
@@ -277,7 +304,8 @@ async def extract_booking_from_screenshot(
     usage = result.get("usage") or {}
     model_used = str(result.get("model") or "gemini-helium")
     if usage:
-        db.record_api_usage(
+        await asyncio.to_thread(
+            db.record_api_usage,
             user["id"],
             workflow="booking_extract",
             model=model_used,

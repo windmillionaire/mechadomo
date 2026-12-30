@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import shutil
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.routes.deps import (
@@ -17,9 +16,15 @@ from app.routes.deps import (
     get_db,
     get_settings,
 )
-from app.routes.schemas import CauseCreateRequest, CauseUpdateRequest, SettingsUpdateRequest
+from app.routes.schemas import (
+    CauseCreateRequest,
+    CauseUpdateRequest,
+    ClearSampleRequest,
+    SettingsUpdateRequest,
+)
 from toolbox_core.csv_safe import sanitize_csv_row
-from toolbox_core.uploads import read_request_body_capped
+
+_OPTIONAL_CLEAR_BODY = Body(default=None)
 
 router = APIRouter()
 
@@ -73,25 +78,15 @@ def api_seed_sample(request: Request, user: dict[str, Any] = Depends(get_current
 
 
 @router.post("/api/sample/clear")
-async def api_clear_sample(
+def api_clear_sample(
     request: Request,
     force: bool = Query(default=False),
+    body: ClearSampleRequest | None = _OPTIONAL_CLEAR_BODY,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    eff_force = bool(force)
-    if not eff_force:
-        ctype = (request.headers.get("content-type") or "").lower()
-        if "application/json" in ctype:
-            raw_body = await read_request_body_capped(request, 64 * 1024)
-            if raw_body:
-                try:
-                    parsed = json.loads(raw_body.decode("utf-8"))
-                    if isinstance(parsed, dict) and parsed.get("force") is True:
-                        eff_force = True
-                except (ValueError, UnicodeDecodeError):
-                    pass
+    eff_force = bool(force or (body is not None and body.force))
 
     if not eff_force:
         try:

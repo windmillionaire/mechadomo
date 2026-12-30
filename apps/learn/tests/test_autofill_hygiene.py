@@ -227,6 +227,10 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     assert client.post("/api/auth/dev").status_code == 200
 
     lsn = client.post("/api/lessons", json={"topic": "Noether's Theorem", "domain_key": "physics"}).json()["lesson"]
+    # Missing thread lookups return 404 without creating phantom rows
+    assert client.get("/api/advisor/threads/thr_missing").status_code == 404
+    assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
+    assert client.get("/api/advisor/threads").json()["threads"] == []
     thread = client.post("/api/advisor/threads", json={"lesson_id": lsn["id"], "title": "Physics"}).json()["thread"]
 
     # 1. Stream chat turn and verify clean prose + structured proposals persisted in DB (zero raw fences)
@@ -238,6 +242,9 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
         assert resp.status_code == 200
         body = "".join(resp.iter_text())
     assert '"type": "done"' in body
+    assert '"artifacts":' in body
+    assert '"artifact_token":' in body
+    assert '"artifact_origin":' in body
 
     fetched = client.get(f"/api/advisor/threads/{thread['id']}").json()["thread"]
     assistant_msgs = [m for m in fetched["messages"] if m["role"] == "assistant"]

@@ -219,11 +219,15 @@ async def extract_cards_route(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    enforce_usage_caps(rt, user)
+    await asyncio.to_thread(enforce_usage_caps, rt, user)
     fields, files = await parse_form_or_json(request, max_file_bytes=DEFAULT_MAX_MEDIA_BYTES)
     text = fields.get("text", "")
     pid = fields.get("profile_id", "").strip()
-    prof = (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])
+
+    def _resolve_profile() -> dict[str, Any]:
+        return (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])
+
+    prof = await asyncio.to_thread(_resolve_profile)
     media_tuple = files.get("file") or files.get("image") or files.get("media")
     media_bytes = media_tuple[0] if media_tuple else None
     mime_type = media_tuple[1] if media_tuple else ""

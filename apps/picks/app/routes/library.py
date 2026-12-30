@@ -122,7 +122,7 @@ async def quick_add_library(
     cfg = get_settings(request)
     db = get_db(request)
     sync_mgr = get_sync_mgr(request)
-    check_picks_usage_budget(cfg, db, user)
+    await asyncio.to_thread(check_picks_usage_budget, cfg, db, user)
     parsed = await parse_media_research_request(request)
     raw_medium = parsed["medium"]
     combined_query = parsed["query"]
@@ -161,48 +161,49 @@ async def quick_add_library(
         )
     except ExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    record_ai_usage(
-        db,
-        user["email"],
-        workflow="quick_add",
-        model=str(researched.get("model_used") or ""),
-        usage=researched.get("usage"),
-        auth_mode=str(researched.get("auth_mode") or "api_key"),
-    )
-
-    resolved_medium = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
-    resolved_title = str(researched.get("title") or "").strip()
-    if not resolved_title:
-        raise HTTPException(
-            status_code=422,
-            detail="Could not identify a book or movie from that input.",
-        )
-
-    hook_active = sync_mgr.hook_path.is_file()
-    try:
-        item, created = db.upsert_item(
+    def _record_and_persist_quick_add() -> tuple[dict[str, Any], bool, bool]:
+        record_ai_usage(
+            db,
             user["email"],
-            medium=resolved_medium,
-            title=resolved_title,
-            creator=researched.get("creator", ""),
-            translator=researched.get("translator", "") if resolved_medium == "book" else "",
-            release_year=researched.get("release_year"),
-            genres=researched.get("genres") or [],
-            subgenre=researched.get("subgenre", ""),
-            description=researched.get("description", ""),
-            cover_url=researched.get("cover_url", ""),
-            trailer_url=researched.get("trailer_url", "") if resolved_medium == "movie" else "",
-            runtime_or_pages=researched.get("runtime_or_pages", ""),
-            status=status,
-            rating=rating,
-            source="manual",
-            mark_sync_pending=hook_active,
+            workflow="quick_add",
+            model=str(researched.get("model_used") or ""),
+            usage=researched.get("usage"),
+            auth_mode=str(researched.get("auth_mode") or "api_key"),
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        resolved_med = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
+        resolved_ttl = str(researched.get("title") or "").strip()
+        if not resolved_ttl:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not identify a book or movie from that input.",
+            )
+        hook_is_active = sync_mgr.hook_path.is_file()
+        try:
+            saved_item, was_created = db.upsert_item(
+                user["email"],
+                medium=resolved_med,
+                title=resolved_ttl,
+                creator=researched.get("creator", ""),
+                translator=researched.get("translator", "") if resolved_med == "book" else "",
+                release_year=researched.get("release_year"),
+                genres=researched.get("genres") or [],
+                subgenre=researched.get("subgenre", ""),
+                description=researched.get("description", ""),
+                cover_url=researched.get("cover_url", ""),
+                trailer_url=researched.get("trailer_url", "") if resolved_med == "movie" else "",
+                runtime_or_pages=researched.get("runtime_or_pages", ""),
+                status=status,
+                rating=rating,
+                source="manual",
+                mark_sync_pending=hook_is_active,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if hook_is_active:
+            sync_mgr.schedule_push(user["email"])
+        return saved_item, was_created, hook_is_active
 
-    if hook_active:
-        sync_mgr.schedule_push(user["email"])
+    item, created, hook_active = await asyncio.to_thread(_record_and_persist_quick_add)
     return {
         "item": item,
         "created": created,
@@ -221,7 +222,7 @@ async def research_preview_library(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    check_picks_usage_budget(cfg, db, user)
+    await asyncio.to_thread(check_picks_usage_budget, cfg, db, user)
     parsed = await parse_media_research_request(request)
     raw_medium = parsed["medium"]
     combined_query = parsed["query"]
@@ -255,7 +256,8 @@ async def research_preview_library(
         )
     except ExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    record_ai_usage(
+    await asyncio.to_thread(
+        record_ai_usage,
         db,
         user["email"],
         workflow="research_preview",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import shutil
 from typing import Any
 
@@ -48,7 +47,7 @@ def api_list_lessons(
 
 
 @router.post("/api/lessons")
-async def api_create_lesson(
+def api_create_lesson(
     body: LessonCreateRequest,
     request: Request,
     user: dict[str, Any] = Depends(require_user),
@@ -56,8 +55,7 @@ async def api_create_lesson(
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)
-    lesson, reused = await asyncio.to_thread(
-        create_lesson_sync,
+    lesson, reused = create_lesson_sync(
         cfg,
         db,
         signer,
@@ -122,7 +120,7 @@ def api_delete_lesson(
 
 
 @router.post("/api/lessons/{lesson_id}/deepen")
-async def api_deepen_lesson(
+def api_deepen_lesson(
     lesson_id: str,
     body: LessonDeepenRequest,
     request: Request,
@@ -138,8 +136,7 @@ async def api_deepen_lesson(
     prefs = db.get_preferences(user["id"])
     use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
     use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
-    extra, usage, model_used, auth_mode = await asyncio.to_thread(
-        learn_ai.deepen_lesson,
+    extra, usage, model_used, auth_mode = learn_ai.deepen_lesson(
         cfg,
         lesson_bundle=bundle,
         fast_mode=use_fast,
@@ -167,7 +164,7 @@ async def api_deepen_lesson(
 
 
 @router.post("/api/lessons/{lesson_id}/sections/{section_id}/expand")
-async def api_expand_section(
+def api_expand_section(
     lesson_id: str,
     section_id: str,
     body: SectionExpandRequest,
@@ -187,8 +184,7 @@ async def api_expand_section(
         return {"expansion": section["expansions"][0], "reused": True}
     prefs = db.get_preferences(user["id"])
     use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
-    expanded, usage, model_used = await asyncio.to_thread(
-        learn_ai.expand_section,
+    expanded, usage, model_used = learn_ai.expand_section(
         cfg,
         lesson_bundle=bundle,
         section=section,
@@ -328,7 +324,7 @@ def api_delete_artifact(
 
 
 @router.post("/api/lessons/{lesson_id}/quiz")
-async def api_create_quiz(
+def api_create_quiz(
     lesson_id: str,
     request: Request,
     user: dict[str, Any] = Depends(require_user),
@@ -339,8 +335,7 @@ async def api_create_quiz(
     bundle = db.get_lesson_bundle(user["id"], lesson_id)
     if not bundle:
         raise HTTPException(status_code=404, detail="Lesson not found.")
-    questions, usage, model_used = await asyncio.to_thread(
-        learn_ai.generate_quiz,
+    questions, usage, model_used = learn_ai.generate_quiz(
         cfg,
         lesson_bundle=bundle,
     )
@@ -351,7 +346,7 @@ async def api_create_quiz(
 
 
 @router.post("/api/quizzes/{quiz_id}/submit")
-async def api_submit_quiz(
+def api_submit_quiz(
     quiz_id: str,
     body: QuizSubmitRequest,
     request: Request,
@@ -402,8 +397,7 @@ async def api_submit_quiz(
                 }
             else:
                 total += 1
-                res, usage, model_used = await asyncio.to_thread(
-                    learn_ai.grade_short_answer,
+                res, usage, model_used = learn_ai.grade_short_answer(
                     cfg,
                     lesson_title=lesson_title,
                     question=q["prompt"],

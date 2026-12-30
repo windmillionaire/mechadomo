@@ -17,7 +17,7 @@ from app.config import (
 )
 from app.db import Database
 from app.proposals import build_proposal_registry
-from app.routes import ALL_ROUTERS
+from app.routes import ALL_ROUTERS, register_tutor_routes
 from app.routes.deps import AppRuntime, public_boot_config
 from app.starter_decks import PRESET_CATALOG
 from app.youtube import YouTubeCurator
@@ -156,8 +156,7 @@ def create_language_app(
         dev_login_aliases=("/api/auth/dev-login",),
     )
 
-    app.state.current_user = _current_user
-    app.state.runtime = AppRuntime(
+    runtime = AppRuntime(
         cfg=cfg,
         db=db,
         signer=signer,
@@ -167,6 +166,10 @@ def create_language_app(
         proposal_registry=proposal_registry,
         agy_runner=agy_runner,
     )
+    app.state.current_user = _current_user
+    app.state.runtime = runtime
+
+    register_tutor_routes(app, rt=runtime, get_current_user_dep=_current_user)
 
     for router in ALL_ROUTERS:
         app.include_router(router)

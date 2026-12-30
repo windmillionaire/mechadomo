@@ -162,14 +162,20 @@ async def delete_trip(
     cfg = get_settings(request)
     db = get_db(request)
     agent_runner = get_runner(request)
-    require_trip(request, trip_id, admin)
+    await asyncio.to_thread(require_trip, request, trip_id, admin)
     if agent_runner.is_running(trip_id):
         await agent_runner.cancel(trip_id)
-    if not db.delete_trip(trip_id):
+
+    def _delete_and_purge() -> bool:
+        if not db.delete_trip(trip_id):
+            return False
+        trip_dir = (cfg.trips_dir / trip_id).resolve()
+        if trip_dir.is_dir():
+            shutil.rmtree(trip_dir, ignore_errors=True)
+        return True
+
+    if not await asyncio.to_thread(_delete_and_purge):
         raise HTTPException(status_code=404, detail="Trip not found.")
-    trip_dir = (cfg.trips_dir / trip_id).resolve()
-    if trip_dir.is_dir():
-        shutil.rmtree(trip_dir, ignore_errors=True)
     return {"ok": True}
 
 
@@ -183,8 +189,12 @@ async def trip_events_stream(
     db = get_db(request)
     agent_runner = get_runner(request)
     event_hub = get_event_hub(request)
-    require_trip(request, trip_id, user)
+    await asyncio.to_thread(require_trip, request, trip_id, user)
     queue = event_hub.subscribe(trip_id)
+
+    def _still_has_access() -> bool:
+        role = cfg.role_for_email(user["email"])
+        return bool(role and db.user_can_access_trip(trip_id, email=user["email"], role=role))
 
     async def _stream() -> AsyncIterator[str]:
         try:
@@ -196,10 +206,7 @@ async def trip_events_stream(
                 if await request.is_disconnected():
                     break
                 # Periodically re-verify allowlist & trip access without touching idle timer
-                role = cfg.role_for_email(user["email"])
-                if not role or not await asyncio.to_thread(
-                    db.user_can_access_trip, trip_id, email=user["email"], role=role
-                ):
+                if not await asyncio.to_thread(_still_has_access):
                     yield sse_event("access_revoked", {"reason": "Access removed"})
                     break
                 try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from toolbox_core.overrides import load_custom_prompt
 router = APIRouter()
 
 
-def stream_topic_turn(
+async def stream_topic_turn(
     *,
     cfg: Settings,
     db: Database,
@@ -52,7 +53,8 @@ def stream_topic_turn(
     """Create a turn record and stream sandboxed agent events over SSE."""
     topic_id = topic["id"]
     topic_level = normalize_study_level(topic.get("level"))
-    turn = db.create_turn(
+    turn = await asyncio.to_thread(
+        db.create_turn,
         topic_id=topic_id,
         user_prompt=display_prompt,
         attachments=attachments,
@@ -108,12 +110,17 @@ def stream_topic_turn(
 
         try:
             async for ev in agent_runner.run_turn(**run_kwargs):
-                touch_app_activity(cfg)
+                await asyncio.to_thread(touch_app_activity, cfg)
                 etype = ev.get("type")
                 if etype == "init":
                     if ev.get("conversation_id"):
                         conv_id = ev["conversation_id"]
-                        db.update_topic(topic_id, user["id"], agy_conversation_id=conv_id)
+                        await asyncio.to_thread(
+                            db.update_topic,
+                            topic_id,
+                            user["id"],
+                            agy_conversation_id=conv_id,
+                        )
                     yield sse_event("init", {"conversation_id": conv_id, "model": ev.get("model", model)})
                 elif etype == "delta":
                     text = str(ev.get("text") or "")
@@ -139,13 +146,22 @@ def stream_topic_turn(
                 elif etype == "result":
                     if ev.get("conversation_id"):
                         conv_id = ev["conversation_id"]
-                        db.update_topic(topic_id, user["id"], agy_conversation_id=conv_id)
+                        await asyncio.to_thread(
+                            db.update_topic,
+                            topic_id,
+                            user["id"],
+                            agy_conversation_id=conv_id,
+                        )
                     final_status = str(ev.get("status") or "SUCCESS")
                     final_response = str(ev.get("response") or "".join(deltas))
                     final_error = str(ev.get("error") or "")
                     raw_usage = ev.get("usage") or {}
                     if ev.get("usage_is_cumulative"):
-                        prior = db.topic_token_totals(topic_id, exclude_turn_id=turn["id"])
+                        prior = await asyncio.to_thread(
+                            db.topic_token_totals,
+                            topic_id,
+                            exclude_turn_id=turn["id"],
+                        )
                         usage_obj = {
                             k: (
                                 int(raw_usage.get(k) or 0) - prior[k]
@@ -163,7 +179,8 @@ def stream_topic_turn(
             final_error = str(exc)
             yield sse_event("error", {"error": final_error})
         finally:
-            db.finish_turn(
+            await asyncio.to_thread(
+                db.finish_turn,
                 turn["id"],
                 status=final_status,
                 response_md=final_response or "".join(deltas),
@@ -179,11 +196,11 @@ def stream_topic_turn(
         open_artifact_path: str | None = None
         if on_complete is not None:
             try:
-                open_artifact_path = on_complete()
+                open_artifact_path = await asyncio.to_thread(on_complete)
             except Exception as exc:  # noqa: BLE001
                 sentry_sdk.capture_exception(exc)
 
-        artifacts = discover_artifacts(topic_dir)
+        artifacts = await asyncio.to_thread(discover_artifacts, topic_dir)
         artifact_token = artifact_signer.sign_artifact_scope(user["id"], topic_id)
         done_payload: dict[str, Any] = {
             "turn_id": turn["id"],
@@ -231,7 +248,7 @@ async def cancel_turn(
 ) -> dict[str, bool]:
     db = get_db(request)
     agent_runner = get_runner(request)
-    topic = db.get_topic(topic_id, user["id"])
+    topic = await asyncio.to_thread(db.get_topic, topic_id, user["id"])
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found.")
     canceled = await agent_runner.cancel(topic_id)
@@ -254,44 +271,48 @@ async def create_turn_stream(
     if not prompt_text:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
-    topic = db.get_topic(topic_id, user["id"])
-    if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found.")
-    if agent_runner.is_running(topic_id):
-        raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
+    def _prepare_turn() -> tuple[dict[str, Any], Path, list[str], str, str, str]:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
 
-    check_member_budget(cfg, db, user)
+        check_member_budget(cfg, db, user)
 
-    known_files = {u["filename"] for u in db.list_uploads(topic_id)}
-    attachments = [name for name in body.attachments if name in known_files]
+        known_files = {u["filename"] for u in db.list_uploads(topic_id)}
+        attachments = [name for name in body.attachments if name in known_files]
 
-    model = resolve_model(cfg, user, body.model, topic["model"], "chat")
-    effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
-    topic_level = normalize_study_level(topic.get("level"))
-    topic_dir = ensure_topic_workspace(
-        cfg.users_dir,
-        user["id"],
-        topic_id,
-        topic_title=topic["title"],
-        topic_description=topic["description"],
-        topic_level=topic_level,
-    )
+        model = resolve_model(cfg, user, body.model, topic["model"], "chat")
+        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_level = normalize_study_level(topic.get("level"))
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic_level,
+        )
 
-    is_first_turn = not bool(topic["agy_conversation_id"])
-    prev_level = db.last_turn_level(topic_id)
-    level_changed = bool(prev_level and prev_level != topic_level)
-    custom_prompt = load_custom_prompt(cfg.data_dir)
-    effective_prompt = build_turn_prompt(
-        prompt_text,
-        attachments,
-        body.artifact_context,
-        topic_title=topic["title"] if is_first_turn else "",
-        topic_description=topic["description"] if is_first_turn else "",
-        topic_level=topic_level,
-        level_changed=level_changed,
-        custom_prompt=custom_prompt if is_first_turn else "",
-    )
-    return stream_topic_turn(
+        is_first_turn = not bool(topic["agy_conversation_id"])
+        prev_level = db.last_turn_level(topic_id)
+        level_changed = bool(prev_level and prev_level != topic_level)
+        custom_prompt = load_custom_prompt(cfg.data_dir)
+        effective_prompt = build_turn_prompt(
+            prompt_text,
+            attachments,
+            body.artifact_context,
+            topic_title=topic["title"] if is_first_turn else "",
+            topic_description=topic["description"] if is_first_turn else "",
+            topic_level=topic_level,
+            level_changed=level_changed,
+            custom_prompt=custom_prompt if is_first_turn else "",
+        )
+        return topic, topic_dir, attachments, model, effort, effective_prompt
+
+    topic, topic_dir, attachments, model, effort, effective_prompt = await asyncio.to_thread(_prepare_turn)
+    return await stream_topic_turn(
         cfg=cfg,
         db=db,
         artifact_signer=artifact_signer,

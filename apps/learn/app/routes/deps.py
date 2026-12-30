@@ -65,10 +65,6 @@ def get_proposal_registry(request: Request) -> ProposalRegistry:
     return request.app.state.proposal_registry
 
 
-def get_applied_proposals_cache(request: Request) -> dict[tuple[str, str], dict[str, Any]]:
-    return request.app.state.applied_proposals_cache
-
-
 def require_user(request: Request, response: Response) -> dict[str, Any]:
     return request.app.state.require_user(request, response)
 
