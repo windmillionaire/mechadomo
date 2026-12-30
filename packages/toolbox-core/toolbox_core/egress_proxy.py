@@ -17,6 +17,7 @@ import os
 import secrets
 import socket
 from collections.abc import Iterable
+from typing import Any
 from urllib.parse import urlsplit
 
 logger = logging.getLogger("toolbox_core.egress_proxy")
@@ -144,13 +145,13 @@ async def _pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                 break
             writer.write(chunk)
             await writer.drain()
-    except (OSError, asyncio.CancelledError):
+    except (OSError, asyncio.CancelledError, RuntimeError):
         pass
     finally:
         try:
-            if writer.can_write_eof():
+            if not writer.is_closing() and writer.can_write_eof():
                 writer.write_eof()
-        except OSError:
+        except (OSError, RuntimeError):
             pass
 
 
@@ -158,9 +159,16 @@ class SandboxEgressProxy:
     """Per-turn or shared stdlib asyncio HTTP CONNECT allowlist proxy."""
 
     @classmethod
-    def for_sandbox(cls) -> SandboxEgressProxy:
+    def for_sandbox(
+        cls,
+        *,
+        allowed_hosts: Iterable[str] | None = None,
+    ) -> SandboxEgressProxy:
         """Allocate from the ports permitted by the restricted network's host firewall."""
-        return cls(port_range=(DEFAULT_PROXY_PORT_START, DEFAULT_PROXY_PORT_END))
+        return cls(
+            port_range=(DEFAULT_PROXY_PORT_START, DEFAULT_PROXY_PORT_END),
+            allowed_hosts=allowed_hosts,
+        )
 
     def __init__(
         self,
@@ -185,6 +193,8 @@ class SandboxEgressProxy:
         self.auth_token = auth_token or secrets.token_hex(24)
         self.connect_timeout = float(connect_timeout)
         self._server: asyncio.AbstractServer | None = None
+        self._client_tasks: set[asyncio.Task[Any]] = set()
+        self._open_writers: set[asyncio.StreamWriter] = set()
         self.bound_port: int = 0
 
     @property
@@ -222,14 +232,59 @@ class SandboxEgressProxy:
             self.bound_port = int(sockets[0].getsockname()[1])
         return self.proxy_url
 
-    async def close(self) -> None:
-        if self._server is not None:
-            self._server.close()
+    async def close(self, timeout: float = 2.0) -> None:
+        server = self._server
+        self._server = None
+        if server is not None:
+            server.close()
+
+        # Abort/close all open client and upstream writers so lingering CONNECT
+        # tunnels terminate immediately instead of stalling wait_closed().
+        writers = list(self._open_writers)
+        self._open_writers.clear()
+        for writer in writers:
             try:
-                await self._server.wait_closed()
+                writer.close()
             except Exception:
                 pass
-            self._server = None
+            transport = getattr(writer, "transport", None)
+            if transport is not None:
+                try:
+                    transport.abort()
+                except Exception:
+                    pass
+
+        tasks = [task for task in self._client_tasks if not task.done()]
+        self._client_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=timeout,
+                )
+            except TimeoutError:
+                pass
+
+        if server is not None:
+            close_clients = getattr(server, "close_clients", None)
+            if callable(close_clients):
+                try:
+                    close_clients()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=timeout)
+            except TimeoutError:
+                abort_clients = getattr(server, "abort_clients", None)
+                if callable(abort_clients):
+                    try:
+                        abort_clients()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
     async def __aenter__(self) -> SandboxEgressProxy:
         await self.start()
@@ -257,19 +312,23 @@ class SandboxEgressProxy:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._client_tasks.add(current_task)
+        self._open_writers.add(writer)
         upstream_writer: asyncio.StreamWriter | None = None
         try:
-            raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
-        except Exception:
-            writer.close()
-            return
+            try:
+                raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
 
-        if len(raw_head) > _MAX_HEADER_BYTES:
-            await self._send_error(writer, "431 Request Header Fields Too Large", "Headers too large.")
-            writer.close()
-            return
+            if len(raw_head) > _MAX_HEADER_BYTES:
+                await self._send_error(writer, "431 Request Header Fields Too Large", "Headers too large.")
+                return
 
-        try:
             head_text = raw_head.decode("latin-1")
             lines = head_text.split("\r\n")
             req_line = lines[0].strip()
@@ -337,20 +396,44 @@ class SandboxEgressProxy:
                     asyncio.open_connection(resolved_ip, resolved_port),
                     timeout=self.connect_timeout,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 await self._send_error(writer, "502 Bad Gateway", f"Upstream connect failed: {exc}")
                 return
 
+            self._open_writers.add(upstream_writer)
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
 
             t1 = asyncio.create_task(_pipe_stream(reader, upstream_writer))
             t2 = asyncio.create_task(_pipe_stream(upstream_reader, writer))
-            await asyncio.gather(t1, t2, return_exceptions=True)
+            try:
+                _done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                if pending:
+                    _, still_pending = await asyncio.wait(pending, timeout=0.5)
+                    for task in still_pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+            except asyncio.CancelledError:
+                t1.cancel()
+                t2.cancel()
+                await asyncio.gather(t1, t2, return_exceptions=True)
+                raise
         finally:
             if upstream_writer is not None:
-                upstream_writer.close()
-            writer.close()
+                self._open_writers.discard(upstream_writer)
+                try:
+                    upstream_writer.close()
+                except Exception:
+                    pass
+            self._open_writers.discard(writer)
+            try:
+                writer.close()
+            except Exception:
+                pass
+            if current_task is not None:
+                self._client_tasks.discard(current_task)
 
 
 __all__ = [

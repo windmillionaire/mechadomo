@@ -13,20 +13,22 @@ Replaces per-app ``DockerAgyRunner`` copies with a single configurable, subclass
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
 import re
 import secrets
-import subprocess
+import shutil
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-import requests
+import httpx
 
 from toolbox_core.bridges import BridgeHub, write_workspace_manifest
 from toolbox_core.egress_proxy import DEFAULT_RESTRICTED_NETWORK, SandboxEgressProxy, proxy_environment
@@ -231,6 +233,111 @@ def _normalize_gemini_usage(raw: Mapping[str, Any] | None) -> dict[str, int]:
     }
 
 
+async def _kill_container_async(container_name: str, *, timeout: float = 5.0) -> None:
+    """Force-remove a Docker container asynchronously without blocking the event loop."""
+    if not container_name:
+        return
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "rm",
+            "-f",
+            str(container_name),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+    except TimeoutError:
+        kill = getattr(proc, "kill", None)
+        if callable(kill):
+            try:
+                kill()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except Exception:
+            pass
+
+
+async def _run_cleanup_shielded(coro: Coroutine[Any, Any, Any]) -> None:
+    """Run an async cleanup coroutine to completion even under repeated cancellation."""
+    task = asyncio.ensure_future(coro)
+    pending_cancel = False
+    while True:
+        try:
+            await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            pending_cancel = True
+        except Exception:
+            break
+    if pending_cancel:
+        raise asyncio.CancelledError
+
+
+async def _to_thread_wait_on_cancel(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run ``func`` in a worker thread and wait for the OS thread to exit before propagating cancellation.
+
+    Cancelling ``asyncio.to_thread(...)`` directly cancels the wrapper future immediately while
+    the OS thread is still running, allowing ``finally`` cleanup (e.g. ``shutil.rmtree`` or env
+    file unlinking) to race with in-flight filesystem writes.
+    """
+    loop = asyncio.get_running_loop()
+    done_evt = asyncio.Event()
+    result_box: list[Any] = []
+    exc_box: list[BaseException] = []
+
+    def _runner() -> None:
+        try:
+            result_box.append(func(*args, **kwargs))
+        except BaseException as exc:  # noqa: BLE001
+            exc_box.append(exc)
+        finally:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(done_evt.set)
+                except RuntimeError:
+                    pass
+
+    thread_task = asyncio.create_task(asyncio.to_thread(_runner))
+    try:
+        await asyncio.shield(thread_task)
+    except asyncio.CancelledError:
+        async def _wait_os_thread() -> None:
+            await done_evt.wait()
+            await asyncio.gather(thread_task, return_exceptions=True)
+
+        await _run_cleanup_shielded(_wait_os_thread())
+        raise
+    if exc_box:
+        raise exc_box[0]
+    return result_box[0]
+
+
+@dataclass
+class SwarmItemSpec:
+    """Per-worker container specification returned by ``run_managed_swarm`` builders."""
+
+    container_name: str
+    workspace_dir: Path
+    prompt: str
+    user_id: str
+    user_role: str
+    scope_id: str
+    model: str = ""
+    effort: str = "low"
+    timeout_str: str | None = None
+    memory: str | None = None
+    cpus: str | None = None
+    isolate_gemini_dir: Path | None = None
+    extra_mounts: Sequence[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = ()
+    start_event: dict[str, Any] | None = None
+
+
 class ToolboxAgentRunner:
     """Shared configurable agent runner supporting Docker-sandboxed ``agy`` and direct Gemini API."""
 
@@ -355,6 +462,8 @@ class ToolboxAgentRunner:
         self.capabilities = capabilities
 
         self._active_runs: dict[str, dict[str, Any]] = {}
+        self._active_swarms: dict[str, set[str]] = {}
+        self._swarm_cancel_events: dict[str, asyncio.Event] = {}
 
     def is_running(self, scope_id: str) -> bool:
         return scope_id in self._active_runs
@@ -365,19 +474,25 @@ class ToolboxAgentRunner:
             return False
         info["cancelled"] = True
         cancel_event = info.get("cancel_event")
-        if isinstance(cancel_event, threading.Event):
+        if isinstance(cancel_event, (asyncio.Event, threading.Event)):
             cancel_event.set()
-        container_name = info.get("container")
+        container_name = str(info.get("container") or "")
         if container_name:
-            proc = await asyncio.create_subprocess_exec(
-                "docker",
-                "kill",
-                str(container_name),
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await proc.wait()
+            killed = info.get("killed")
+            if isinstance(killed, set):
+                killed.add(container_name)
+            await _kill_container_async(container_name)
         return True
+
+    async def cancel_swarm(self, swarm_key: str) -> int:
+        cancel_ev = self._swarm_cancel_events.get(swarm_key)
+        if cancel_ev is not None:
+            cancel_ev.set()
+        names = list(self._active_swarms.get(swarm_key) or [])
+        if not names:
+            return 0
+        await asyncio.gather(*(_kill_container_async(name) for name in names), return_exceptions=True)
+        return len(names)
 
     def auth_mode_for_role(self, user_role: str) -> str:
         if (user_role or "").strip().lower() == "admin" and self.admin_auth_mode not in {
@@ -584,11 +699,39 @@ class ToolboxAgentRunner:
 
         return cmd, env_file_path, ("subscription" if use_admin_oauth else "api_key")
 
+    def _invoke_docker_backend(
+        self,
+        *,
+        cmd: list[str],
+        container_name: str = "",
+        killed_containers: set[str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        backend_fn = self._stream_docker_backend
+        kwargs: dict[str, Any] = {"cmd": cmd}
+        try:
+            sig = inspect.signature(backend_fn)
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if has_var_kw or "container_name" in sig.parameters:
+                kwargs["container_name"] = container_name
+            if has_var_kw or "_killed_containers" in sig.parameters:
+                kwargs["_killed_containers"] = killed_containers
+        except (TypeError, ValueError):
+            pass
+        return backend_fn(**kwargs)
+
     async def _stream_docker_backend(
         self,
         *,
         cmd: list[str],
+        container_name: str = "",
+        _killed_containers: set[str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
+        effective_container = container_name
+        if not effective_container and "--name" in cmd:
+            idx = cmd.index("--name")
+            if idx + 1 < len(cmd):
+                effective_container = str(cmd[idx + 1])
+
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -608,6 +751,7 @@ class ToolboxAgentRunner:
                 stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
 
         stderr_task = asyncio.create_task(_drain_stderr())
+        exited = False
         try:
             while True:
                 raw_line = await proc.stdout.readline()
@@ -682,7 +826,7 @@ class ToolboxAgentRunner:
                 elif ev_type in {"tool_use", "tool_call", "step"}:
                     step_summary = summarize_tool_step(ev)
                     tool_name = str(ev.get("name") or ev.get("tool") or step_summary.get("tool") or "tool")
-                    detail = str(step_summary.get("detail") or "")
+                    detail = str(ev.get("detail") or step_summary.get("detail") or "")
                     step_summary["tool"] = tool_name
                     step_summary["label"] = f"{tool_name}: {detail}" if detail else tool_name
                     yield {"kind": "tool", "step": step_summary}
@@ -705,14 +849,48 @@ class ToolboxAgentRunner:
 
             await stderr_task
             rc = await proc.wait()
+            exited = True
             yield {
                 "kind": "process_exit",
                 "returncode": rc,
                 "stderr": "".join(stderr_chunks).strip(),
             }
         finally:
-            if not stderr_task.done():
-                stderr_task.cancel()
+            async def _cleanup_proc() -> None:
+                if not exited:
+                    if effective_container and (
+                        _killed_containers is None or effective_container not in _killed_containers
+                    ):
+                        if _killed_containers is not None:
+                            _killed_containers.add(effective_container)
+                        await _kill_container_async(effective_container)
+                    if proc.returncode is None:
+                        terminate = getattr(proc, "terminate", None)
+                        if callable(terminate):
+                            try:
+                                terminate()
+                            except ProcessLookupError:
+                                pass
+                        try:
+                            await asyncio.wait_for(proc.wait(), timeout=2.0)
+                        except TimeoutError:
+                            kill = getattr(proc, "kill", None)
+                            if callable(kill):
+                                try:
+                                    kill()
+                                except ProcessLookupError:
+                                    pass
+                            try:
+                                await asyncio.wait_for(proc.wait(), timeout=2.0)
+                            except Exception:
+                                pass
+                        except Exception:
+                            pass
+                if not stderr_task.done():
+                    stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
+
+            await _run_cleanup_shielded(_cleanup_proc())
 
     async def _stream_gemini_api_backend(
         self,
@@ -720,7 +898,7 @@ class ToolboxAgentRunner:
         prompt: str,
         system_prompt: str,
         model: str,
-        cancel_event: threading.Event,
+        cancel_event: asyncio.Event | threading.Event,
     ) -> AsyncIterator[dict[str, Any]]:
         api_key = self.gemini_api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         if not api_key:
@@ -743,144 +921,159 @@ class ToolboxAgentRunner:
         if system_prompt.strip():
             payload["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
 
-        loop = asyncio.get_running_loop()
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
-        def _worker() -> None:
+        async def _stream_worker() -> None:
             usage: dict[str, int] = {}
             try:
-                loop.call_soon_threadsafe(
-                    queue.put_nowait,
-                    {"kind": "init", "conversation_id": "", "model": resolved_model},
+                await queue.put({"kind": "init", "conversation_id": "", "model": resolved_model})
+                timeout = httpx.Timeout(
+                    connect=15.0,
+                    read=self.gemini_api_timeout,
+                    write=30.0,
+                    pool=15.0,
                 )
-                with requests.post(
-                    url,
-                    params={"alt": "sse"},
-                    headers=headers,
-                    json=payload,
-                    stream=True,
-                    timeout=self.gemini_api_timeout,
-                ) as resp:
-                    if not resp.ok:
-                        detail = ""
-                        try:
-                            detail = str((resp.json().get("error") or {}).get("message") or "").strip()
-                        except ValueError:
-                            detail = (resp.text or "").strip()[:240]
-                        loop.call_soon_threadsafe(
-                            queue.put_nowait,
-                            {
-                                "kind": "error",
-                                "error": detail or f"Gemini API returned HTTP {resp.status_code}.",
-                            },
-                        )
-                        return
-
-                    complete = False
-                    for raw_line in resp.iter_lines(decode_unicode=True):
-                        if cancel_event.is_set():
-                            break
-                        if not raw_line:
-                            continue
-                        if isinstance(raw_line, bytes):
-                            line = raw_line.decode("utf-8", errors="replace").strip()
-                        else:
-                            line = raw_line.strip()
-                        if line.startswith("data:"):
-                            line = line[5:].strip()
-                        if line == "[DONE]":
-                            complete = True
-                            break
-                        if not line:
-                            continue
-                        try:
-                            chunk_obj = json.loads(line)
-                        except ValueError:
-                            continue
-                        if not isinstance(chunk_obj, dict):
-                            continue
-                        if error := chunk_obj.get("error"):
-                            message = error.get("message") if isinstance(error, Mapping) else error
-                            loop.call_soon_threadsafe(
-                                queue.put_nowait, {"kind": "error", "error": str(message or "Gemini stream failed.")},
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    async with client.stream(
+                        "POST",
+                        url,
+                        params={"alt": "sse"},
+                        headers=headers,
+                        json=payload,
+                    ) as resp:
+                        if not resp.is_success:
+                            raw_err = await resp.aread()
+                            detail = ""
+                            try:
+                                err_obj = json.loads(raw_err.decode("utf-8", errors="replace"))
+                                if isinstance(err_obj, Mapping):
+                                    err_inner = err_obj.get("error")
+                                    if isinstance(err_inner, Mapping):
+                                        detail = str(err_inner.get("message") or "").strip()
+                            except ValueError:
+                                detail = raw_err.decode("utf-8", errors="replace").strip()[:240]
+                            await queue.put(
+                                {
+                                    "kind": "error",
+                                    "error": detail or f"Gemini API returned HTTP {resp.status_code}.",
+                                }
                             )
                             return
 
-                        if isinstance(chunk_obj.get("usageMetadata"), Mapping):
-                            usage = _normalize_gemini_usage(chunk_obj["usageMetadata"])
-
-                        candidates = chunk_obj.get("candidates") or []
-                        if not candidates or not isinstance(candidates[0], Mapping):
-                            continue
-                        finish = candidates[0].get("finishReason")
-                        if finish == "STOP":
-                            complete = True
-                        elif finish:
-                            loop.call_soon_threadsafe(
-                                queue.put_nowait, {"kind": "error", "error": f"Gemini response interrupted: {finish}."},
-                            )
-                            return
-                        parts = ((candidates[0].get("content") or {}).get("parts") or [])
-                        for part in parts:
-                            if not isinstance(part, Mapping) or part.get("thought"):
+                        complete = False
+                        async for raw_line in resp.aiter_lines():
+                            if cancel_event.is_set():
+                                return
+                            if not raw_line:
                                 continue
-                            txt = part.get("text")
-                            if isinstance(txt, str) and txt and not loop.is_closed():
-                                try:
-                                    loop.call_soon_threadsafe(
-                                        queue.put_nowait,
-                                        {"kind": "text", "text": txt},
-                                    )
-                                except RuntimeError:
-                                    return
+                            line = raw_line.strip()
+                            if line.startswith("data:"):
+                                line = line[5:].strip()
+                            if line == "[DONE]":
+                                complete = True
+                                break
+                            if not line:
+                                continue
+                            try:
+                                chunk_obj = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not isinstance(chunk_obj, dict):
+                                continue
+                            if error := chunk_obj.get("error"):
+                                message = error.get("message") if isinstance(error, Mapping) else error
+                                await queue.put(
+                                    {"kind": "error", "error": str(message or "Gemini stream failed.")}
+                                )
+                                return
 
-                # Legacy streams can end with usage metadata alone. A bare
-                # EOF after text deltas gives no indication of completion.
-                if not (complete or usage or cancel_event.is_set() or loop.is_closed()):
-                    loop.call_soon_threadsafe(
-                        queue.put_nowait, {"kind": "error", "error": "Gemini stream ended before completion."},
-                    )
-                    return
-                if usage and not loop.is_closed():
-                    try:
-                        loop.call_soon_threadsafe(
-                            queue.put_nowait,
-                            {"kind": "result", "conversation_id": "", "response": "", "usage": usage, "error": ""},
-                        )
-                    except RuntimeError:
-                        return
-            except requests.RequestException as exc:
-                if not loop.is_closed():
-                    try:
-                        loop.call_soon_threadsafe(
-                            queue.put_nowait,
-                            {"kind": "error", "error": f"Could not reach Gemini API: {exc}"},
-                        )
-                    except RuntimeError:
-                        pass
+                            if isinstance(chunk_obj.get("usageMetadata"), Mapping):
+                                usage = _normalize_gemini_usage(chunk_obj["usageMetadata"])
+
+                            candidates = chunk_obj.get("candidates") or []
+                            if not candidates or not isinstance(candidates[0], Mapping):
+                                continue
+                            finish = candidates[0].get("finishReason")
+                            if finish == "STOP":
+                                complete = True
+                            elif finish:
+                                await queue.put(
+                                    {"kind": "error", "error": f"Gemini response interrupted: {finish}."}
+                                )
+                                return
+                            parts = (candidates[0].get("content") or {}).get("parts") or []
+                            for part in parts:
+                                if not isinstance(part, Mapping) or part.get("thought"):
+                                    continue
+                                txt = part.get("text")
+                                if isinstance(txt, str) and txt:
+                                    await queue.put({"kind": "text", "text": txt})
+
+                        # Legacy streams can end with usage metadata alone. A bare
+                        # EOF after text deltas gives no indication of completion.
+                        if not (complete or usage or cancel_event.is_set()):
+                            await queue.put(
+                                {"kind": "error", "error": "Gemini stream ended before completion."}
+                            )
+                            return
+                        if usage:
+                            await queue.put(
+                                {
+                                    "kind": "result",
+                                    "conversation_id": "",
+                                    "response": "",
+                                    "usage": usage,
+                                    "error": "",
+                                }
+                            )
+            except asyncio.CancelledError:
+                raise
+            except httpx.HTTPError as exc:
+                await queue.put({"kind": "error", "error": f"Could not reach Gemini API: {exc}"})
             except Exception as exc:
-                if not loop.is_closed():
-                    try:
-                        loop.call_soon_threadsafe(
-                            queue.put_nowait,
-                            {"kind": "error", "error": str(exc)},
-                        )
-                    except RuntimeError:
-                        pass
+                await queue.put({"kind": "error", "error": str(exc)})
             finally:
-                if not loop.is_closed():
-                    try:
-                        loop.call_soon_threadsafe(queue.put_nowait, None)
-                    except RuntimeError:
-                        pass
+                await queue.put(None)
 
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
-        while True:
-            item = await queue.get()
-            if item is None:
-                break
-            yield item
+        worker_task = asyncio.create_task(_stream_worker())
+        cancel_waiter: asyncio.Task[bool] | None = (
+            asyncio.create_task(cancel_event.wait())
+            if isinstance(cancel_event, asyncio.Event)
+            else None
+        )
+        try:
+            while True:
+                if cancel_event.is_set():
+                    break
+                if cancel_waiter is None:
+                    item = await queue.get()
+                else:
+                    get_task = asyncio.create_task(queue.get())
+                    done, _pending = await asyncio.wait(
+                        {get_task, cancel_waiter},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if cancel_waiter in done:
+                        if not get_task.done():
+                            get_task.cancel()
+                        await asyncio.gather(get_task, return_exceptions=True)
+                        break
+                    item = get_task.result()
+                if item is None:
+                    break
+                yield item
+        finally:
+            async def _cleanup_stream() -> None:
+                if cancel_waiter is not None and not cancel_waiter.done():
+                    cancel_waiter.cancel()
+                if not worker_task.done():
+                    worker_task.cancel()
+                tasks_to_await: list[asyncio.Task[Any]] = [worker_task]
+                if cancel_waiter is not None:
+                    tasks_to_await.append(cancel_waiter)
+                await asyncio.gather(*tasks_to_await, return_exceptions=True)
+
+            await _run_cleanup_shielded(_cleanup_stream())
 
     async def stream_turn(
         self,
@@ -921,7 +1114,8 @@ class ToolboxAgentRunner:
 
         effective_backend = backend or self.backend
         turn_started = time.monotonic()
-        cancel_event = threading.Event()
+        cancel_event = asyncio.Event()
+        killed_containers: set[str] = set()
         slug = _safe_path_component(turn_id or scope_id, "turn")[:16]
 
         def _make_container_name() -> str:
@@ -936,9 +1130,10 @@ class ToolboxAgentRunner:
             "container": container_name,
             "cancelled": False,
             "cancel_event": cancel_event,
+            "killed": killed_containers,
         }
 
-        env_file_path: Path | None = None
+        created_env_files: list[Path] = []
         egress_proxy: SandboxEgressProxy | None = None
         turn_completed = False
         fb_mod = self._get_feedback_module()
@@ -951,14 +1146,13 @@ class ToolboxAgentRunner:
             "api_key" if effective_backend == "gemini_api" else self.auth_mode_for_role(user_role)
         )
 
-        def _cleanup_env_file() -> None:
-            nonlocal env_file_path
-            if env_file_path is not None:
+        def _cleanup_env_files() -> None:
+            while created_env_files:
+                path = created_env_files.pop()
                 try:
-                    env_file_path.unlink(missing_ok=True)
+                    path.unlink(missing_ok=True)
                 except OSError:
                     pass
-                env_file_path = None
 
         def _resolve_fallback_prompt() -> str:
             if callable(fallback_prompt):
@@ -994,13 +1188,19 @@ class ToolboxAgentRunner:
                 or 0
             )
 
+        async def _ingest_feedback_async() -> int:
+            if feedback_ingested or fb_mod is None or feedback_dir is None:
+                return 0
+            return await asyncio.to_thread(_ingest_feedback_once)
+
         try:
             if fb_mod is not None and callable(getattr(fb_mod, "create_turn_feedback_dir", None)):
-                feedback_dir = fb_mod.create_turn_feedback_dir()
+                feedback_dir = await _to_thread_wait_on_cancel(fb_mod.create_turn_feedback_dir)
 
             ws_path: Path | None = None
             if workspace_dir is not None:
-                ws_path = self.prepare_workspace(
+                ws_path = await _to_thread_wait_on_cancel(
+                    self.prepare_workspace,
                     workspace_dir,
                     user_role=user_role,
                     active_tab=active_tab,
@@ -1059,27 +1259,43 @@ class ToolboxAgentRunner:
 
                 if effective_backend == "docker":
                     assert ws_path is not None
-                    _cleanup_env_file()
-                    cmd, env_file_path, auth_mode = self.build_docker_cmd(
+                    _cleanup_env_files()
+
+                    def _build_turn_cmd(
+                        _container_name: str = container_name,
+                        _ws_path: Path = ws_path,
+                        _effective_prompt: str = effective_prompt,
+                        _active_conv_id: str = active_conv_id,
+                    ) -> tuple[list[str], Path | None, str]:
+                        built_cmd, built_env, built_auth = self.build_docker_cmd(
+                            container_name=_container_name,
+                            user_id=user_id,
+                            user_role=user_role,
+                            scope_id=scope_id,
+                            workspace_dir=_ws_path,
+                            prompt=_effective_prompt,
+                            conversation_id=_active_conv_id,
+                            model=model,
+                            effort=effort,
+                            timeout_str=timeout_str,
+                            memory=memory,
+                            cpus=cpus,
+                            isolate_gemini_dir=isolate_gemini_dir,
+                            feedback_dir=feedback_dir,
+                            extra_mounts=extra_mounts,
+                            egress_mode=self.sandbox_egress,
+                            proxy_url=proxy_url,
+                        )
+                        if built_env is not None:
+                            created_env_files.append(built_env)
+                        return built_cmd, built_env, built_auth
+
+                    cmd, _built_env_path, auth_mode = await _to_thread_wait_on_cancel(_build_turn_cmd)
+                    raw_stream = self._invoke_docker_backend(
+                        cmd=cmd,
                         container_name=container_name,
-                        user_id=user_id,
-                        user_role=user_role,
-                        scope_id=scope_id,
-                        workspace_dir=ws_path,
-                        prompt=effective_prompt,
-                        conversation_id=active_conv_id,
-                        model=model,
-                        effort=effort,
-                        timeout_str=timeout_str,
-                        memory=memory,
-                        cpus=cpus,
-                        isolate_gemini_dir=isolate_gemini_dir,
-                        feedback_dir=feedback_dir,
-                        extra_mounts=extra_mounts,
-                        egress_mode=self.sandbox_egress,
-                        proxy_url=proxy_url,
+                        killed_containers=killed_containers,
                     )
-                    raw_stream = self._stream_docker_backend(cmd=cmd)
                 else:
                     raw_stream = self._stream_gemini_api_backend(
                         prompt=effective_prompt,
@@ -1106,80 +1322,85 @@ class ToolboxAgentRunner:
                 returncode = 0
                 stderr_text = ""
 
-                async for raw_ev in raw_stream:
-                    kind = raw_ev.get("kind")
-                    if kind == "init":
-                        if raw_ev.get("conversation_id"):
-                            conv_out = str(raw_ev["conversation_id"])
-                        if raw_ev.get("model"):
-                            resolved_model = str(raw_ev["model"])
-                        yield {
-                            "type": "status",
-                            "status": "running",
-                            "model": resolved_model,
-                            "conversation_id": conv_out,
-                            "conversation_reset": conversation_reset,
-                            "auth_mode": auth_mode,
-                        }
-                    elif kind == "text":
-                        chunk = str(raw_ev.get("text") or "")
-                        if not chunk:
-                            continue
-                        raw_parts.append(chunk)
-                        if sanitizer is not None:
-                            clean_chunk, building = sanitizer.feed_chunk(chunk)
-                            if clean_chunk:
-                                yield {"type": "text_delta", "text": clean_chunk}
-                            if building is not None:
+                try:
+                    async for raw_ev in raw_stream:
+                        kind = raw_ev.get("kind")
+                        if kind == "init":
+                            if raw_ev.get("conversation_id"):
+                                conv_out = str(raw_ev["conversation_id"])
+                            if raw_ev.get("model"):
+                                resolved_model = str(raw_ev["model"])
+                            yield {
+                                "type": "status",
+                                "status": "running",
+                                "model": resolved_model,
+                                "conversation_id": conv_out,
+                                "conversation_reset": conversation_reset,
+                                "auth_mode": auth_mode,
+                            }
+                        elif kind == "text":
+                            chunk = str(raw_ev.get("text") or "")
+                            if not chunk:
+                                continue
+                            raw_parts.append(chunk)
+                            if sanitizer is not None:
+                                clean_chunk, building = sanitizer.feed_chunk(chunk)
+                                if clean_chunk:
+                                    yield {"type": "text_delta", "text": clean_chunk}
+                                if building is not None:
+                                    yield {
+                                        "type": "proposal_building",
+                                        "building": bool(building.get("building")),
+                                        "count": int(building.get("count") or 0),
+                                        "titles": list(building.get("titles") or []),
+                                    }
+                            else:
+                                yield {"type": "text_delta", "text": chunk}
+                        elif kind == "tool":
+                            step = dict(raw_ev.get("step") or {})
+                            raw_idx = step.get("index")
+                            idx = int(raw_idx) if isinstance(raw_idx, int) else len(steps_by_idx)
+                            step["index"] = idx
+                            steps_by_idx[idx] = step
+                            if idx not in started_tools:
+                                started_tools.add(idx)
                                 yield {
-                                    "type": "proposal_building",
-                                    "building": bool(building.get("building")),
-                                    "count": int(building.get("count") or 0),
-                                    "titles": list(building.get("titles") or []),
+                                    "type": "tool_start",
+                                    "index": idx,
+                                    "tool": str(step.get("tool") or "tool"),
+                                    "detail": str(step.get("detail") or ""),
+                                    "step": step,
                                 }
-                        else:
-                            yield {"type": "text_delta", "text": chunk}
-                    elif kind == "tool":
-                        step = dict(raw_ev.get("step") or {})
-                        raw_idx = step.get("index")
-                        idx = int(raw_idx) if isinstance(raw_idx, int) else len(steps_by_idx)
-                        step["index"] = idx
-                        steps_by_idx[idx] = step
-                        if idx not in started_tools:
-                            started_tools.add(idx)
-                            yield {
-                                "type": "tool_start",
-                                "index": idx,
-                                "tool": str(step.get("tool") or "tool"),
-                                "detail": str(step.get("detail") or ""),
-                                "step": step,
-                            }
-                        state_upper = str(step.get("state") or "").upper()
-                        if state_upper in _TERMINAL_TOOL_STATES and idx not in ended_tools:
-                            ended_tools.add(idx)
-                            yield {
-                                "type": "tool_end",
-                                "index": idx,
-                                "tool": str(step.get("tool") or "tool"),
-                                "detail": str(step.get("detail") or ""),
-                                "duration": float(step.get("duration") or 0.0),
-                                "has_error": bool(step.get("has_error")),
-                                "step": step,
-                            }
-                    elif kind == "result":
-                        if raw_ev.get("conversation_id"):
-                            conv_out = str(raw_ev["conversation_id"])
-                        if raw_ev.get("response"):
-                            final_response = str(raw_ev["response"])
-                        if raw_ev.get("usage"):
-                            usage_out = dict(raw_ev["usage"])
-                        if raw_ev.get("error"):
-                            result_error = str(raw_ev["error"])
-                    elif kind == "error":
-                        result_error = str(raw_ev.get("error") or "Agent error")
-                    elif kind == "process_exit":
-                        returncode = raw_ev.get("returncode")
-                        stderr_text = str(raw_ev.get("stderr") or "")
+                            state_upper = str(step.get("state") or "").upper()
+                            if state_upper in _TERMINAL_TOOL_STATES and idx not in ended_tools:
+                                ended_tools.add(idx)
+                                yield {
+                                    "type": "tool_end",
+                                    "index": idx,
+                                    "tool": str(step.get("tool") or "tool"),
+                                    "detail": str(step.get("detail") or ""),
+                                    "duration": float(step.get("duration") or 0.0),
+                                    "has_error": bool(step.get("has_error")),
+                                    "step": step,
+                                }
+                        elif kind == "result":
+                            if raw_ev.get("conversation_id"):
+                                conv_out = str(raw_ev["conversation_id"])
+                            if raw_ev.get("response"):
+                                final_response = str(raw_ev["response"])
+                            if raw_ev.get("usage"):
+                                usage_out = dict(raw_ev["usage"])
+                            if raw_ev.get("error"):
+                                result_error = str(raw_ev["error"])
+                        elif kind == "error":
+                            result_error = str(raw_ev.get("error") or "Agent error")
+                        elif kind == "process_exit":
+                            returncode = raw_ev.get("returncode")
+                            stderr_text = str(raw_ev.get("stderr") or "")
+                finally:
+                    aclose = getattr(raw_stream, "aclose", None)
+                    if callable(aclose):
+                        await _run_cleanup_shielded(aclose())
 
                 if sanitizer is not None:
                     rem = sanitizer.flush_chunk()
@@ -1207,7 +1428,7 @@ class ToolboxAgentRunner:
                         self.app_key or "toolbox",
                         active_conv_id,
                     )
-                    _cleanup_env_file()
+                    _cleanup_env_files()
                     continue
                 break
 
@@ -1217,7 +1438,7 @@ class ToolboxAgentRunner:
 
             if was_cancelled or (returncode in {137, 143, -9, -15} and not out_text and not result_error):
                 turn_completed = True
-                _ingest_feedback_once()
+                await _ingest_feedback_async()
                 yield {
                     "type": "status",
                     "status": "cancelled",
@@ -1235,7 +1456,7 @@ class ToolboxAgentRunner:
             # Deltas are provisional. A failed turn must not publish actions or a completed answer.
             if result_error or returncode not in (0, None):
                 turn_completed = True
-                _ingest_feedback_once()
+                await _ingest_feedback_async()
                 err_msg = result_error or stderr_text[-400:] or f"Agent exited with code {returncode}."
                 yield {
                     "type": "error",
@@ -1265,7 +1486,7 @@ class ToolboxAgentRunner:
                 }
 
             turn_completed = True
-            fb_count = _ingest_feedback_once()
+            fb_count = await _ingest_feedback_async()
             yield {
                 "type": "done",
                 "clean_text": clean_text,
@@ -1296,34 +1517,463 @@ class ToolboxAgentRunner:
                 "elapsed_ms": int(round(elapsed_raw * 1000)),
             }
         finally:
-            self._active_runs.pop(scope_id, None)
-            if not turn_completed:
-                cancel_event.set()
-                if container_name:
+            async def _cleanup_turn() -> None:
+                self._active_runs.pop(scope_id, None)
+                if not turn_completed:
+                    cancel_event.set()
+                    if container_name and container_name not in killed_containers:
+                        killed_containers.add(container_name)
+                        await _kill_container_async(container_name)
+                if egress_proxy is not None:
                     try:
-                        subprocess.run(
-                            ["docker", "kill", container_name],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=5,
-                            check=False,
-                        )
-                    except (subprocess.SubprocessError, OSError):
+                        await egress_proxy.close()
+                    except Exception:
                         pass
-            if egress_proxy is not None:
                 try:
-                    await egress_proxy.close()
+                    await _ingest_feedback_async()
                 except Exception:
                     pass
-            _ingest_feedback_once()
-            _cleanup_env_file()
+                _cleanup_env_files()
+
+            await _run_cleanup_shielded(_cleanup_turn())
+
+    async def run_managed_docker_oneshot(
+        self,
+        *,
+        scope_id: str,
+        container_name: str,
+        user_id: str,
+        user_role: str,
+        workspace_dir: Path | str,
+        prompt: str,
+        model: str = "",
+        effort: str = "low",
+        timeout_str: str | None = None,
+        memory: str | None = None,
+        cpus: str | None = None,
+        isolate_gemini_dir: Path | str | None = None,
+        extra_mounts: Sequence[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = (),
+        egress_mode: str | None = None,
+        wall_timeout: float | None = None,
+        cleanup_dir: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Run a managed one-shot Docker container with proxy lifecycle, container kill & safe dir purge."""
+        if scope_id in self._active_runs:
+            raise RuntimeError("An identical job is already running.")
+
+        ws_path = Path(workspace_dir).expanduser()
+        cleanup_path = Path(cleanup_dir).expanduser() if cleanup_dir is not None else None
+        eff_egress = (egress_mode if egress_mode is not None else self.sandbox_egress).strip().lower() or "open"
+
+        killed_containers: set[str] = set()
+        created_env_files: list[Path] = []
+        egress_proxy: SandboxEgressProxy | None = None
+        proxy_url: str | None = None
+        started_container = False
+        exited = False
+        timed_out = False
+        accumulated = ""
+        final_text = ""
+        usage: dict[str, int] = {}
+        rc: int | None = 0
+        stderr_text = ""
+        result_error = ""
+        resolved_model = model
+        auth_mode = self.auth_mode_for_role(user_role)
+        steps: list[dict[str, Any]] = []
+
+        self._active_runs[scope_id] = {
+            "container": container_name,
+            "cancelled": False,
+            "killed": killed_containers,
+        }
+
+        try:
+            if eff_egress == "restricted":
+                egress_proxy = SandboxEgressProxy.for_sandbox()
+                proxy_url = await egress_proxy.start()
+
+            def _build_oneshot_cmd() -> tuple[list[str], Path | None, str]:
+                built_cmd, built_env, built_auth = self.build_docker_cmd(
+                    container_name=container_name,
+                    user_id=user_id,
+                    user_role=user_role,
+                    scope_id=scope_id,
+                    workspace_dir=ws_path,
+                    prompt=prompt,
+                    model=model,
+                    effort=effort,
+                    timeout_str=timeout_str,
+                    memory=memory,
+                    cpus=cpus,
+                    isolate_gemini_dir=isolate_gemini_dir,
+                    extra_mounts=extra_mounts,
+                    egress_mode=eff_egress,
+                    proxy_url=proxy_url,
+                )
+                if built_env is not None:
+                    created_env_files.append(built_env)
+                return built_cmd, built_env, built_auth
+
+            cmd, _built_env_path, auth_mode = await _to_thread_wait_on_cancel(_build_oneshot_cmd)
+
+            started_container = True
+            raw_stream = self._invoke_docker_backend(
+                cmd=cmd,
+                container_name=container_name,
+                killed_containers=killed_containers,
+            )
+
+            async def _consume() -> None:
+                nonlocal accumulated, final_text, usage, rc, stderr_text, result_error, resolved_model, exited
+                try:
+                    async for ev in raw_stream:
+                        kind = ev.get("kind")
+                        if kind == "init":
+                            if ev.get("model"):
+                                resolved_model = str(ev["model"])
+                        elif kind == "text":
+                            accumulated += str(ev.get("text") or "")
+                        elif kind == "tool":
+                            steps.append(dict(ev.get("step") or {}))
+                        elif kind == "result":
+                            if ev.get("response"):
+                                final_text = str(ev["response"])
+                            if ev.get("usage"):
+                                usage = dict(ev["usage"])
+                            if ev.get("error"):
+                                result_error = str(ev["error"])
+                        elif kind == "error":
+                            result_error = str(ev.get("error") or "Agent error")
+                        elif kind == "process_exit":
+                            rc = ev.get("returncode")
+                            stderr_text = str(ev.get("stderr") or "")
+                            exited = True
+                finally:
+                    aclose = getattr(raw_stream, "aclose", None)
+                    if callable(aclose):
+                        await _run_cleanup_shielded(aclose())
+
+            if wall_timeout is not None and wall_timeout > 0:
+                try:
+                    await asyncio.wait_for(_consume(), timeout=wall_timeout)
+                except TimeoutError:
+                    timed_out = True
+                    result_error = f"Job timed out after {wall_timeout:.0f}s."
+            else:
+                await _consume()
+
+            was_cancelled = bool((self._active_runs.get(scope_id) or {}).get("cancelled"))
+            return {
+                "text": final_text or accumulated,
+                "final_text": final_text,
+                "accumulated": accumulated,
+                "usage": usage,
+                "returncode": rc,
+                "stderr": stderr_text,
+                "error": result_error,
+                "cancelled": was_cancelled,
+                "timed_out": timed_out,
+                "model": resolved_model,
+                "auth_mode": auth_mode,
+                "steps": steps,
+            }
+        finally:
+            async def _cleanup_oneshot() -> None:
+                if started_container and not exited and container_name and container_name not in killed_containers:
+                    killed_containers.add(container_name)
+                    await _kill_container_async(container_name)
+                self._active_runs.pop(scope_id, None)
+                if egress_proxy is not None:
+                    try:
+                        await egress_proxy.close()
+                    except Exception:
+                        pass
+                while created_env_files:
+                    env_path = created_env_files.pop()
+                    try:
+                        env_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                if cleanup_path is not None:
+                    await asyncio.to_thread(shutil.rmtree, cleanup_path, True)
+
+            await _run_cleanup_shielded(_cleanup_oneshot())
+
+    async def run_managed_swarm(
+        self,
+        *,
+        swarm_key: str,
+        items: Sequence[Any],
+        max_workers: int,
+        build_item_spec: Callable[[int, Any], SwarmItemSpec],
+        job_root: Path | str | None = None,
+        start_event: dict[str, Any] | None = None,
+        on_item_event: Callable[[int, Any, dict[str, Any]], dict[str, Any] | None] | None = None,
+        on_item_done: Callable[[int, Any, dict[str, Any]], dict[str, Any] | None] | None = None,
+        on_item_error: Callable[[int, Any, Exception], dict[str, Any] | None] | None = None,
+        on_swarm_done: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+        already_running_error: str = "A swarm job is already running for your workspace.",
+        egress_mode: str | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Fan out bounded Docker workers with one shared egress proxy and strict teardown order."""
+        if swarm_key in self._active_swarms:
+            yield {"type": "error", "error": already_running_error}
+            return
+
+        eff_egress = (egress_mode if egress_mode is not None else self.sandbox_egress).strip().lower() or "open"
+        job_root_path = Path(job_root).expanduser() if job_root is not None else None
+        started = time.monotonic()
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        sem = asyncio.Semaphore(max(1, int(max_workers)))
+        cancel_event = asyncio.Event()
+
+        self._active_swarms[swarm_key] = set()
+        self._swarm_cancel_events[swarm_key] = cancel_event
+
+        egress_proxy: SandboxEgressProxy | None = None
+        proxy_url: str | None = None
+        driver_task: asyncio.Task[None] | None = None
+        worker_tasks: list[asyncio.Task[None]] = []
+        killed_containers: set[str] = set()
+        agg_usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
+        auth_mode_used = ""
+        completed_normally = False
+
+        try:
+            if job_root_path is not None:
+                await _to_thread_wait_on_cancel(job_root_path.mkdir, parents=True, exist_ok=True)
+
+            if eff_egress == "restricted":
+                egress_proxy = SandboxEgressProxy.for_sandbox()
+                proxy_url = await egress_proxy.start()
+
+            async def _run_item(idx: int, item: Any) -> None:
+                nonlocal auth_mode_used
+                async with sem:
+                    if cancel_event.is_set():
+                        return
+                    spec = build_item_spec(idx, item)
+                    container_name = spec.container_name
+                    item_env_files: list[Path] = []
+                    started_container = False
+                    exited = False
+                    try:
+                        if spec.start_event is not None:
+                            await queue.put(spec.start_event)
+
+                        def _build_item_cmd() -> tuple[list[str], Path | None, str]:
+                            built_cmd, built_env, built_auth = self.build_docker_cmd(
+                                container_name=container_name,
+                                user_id=spec.user_id,
+                                user_role=spec.user_role,
+                                scope_id=spec.scope_id,
+                                workspace_dir=spec.workspace_dir,
+                                prompt=spec.prompt,
+                                model=spec.model,
+                                effort=spec.effort,
+                                timeout_str=spec.timeout_str,
+                                memory=spec.memory,
+                                cpus=spec.cpus,
+                                isolate_gemini_dir=spec.isolate_gemini_dir,
+                                extra_mounts=spec.extra_mounts,
+                                egress_mode=eff_egress,
+                                proxy_url=proxy_url,
+                            )
+                            if built_env is not None:
+                                item_env_files.append(built_env)
+                            return built_cmd, built_env, built_auth
+
+                        cmd, _built_env_path, auth_mode_used = await _to_thread_wait_on_cancel(_build_item_cmd)
+                        if cancel_event.is_set():
+                            return
+
+                        self._active_swarms.setdefault(swarm_key, set()).add(container_name)
+                        started_container = True
+                        raw_stream = self._invoke_docker_backend(
+                            cmd=cmd,
+                            container_name=container_name,
+                            killed_containers=killed_containers,
+                        )
+                        accumulated = ""
+                        final_text = ""
+                        item_usage: dict[str, int] = {}
+                        rc: int | None = 0
+                        stderr_text = ""
+                        result_error = ""
+                        try:
+                            async for raw_ev in raw_stream:
+                                kind = raw_ev.get("kind")
+                                if kind == "text":
+                                    accumulated += str(raw_ev.get("text") or "")
+                                elif kind == "result":
+                                    if raw_ev.get("response"):
+                                        final_text = str(raw_ev["response"])
+                                    if raw_ev.get("usage"):
+                                        u = normalize_usage(raw_ev["usage"])
+                                        item_usage = u
+                                        agg_usage["input_tokens"] += u["input_tokens"]
+                                        agg_usage["output_tokens"] += u["output_tokens"]
+                                        agg_usage["cached_tokens"] += u["cached_tokens"]
+                                    if raw_ev.get("error"):
+                                        result_error = str(raw_ev["error"])
+                                elif kind == "error":
+                                    result_error = str(raw_ev.get("error") or "Agent error")
+                                elif kind == "process_exit":
+                                    rc = raw_ev.get("returncode")
+                                    stderr_text = str(raw_ev.get("stderr") or "")
+                                    exited = True
+
+                                if on_item_event is not None:
+                                    mapped = on_item_event(idx, item, raw_ev)
+                                    if mapped is not None:
+                                        await queue.put(mapped)
+                        finally:
+                            aclose = getattr(raw_stream, "aclose", None)
+                            if callable(aclose):
+                                await _run_cleanup_shielded(aclose())
+
+                        item_result = {
+                            "text": final_text or accumulated,
+                            "final_text": final_text,
+                            "accumulated": accumulated,
+                            "usage": item_usage,
+                            "returncode": rc,
+                            "stderr": stderr_text,
+                            "error": result_error,
+                            "auth_mode": auth_mode_used,
+                        }
+                        if on_item_done is not None:
+                            done_ev = on_item_done(idx, item, item_result)
+                            if done_ev is not None:
+                                await queue.put(done_ev)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        if on_item_error is not None:
+                            err_ev = on_item_error(idx, item, exc)
+                            if err_ev is not None:
+                                await queue.put(err_ev)
+                        else:
+                            await queue.put({"type": "chunk_error", "chunk_index": idx, "error": str(exc)})
+                    finally:
+                        async def _cleanup_worker() -> None:
+                            if (
+                                started_container
+                                and not exited
+                                and container_name
+                                and container_name not in killed_containers
+                            ):
+                                killed_containers.add(container_name)
+                                await _kill_container_async(container_name)
+                            self._active_swarms.get(swarm_key, set()).discard(container_name)
+                            while item_env_files:
+                                env_path = item_env_files.pop()
+                                try:
+                                    env_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+
+                        await _run_cleanup_shielded(_cleanup_worker())
+
+            async def _driver() -> None:
+                nonlocal worker_tasks
+                worker_tasks = [asyncio.create_task(_run_item(i, it)) for i, it in enumerate(items)]
+                try:
+                    await asyncio.gather(*worker_tasks)
+                except asyncio.CancelledError:
+                    for wt in worker_tasks:
+                        if not wt.done():
+                            wt.cancel()
+                    await asyncio.gather(*worker_tasks, return_exceptions=True)
+                    raise
+                finally:
+                    await queue.put(None)
+
+            if start_event is not None:
+                yield start_event
+
+            driver_task = asyncio.create_task(_driver())
+            while True:
+                item_ev = await queue.get()
+                if item_ev is None:
+                    break
+                yield item_ev
+            await driver_task
+            completed_normally = True
+        except Exception as exc:
+            yield {"type": "error", "error": str(exc)}
+        finally:
+            async def _cleanup_swarm() -> None:
+                cancel_event.set()
+                if driver_task is not None and not driver_task.done():
+                    driver_task.cancel()
+                for wt in worker_tasks:
+                    if not wt.done():
+                        wt.cancel()
+
+                remaining = [
+                    name
+                    for name in list(self._active_swarms.get(swarm_key) or ())
+                    if name not in killed_containers
+                ]
+                for name in remaining:
+                    killed_containers.add(name)
+                if remaining:
+                    await asyncio.gather(
+                        *(_kill_container_async(name) for name in remaining),
+                        return_exceptions=True,
+                    )
+
+                if driver_task is not None:
+                    await asyncio.gather(driver_task, return_exceptions=True)
+                if worker_tasks:
+                    await asyncio.gather(*worker_tasks, return_exceptions=True)
+
+                self._active_swarms.pop(swarm_key, None)
+                self._swarm_cancel_events.pop(swarm_key, None)
+
+                if egress_proxy is not None:
+                    try:
+                        await egress_proxy.close()
+                    except Exception:
+                        pass
+
+                if job_root_path is not None:
+                    await asyncio.to_thread(shutil.rmtree, job_root_path, True)
+
+            await _run_cleanup_shielded(_cleanup_swarm())
+
+        if completed_normally and on_swarm_done is not None:
+            elapsed = round(time.monotonic() - started, 2)
+            done_ev = on_swarm_done(
+                {
+                    "usage": agg_usage,
+                    "auth_mode": auth_mode_used,
+                    "duration_seconds": elapsed,
+                }
+            )
+            if done_ev is not None:
+                yield done_ev
 
     async def run_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Alias for :meth:`stream_turn` matching legacy ``run_turn`` callers."""
-        async for ev in self.stream_turn(**kwargs):
-            yield ev
+        stream = self.stream_turn(**kwargs)
+        try:
+            async for ev in stream:
+                yield ev
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                await _run_cleanup_shielded(aclose())
 
     async def stream_sse(self, **kwargs: Any) -> AsyncIterator[str]:
         """Yield canonical SSE-framed strings suitable for FastAPI ``StreamingResponse``."""
-        async for ev in self.stream_turn(**kwargs):
-            yield format_sse_event(ev)
+        stream = self.stream_turn(**kwargs)
+        try:
+            async for ev in stream:
+                yield format_sse_event(ev)
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                await _run_cleanup_shielded(aclose())

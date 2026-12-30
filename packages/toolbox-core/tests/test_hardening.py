@@ -203,6 +203,72 @@ def test_egress_proxy_blocks_auth_non_allowlist_and_private_ips() -> None:
     asyncio.run(_exercise())
 
 
+def test_egress_proxy_close_does_not_hang_on_stalled_connect_tunnel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    async def _exercise() -> float:
+        upstream_connected = asyncio.Event()
+        upstream_release = asyncio.Event()
+
+        async def _stalled_upstream(
+            reader: asyncio.StreamReader,
+            writer: asyncio.StreamWriter,
+        ) -> None:
+            upstream_connected.set()
+            try:
+                await upstream_release.wait()
+            finally:
+                writer.close()
+
+        upstream = await asyncio.start_server(_stalled_upstream, "127.0.0.1", 0)
+        upstream_addr = upstream.sockets[0].getsockname()
+
+        async def _fake_resolve(host: str, port: int) -> tuple[str, int]:
+            assert (host, port) == ("generativelanguage.googleapis.com", 443)
+            return upstream_addr[0], upstream_addr[1]
+
+        monkeypatch.setattr("toolbox_core.egress_proxy.resolve_public_target", _fake_resolve)
+
+        proxy = SandboxEgressProxy(
+            bind_host="127.0.0.1",
+            port=0,
+            allowed_hosts=["generativelanguage.googleapis.com"],
+            auth_token="stalled-tunnel-token",
+        )
+        await proxy.start()
+
+        client_reader, client_writer = await asyncio.open_connection("127.0.0.1", proxy.bound_port)
+        try:
+            auth_b64 = base64.b64encode(b"toolbox:stalled-tunnel-token").decode("ascii")
+            client_writer.write(
+                f"CONNECT generativelanguage.googleapis.com:443 HTTP/1.1\r\n"
+                f"Proxy-Authorization: Basic {auth_b64}\r\n\r\n".encode()
+            )
+            await client_writer.drain()
+            head = await asyncio.wait_for(client_reader.readuntil(b"\r\n\r\n"), timeout=2.0)
+            assert b"200 Connection Established" in head
+            await asyncio.wait_for(upstream_connected.wait(), timeout=2.0)
+
+            # Tunnel is now wide open and stalled on both client & upstream ends.
+            # proxy.close() MUST complete promptly rather than hanging on wait_closed().
+            t0 = time.monotonic()
+            await asyncio.wait_for(proxy.close(timeout=1.0), timeout=1.5)
+            elapsed = time.monotonic() - t0
+            assert not proxy._client_tasks
+            assert not proxy._open_writers
+            return elapsed
+        finally:
+            upstream_release.set()
+            client_writer.close()
+            upstream.close()
+            await upstream.wait_closed()
+
+    elapsed = asyncio.run(_exercise())
+    assert elapsed < 1.0, f"SandboxEgressProxy.close() took {elapsed:.3f}s on stalled tunnel"
+
+
 def test_call_agy_json_sanitizes_uid_and_removes_container_on_timeout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -297,16 +363,22 @@ def test_agent_runner_neon_tiers_extra_fences_and_kill_on_disconnect(
         async def wait(self) -> int:
             return 0
 
-    async def _fake_exec(*_cmd: str, **_kwargs: Any) -> Any:
+    async def _fake_exec(*cmd: str, **_kwargs: Any) -> Any:
+        if cmd[:3] == ("docker", "rm", "-f"):
+            killed_containers.append(cmd[3])
+
+            class _RmProc:
+                async def wait(self) -> int:
+                    return 0
+
+            return _RmProc()
         return _HangingProc()
 
-    def _fake_subproc_run(cmd: list[str], **_kwargs: Any) -> Any:
-        if cmd[:2] == ["docker", "kill"]:
-            killed_containers.append(cmd[2])
-        return subprocess.CompletedProcess(cmd, 0)
+    def _forbid_blocking_subproc_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("agent_runner must not call blocking subprocess.run on disconnect")
 
     monkeypatch.setattr("toolbox_core.agent_runner.asyncio.create_subprocess_exec", _fake_exec)
-    monkeypatch.setattr("toolbox_core.agent_runner.subprocess.run", _fake_subproc_run)
+    monkeypatch.setattr(subprocess, "run", _forbid_blocking_subproc_run)
 
     runner = ToolboxAgentRunner(
         app_key="demo",
@@ -612,7 +684,7 @@ def test_agent_runner_retries_fresh_session_when_conversation_not_found(tmp_path
 
     seen_cmds: list[list[str]] = []
 
-    async def _fake_stream_docker(*, cmd: list[str]):
+    async def _fake_stream_docker(*, cmd: list[str], **_kwargs: Any):
         seen_cmds.append(list(cmd))
         if "--conversation" in cmd:
             yield {
@@ -693,7 +765,7 @@ def test_agent_runner_does_not_retry_on_unrelated_errors(tmp_path: Path) -> None
     )
     calls = 0
 
-    async def _fake_stream_docker(*, cmd: list[str]):
+    async def _fake_stream_docker(*, cmd: list[str], **_kwargs: Any):
         nonlocal calls
         calls += 1
         yield {"kind": "result", "conversation_id": "conv-1", "response": "", "usage": {}, "error": "quota exceeded"}

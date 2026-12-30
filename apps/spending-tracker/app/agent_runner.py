@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-import shutil
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from app.config import Settings
 from app.prompts import build_categorize_chunk_prompt, extract_categorize_json
-from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.agent_runner import SwarmItemSpec, ToolboxAgentRunner, _run_cleanup_shielded
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.proposals import ProposalRegistry
-from toolbox_core.sandbox import normalize_usage, summarize_tool_step
 
 
 class SpendingAgentRunner(ToolboxAgentRunner):
@@ -52,22 +47,6 @@ class SpendingAgentRunner(ToolboxAgentRunner):
                 "offline_queue",
             ),
         )
-        self._active_swarms: dict[str, set[str]] = {}
-
-    async def cancel_swarm(self, user_id: str) -> int:
-        names = list(self._active_swarms.get(user_id) or [])
-        if not names:
-            return 0
-        for name in names:
-            proc = await asyncio.create_subprocess_exec(
-                "docker",
-                "kill",
-                name,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await proc.wait()
-        return len(names)
 
     def _build_docker_cmd(
         self,
@@ -85,6 +64,8 @@ class SpendingAgentRunner(ToolboxAgentRunner):
         cpus: str = "1.5",
         isolate_gemini_dir: Path | None = None,
         feedback_dir: Path | None = None,
+        egress_mode: str | None = None,
+        proxy_url: str | None = None,
     ) -> tuple[list[str], Path | None, str]:
         """Backwards-compatible wrapper delegating to ``ToolboxAgentRunner.build_docker_cmd``."""
         return self.build_docker_cmd(
@@ -102,6 +83,8 @@ class SpendingAgentRunner(ToolboxAgentRunner):
             cpus=cpus,
             isolate_gemini_dir=isolate_gemini_dir,
             feedback_dir=feedback_dir,
+            egress_mode=egress_mode,
+            proxy_url=proxy_url,
         )
 
     async def run_categorize_swarm(
@@ -113,8 +96,8 @@ class SpendingAgentRunner(ToolboxAgentRunner):
         merchant_groups: list[dict[str, Any]],
         categories: list[dict[str, Any]],
     ) -> AsyncIterator[dict[str, Any]]:
-        """Fan out parallel web-enabled containers across chunks of unrecognized merchants."""
-        if user_id in self._active_swarms and self._active_swarms[user_id]:
+        """Fan out parallel managed containers across chunks of unrecognized merchants."""
+        if user_id in self._active_swarms:
             yield {
                 "type": "error",
                 "error": "An AI categorization swarm is already running for your workspace.",
@@ -141,187 +124,127 @@ class SpendingAgentRunner(ToolboxAgentRunner):
             }
             return
 
-        started = time.monotonic()
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        sem = asyncio.Semaphore(max_workers)
-        self._active_swarms[user_id] = set()
         job_root = self.settings.user_jobs_dir(user_id) / job_id
-        job_root.mkdir(parents=True, exist_ok=True)
-
         all_suggestions: list[dict[str, Any]] = []
-        agg_usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
         errors: list[str] = []
-        auth_mode_used = self.auth_mode_for_role(user_role)
+        seen_tool_idx_by_chunk: dict[int, set[int]] = {}
+        web_lookups_by_chunk: dict[int, int] = {}
 
-        async def _run_chunk(idx: int, chunk: list[dict[str, Any]]) -> None:
-            nonlocal auth_mode_used
-            async with sem:
-                container_name = f"app-run-spending-cat-{job_id}-{idx}"
-                ws = job_root / f"chunk-{idx}" / "workspace"
-                iso_gemini = job_root / f"chunk-{idx}" / "gemini"
-                env_file_path: Path | None = None
-                self._active_swarms.setdefault(user_id, set()).add(container_name)
-                await queue.put(
-                    {
-                        "type": "chunk_start",
-                        "chunk_index": idx,
-                        "total_chunks": total_chunks,
-                        "merchant_count": len(chunk),
-                    }
+        def _build_item_spec(idx: int, chunk: list[dict[str, Any]]) -> SwarmItemSpec:
+            prompt = build_categorize_chunk_prompt(merchants=chunk, categories=categories)
+            return SwarmItemSpec(
+                container_name=f"app-run-spending-cat-{job_id}-{idx}",
+                workspace_dir=job_root / f"chunk-{idx}" / "workspace",
+                prompt=prompt,
+                user_id=user_id,
+                user_role=user_role,
+                scope_id=f"advisor:{user_id}",
+                model=model,
+                effort="low",
+                timeout_str="4m",
+                memory="1g",
+                cpus="1.0",
+                isolate_gemini_dir=job_root / f"chunk-{idx}" / "gemini",
+                start_event={
+                    "type": "chunk_start",
+                    "chunk_index": idx,
+                    "total_chunks": total_chunks,
+                    "merchant_count": len(chunk),
+                },
+            )
+
+        def _on_item_event(
+            idx: int,
+            _chunk: list[dict[str, Any]],
+            raw_ev: dict[str, Any],
+        ) -> dict[str, Any] | None:
+            if raw_ev.get("kind") != "tool":
+                return None
+            step = raw_ev.get("step") or {}
+            tool_name = str(step.get("tool") or "")
+            sidx = int(step.get("index") or 0)
+            seen = seen_tool_idx_by_chunk.setdefault(idx, set())
+            if sidx not in seen and ("search" in tool_name.lower() or "web" in tool_name.lower()):
+                seen.add(sidx)
+                web_lookups_by_chunk[idx] = web_lookups_by_chunk.get(idx, 0) + 1
+                return {
+                    "type": "chunk_step",
+                    "chunk_index": idx,
+                    "tool": tool_name,
+                    "detail": str(step.get("detail") or ""),
+                }
+            return None
+
+        def _on_item_done(
+            idx: int,
+            _chunk: list[dict[str, Any]],
+            item_result: dict[str, Any],
+        ) -> dict[str, Any]:
+            parsed = extract_categorize_json(str(item_result.get("text") or ""))
+            rc = item_result.get("returncode")
+            if rc != 0 and not parsed:
+                err_msg = (
+                    str(item_result.get("error") or "")
+                    or str(item_result.get("stderr") or "").strip()[-240:]
+                    or f"exit {rc}"
                 )
-                try:
-                    prompt = build_categorize_chunk_prompt(merchants=chunk, categories=categories)
-                    cmd, env_file_path, auth_mode_used = self._build_docker_cmd(
-                        container_name=container_name,
-                        user_id=user_id,
-                        user_role=user_role,
-                        workspace_dir=ws,
-                        prompt=prompt,
-                        model=model,
-                        effort="low",
-                        timeout_str="4m",
-                        memory="1g",
-                        cpus="1.0",
-                        isolate_gemini_dir=iso_gemini,
-                    )
-                    proc = await asyncio.create_subprocess_exec(
-                        *cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        limit=4 * 1024 * 1024,
-                    )
-                    assert proc.stdout is not None
-                    assert proc.stderr is not None
+                errors.append(f"Worker {idx + 1}: {err_msg}")
+                return {"type": "chunk_error", "chunk_index": idx, "error": err_msg}
+            all_suggestions.extend(parsed)
+            return {
+                "type": "chunk_done",
+                "chunk_index": idx,
+                "total_chunks": total_chunks,
+                "classified_count": len(parsed),
+                "web_lookups": web_lookups_by_chunk.get(idx, 0),
+            }
 
-                    stderr_chunks: list[str] = []
+        def _on_item_error(
+            idx: int,
+            _chunk: list[dict[str, Any]],
+            exc: Exception,
+        ) -> dict[str, Any]:
+            errors.append(f"Worker {idx + 1}: {exc}")
+            return {"type": "chunk_error", "chunk_index": idx, "error": str(exc)}
 
-                    async def _drain_stderr() -> None:
-                        assert proc.stderr is not None
-                        while True:
-                            b = await proc.stderr.read(4096)
-                            if not b:
-                                break
-                            stderr_chunks.append(b.decode("utf-8", errors="replace"))
+        def _on_swarm_done(summary: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "type": "done",
+                "suggestions": all_suggestions,
+                "errors": errors,
+                "usage": summary["usage"],
+                "model": model,
+                "auth_mode": summary["auth_mode"] or self.auth_mode_for_role(user_role),
+                "duration_seconds": summary["duration_seconds"],
+            }
 
-                    stderr_task = asyncio.create_task(_drain_stderr())
-
-                    accumulated = ""
-                    final_text = ""
-                    web_lookups = 0
-                    seen_tool_idx: set[int] = set()
-
-                    while True:
-                        raw_line = await proc.stdout.readline()
-                        if not raw_line:
-                            break
-                        line = raw_line.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        try:
-                            ev = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-
-                        kind = ev.get("event")
-                        if kind == "step_update":
-                            su = ev.get("step_update") or {}
-                            step_type = su.get("step_type")
-                            if step_type == "agent_response" and su.get("text_delta"):
-                                accumulated += str(su["text_delta"])
-                            elif step_type == "tool":
-                                s = summarize_tool_step(su)
-                                sidx = int(s.get("index") or 0)
-                                if sidx not in seen_tool_idx and (
-                                    "search" in s["tool"].lower() or "web" in s["tool"].lower()
-                                ):
-                                    seen_tool_idx.add(sidx)
-                                    web_lookups += 1
-                                    await queue.put(
-                                        {
-                                            "type": "chunk_step",
-                                            "chunk_index": idx,
-                                            "tool": s["tool"],
-                                            "detail": s["detail"],
-                                        }
-                                    )
-                        elif kind == "result":
-                            res = ev.get("result") or {}
-                            if isinstance(res.get("response"), str) and res["response"]:
-                                final_text = res["response"]
-                            u = normalize_usage(res.get("usage"))
-                            agg_usage["input_tokens"] += u["input_tokens"]
-                            agg_usage["output_tokens"] += u["output_tokens"]
-                            agg_usage["cached_tokens"] += u["cached_tokens"]
-
-                    await stderr_task
-                    rc = await proc.wait()
-                    parsed = extract_categorize_json(final_text or accumulated)
-                    if rc != 0 and not parsed:
-                        err_msg = "".join(stderr_chunks).strip()[-240:] or f"exit {rc}"
-                        errors.append(f"Worker {idx + 1}: {err_msg}")
-                        await queue.put({"type": "chunk_error", "chunk_index": idx, "error": err_msg})
-                    else:
-                        all_suggestions.extend(parsed)
-                        await queue.put(
-                            {
-                                "type": "chunk_done",
-                                "chunk_index": idx,
-                                "total_chunks": total_chunks,
-                                "classified_count": len(parsed),
-                                "web_lookups": web_lookups,
-                            }
-                        )
-                except Exception as exc:
-                    errors.append(f"Worker {idx + 1}: {exc}")
-                    await queue.put({"type": "chunk_error", "chunk_index": idx, "error": str(exc)})
-                finally:
-                    self._active_swarms.get(user_id, set()).discard(container_name)
-                    if env_file_path is not None:
-                        try:
-                            env_file_path.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-
-        async def _driver() -> None:
-            try:
-                await asyncio.gather(*(_run_chunk(i, c) for i, c in enumerate(chunks)))
-            finally:
-                await queue.put(None)
-
-        yield {
-            "type": "swarm_start",
-            "job_id": job_id,
-            "model": model,
-            "total_merchants": len(merchant_groups),
-            "total_chunks": total_chunks,
-            "max_workers": min(max_workers, total_chunks),
-        }
-
-        driver_task = asyncio.create_task(_driver())
+        stream = self.run_managed_swarm(
+            swarm_key=user_id,
+            items=chunks,
+            max_workers=max_workers,
+            build_item_spec=_build_item_spec,
+            job_root=job_root,
+            start_event={
+                "type": "swarm_start",
+                "job_id": job_id,
+                "model": model,
+                "total_merchants": len(merchant_groups),
+                "total_chunks": total_chunks,
+                "max_workers": min(max_workers, total_chunks),
+            },
+            on_item_event=_on_item_event,
+            on_item_done=_on_item_done,
+            on_item_error=_on_item_error,
+            on_swarm_done=_on_swarm_done,
+            already_running_error="An AI categorization swarm is already running for your workspace.",
+        )
         try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield item
-            await driver_task
+            async for ev in stream:
+                yield ev
         finally:
-            self._active_swarms.pop(user_id, None)
-            try:
-                shutil.rmtree(job_root, ignore_errors=True)
-            except OSError:
-                pass
-
-        elapsed = round(time.monotonic() - started, 2)
-        yield {
-            "type": "done",
-            "suggestions": all_suggestions,
-            "errors": errors,
-            "usage": agg_usage,
-            "model": model,
-            "auth_mode": auth_mode_used,
-            "duration_seconds": elapsed,
-        }
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                await _run_cleanup_shielded(aclose())
 
 
 # Backwards-compatible alias for existing callers & unit tests

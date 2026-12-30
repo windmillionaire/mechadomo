@@ -537,26 +537,46 @@ def test_toolbox_agent_runner_direct_gemini_api_backend(
     ]
 
     class _FakeStreamResp:
-        ok = True
+        is_success = True
         status_code = 200
-        text = ""
 
-        def __enter__(self) -> _FakeStreamResp:
+        async def __aenter__(self) -> _FakeStreamResp:
             return self
 
-        def __exit__(self, *_args: Any) -> None:
+        async def __aexit__(self, *_args: Any) -> None:
             return None
 
-        def iter_lines(self, decode_unicode: bool = True) -> Any:
-            yield from sse_chunks
+        async def aiter_lines(self) -> Any:
+            for chunk in sse_chunks:
+                yield chunk
 
     seen_req: dict[str, Any] = {}
 
-    def _fake_post(url: str, *, params: Any, headers: dict[str, str], json: dict[str, Any], stream: bool, timeout: float) -> _FakeStreamResp:
-        seen_req.update({"url": url, "params": params, "headers": headers, "json": json, "stream": stream})
-        return _FakeStreamResp()
+    class _FakeAsyncClient:
+        def __init__(self, *, timeout: Any = None) -> None:
+            seen_req["timeout"] = timeout
 
-    monkeypatch.setattr("toolbox_core.agent_runner.requests.post", _fake_post)
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        def stream(
+            self,
+            method: str,
+            url: str,
+            *,
+            params: Any = None,
+            headers: dict[str, str] | None = None,
+            json: dict[str, Any] | None = None,
+        ) -> _FakeStreamResp:
+            seen_req.update(
+                {"method": method, "url": url, "params": params, "headers": headers or {}, "json": json or {}}
+            )
+            return _FakeStreamResp()
+
+    monkeypatch.setattr("toolbox_core.agent_runner.httpx.AsyncClient", _FakeAsyncClient)
 
     runner = ToolboxAgentRunner(
         app_key="demo",
@@ -602,8 +622,8 @@ def test_toolbox_agent_runner_cancel_and_concurrent_guard(
     release = asyncio.Event()
 
     async def _fake_exec(*cmd: str, **_kwargs: Any) -> Any:
-        if cmd[:2] == ("docker", "kill"):
-            killed_containers.append(cmd[2])
+        if cmd[:3] == ("docker", "rm", "-f"):
+            killed_containers.append(cmd[3])
             release.set()
 
             class _KillProc:

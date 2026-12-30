@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -12,7 +11,7 @@ from typing import Any
 from app.config import Settings
 from app.parsers import extract_ai_parse_json
 from app.proposals import PROPOSAL_FENCE_TAG, build_proposal_registry
-from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.agent_runner import ToolboxAgentRunner, _run_cleanup_shielded, _to_thread_wait_on_cancel
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.sandbox import (
     load_suite_feedback,
@@ -86,6 +85,8 @@ class HealthAgentRunner(ToolboxAgentRunner):
         cpus: str = "1.5",
         isolate_gemini_dir: Path | None = None,
         feedback_dir: Path | None = None,
+        egress_mode: str | None = None,
+        proxy_url: str | None = None,
     ) -> tuple[list[str], Path | None, str]:
         """Backwards-compatible wrapper around ToolboxAgentRunner.build_docker_cmd."""
         iso_dir = isolate_gemini_dir
@@ -106,6 +107,8 @@ class HealthAgentRunner(ToolboxAgentRunner):
             cpus=cpus,
             isolate_gemini_dir=iso_dir,
             feedback_dir=feedback_dir,
+            egress_mode=egress_mode,
+            proxy_url=proxy_url,
         )
 
     async def run_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -113,8 +116,14 @@ class HealthAgentRunner(ToolboxAgentRunner):
         stream_kwargs = dict(kwargs)
         if "scope_key" in stream_kwargs and "scope_id" not in stream_kwargs:
             stream_kwargs["scope_id"] = stream_kwargs.pop("scope_key")
-        async for ev in self.stream_turn(**stream_kwargs):
-            yield ev
+        stream = self.stream_turn(**stream_kwargs)
+        try:
+            async for ev in stream:
+                yield ev
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                await _run_cleanup_shielded(aclose())
 
     async def run_omni_parse(
         self,
@@ -131,16 +140,16 @@ class HealthAgentRunner(ToolboxAgentRunner):
     ) -> dict[str, Any]:
         """Run a fast, isolated gemini-helium-low multimodal container for Omni-Log extraction.
 
-        Always purges the temporary workspace (including uploaded screenshot) on exit.
+        Routes through ``ToolboxAgentRunner.run_managed_docker_oneshot`` so restricted egress,
+        cancellation, container reaping, and temporary workspace purging happen in strict order.
         """
         model = self.settings.parse_model or "gemini-helium-low"
         job_root = self.settings.user_parse_dir(user_id) / job_id
         ws = job_root / "workspace"
         iso_gemini = job_root / "gemini"
-        ws.mkdir(parents=True, exist_ok=True)
-        env_file_path: Path | None = None
 
-        try:
+        def _stage_inputs() -> None:
+            ws.mkdir(parents=True, exist_ok=True)
             if image_bytes and image_filename:
                 (ws / image_filename).write_bytes(image_bytes)
             if lab_text:
@@ -148,9 +157,15 @@ class HealthAgentRunner(ToolboxAgentRunner):
             if pdf_bytes and pdf_filename:
                 (ws / pdf_filename).write_bytes(pdf_bytes)
 
-            container_name = f"app-run-health-parse-{job_id}"
-            cmd, env_file_path, auth_mode = self._build_docker_cmd(
-                container_name=container_name,
+        try:
+            try:
+                await _to_thread_wait_on_cancel(_stage_inputs)
+            except asyncio.CancelledError:
+                await _run_cleanup_shielded(asyncio.to_thread(shutil.rmtree, job_root, True))
+                raise
+            res = await self.run_managed_docker_oneshot(
+                scope_id=f"oneshot:{job_id}",
+                container_name=f"app-run-health-parse-{job_id}",
                 user_id=user_id,
                 user_role=user_role,
                 workspace_dir=ws,
@@ -161,69 +176,11 @@ class HealthAgentRunner(ToolboxAgentRunner):
                 memory="1g",
                 cpus="1.0",
                 isolate_gemini_dir=iso_gemini,
+                wall_timeout=150.0,
+                cleanup_dir=job_root,
             )
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=4 * 1024 * 1024,
-            )
-            assert proc.stdout is not None
-            assert proc.stderr is not None
-
-            stderr_chunks: list[str] = []
-
-            async def _drain_stderr() -> None:
-                assert proc.stderr is not None
-                while True:
-                    b = await proc.stderr.read(4096)
-                    if not b:
-                        break
-                    stderr_chunks.append(b.decode("utf-8", errors="replace"))
-
-            stderr_task = asyncio.create_task(_drain_stderr())
-
-            accumulated = ""
-            final_text = ""
-            usage: dict[str, int] = {}
-
-            while True:
-                raw_line = await proc.stdout.readline()
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                kind = ev.get("event")
-                if kind == "step_update":
-                    su = ev.get("step_update") or {}
-                    if su.get("step_type") == "agent_response" and su.get("text_delta"):
-                        accumulated += str(su["text_delta"])
-                elif kind == "result":
-                    res = ev.get("result") or {}
-                    if isinstance(res.get("response"), str) and res["response"]:
-                        final_text = res["response"]
-                    usage = normalize_usage(res.get("usage"))
-
-            await stderr_task
-            rc = await proc.wait()
-            parsed = extract_ai_parse_json(final_text or accumulated)
-            if not parsed:
-                err_txt = "".join(stderr_chunks).strip()[-300:] or f"Parser exited with status {rc}"
-                return {"ok": False, "error": err_txt, "usage": usage, "model": model, "auth_mode": auth_mode}
-
-            return {
-                "ok": True,
-                "parsed": parsed,
-                "usage": usage,
-                "model": model,
-                "auth_mode": auth_mode,
-            }
         except Exception as exc:
+            await asyncio.to_thread(shutil.rmtree, job_root, True)
             return {
                 "ok": False,
                 "error": str(exc),
@@ -231,16 +188,30 @@ class HealthAgentRunner(ToolboxAgentRunner):
                 "model": model,
                 "auth_mode": self.auth_mode_for_role(user_role),
             }
-        finally:
-            if env_file_path is not None:
-                try:
-                    env_file_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            try:
-                shutil.rmtree(job_root, ignore_errors=True)
-            except OSError:
-                pass
+
+        usage = normalize_usage(res["usage"]) if res.get("usage") else {}
+        parsed = extract_ai_parse_json(str(res.get("text") or ""))
+        if not parsed:
+            err_txt = (
+                str(res.get("error") or "")
+                or str(res.get("stderr") or "").strip()[-300:]
+                or f"Parser exited with status {res.get('returncode')}"
+            )
+            return {
+                "ok": False,
+                "error": err_txt,
+                "usage": usage,
+                "model": model,
+                "auth_mode": str(res.get("auth_mode") or self.auth_mode_for_role(user_role)),
+            }
+
+        return {
+            "ok": True,
+            "parsed": parsed,
+            "usage": usage,
+            "model": model,
+            "auth_mode": str(res.get("auth_mode") or self.auth_mode_for_role(user_role)),
+        }
 
 
 # Backwards-compatible alias for existing callers and tests
