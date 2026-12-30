@@ -30,6 +30,9 @@ dev = [
     "ruff>=0.6.0",
     "ty>=1.0.0",
 ]
+e2e = [
+    "playwright>=1.49.0",
+]
 
 [project.scripts]
 toolbox = "suite.__main__:main"
@@ -42,3 +45,7 @@ members = ["packages/toolbox-core"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not e2e'"
+markers = [
+    "e2e: real-browser Playwright E2E smoke tests",
+]

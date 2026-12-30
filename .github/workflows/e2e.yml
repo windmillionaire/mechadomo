@@ -1,0 +1,63 @@
+name: Playwright E2E Smoke
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install suite, e2e extra, toolbox-core, and bundled app dependencies
+        run: |
+          uv venv --clear .venv --python 3.12
+          .venv/bin/python -c '
+          import tomllib
+          from pathlib import Path
+          deps = {
+              dep
+              for p in Path("apps").glob("*/pyproject.toml")
+              for dep in tomllib.loads(p.read_text()).get("project", {}).get("dependencies", [])
+              if not dep.startswith("personal-toolbox-core")
+          }
+          Path("/tmp/app-deps.txt").write_text("\n".join(sorted(deps)) + "\n")
+          '
+          uv pip install --python .venv/bin/python -e ".[dev,e2e]" -e packages/toolbox-core -r /tmp/app-deps.txt
+
+      - name: Read installed Playwright version for cache key
+        id: pw
+        run: |
+          PW_VERSION=$(.venv/bin/python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))")
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-chromium-
+
+      - name: Install Playwright Chromium & OS dependencies
+        run: .venv/bin/playwright install chromium --with-deps
+
+      - name: Run real-browser Playwright E2E smoke tests
+        env:
+          TOOLBOX_E2E_STRICT: "1"
+        run: .venv/bin/python -m pytest -v -m e2e tests/e2e
