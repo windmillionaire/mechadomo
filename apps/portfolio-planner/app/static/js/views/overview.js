@@ -436,7 +436,7 @@ export function renderFinancialRunwayCard(ov) {
       valClass: "",
       sub:
         `${totalInvestable > 0 ? fmtPct((fiCashUsd / totalInvestable) * 100) : "0.0%"} of investable` +
-        (netOutsideCashflow !== 0 ? ` · Outside cashflow ${fmtUsd(netOutsideCashflow, true)}/yr` : " · Add target spending in Targets & Policy for runway years"),
+        (netOutsideCashflow !== 0 ? ` · Outside cashflow ${fmtUsd(netOutsideCashflow, true)}/yr` : " · Add target spending in Targets for runway years"),
     });
   }
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from toolbox_core.shares import ShareStoreMixin
+
 from app.db.advisor import AdvisorMixin
 from app.db.library import LibraryMixin
 from app.db.schema import (
@@ -28,7 +30,7 @@ from app.db.taste_trails import TasteTrailsMixin
 from app.db.usage_sync import UsageSyncMixin
 
 
-class PicksDB(UsageSyncMixin, AdvisorMixin, TasteTrailsMixin):
+class PicksDB(UsageSyncMixin, AdvisorMixin, TasteTrailsMixin, ShareStoreMixin):
     """SQLite WAL database backing Picks."""
 
 

@@ -1,18 +1,16 @@
-"""Events CRUD, venue saving/linking, and RFC 5545 .ics export routes for Radar."""
+"""Events CRUD and venue saving/linking routes for Radar."""
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from toolbox_core.shares import revoke_item_share_best_effort
 from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.url_safe import sanitize_http_url
 
 from app.config import Settings
 from app.db import RadarDB
-from app.ics_export import generate_event_ics
 from app.places_verify import verify_place_candidate
 from app.routes.deps import (
     get_current_user,
@@ -24,7 +22,6 @@ from app.routes.deps import (
 )
 from app.routes.schemas import EventCreateRequest, EventUpdateRequest
 
-_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _PLACE_URL_FIELDS = ("google_maps_url", "website_url", "source_url")
 _EVENT_URL_FIELDS = ("ticket_url", "info_url", "event_url", "source_url")
 
@@ -206,6 +203,13 @@ def api_delete_event(
     deleted = db.delete_event(user["email"], event_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Event not found.")
+    revoke_item_share_best_effort(
+        request.app,
+        getattr(request.app.state, "share_client", None),
+        user["email"],
+        "event",
+        event_id,
+    )
     trigger_radar_daily_summary(request, user)
     return {"ok": True, "deleted": True, "facets": db.get_facets(user["email"])}
 
@@ -258,21 +262,3 @@ def api_event_save_venue(
         "event": _sanitize_event_payload(updated_event) if updated_event is not None else None,
         "facets": db.get_facets(user["email"]),
     }
-
-
-@router.get("/api/events/{event_id}/ics")
-def api_event_ics(
-    event_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-    db: RadarDB = Depends(get_db),
-) -> PlainTextResponse:
-    ev = db.get_event(user["email"], event_id)
-    if ev is None:
-        raise HTTPException(status_code=404, detail="Event not found.")
-    ics_body = generate_event_ics(_sanitize_event_payload(ev))
-    slug = _FILENAME_SAFE_RE.sub("-", ev["title"].lower()).strip("-")[:48] or "radar-event"
-    return PlainTextResponse(
-        content=ics_body,
-        media_type="text/calendar; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{slug}.ics"'},
-    )

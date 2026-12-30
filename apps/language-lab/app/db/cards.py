@@ -175,6 +175,17 @@ class CardsMixin(DatabaseBase):
             ).fetchall()
             return [self._hydrate_card(r) for r in rows]
 
+    def list_card_decks(self, user_id: str, profile_id: str) -> list[str]:
+        """Return all distinct flashcard deck names for a profile sorted ascending."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT deck FROM cards
+                   WHERE user_id = ? AND profile_id = ? AND deck != ''
+                   ORDER BY deck ASC""",
+                (user_id, profile_id),
+            ).fetchall()
+            return [str(r["deck"]) for r in rows]
+
     def update_card(self, user_id: str, card_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
         with self.transaction() as conn:
             existing = self.get_card(user_id, card_id)

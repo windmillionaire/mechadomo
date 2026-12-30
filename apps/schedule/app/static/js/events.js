@@ -29,7 +29,7 @@ import {
   initTaskAutofillController,
   openDayDialog,
   openTaskDialog,
-  populateTagSelect,
+  refreshTaskTagSuggestions,
   saveDayDialog,
   saveTaskDialog,
 } from "./modals/dialogs.js";
@@ -54,6 +54,7 @@ import {
   setPlanDumpFile,
 } from "./views/plan.js";
 import {
+  initRoutineTagInput,
   openPresetDialog,
   renderRoutineView,
   savePresetDialog,
@@ -62,6 +63,13 @@ import {
 import { renderTodayView } from "./views/today.js";
 
 // ── Tab & URL Hash Routing ───────────────────────────────────────────────────
+
+const VALID_TABS = ["today", "upcoming", "plan", "routine"];
+
+export function normalizeTab(raw) {
+  if (raw === "days") return "upcoming";
+  return VALID_TABS.includes(raw) ? raw : "today";
+}
 
 export function syncHash({ push = true } = {}) {
   const params = new URLSearchParams();
@@ -80,8 +88,8 @@ export function readHash({ resetDefaults = false } = {}) {
   const raw = window.location.hash.replace(/^#/, "");
   const params = new URLSearchParams(raw);
   const tab = params.get("tab");
-  if (tab && ["today", "days", "plan", "routine"].includes(tab)) {
-    state.activeTab = tab;
+  if (tab && (VALID_TABS.includes(tab) || tab === "days")) {
+    state.activeTab = normalizeTab(tab);
   } else if (resetDefaults) {
     state.activeTab = "today";
   }
@@ -94,7 +102,7 @@ export function readHash({ resetDefaults = false } = {}) {
 }
 
 export function switchTab(tabName, { updateHash = true } = {}) {
-  if (!["today", "days", "plan", "routine"].includes(tabName)) tabName = "today";
+  tabName = normalizeTab(tabName);
   state.activeTab = tabName;
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
     const isActive = btn.dataset.tab === tabName;
@@ -105,7 +113,7 @@ export function switchTab(tabName, { updateHash = true } = {}) {
     }
   }
   swapPanel($("workspace-main"), () => {
-    for (const panelId of ["tab-today", "tab-days", "tab-plan", "tab-routine"]) {
+    for (const panelId of ["tab-today", "tab-upcoming", "tab-plan", "tab-routine"]) {
       const panel = $(panelId);
       if (panel) panel.hidden = panelId !== `tab-${tabName}`;
     }
@@ -138,7 +146,7 @@ export function renderAllViewsImpl() {
   renderTodayView();
   renderDaysView();
   renderRoutineView();
-  populateTagSelect();
+  refreshTaskTagSuggestions();
 }
 
 export async function loadBoardImpl({ silent = false } = {}) {
@@ -180,6 +188,7 @@ export async function loadBoardImpl({ silent = false } = {}) {
 export function wireEvents() {
   initToolboxTimezone();
   initTaskAutofillController();
+  initRoutineTagInput();
   initAdvisor();
 
   runtime.settingsCtrl = initSettingsModal({
@@ -203,7 +212,7 @@ export function wireEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { keys: ["Ctrl/Cmd+.", "a"], label: "Toggle AI Advisor" },
-      { keys: ["1", "2", "3", "4"], label: "Switch tabs (Today, Days, Plan, Routine)" },
+      { keys: ["1", "2", "3", "4"], label: "Switch tabs (Today, Upcoming, Plan, Routine)" },
       { keys: ["n"], label: "Quick-add task" },
       { keys: ["p"], label: "Open Guided Plan" },
       { keys: [","], label: "Open settings" },
@@ -279,7 +288,7 @@ export function wireEvents() {
     );
   });
   $("today-start-plan-btn").addEventListener("click", () => switchTab("plan"));
-  $("today-open-days-btn").addEventListener("click", () => switchTab("days"));
+  $("today-open-upcoming-btn").addEventListener("click", () => switchTab("upcoming"));
 
   // Quick-Add
   $("today-quick-add-form").addEventListener("submit", createQuickTask);
@@ -533,7 +542,7 @@ export function wireEvents() {
     if (e.key === "1") {
       switchTab("today");
     } else if (e.key === "2") {
-      switchTab("days");
+      switchTab("upcoming");
     } else if (e.key === "3") {
       switchTab("plan");
     } else if (e.key === "4") {

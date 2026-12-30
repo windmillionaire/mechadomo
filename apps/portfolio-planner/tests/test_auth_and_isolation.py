@@ -402,12 +402,8 @@ def test_timezone_awareness_on_review_checklists_exports_and_ics(tmp_path: Path,
     assert plan.status_code == 200
     assert plan.json()["plan"]["title"].startswith("2026-12-24")
 
-    # Cookie fallback works for direct downloads (.ics and /api/export)
+    # Cookie fallback works for direct downloads (/api/export)
     client.cookies.set("toolbox_tz", "America/Los_Angeles")
-    ics = client.get("/api/reminders/calendar.ics")
-    assert ics.status_code == 200
-    assert "DTSTART;TZID=America/Los_Angeles:" in ics.text
-
     exp = client.get("/api/export?format=json")
     assert exp.status_code == 200
     assert "portfolio-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")

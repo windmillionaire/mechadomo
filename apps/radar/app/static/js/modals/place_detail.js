@@ -5,6 +5,7 @@ import {
   confirmDialog,
   focusIfFinePointer,
   openDialog,
+  openShareModal,
   safeHttpUrl,
   showToast,
   tbIcon,
@@ -191,6 +192,21 @@ function renderPlaceDetail(place, linkedEvents) {
       row.append(left, del);
       vList.append(row);
     }
+  }
+
+  const shareBtn = $("place-detail-share-btn");
+  if (shareBtn) {
+    shareBtn.hidden = !state.capabilities?.share_enabled;
+    shareBtn.onclick = () => {
+      closeDialog($("place-detail-dialog"));
+      void openShareModal({
+        itemType: "place",
+        itemId: place.id,
+        itemTitle: place.name,
+        itemSubtitle: [formatLocationLabel(place), place.price_level].filter(Boolean).join(" · "),
+        apiFetch: apiJson,
+      });
+    };
   }
 
   $("place-detail-edit-btn").onclick = () => {

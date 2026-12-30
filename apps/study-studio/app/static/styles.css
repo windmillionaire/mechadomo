@@ -1506,25 +1506,22 @@
   }
 
   .composer textarea {
+    display: block;
     field-sizing: content;
     inline-size: 100%;
     block-size: auto;
     min-block-size: 2.6lh;
-    max-block-size: 9lh;
-    resize: vertical;
+    max-block-size: 10lh;
+    overflow-y: auto;
+    align-self: start;
+    resize: none;
     font-family: inherit;
-    line-height: inherit;
+    line-height: 1.45;
     color: var(--text);
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 0.55rem 0.75rem;
-  }
-
-  @supports (field-sizing: content) {
-    .composer textarea {
-      resize: none;
-    }
   }
 
   .composer-toolbar {

@@ -623,7 +623,7 @@ def compute_portfolio_overview(
             {
                 "severity": "warn",
                 "title": "Target Weights Do Not Sum to 100%",
-                "body": f"Your leaf target buckets currently sum to {target_sum_pct:.2f}%. Adjust them in Targets & Policy so rebalancing math is exact.",
+                "body": f"Your leaf target buckets currently sum to {target_sum_pct:.2f}%. Adjust them in Targets so rebalancing math is exact.",
             }
         )
 

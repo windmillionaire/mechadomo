@@ -5,6 +5,7 @@ import {
   confirmDialog,
   focusIfFinePointer,
   openDialog,
+  openShareModal,
   showToast,
   tbIcon,
 } from "toolbox-ui";
@@ -172,6 +173,23 @@ function renderEventDetail(ev) {
     notesDisplay.textContent = "";
     notesDisplay.hidden = true;
     notesToggleLabel.textContent = "Add Notes";
+  }
+
+  const shareBtn = $("event-detail-share-btn");
+  if (shareBtn) {
+    shareBtn.hidden = !state.capabilities?.share_enabled;
+    shareBtn.onclick = () => {
+      closeDialog($("event-detail-dialog"));
+      void openShareModal({
+        itemType: "event",
+        itemId: ev.id,
+        itemTitle: ev.title,
+        itemSubtitle: [formatEventDateLabel(ev), ev.venue_name || formatLocationLabel(ev)]
+          .filter(Boolean)
+          .join(" · "),
+        apiFetch: apiJson,
+      });
+    };
   }
 
   $("event-detail-edit-btn").onclick = () => {

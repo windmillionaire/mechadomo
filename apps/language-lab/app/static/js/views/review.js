@@ -7,23 +7,129 @@ import {
   renderFeedbackCard,
   toggleRecording,
 } from "../audio.js";
-import { $, setCountBadge } from "../dom.js";
+import { $, computeDaysUntil, setCountBadge } from "../dom.js";
 import { refreshOfflineBadge, reviewQueue } from "../offline.js";
-import { actions, state } from "../state.js";
+import { actions, getDeckProfile, state } from "../state.js";
 
-// ── TAB 1: REVIEW (FSRS Daily Queue) ─────────────────────────────────────────
+// ── TAB 1: REVIEW & DECK (Scoped Profile Deck Header, Study Queue, Cards) ────
 
-export async function loadReviewQueue() {
+export function renderDeckContextHeader() {
+  const p = getDeckProfile();
+  if (!p) return;
+
+  $("deck-profile-name").textContent = p.name;
+  $("profile-chip").textContent = `${String(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
+
+  const days = computeDaysUntil(p.goal_date);
+  const cdChip = $("countdown-chip");
+  if (days !== null && days >= 0) {
+    cdChip.textContent = `${p.goal_title || "Goal"} · ${days}d`;
+    cdChip.hidden = false;
+    $("kpi-goal-label").textContent = p.goal_title || "Goal";
+    $("kpi-goal-value").textContent = `${days}d`;
+  } else {
+    cdChip.hidden = true;
+    $("kpi-goal-label").textContent = "Level";
+    $("kpi-goal-value").textContent = p.cefr_level || "A2";
+  }
+
+  const dialectParts = [`Speak: ${p.spoken_dialect}`, `Listen: ${p.listening_dialect}`];
+  if (p.secondary_lang) dialectParts.push(`Survival: ${String(p.secondary_lang).toUpperCase()}`);
+  $("deck-profile-dialects").textContent = dialectParts.join(" · ");
+
+  $("deck-export-csv-link").setAttribute("href", `/api/export?format=csv&profile_id=${encodeURIComponent(p.id)}`);
+
+  const totalCards =
+    state.reviewQueue?.profile?.id === p.id && typeof state.reviewQueue?.total_cards === "number"
+      ? state.reviewQueue.total_cards
+      : Number(p.card_count ?? 0);
+  setCountBadge($("deck-cards-count-badge"), totalCards);
+
+  const isCards = state.deckView === "cards";
+  /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#deck-view-toggle button[data-deck-view]")
+  ).forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.deckView === (isCards ? "cards" : "study")));
+  });
+  $("deck-study-pane").hidden = isCards;
+  $("deck-cards-pane").hidden = !isCards;
+
+  const chipsWrap = $("review-profile-chips-wrap");
+  const chipsHost = $("review-profile-chips");
+  if (state.profiles.length > 1) {
+    chipsWrap.hidden = false;
+    chipsHost.replaceChildren();
+    for (const prof of state.profiles) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "tb-chip";
+      chip.setAttribute("aria-pressed", String(prof.id === p.id));
+      const label = document.createElement("span");
+      label.textContent = prof.name;
+      chip.append(label);
+      const due = Number(prof.due_count ?? 0);
+      if (due > 0) {
+        const cnt = document.createElement("span");
+        cnt.className = "tb-count";
+        const inner = document.createElement("span");
+        inner.textContent = String(due);
+        cnt.append(inner);
+        chip.append(cnt);
+      }
+      chip.addEventListener("click", () => {
+        if (prof.id === p.id) return;
+        actions.openProfileDeck?.(prof.id, { view: state.deckView });
+      });
+      chipsHost.append(chip);
+    }
+  } else {
+    chipsWrap.hidden = true;
+    chipsHost.replaceChildren();
+  }
+}
+
+export function setDeckView(view, { updateHash = true } = {}) {
+  cancelRecording();
+  const next = view === "cards" ? "cards" : "study";
+  state.deckView = next;
+  const panel = $("panel-review");
+  swapPanel(panel, () => {
+    renderDeckContextHeader();
+  });
+  if (updateHash) {
+    actions.syncUrlHash?.();
+  }
+  if (next === "cards") {
+    actions.loadAllCards?.();
+  } else if (state.reviewQueue?.profile?.id !== getDeckProfile()?.id) {
+    loadReviewQueue();
+  }
+}
+
+export async function loadReviewQueue({ profileId = "" } = {}) {
   cancelRecording();
   state.cardEvalSeq += 1;
-  const qs = state.reviewDeckFilter ? `?deck=${encodeURIComponent(state.reviewDeckFilter)}` : "";
+  const pid = profileId || getDeckProfile()?.id || "";
+  const params = new URLSearchParams();
+  if (pid) params.set("profile_id", pid);
+  if (state.reviewDeckFilter) params.set("deck", state.reviewDeckFilter);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   try {
     const data = await apiJson(`/api/review/queue${qs}`);
+    if (pid && getDeckProfile()?.id !== pid) return;
     state.reviewQueue = data;
     state.reviewIndex = 0;
     state.cardRevealed = false;
     state.cardSpeakResult = null;
     state.cardShownAt = Date.now();
+    if (data.profile?.id && !state.reviewDeckFilter) {
+      const targetProf = state.profiles.find((x) => x.id === data.profile.id);
+      if (targetProf) {
+        targetProf.due_count = Number(data.due_total || 0);
+        targetProf.card_count = Number(data.total_cards || 0);
+      }
+    }
+    renderDeckContextHeader();
     renderReviewTab();
   } catch (err) {
     showToast(err.message || "Could not load review queue.", { tone: "danger" });
@@ -364,7 +470,13 @@ export async function submitReviewGrade(card, grade) {
   state.cardShownAt = Date.now();
   if (state.reviewQueue) {
     state.reviewQueue.reviewed_today = (state.reviewQueue.reviewed_today || 0) + 1;
+    state.reviewQueue.due_total = Math.max(0, (state.reviewQueue.due_total || 0) - 1);
+    const prof = state.profiles.find((x) => x.id === state.reviewQueue?.profile?.id);
+    if (prof && Number(prof.due_count || 0) > 0) {
+      prof.due_count = Number(prof.due_count) - 1;
+    }
   }
+  renderDeckContextHeader();
   renderReviewTab();
 
   try {
@@ -381,6 +493,18 @@ export async function submitReviewGrade(card, grade) {
 }
 
 export function wireReviewEvents() {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#deck-view-toggle button[data-deck-view]")
+  )) {
+    btn.addEventListener("click", () => setDeckView(btn.dataset.deckView || "study"));
+  }
+  $("deck-profiles-link").addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    actions.switchTab?.("profile");
+  });
+  $("review-empty-add-card-btn").addEventListener("click", () => actions.openCardDialog?.(null));
+  $("review-empty-browse-cards-btn").addEventListener("click", () => setDeckView("cards"));
   $("review-practice-more-btn").addEventListener("click", () => {
     state.reviewDeckFilter = "";
     loadReviewQueue();

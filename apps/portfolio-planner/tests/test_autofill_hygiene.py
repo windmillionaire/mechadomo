@@ -173,13 +173,29 @@ def test_portfolio_unified_settings_and_finance_defaults(tmp_path: Path) -> None
     assert data["show_finance_defaults"] is True
     assert data["app"]["key"] == "portfolio"
     assert data["app"]["ai_notes"]["supported"] is True
-    assert any(dl["tab"] == "targets" for dl in data["app"]["deep_links"])
+    assert any(dl["tab"] == "targets" and dl["label"] == "Targets" for dl in data["app"]["deep_links"])
     assert any(p["name"] == "portfolio_context" for p in data["bridges"]["provides"])
     assert data["usage"]["supported"] is True
     export_urls = {e["url"] for e in data["data_actions"]["exports"]}
     assert "/api/export?format=json" in export_urls
     assert "/api/export?format=csv" in export_urls
-    assert "/api/reminders/calendar.ics" in export_urls
+    assert "/api/reminders/calendar.ics" not in export_urls
+    assert client.get("/api/reminders/calendar.ics").status_code == 404
+
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "download-ics-link" not in html
+    assert ".ics" not in html
+    tabs_nav = re.search(r'<nav class="tabs-bar"[^>]*>(.*?)</nav>', html, re.S)
+    assert tabs_nav is not None
+    tab_labels = [
+        re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"<[^>]+>", "", re.sub(r'<span[^>]*class="[^"]*tb-count[^"]*"[^>]*>.*?</span>\s*</span>', "", m, flags=re.S)),
+        ).strip()
+        for m in re.findall(r'<button[^>]+role="tab"[^>]*>(.*?)</button>', tabs_nav.group(1), re.S)
+    ]
+    assert tab_labels == ["Overview", "Holdings", "Targets", "To-Do", "What-If"]
     assert data["data_actions"]["print"] is True
     assert data["data_actions"]["reset"]["url"] == "/api/portfolio/clear"
     assert data["admin"] is not None

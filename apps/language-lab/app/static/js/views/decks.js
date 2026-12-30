@@ -1,12 +1,14 @@
-import { flushPendingUndoCommits, preserveViewportState, showToast, showUndoToast, tbIcon } from "toolbox-ui";
+import { preserveViewportState, showToast, showUndoToast, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { $ } from "../dom.js";
-import { actions, state } from "../state.js";
+import { $, setCountBadge } from "../dom.js";
+import { actions, getDeckProfile, state } from "../state.js";
 
-// ── TAB 4: DECKS & PROFILE ───────────────────────────────────────────────────
+// ── DECK CARDS MANAGEMENT (Scoped to Viewed Profile inside #panel-review) ────
 
-export async function loadAllCards() {
+export async function loadAllCards({ profileId = "" } = {}) {
+  const pid = profileId || getDeckProfile()?.id || "";
   const params = new URLSearchParams();
+  if (pid) params.set("profile_id", pid);
   const s = $("cards-search-input").value.trim();
   const d = $("cards-deck-filter").value;
   const t = $("cards-type-filter").value;
@@ -15,7 +17,13 @@ export async function loadAllCards() {
   if (t) params.set("card_type", t);
   try {
     const data = await apiJson(`/api/cards?${params.toString()}`);
+    if (pid && getDeckProfile()?.id !== pid) return;
     state.allCards = data.cards || [];
+    state.allCardDecks = data.decks || [];
+    if (!s && !d && !t) {
+      const activeCount = state.allCards.filter((c) => !c.suspended).length;
+      setCountBadge($("deck-cards-count-badge"), activeCount);
+    }
     renderCardsTable();
   } catch (err) {
     showToast(err.message || "Could not load flashcards.", { tone: "danger" });
@@ -23,22 +31,25 @@ export async function loadAllCards() {
 }
 
 export function renderCardsTable() {
-  const scroller = document.querySelector(".workspace-main");
-  const panel = $("panel-decks");
-  const tableWrap = panel?.querySelector(".table-wrapper");
+  const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
+  const panel = $("deck-cards-pane");
+  const tableWrap = /** @type {HTMLElement | null} */ (panel?.querySelector(".tb-table-wrapper"));
   const renderBody = () => {
     $("cards-total-count").textContent = String(state.allCards.length);
 
     const deckSel = $("cards-deck-filter");
     const curDeck = deckSel.value;
-    const knownDecks = new Set((state.reviewQueue?.decks || []).map((x) => x.deck));
+    const knownDecks = new Set([
+      ...(state.allCardDecks || []),
+      ...(state.reviewQueue?.decks || []).map((x) => x.deck),
+    ]);
     for (const c of state.allCards) knownDecks.add(c.deck);
     deckSel.replaceChildren();
     const allOpt = document.createElement("option");
     allOpt.value = "";
-    allOpt.textContent = "All decks";
+    allOpt.textContent = "All sub-decks";
     deckSel.append(allOpt);
-    for (const name of [...knownDecks].sort()) {
+    for (const name of [...knownDecks].filter(Boolean).sort()) {
       const opt = document.createElement("option");
       opt.value = name;
       opt.textContent = name;
@@ -114,7 +125,7 @@ export function renderCardsTable() {
           method: "PATCH",
           body: JSON.stringify({ suspended: !c.suspended }),
         });
-        await Promise.all([loadAllCards(), actions.loadReviewQueue?.()]);
+        await Promise.all([loadAllCards(), actions.loadReviewQueue?.(), actions.loadProfiles?.()]);
       });
 
       const delBtn = document.createElement("button");
@@ -133,10 +144,10 @@ export function renderCardsTable() {
   };
 
   preserveViewportState(
-    /** @type {HTMLElement | null} */ (scroller),
+    scroller,
     () => {
       if (tableWrap) {
-        preserveViewportState(/** @type {HTMLElement} */ (tableWrap), renderBody, { focusContainer: panel });
+        preserveViewportState(tableWrap, renderBody, { focusContainer: panel });
       } else {
         renderBody();
       }
@@ -158,7 +169,10 @@ export function scheduleDeleteCard(card) {
       renderCardsTable();
     },
     onCommit: ({ keepalive } = {}) => {
-      if (!keepalive) actions.loadReviewQueue?.();
+      if (!keepalive) {
+        actions.loadReviewQueue?.();
+        actions.loadProfiles?.();
+      }
     },
   });
 }
@@ -169,17 +183,8 @@ export function wireDecksEvents() {
   let searchDebounce = null;
   $("cards-search-input").addEventListener("input", () => {
     window.clearTimeout(searchDebounce);
-    searchDebounce = window.setTimeout(loadAllCards, 180);
+    searchDebounce = window.setTimeout(() => loadAllCards(), 180);
   });
-  $("cards-deck-filter").addEventListener("change", loadAllCards);
-  $("cards-type-filter").addEventListener("change", loadAllCards);
-
-  $("profile-switcher").addEventListener("change", async (e) => {
-    flushPendingUndoCommits({ keepalive: true });
-    await apiJson(`/api/profiles/${encodeURIComponent(e.target.value)}/activate`, { method: "POST" });
-    await actions.bootAuthenticated?.();
-  });
-  $("edit-profile-btn").addEventListener("click", () => actions.openProfileDialog?.("edit"));
-  $("new-profile-btn").addEventListener("click", () => actions.openProfileDialog?.("new"));
-  $("open-placement-btn").addEventListener("click", () => actions.openPlacementDialog?.());
+  $("cards-deck-filter").addEventListener("change", () => loadAllCards());
+  $("cards-type-filter").addEventListener("change", () => loadAllCards());
 }

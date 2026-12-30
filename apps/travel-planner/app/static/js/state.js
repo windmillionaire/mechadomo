@@ -149,7 +149,6 @@ export function fileTypeBadgeText(filename, mimeType = "") {
   const mime = String(mimeType || "").toLowerCase();
   if (mime === "application/pdf") return "PDF";
   if (mime.startsWith("image/")) return "IMG";
-  if (mime === "text/calendar") return "ICS";
   const ext = String(filename || "").split(".").pop()?.toUpperCase().replace(/[^A-Z0-9]/g, "") || "";
   if (ext && ext.length <= 4) return ext;
   return "FILE";

@@ -10,7 +10,7 @@ import {
   syncHash,
   wireEvents,
 } from "./js/events.js";
-import { openDayDialog, openMoveDialog, openTaskDialog, populateTagSelect } from "./js/modals/dialogs.js";
+import { openDayDialog, openMoveDialog, openTaskDialog, refreshTaskTagSuggestions } from "./js/modals/dialogs.js";
 import { appHooks } from "./js/state.js";
 import { renderDaysView } from "./js/views/days.js";
 import { initOrResumePlan } from "./js/views/plan.js";
@@ -32,7 +32,7 @@ Object.assign(appHooks, {
   openAdvisorWithPrompt,
   ensureAdvisorThreadsLoaded,
   renderDaysView,
-  populateTagSelect,
+  refreshTaskTagSuggestions,
 });
 
 if ("serviceWorker" in navigator) {

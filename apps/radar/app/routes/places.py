@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from toolbox_core.shares import revoke_item_share_best_effort
 from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.url_safe import sanitize_http_url
 
@@ -307,6 +308,7 @@ def api_update_place(
 
 @router.delete("/api/places/{place_id}")
 def api_delete_place(
+    request: Request,
     place_id: str,
     user: dict[str, Any] = Depends(get_current_user),
     db: RadarDB = Depends(get_db),
@@ -314,6 +316,13 @@ def api_delete_place(
     deleted = db.delete_place(user["email"], place_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Place not found.")
+    revoke_item_share_best_effort(
+        request.app,
+        getattr(request.app.state, "share_client", None),
+        user["email"],
+        "place",
+        place_id,
+    )
     return {"ok": True, "deleted": True, "facets": db.get_facets(user["email"])}
 
 

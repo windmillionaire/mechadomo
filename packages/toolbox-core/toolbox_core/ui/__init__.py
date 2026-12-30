@@ -55,6 +55,7 @@ _CORE_SW_UI_ASSETS: tuple[str, ...] = (
     "suite.js",
     "tz.js",
     "push.js",
+    "share.js",
     "settings.js",
     "dialog.js",
     "toast.js",

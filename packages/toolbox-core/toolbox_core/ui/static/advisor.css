@@ -638,10 +638,13 @@
 
   .chat-input {
     field-sizing: content;
+    flex: 1 1 auto;
     inline-size: 100%;
+    min-inline-size: 0;
     block-size: auto;
     min-block-size: 2.75rem;
     max-block-size: 10lh;
+    align-self: start;
     resize: none;
     padding: 0.55rem 0.75rem;
     border-radius: var(--radius-sm);
@@ -651,6 +654,10 @@
     font-family: inherit;
     line-height: 1.45;
     font-size: max(1rem, 1em);
+  }
+
+  .chat-composer-row > .chat-input {
+    align-self: flex-end;
   }
 
   @media (pointer: fine) {

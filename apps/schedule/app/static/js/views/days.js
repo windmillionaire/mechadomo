@@ -1,4 +1,4 @@
-/* Schedule — Tab 2: Rolling Multi-Day Board, Backlog & Drag-and-Drop */
+/* Schedule — Tab 2: Upcoming Multi-Day Board, Backlog & Drag-and-Drop */
 
 import { preserveViewportState, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
 import { $, formatMins, formatShortDay, statusBadgeMeta } from "../dom.js";
@@ -298,6 +298,7 @@ export function buildBoardTaskCard(task, idx, siblings, dateIso) {
   const meta = document.createElement("div");
   meta.className = "task-meta-line";
   const parts = [TIER_LABELS[task.tier] || "Should", formatMins(task.est_minutes)];
+  if (task.tag) parts.push(task.tag);
   if (task.time_slot && task.time_slot !== "anytime") parts.push(SLOT_LABELS[task.time_slot]);
   if (task.due_date) parts.push(`Due ${formatShortDay(task.due_date, state.today)}`);
   meta.textContent = parts.join(" · ");

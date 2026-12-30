@@ -40,6 +40,8 @@ ALLOWED_DEPLOY_KEYS: frozenset[str] = frozenset(
         "cloudflare_zone",
         "wake_url",
         "push_kv_id",
+        "share_host",
+        "share_kv_id",
         "vapid_subject",
         "cloudflared_tunnel_id",
         "notes",
@@ -89,7 +91,7 @@ _TUNNEL_PLACEHOLDER = "REPLACE_WITH_TUNNEL_UUID"
 _TUNNEL_LINE_RE = re.compile(r'^\s*tunnel\s*:\s*(?:"([^"]+)"|\'([^\']+)\'|([^\s#]+))')
 _WORKER_DEPLOY_VAR_RE = re.compile(
     r"(?:^|\s)(?:export\s+)?"
-    r"(WORKER_NAME|PUSH_KV_ID|CLOUDFLARE_ZONE|WAKE_URL)="
+    r"(WORKER_NAME|PUSH_KV_ID|SHARE_HOST|SHARE_KV_ID|CLOUDFLARE_ZONE|WAKE_URL)="
     r"(?:'([^']*)'|\"([^\"]*)\"|([^\s\\]+))",
     re.MULTILINE,
 )
@@ -146,10 +148,10 @@ def _check_value_not_secret(key: str, val: str) -> None:
             "Store only resource names/IDs, never secret token values."
         )
 
-    # push_kv_id is a 32-char hex Cloudflare KV namespace ID (explicitly allowed).
+    # push_kv_id / share_kv_id are 32-char hex Cloudflare KV namespace IDs (explicitly allowed).
     # cloudflared_tunnel_id is a UUID (explicitly allowed).
     # In other structured fields (especially secret names), reject 32+ char raw hex strings.
-    if key == "push_kv_id":
+    if key in {"push_kv_id", "share_kv_id"}:
         if _HEX_32_EXACT_RE.match(val):
             return
     elif key == "cloudflared_tunnel_id":
@@ -176,8 +178,13 @@ def _validate_and_normalize_field(key: str, value: Any) -> str:
 
     _check_value_not_secret(norm_key, val)
 
-    if norm_key == "cloudflare_zone":
+    if norm_key in {"cloudflare_zone", "share_host"}:
         val = val.lower().strip(".")
+        if norm_key == "share_host":
+            if "://" in val or "/" in val or " " in val or "." not in val:
+                raise DeployConfigError(
+                    f"Field 'share_host' must be a bare hostname like 'public.example.com' (got {val!r})."
+                )
     elif norm_key == "wake_url":
         if not val.startswith(("https://", "http://")):
             raise DeployConfigError(
@@ -328,6 +335,10 @@ def _discover_from_worker_deploy_sh(root: Path) -> dict[str, str]:
         found["cloudflare_worker_name"] = raw_vars["WORKER_NAME"]
     if raw_vars.get("PUSH_KV_ID"):
         found["push_kv_id"] = raw_vars["PUSH_KV_ID"]
+    if raw_vars.get("SHARE_HOST"):
+        found["share_host"] = raw_vars["SHARE_HOST"].lower().strip(".")
+    if raw_vars.get("SHARE_KV_ID"):
+        found["share_kv_id"] = raw_vars["SHARE_KV_ID"]
     if raw_vars.get("CLOUDFLARE_ZONE"):
         found["cloudflare_zone"] = raw_vars["CLOUDFLARE_ZONE"].lower().strip(".")
     if raw_vars.get("WAKE_URL"):
@@ -475,6 +486,8 @@ def format_worker_deploy_command(
     app_routes_json: str,
     worker_name: str = "",
     push_kv_id: str = "",
+    share_host: str = "",
+    share_kv_id: str = "",
 ) -> str:
     """Format an exact, ready-to-copy-paste Cloudflare Worker deploy command for `worker/`."""
     env_parts: list[str] = []
@@ -482,6 +495,10 @@ def format_worker_deploy_command(
         env_parts.append(f"WORKER_NAME={shlex.quote(worker_name)}")
     if push_kv_id:
         env_parts.append(f"PUSH_KV_ID={shlex.quote(push_kv_id)}")
+    if share_host:
+        env_parts.append(f"SHARE_HOST={shlex.quote(share_host)}")
+    if share_kv_id:
+        env_parts.append(f"SHARE_KV_ID={shlex.quote(share_kv_id)}")
     env_parts.extend(
         [
             f"CLOUDFLARE_ZONE={shlex.quote(cloudflare_zone)}",
@@ -551,6 +568,8 @@ def build_deploy_commands(
             app_routes_json=routes_json,
             worker_name=cfg.get("cloudflare_worker_name", ""),
             push_kv_id=cfg.get("push_kv_id", ""),
+            share_host=cfg.get("share_host", ""),
+            share_kv_id=cfg.get("share_kv_id", ""),
         )
         if worker_deploy_ready
         else None
@@ -836,6 +855,10 @@ def run_deploy(
             worker_env_overrides["WORKER_NAME"] = cfg["cloudflare_worker_name"]
         if cfg.get("push_kv_id"):
             worker_env_overrides["PUSH_KV_ID"] = cfg["push_kv_id"]
+        if cfg.get("share_host"):
+            worker_env_overrides["SHARE_HOST"] = cfg["share_host"]
+        if cfg.get("share_kv_id"):
+            worker_env_overrides["SHARE_KV_ID"] = cfg["share_kv_id"]
         plan["worker"] = {
             "cwd": str(worker_dir),
             "test_cmd": ["npm", "test"] if not skip_tests else None,

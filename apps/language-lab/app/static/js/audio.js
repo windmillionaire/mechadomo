@@ -1,6 +1,6 @@
 import { formatModelLabel, showToast } from "toolbox-ui";
 import { apiFetch, apiJson } from "./api.js";
-import { INTELLIGIBILITY_META, actions, state } from "./state.js";
+import { INTELLIGIBILITY_META, actions, getDeckProfile, state } from "./state.js";
 
 // ── Audio Playback (Cached Native TTS) ───────────────────────────────────────
 
@@ -188,6 +188,8 @@ export async function evaluateAudioBlob({
   fd.append("card_id", cardId);
   fd.append("video_id", videoId);
   fd.append("drill_id", drillId);
+  const targetProfId = cardId ? getDeckProfile()?.id || state.profile?.id || "" : state.profile?.id || "";
+  if (targetProfId) fd.append("profile_id", targetProfId);
   fd.append("duration_sec", String(durationSec.toFixed(2)));
   fd.append("mode", state.user?.accent_mode === "fast" ? "fast" : "deep");
   return apiJson("/api/speak/evaluate", { method: "POST", body: fd });

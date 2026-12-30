@@ -18,6 +18,7 @@ from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.csp import CSPPolicy
 from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
 from toolbox_core.runtime import detect_git_release, init_sentry
+from toolbox_core.shares import WorkerShareClient, register_share_routes
 from toolbox_core.ui import _get_dir_version_hash
 
 from app.agent_runner import PicksAgentRunner
@@ -25,6 +26,7 @@ from app.config import Settings, load_settings
 from app.db import PicksDB
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_picks_advisor_routes
+from app.shares import build_picks_share_handlers
 from app.sync_hooks import ExternalSyncManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -53,6 +55,7 @@ def create_app(
     sync_debounce_seconds: float = 5.0,
     proposal_undo_window_seconds: float = 10.0,
     agent_runner: ToolboxAgentRunner | None = None,
+    share_client: Any = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     cfg.validate_runtime()
@@ -64,6 +67,7 @@ def create_app(
         cfg,
         proposal_registry=proposal_registry,
     )
+    eff_share_client = share_client or WorkerShareClient(cfg, app_key=cfg.app_key)
 
     if cfg.sentry_backend_dsn:
         init_sentry(
@@ -86,6 +90,7 @@ def create_app(
     app.state.sync_mgr = sync_mgr
     app.state.runner = runner
     app.state.proposal_registry = proposal_registry
+    app.state.share_client = eff_share_client
     app.state.current_user = current_user
 
     install_origin_csrf_middleware(
@@ -113,6 +118,7 @@ def create_app(
             "tmdb_configured": cfg.tmdb_configured,
             "gemini_configured": bool(cfg.gemini_api_key),
             "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
+            "share_enabled": bool(getattr(eff_share_client, "configured", False)),
         }
 
     register_auth_routes(
@@ -186,11 +192,24 @@ def create_app(
             }
         return out
 
+    picks_card_builders, picks_preview_builders = build_picks_share_handlers(db)
+    share_status_builder = register_share_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        share_client=eff_share_client,
+        store=db,
+        card_builders=picks_card_builders,
+        preview_builders=picks_preview_builders,
+        suite_prefs_db=suite_prefs_db,
+    )
+
     register_settings_routes(
         app,
         settings=cfg,
         get_current_user=current_user,
         suite_prefs_db=suite_prefs_db,
+        share_status_builder=share_status_builder,
         app_schema=PICKS_APP_SETTINGS_SCHEMA,
         get_app_settings=_get_picks_app_settings,
         patch_app_settings=_patch_picks_app_settings,

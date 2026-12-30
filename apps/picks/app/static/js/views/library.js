@@ -1,6 +1,7 @@
 /* Picks — Library / Shelf Tab, Filters, Counts & Optimistic Delete with 5s Undo */
 
 import {
+  openShareModal,
   preserveViewportState,
   safeHttpUrl,
   showToast,
@@ -262,6 +263,30 @@ export function renderShelfList() {
         editBtn.append(edSpan);
         editBtn.addEventListener("click", () => appHooks.openItemDialog?.(item));
 
+        actions.append(moreBtn, editBtn);
+
+        if (state.capabilities?.share_enabled) {
+          const shareBtn = document.createElement("button");
+          shareBtn.type = "button";
+          shareBtn.className = "btn-icon";
+          shareBtn.dataset.focusKey = `shelf-share:${item.id}`;
+          shareBtn.title = "Share";
+          shareBtn.setAttribute("aria-label", `Share ${item.title}`);
+          shareBtn.append(tbIcon("share", "sm"));
+          shareBtn.addEventListener("click", () => {
+            void openShareModal({
+              itemType: item.medium,
+              itemId: item.id,
+              itemTitle: item.title,
+              itemSubtitle: [item.creator, item.release_year ? String(item.release_year) : ""]
+                .filter(Boolean)
+                .join(" · "),
+              apiFetch: apiJson,
+            });
+          });
+          actions.append(shareBtn);
+        }
+
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "btn-icon btn-icon-danger";
@@ -295,7 +320,7 @@ export function renderShelfList() {
           });
         });
 
-        actions.append(moreBtn, editBtn, delBtn);
+        actions.append(delBtn);
         card.append(head, actions, body);
         list.append(card);
       }

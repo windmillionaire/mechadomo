@@ -233,7 +233,6 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             "exports": [
                 {"label": "Export JSON", "url": "/api/export?format=json"},
                 {"label": "Export CSV", "url": "/api/export?format=csv"},
-                {"label": "Review Reminder (.ics)", "url": "/api/reminders/calendar.ics"},
             ],
             "print": True,
             "sample": {
@@ -250,7 +249,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 "method": "POST",
                 "body": {"scope": "all"},
                 "confirm_title": "Reset all portfolio data?",
-                "confirm_message": "Removes all accounts, snapshots, checklists, and What-If scenarios. Targets & Policy are kept.",
+                "confirm_message": "Removes all accounts, snapshots, checklists, and What-If scenarios. Targets and policy settings are kept.",
             },
         }
 
@@ -319,7 +318,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         },
         deep_links=[
             {
-                "label": "Targets & Policy",
+                "label": "Targets",
                 "description": "Allocation targets, guardrails, and review cadence",
                 "tab": "targets",
                 "hash": "#tab=targets",

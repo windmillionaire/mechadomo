@@ -47,6 +47,7 @@ from suite.deploy_config import (
 from suite.dev_tools import (
     run_dev_server,
     run_push_setup,
+    run_share_setup,
     run_suite_tests,
     run_ui_lab,
     run_wake_setup,
@@ -98,6 +99,7 @@ _SUBCOMMANDS = frozenset(
         "ui-lab",
         "wake-setup",
         "push-setup",
+        "share-setup",
         "deploy",
     }
 )
@@ -938,6 +940,50 @@ def _build_parser() -> _JSONArgumentParser:
         help="Compute APP_ROUTES and commands without writing files.",
     )
 
+    # share-setup [--write-env PATH] [--app APP | --all] [--host HOST] [--apply-apps] [--dry-run]
+    p_share = subparsers.add_parser(
+        "share-setup",
+        parents=[json_parent],
+        help="Generate SHARE_API_TOKEN into a 0600 file and emit Worker/app public sharing commands.",
+    )
+    p_share.add_argument(
+        "--write-env",
+        type=Path,
+        default=None,
+        help="Target 0600 env file for SHARE_API_TOKEN (default: .setup/share-secrets.env).",
+    )
+    p_share.add_argument(
+        "--app",
+        dest="app_key",
+        default=None,
+        help="Single app key (or comma-separated list) for share setup (default: all share-enabled catalog apps).",
+    )
+    p_share.add_argument(
+        "--all",
+        dest="all_apps",
+        action="store_true",
+        default=False,
+        help="Target all catalog apps declaring SHARE_API_TOKEN (default when --app is omitted).",
+    )
+    p_share.add_argument(
+        "--host",
+        dest="share_host",
+        default=None,
+        help="Public share hostname (default: public.<base_domain>).",
+    )
+    p_share.add_argument(
+        "--apply-apps",
+        action="store_true",
+        default=False,
+        help="Write SHARE_API_TOKEN (and non-default SHARE_PUBLIC_ORIGIN) directly into target apps' existing .env files.",
+    )
+    p_share.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Compute share host and commands without writing files.",
+    )
+
     # deploy [show|init|set|run]
     p_deploy = subparsers.add_parser(
         "deploy",
@@ -1000,6 +1046,8 @@ def _build_parser() -> _JSONArgumentParser:
     p_deploy_set.add_argument("--cloudflare-zone", default=None, help="Cloudflare DNS zone / base domain.")
     p_deploy_set.add_argument("--wake-url", default=None, help="Wake Portal HTTPS URL.")
     p_deploy_set.add_argument("--push-kv-id", default=None, help="Cloudflare Workers KV namespace ID for Web Push.")
+    p_deploy_set.add_argument("--share-host", default=None, help="Public item share hostname (e.g. public.example.com).")
+    p_deploy_set.add_argument("--share-kv-id", default=None, help="Optional dedicated Cloudflare KV namespace ID for public shares.")
     p_deploy_set.add_argument("--vapid-subject", default=None, help="VAPID contact URI (mailto:... or https://...).")
     p_deploy_set.add_argument("--tunnel-id", default=None, help="Cloudflare Tunnel UUID.")
     p_deploy_set.add_argument("--notes", default=None, help="Freeform non-secret operational notes.")
@@ -1963,6 +2011,18 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
         )
         return _status_to_exit_code(payload), payload, False
 
+    if cmd == "share-setup":
+        payload = run_share_setup(
+            root,
+            write_env=args.write_env,
+            app_key=args.app_key,
+            all_apps=args.all_apps,
+            share_host=args.share_host,
+            apply_apps=args.apply_apps,
+            dry_run=args.dry_run,
+        )
+        return _status_to_exit_code(payload), payload, False
+
     if cmd == "deploy":
         action = args.deploy_action
         if action == "show":
@@ -1993,6 +2053,8 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
                 ("cloudflare_zone", "cloudflare_zone"),
                 ("wake_url", "wake_url"),
                 ("push_kv_id", "push_kv_id"),
+                ("share_host", "share_host"),
+                ("share_kv_id", "share_kv_id"),
                 ("vapid_subject", "vapid_subject"),
                 ("tunnel_id", "cloudflared_tunnel_id"),
                 ("notes", "notes"),
@@ -2101,6 +2163,7 @@ def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
         "ui-lab",
         "wake-setup",
         "push-setup",
+        "share-setup",
     }:
         emit_agent_result(payload, json_output=True)
     else:

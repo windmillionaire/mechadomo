@@ -16,7 +16,7 @@ from toolbox_core.uploads import sanitize_filename as _core_sanitize_filename
 
 ALLOWED_EXTENSIONS = frozenset({
     ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif",
-    ".pdf", ".txt", ".md", ".csv", ".tsv", ".json", ".ics",
+    ".pdf", ".txt", ".md", ".csv", ".tsv", ".json",
 })
 
 

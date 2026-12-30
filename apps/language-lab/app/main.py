@@ -34,7 +34,8 @@ from toolbox_core.auth import (
     is_dev_bypass_allowed,
 )
 from toolbox_core.csp import CSPPolicy
-from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz, resolve_settings_suite_prefs_db
+from toolbox_core.tz import resolve_request_tz
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -127,11 +128,17 @@ def create_language_app(
         }
 
     def _bootstrap_extra_for_user(user: dict[str, Any], request: Request) -> dict[str, Any]:
-        profile = db.get_active_profile(user["id"])
-        profiles = db.list_profiles(user["id"])
+        suite_tz = effective_suite_tz(suite_prefs_db.get_prefs(str(user.get("email") or "")))
+        tz = resolve_request_tz(request, suite_tz=suite_tz)
+        profiles = db.list_profiles_with_stats(user["id"], tz_name=tz)
+        active_profile = next((p for p in profiles if p.get("is_active")), None)
+        if active_profile is None:
+            active_profile = db.get_active_profile(user["id"])
+            profiles = db.list_profiles_with_stats(user["id"], tz_name=tz)
+            active_profile = next((p for p in profiles if p["id"] == active_profile["id"]), active_profile)
         return {
             "config": public_boot_config(cfg, request=request),
-            "profile": profile,
+            "profile": active_profile,
             "profiles": profiles,
             "presets": list(PRESET_CATALOG.values()),
         }
@@ -204,9 +211,15 @@ def create_language_app(
         },
         deep_links=(
             {
-                "label": "Decks & Profile",
-                "description": "Manage profiles, decks, and placement",
-                "tab": "decks",
+                "label": "Language Profiles",
+                "description": "Manage profiles, dialects, and placement",
+                "tab": "profile",
+            },
+            {
+                "label": "Flashcard Deck",
+                "description": "Browse, filter, and add cards",
+                "tab": "review",
+                "hash": "#tab=review&view=cards",
             },
         ),
         usage_builder=lambda user, month, is_admin=False: build_language_usage(

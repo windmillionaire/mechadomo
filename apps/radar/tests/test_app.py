@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from toolbox_core.testing import assert_toolbox_app_contract, assert_ux_and_autofill_hygiene
 
 from app.config import Settings
-from app.ics_export import generate_event_ics
 from app.main import create_app
 from app.places_verify import (
     DETAILS_FIELD_MASK,
@@ -282,10 +281,10 @@ def test_places_geo_near_me_and_visit_log(tmp_path: Path) -> None:
     assert len(after_del["visits"]) == 1
 
 
-# ── Events Lifecycle, Closing Soon, Wrap-Up, Venue Linking & .ics ────────────
+# ── Events Lifecycle, Closing Soon, Wrap-Up & Venue Linking ──────────────────
 
 
-def test_events_runs_wrapup_venue_linking_and_ics(tmp_path: Path) -> None:
+def test_events_runs_wrapup_and_venue_linking(tmp_path: Path) -> None:
     client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
 
     # Create a saved Place (Brooklyn Museum)
@@ -353,17 +352,6 @@ def test_events_runs_wrapup_venue_linking_and_ics(tmp_path: Path) -> None:
     )
     now_after = client.get("/api/now", params={"today": "2026-05-01"}).json()
     assert now_after["needs_wrapup"] == []
-
-    # RFC 5545 .ics export for both multi-day VALUE=DATE and single-day timed event
-    ics_multi = client.get(f"/api/events/{exhibit['id']}/ics")
-    assert ics_multi.status_code == 200
-    assert "text/calendar" in ics_multi.headers["content-type"]
-    assert "DTSTART;VALUE=DATE:20260301" in ics_multi.text
-    assert "DTEND;VALUE=DATE:20260511" in ics_multi.text  # RFC 5545 exclusive DTEND
-
-    ics_timed = generate_event_ics(past_ev)
-    assert "DTSTART:20260420T210000" in ics_timed
-    assert "DTEND:20260420T230000" in ics_timed
 
 
 # ── Google Places API (New) Field Masks, Address Parsing & OSM Fallback ──────

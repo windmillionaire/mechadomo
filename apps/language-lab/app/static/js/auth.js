@@ -8,7 +8,7 @@ import {
 } from "toolbox-ui";
 import { apiJson, loadPublicConfig } from "./api.js";
 import { cancelRecording, stopActiveAudio } from "./audio.js";
-import { $, computeDaysUntil } from "./dom.js";
+import { $ } from "./dom.js";
 import { refreshOfflineBadge, reviewQueue, syncPendingReviews } from "./offline.js";
 import { actions, refs, state } from "./state.js";
 
@@ -77,43 +77,15 @@ export async function signOut() {
 // ── Profile Chrome & Accent Mode ─────────────────────────────────────────────
 
 export function syncProfileChrome() {
-  const p = state.profile;
-  if (!p) return;
-  $("profile-chip").textContent = `${(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
-
-  const days = computeDaysUntil(p.goal_date);
-  const cdChip = $("countdown-chip");
-  if (days !== null && days >= 0) {
-    cdChip.textContent = `${p.goal_title || "Trip"} · ${days}d`;
-    cdChip.hidden = false;
-    $("kpi-goal-label").textContent = p.goal_title || "Goal";
-    $("kpi-goal-value").textContent = `${days}d`;
-  } else {
-    cdChip.hidden = true;
-    $("kpi-goal-label").textContent = "Level";
-    $("kpi-goal-value").textContent = p.cefr_level || "A2";
-  }
-
   const mode = state.user?.accent_mode === "fast" ? "fast" : "deep";
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]")).forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]")
+  ).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.accentMode === mode));
   });
 
-  $("profile-detail-name").textContent = p.name;
-  const parts = [`Speak: ${p.spoken_dialect}`, `Listen: ${p.listening_dialect}`, `Level: ${p.cefr_level}`];
-  if (p.secondary_lang) parts.push(`Survival: ${p.secondary_lang.toUpperCase()}`);
-  $("profile-detail-dialects").textContent = parts.join(" · ");
-  $("profile-detail-notes").textContent = p.notes || "No background notes yet.";
-
-  const sel = $("profile-switcher");
-  sel.replaceChildren();
-  for (const prof of state.profiles) {
-    const opt = document.createElement("option");
-    opt.value = prof.id;
-    opt.textContent = prof.name;
-    opt.selected = prof.id === p.id;
-    sel.append(opt);
-  }
+  actions.renderDeckContextHeader?.();
+  actions.renderProfilesTab?.();
 }
 
 export async function setAccentMode(targetMode) {
@@ -173,6 +145,14 @@ export async function bootAuthenticated() {
   state.presets = raw.presets || [];
   state.suite = boot.suite || raw.suite || null;
   state.capabilities = boot.capabilities || raw.capabilities || {};
+
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const hashProfile = hashParams.get("profile") || "";
+  if (hashProfile && state.profiles.some((p) => p.id === hashProfile)) {
+    state.viewedProfileId = hashProfile;
+  } else if (!state.viewedProfileId || !state.profiles.some((p) => p.id === state.viewedProfileId)) {
+    state.viewedProfileId = state.profile?.id || "";
+  }
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;

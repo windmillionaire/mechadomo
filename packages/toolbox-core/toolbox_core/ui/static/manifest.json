@@ -36,7 +36,7 @@
     "topbar_and_suite": [".topbar", ".topbar-left", ".topbar-right", ".brand-name", ".advisor-toggle-btn", ".suite-popover", ".suite-grid", ".suite-tile", ".suite-dot", ".suite-row", ".suite-email", ".suite-logout"],
     "dialogs_and_autofill": ["dialog.tb-dialog", "dialog.tb-dialog-sm", "dialog.tb-dialog-lg", "dialog.tb-dialog-xl", "dialog.tb-dialog-full", ".modal-shell", ".modal-head", ".modal-body", ".modal-foot", ".autofill-dropzone", ".autofill-preview-chip", ".autofill-status", ".tb-autofilled"],
     "settings": [".tb-settings-dialog", ".tb-settings-section", ".tb-settings-row", ".tb-settings-deeplink", ".tb-quota-bar"],
-    "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-contain-layout", ".tb-contain-paint", ".tb-cv-auto"],
+    "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-contain-layout", ".tb-contain-paint", ".tb-cv-auto", ".tb-autogrow"],
     "toasts": [".tb-toast-host", ".tb-toast", ".tb-toast-msg", ".tb-toast-ico", ".tb-toast-actions", ".tb-toast-undo", ".tb-toast-timer"],
     "advisor": [".app-shell", ".workspace-layout", ".workspace-layout.advisor-collapsed", ".workspace", ".pane-resizer", ".drawer-scrim", ".advisor-pane", ".chat-messages", ".chat-msg", ".chat-live-activity", ".chat-msg-actions", ".chat-model-pill", "details.tb-tool-trace", ".tb-proposal", ".tb-proposal-batch", "details.proposal-malformed", ".chat-composer", ".chat-input"],
     "tables_and_states": [".table-wrapper.stackable", ".tb-table-wrapper.stackable", ".tb-skeleton[aria-busy=\"true\"]", ".empty-state", ".swatch-label", ".swatch", ".banner", ".chart-tooltip"]
@@ -106,7 +106,8 @@
       "filter",
       "undo",
       "settings",
-      "bell"
+      "bell",
+      "share"
     ],
     "forbidden": ["sparkles", "star"]
   },
@@ -121,6 +122,7 @@
     "advisor.js": ["formatModelLabel", "initPaneResizer", "initAdvisorDrawer", "sanitizeStreamingProposals", "syncPendingProposalPlaceholder", "renderProposalCard", "renderProposalBatchBar", "htmlTableToMarkdown", "initChatComposer", "initChatAutoScroll", "renderLiveActivity", "renderTurnFooter", "readSSEStream", "createAdvisorController"],
     "tz.js": ["detectBrowserTimezone", "getEffectiveTimezone", "syncTimezoneCookie", "getTimezoneHeaders", "initToolboxTimezone", "isValidIanaTimezone"],
     "push.js": ["renderPushSettingsSection", "syncPushSubscriptionOnLoad", "disablePushOnThisDevice", "detectDeviceLabel", "isIosBrowser", "isStandalonePwa", "getCurrentBrowserPushSubscription", "subIdForEndpoint", "urlBase64ToUint8Array"],
+    "share.js": ["openShareModal", "renderShareSettingsSection"],
     "settings.js": ["TbSettingsModalElement", "registerSettingsModalElement", "initSettingsModal", "openSettingsModal"],
     "markdown.js": ["renderMarkdown", "renderInlineMarkdown", "copyText"],
     "url.js": ["safeHttpUrl"],

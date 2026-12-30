@@ -41,7 +41,7 @@ def test_suite_prefs_defaults_crud_and_version_increment(tmp_path: Path) -> None
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
     with db._connect() as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
 
     # Absent row returns defaults
     prefs = db.get_prefs("Alice@Example.com")
@@ -114,6 +114,7 @@ def test_suite_prefs_defaults_crud_and_version_increment(tmp_path: Path) -> None
         "default_currency",
         "home_city",
         "home_area",
+        "share_name",
         "ai_tier",
         "finance_defaults",
     }

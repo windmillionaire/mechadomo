@@ -5,6 +5,7 @@ export * from "./motion.js";
 export * from "./suite.js";
 export * from "./tz.js";
 export * from "./push.js";
+export * from "./share.js";
 export * from "./settings.js";
 export * from "./dialog.js";
 export * from "./toast.js";

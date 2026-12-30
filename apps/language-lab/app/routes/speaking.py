@@ -60,13 +60,28 @@ async def speak_evaluate(
     card_id = fields.get("card_id", "")
     video_id = fields.get("video_id", "")
     drill_id = fields.get("drill_id", "")
+    req_profile_id = fields.get("profile_id", "").strip()
     try:
         duration_sec = float(fields.get("duration_sec") or 0.0)
     except ValueError:
         duration_sec = 0.0
     mode = fields.get("mode", "")
 
-    prof = await asyncio.to_thread(rt.db.get_active_profile, user["id"])
+    def _resolve_speak_profile() -> dict[str, Any]:
+        if req_profile_id:
+            found = rt.db.get_profile(user["id"], req_profile_id)
+            if not found:
+                raise HTTPException(status_code=404, detail="Profile not found.")
+            return found
+        if card_id:
+            card = rt.db.get_card(user["id"], card_id)
+            if card:
+                card_prof = rt.db.get_profile(user["id"], str(card["profile_id"]))
+                if card_prof:
+                    return card_prof
+        return rt.db.get_active_profile(user["id"])
+
+    prof = await asyncio.to_thread(_resolve_speak_profile)
     raw_mode = mode.strip().lower() or str(user.get("accent_mode") or "deep").strip().lower()
     eval_mode = "fast" if raw_mode == "fast" else "deep"
 

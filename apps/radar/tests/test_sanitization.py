@@ -328,7 +328,7 @@ def test_radar_route_boundaries_strip_unsafe_urls_to_empty(tmp_path: Path) -> No
     assert pitem["google_maps_url"] == ""
     assert pitem["source_url"] == ""
 
-    # 5. Defense-in-depth on legacy dirty DB rows at GET & ICS response boundaries
+    # 5. Defense-in-depth on legacy dirty DB rows at GET response boundaries
     db = RadarDB(settings.db_path)
     with db.connect() as conn:
         conn.execute(
@@ -347,11 +347,6 @@ def test_radar_route_boundaries_strip_unsafe_urls_to_empty(tmp_path: Path) -> No
     got_event = client.get(f"/api/events/{ev['id']}").json()["event"]
     assert got_event["ticket_url"] == ""
     assert got_event["info_url"] == ""
-
-    ics_resp = client.get(f"/api/events/{ev['id']}/ics")
-    assert ics_resp.status_code == 200
-    assert "javascript:" not in ics_resp.text.lower()
-    assert "data:text/html" not in ics_resp.text.lower()
 
 
 def test_radar_client_url_sanitization_in_node() -> None:

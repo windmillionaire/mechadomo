@@ -1,4 +1,4 @@
-"""Plan updates, offline /plan PWA, checklists, destination timezones, and .ics export tests."""
+"""Plan updates, offline /plan PWA, checklists, destination timezones, and export tests."""
 
 from __future__ import annotations
 
@@ -223,197 +223,6 @@ def test_plan_updates_keep_same_title_on_distinct_days_and_replay(tmp_path: Path
     assert next(it for it in moved if it["id"] == ids["A"])["day_index"] == 3
 
 
-def test_t7_ics_export_includes_locked_flights_and_transit(
-    make_settings, sign_in_client, fake_runner, csrf_headers
-) -> None:
-    cfg = make_settings()
-    app = create_travel_app(cfg, runner=fake_runner)
-    admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
-    alice = sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
-
-    trip = admin.post(
-        "/api/trips",
-        headers=csrf_headers,
-        json={
-            "title": "Japan Express",
-            "member_emails": ["alice@example.com"],
-            "legs": [
-                {"name": "Tokyo", "country": "Japan", "start_date": "2026-11-10", "end_date": "2026-11-13", "nights": 3},
-                {"name": "Kyoto", "country": "Japan", "start_date": "2026-11-13", "end_date": "2026-11-15", "nights": 2},
-            ],
-        },
-    ).json()["trip"]
-    tid = trip["id"]
-    legs = admin.get(f"/api/trips/{tid}").json()["legs"]
-    tokyo_id, kyoto_id = legs[0]["id"], legs[1]["id"]
-
-    # 1. Overnight outbound flight with (+1) arrival on Day 1
-    out_dec = admin.post(
-        f"/api/trips/{tid}/decisions",
-        headers=csrf_headers,
-        json={
-            "stage": "flights",
-            "title": "ANA NH 109 JFK -> HND",
-            "summary": "Window seats 14A/14B",
-            "booking_status": "booked",
-            "confirmation_code": "ANA99X",
-            "booking_url": "https://ana.example.com/booking",
-            "replace_existing": False,
-            "details": {
-                "mode": "flight",
-                "direction_or_leg": "Outbound NYC -> Tokyo",
-                "carrier": "ANA",
-                "route_label": "JFK -> HND",
-                "date": "2026-11-10",
-                "depart_time": "11:45",
-                "arrive_time": "15:10 (+1)",
-                "duration": "14h 25m",
-                "stops": "Nonstop",
-            },
-        },
-    ).json()["decision"]
-
-    # 2. Inter-city train on transition day (same-day depart -> arrive)
-    train_dec = admin.post(
-        f"/api/trips/{tid}/decisions",
-        headers=csrf_headers,
-        json={
-            "stage": "flights",
-            "leg_id": kyoto_id,
-            "title": "Nozomi Shinkansen Tokyo -> Kyoto",
-            "booking_status": "booked",
-            "confirmation_code": "JR-772",
-            "replace_existing": False,
-            "details": {
-                "mode": "train",
-                "direction_or_leg": "Tokyo -> Kyoto",
-                "carrier": "JR Central",
-                "route_label": "Tokyo Station -> Kyoto Station",
-                "date": "2026-11-13",
-                "depart_time": "09:30",
-                "arrive_time": "11:45",
-            },
-        },
-    ).json()["decision"]
-
-    # 3. Return flight without explicit depart_time -> all-day event on final day
-    ret_dec = admin.post(
-        f"/api/trips/{tid}/decisions",
-        headers=csrf_headers,
-        json={
-            "stage": "flights",
-            "title": "Return HND -> JFK",
-            "booking_status": "to_book",
-            "replace_existing": False,
-            "details": {
-                "direction_or_leg": "Return home",
-                "route_label": "HND -> JFK",
-            },
-        },
-    ).json()["decision"]
-
-    # 4. Pre-trip red-eye explicitly dated 1 day BEFORE Day 1 (not in leg dates)
-    redeye_dec = admin.post(
-        f"/api/trips/{tid}/decisions",
-        headers=csrf_headers,
-        json={
-            "stage": "flights",
-            "title": "Positioning BOS -> JFK",
-            "booking_status": "booked",
-            "confirmation_code": "POS42",
-            "replace_existing": False,
-            "details": {
-                "mode": "flight",
-                "date": "2026-11-09",
-                "depart_time": "22:30",
-                "arrive_time": "00:15",
-                "route_label": "BOS -> JFK",
-            },
-        },
-    ).json()["decision"]
-
-    # 5. Connecting flight where both depart_time (+1) and arrive_time (+2) carry day offsets
-    conn_dec = admin.post(
-        f"/api/trips/{tid}/decisions",
-        headers=csrf_headers,
-        json={
-            "stage": "flights",
-            "title": "Late Connection HND -> KIX",
-            "booking_status": "booked",
-            "confirmation_code": "CONN9",
-            "replace_existing": False,
-            "details": {
-                "mode": "flight",
-                "date": "2026-11-10",
-                "depart_time": "23:15 (+1)",
-                "arrive_time": "01:40 (+2)",
-                "route_label": "HND -> KIX",
-            },
-        },
-    ).json()["decision"]
-
-    # Stay & schedule item to ensure existing exports stay intact
-    admin.post(
-        f"/api/trips/{tid}/decisions",
-        headers=csrf_headers,
-        json={
-            "stage": "accommodations",
-            "leg_id": tokyo_id,
-            "title": "Hotel Aoyama",
-            "booking_status": "booked",
-            "confirmation_code": "STAY88",
-            "details": {"address": "3-1-1 Minami-Aoyama, Tokyo"},
-        },
-    )
-    alice.post(
-        f"/api/trips/{tid}/schedule/items",
-        headers=csrf_headers,
-        json={"title": "Ramen Lunch", "day_date": "2026-11-11", "start_time": "12:30", "end_time": "13:30"},
-    )
-
-    ics_resp = alice.get(f"/api/trips/{tid}/export.ics")
-    assert ics_resp.status_code == 200
-    body = ics_resp.text
-
-    # Outbound flight exported with (+1) next-day DTEND and confirmation code
-    assert f"UID:transit-{out_dec['id']}@travel-planner" in body
-    assert "DTSTART:20261110T114500" in body
-    assert "DTEND:20261111T151000" in body
-    assert "SUMMARY:Flight: ANA NH 109 JFK -> HND" in body
-    assert "Confirmation: ANA99X" in body
-    assert "https://ana.example.com/booking" in body
-
-    # Train exported with mode-aware Train: summary and destination TZID times (Asia/Tokyo)
-    assert f"UID:transit-{train_dec['id']}@travel-planner" in body
-    assert "DTSTART;TZID=Asia/Tokyo:20261113T093000" in body
-    assert "DTEND;TZID=Asia/Tokyo:20261113T114500" in body
-    assert "SUMMARY:Train: Nozomi Shinkansen Tokyo -> Kyoto" in body
-    assert "LOCATION:Tokyo Station -> Kyoto Station" in body
-    assert "Confirmation: JR-772" in body
-
-    # Undated return flight falls back to final day all-day event
-    assert f"UID:transit-{ret_dec['id']}@travel-planner" in body
-    assert "DTSTART;VALUE=DATE:20261115" in body
-    assert "DTEND;VALUE=DATE:20261116" in body
-    assert "SUMMARY:Flight: Return HND -> JFK" in body
-
-    # Explicitly dated pre-trip red-eye crosses midnight cleanly and is emitted exactly once
-    assert body.count(f"UID:transit-{redeye_dec['id']}@travel-planner") == 1
-    assert "DTSTART:20261109T223000" in body
-    assert "DTEND:20261110T001500" in body
-    assert "Confirmation: POS42" in body
-
-    # Both depart (+1) and arrive (+2) anchored to ev_date without double-applying d_off
-    assert f"UID:transit-{conn_dec['id']}@travel-planner" in body
-    assert "DTSTART:20261111T231500" in body
-    assert "DTEND:20261112T014000" in body
-    assert "Confirmation: CONN9" in body
-
-    # Existing stay and schedule item still present
-    assert "SUMMARY:Stay: Hotel Aoyama" in body
-    assert "SUMMARY:Ramen Lunch" in body
-
-
 def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(
     make_settings, sign_in_client, fake_runner, csrf_headers
 ) -> None:
@@ -540,10 +349,10 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(
     assert not re.search(r"\?v=\d+", plan_html)
 
 
-def test_destination_timezones_ics_tzid_and_viewer_prompt(
+def test_destination_timezones_and_viewer_prompt(
     make_settings, sign_in_client, fake_runner, csrf_headers, monkeypatch
 ) -> None:
-    """Leg destination timezone auto-inference, .ics TZID & dual-TZID flight blocks, and viewer date in chat."""
+    """Leg destination timezone auto-inference, expanded day leg_timezone, and viewer date in chat."""
     import app.tz as tz_mod
 
     fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
@@ -627,15 +436,6 @@ def test_destination_timezones_ics_tzid_and_viewer_prompt(
     plan = admin.get(f"/api/trips/{tid}/plan").json()
     day2 = next(d for d in plan["days"] if d["day_date"] == "2027-07-11")
     assert day2["leg_timezone"] == "Europe/Madrid"
-
-    # .ics export emits TZID=Europe/Madrid for destination dinner AND dual-TZID for SFO -> BCN flight
-    ics_resp = admin.get(f"/api/trips/{tid}/export.ics")
-    assert ics_resp.status_code == 200
-    ics_text = ics_resp.text
-    assert "DTSTART;TZID=Europe/Madrid:20270711T200000" in ics_text
-    assert "DTEND;TZID=Europe/Madrid:20270711T220000" in ics_text
-    assert "DTSTART;TZID=America/Los_Angeles:20270709T170000" in ics_text
-    assert "DTEND;TZID=Europe/Madrid:20270710T131500" in ics_text
 
     # Chat turn carries viewer's local date (Dec 24 PST, not Dec 25 UTC) into AI prompt
     turn_resp = admin.post(

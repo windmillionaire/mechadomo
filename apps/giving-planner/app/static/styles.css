@@ -168,7 +168,18 @@
     gap: 0.5rem;
   }
 
-  /* ── Scope Filter Bar & Tab Panels ── */
+  /* ── Tabs Alignment, Scope Filter Bar & Tab Panels ── */
+  .tabs-bar {
+    inline-size: 100%;
+    max-inline-size: 1320px;
+    margin-inline: auto;
+    padding-inline: 1.25rem;
+  }
+
+  .tabs-bar [role="tab"]:first-child {
+    padding-inline-start: 0;
+  }
+
   .scope-bar {
     flex-shrink: 0;
     display: flex;
@@ -1100,6 +1111,10 @@
 
   /* ── Mobile Layout Adjustments (<=960px) ── */
   @media (max-width: 960px) {
+    .tabs-bar {
+      padding-inline: 0.75rem;
+    }
+
     .scope-bar {
       padding: 0.45rem 0.75rem;
     }

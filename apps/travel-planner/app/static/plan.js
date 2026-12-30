@@ -50,7 +50,6 @@ const menuSaveBtn = document.getElementById("menu-save-offline-btn");
 const moreBtn = document.getElementById("plan-more-btn");
 const morePopover = document.getElementById("plan-more-popover");
 const copyItineraryBtn = document.getElementById("copy-itinerary-btn");
-const icsLink = /** @type {HTMLAnchorElement | null} */ (document.getElementById("plan-ics-link"));
 const tripSwitcher = /** @type {HTMLSelectElement | null} */ (document.getElementById("plan-trip-switcher"));
 const wakeLink = /** @type {HTMLAnchorElement | null} */ (document.getElementById("wake-sync-link"));
 const printBtn = document.getElementById("print-btn");
@@ -563,7 +562,6 @@ function renderTripIndex(trips, isOffline) {
   headerEl?.classList.remove("is-trip-view", "has-trip-switcher");
   saveBtn.hidden = true;
   if (moreBtn) moreBtn.hidden = true;
-  if (icsLink) icsLink.hidden = true;
   if (tripSwitcher) tripSwitcher.hidden = true;
 
   const savedMap = readLocalSavedIndex();
@@ -641,10 +639,6 @@ function renderTripDossier(plan) {
   headerEl?.classList.add("is-trip-view");
   saveBtn.hidden = false;
   if (moreBtn) moreBtn.hidden = false;
-  if (icsLink) {
-    icsLink.href = `/api/trips/${encodeURIComponent(plan.trip.id)}/export.ics`;
-    icsLink.hidden = false;
-  }
 
   const { trip, legs = [], decisions = {}, days = [], ideas_pool = [], checklists = [], cost_rollup = {}, offline_uploads = [] } = plan;
   const flights = decisions.flights || [];

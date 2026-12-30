@@ -1247,6 +1247,9 @@ class BaseToolboxSettings:
     push_worker_url: str = ""
     push_api_token: str = ""
     vapid_public_key: str = ""
+    share_worker_url: str = ""
+    share_public_origin: str = ""
+    share_api_token: str = ""
     suite_prefs_db: Path | None = None
     _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
 
@@ -1294,6 +1297,40 @@ class BaseToolboxSettings:
             self.effective_push_worker_url
             and (self.push_api_token or "").strip()
             and (self.vapid_public_key or "").strip()
+        )
+
+    @property
+    def effective_share_public_origin(self) -> str:
+        raw = (self.share_public_origin or "").strip().rstrip("/")
+        if raw:
+            return raw
+        clean_domain = _clean_base_domain(self.base_domain)
+        if clean_domain:
+            return f"https://public.{clean_domain}"
+        wake_parts = _extract_domain_from_wake(self.wake_origin)
+        if wake_parts is not None:
+            scheme, domain, port_suffix = wake_parts
+            return f"{scheme}://public.{domain}{port_suffix}"
+        return ""
+
+    @property
+    def effective_share_worker_url(self) -> str:
+        raw = (self.share_worker_url or "").strip().rstrip("/")
+        if raw:
+            return raw
+        pub = self.effective_share_public_origin
+        if pub.startswith(("https://", "http://")):
+            return pub
+        if (self.origin or "").strip().startswith("https://"):
+            return self.origin.strip().rstrip("/")
+        return ""
+
+    @property
+    def share_configured(self) -> bool:
+        return bool(
+            self.effective_share_worker_url
+            and self.effective_share_public_origin
+            and (self.share_api_token or "").strip()
         )
 
     def resolve_suite_prefs_db(self) -> Path:
@@ -1465,6 +1502,9 @@ def load_base_settings_kwargs(
         "push_worker_url": os.environ.get("PUSH_WORKER_URL", "").strip().rstrip("/"),
         "push_api_token": os.environ.get("PUSH_API_TOKEN", "").strip(),
         "vapid_public_key": os.environ.get("VAPID_PUBLIC_KEY", "").strip(),
+        "share_worker_url": os.environ.get("SHARE_WORKER_URL", "").strip().rstrip("/"),
+        "share_public_origin": os.environ.get("SHARE_PUBLIC_ORIGIN", "").strip().rstrip("/"),
+        "share_api_token": os.environ.get("SHARE_API_TOKEN", "").strip(),
         "suite_prefs_db": resolve_suite_prefs_db_path(data_dir),
     }
 

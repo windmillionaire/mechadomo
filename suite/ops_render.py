@@ -26,10 +26,12 @@ _WORKER_PRESERVE_KEYS = (
     "PUSH_KV_ID",
     "PUSH_CRON",
     "DISABLE_PUSH",
+    "SHARE_HOST",
+    "SHARE_KV_ID",
 )
 _WORKER_ASSIGN_RE = re.compile(
     r"(?:^|\s)(?:export\s+)?"
-    r"(CLOUDFLARE_ACCOUNT_ID|WORKER_NAME|PUSH_KV_ID|PUSH_CRON|DISABLE_PUSH)="
+    r"(CLOUDFLARE_ACCOUNT_ID|WORKER_NAME|PUSH_KV_ID|PUSH_CRON|DISABLE_PUSH|SHARE_HOST|SHARE_KV_ID)="
     r"(?:'([^']*)'|\"([^\"]*)\"|([^\s\\]+))",
     re.MULTILINE,
 )
@@ -763,6 +765,10 @@ def render_ops_files(
                 preserved_vars["WORKER_NAME"] = deploy_cfg["cloudflare_worker_name"]
             if deploy_cfg.get("push_kv_id"):
                 preserved_vars["PUSH_KV_ID"] = deploy_cfg["push_kv_id"]
+            if deploy_cfg.get("share_host"):
+                preserved_vars["SHARE_HOST"] = deploy_cfg["share_host"]
+            if deploy_cfg.get("share_kv_id"):
+                preserved_vars["SHARE_KV_ID"] = deploy_cfg["share_kv_id"]
             ws_lines = [
                 "#!/usr/bin/env bash",
                 "set -euo pipefail",

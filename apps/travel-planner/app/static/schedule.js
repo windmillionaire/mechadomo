@@ -1001,14 +1001,14 @@ export function renderScheduleStage(container, state, callbacks) {
     type: "button",
     className: "btn-icon sched-more-btn",
     popovertarget: schedMorePopoverId,
-    "aria-label": "More schedule tools and exports",
-    title: "Generate board, checklist, copy itinerary, or export .ics",
+    "aria-label": "More schedule tools",
+    title: "Generate board, checklist, or copy itinerary",
   }, tbIcon("more"));
   const schedMorePopover = el("div", {
     id: schedMorePopoverId,
     className: "suite-popover sched-more-popover",
     popover: "auto",
-    "aria-label": "Schedule tools and exports",
+    "aria-label": "Schedule tools",
   },
     el("div", { className: "suite-label", textContent: "Schedule Tools" }),
     el("button", {
@@ -1036,12 +1036,6 @@ export function renderScheduleStage(container, state, callbacks) {
         closeSchedPopover();
         callbacks.copyItinerary?.(ev.currentTarget);
       },
-    }),
-    el("a", {
-      className: "sched-popover-item",
-      href: `/api/trips/${encodeURIComponent(trip.id)}/export.ics`,
-      textContent: "Export Calendar (.ics)",
-      onClick: () => closeSchedPopover(),
     }),
   );
 

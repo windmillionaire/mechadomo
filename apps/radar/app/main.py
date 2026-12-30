@@ -27,6 +27,7 @@ from toolbox_core.push import (
     register_push_routes,
 )
 from toolbox_core.runtime import detect_git_release, init_sentry
+from toolbox_core.shares import WorkerShareClient, register_share_routes
 from toolbox_core.ui import _get_dir_version_hash
 
 from app.agent_runner import RadarAgentRunner
@@ -53,6 +54,7 @@ from app.routes import (
     register_radar_extract_route,
 )
 from app.routes.deps import resolve_radar_tz
+from app.shares import build_radar_share_handlers
 
 logger = logging.getLogger("radar.main")
 
@@ -84,6 +86,7 @@ def create_app(
     proposal_undo_window_seconds: float = 10.0,
     agent_runner: ToolboxAgentRunner | None = None,
     push_client: Any = None,
+    share_client: Any = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     cfg.validate_runtime()
@@ -113,6 +116,7 @@ def create_app(
     )
     push_dispatcher = PushBackgroundDispatcher(max_workers=2, thread_name_prefix="radar-push")
     bind_push_dispatcher(eff_push_client, push_dispatcher)
+    eff_share_client = share_client or WorkerShareClient(cfg, app_key=cfg.app_key)
     current_user = make_current_user_dependency(cfg, signer)
 
     @asynccontextmanager
@@ -137,6 +141,7 @@ def create_app(
     app.state.proposal_registry = proposal_registry
     app.state.push_client = eff_push_client
     app.state.push_dispatcher = push_dispatcher
+    app.state.share_client = eff_share_client
     app.state.current_user = current_user
 
     # strict-origin-when-cross-origin ensures OpenStreetMap Leaflet tiles get a compliant Referer
@@ -184,6 +189,7 @@ def create_app(
             "place_categories": list(PLACE_CATEGORIES),
             "event_categories": list(EVENT_CATEGORIES),
             "ratings": list(VALID_RATINGS),
+            "share_enabled": bool(getattr(eff_share_client, "configured", False)),
         }
 
     register_auth_routes(
@@ -223,6 +229,18 @@ def create_app(
             tz,
         ),
         user_key_fn=lambda u: str(u["email"]).strip().lower(),
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    radar_card_builders, radar_preview_builders = build_radar_share_handlers(db)
+    share_status_builder = register_share_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        share_client=eff_share_client,
+        store=db,
+        card_builders=radar_card_builders,
+        preview_builders=radar_preview_builders,
         suite_prefs_db=suite_prefs_db,
     )
 
@@ -289,6 +307,7 @@ def create_app(
             "set": lambda user, notes: db.update_preferences(user["email"], taste_notes=notes),
         },
         push_status_builder=push_status_builder,
+        share_status_builder=share_status_builder,
         bridges_builder=lambda _user: {
             "provides": [
                 {

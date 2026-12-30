@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from toolbox_core.push import PushStoreMixin
+from toolbox_core.shares import ShareStoreMixin
 
 from app.db.advisor import AdvisorMixin
 from app.db.analytics import AnalyticsMixin
@@ -36,7 +37,7 @@ from app.db.schema import (
 )
 
 
-class RadarDB(AnalyticsMixin, AdvisorMixin, PushStoreMixin):
+class RadarDB(AnalyticsMixin, AdvisorMixin, PushStoreMixin, ShareStoreMixin):
     """SQLite WAL database backing Radar."""
 
     push_owner_col = "user_email"

@@ -339,6 +339,7 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
     assert any(u.endswith("/js/advisor.js") for u in precached)
     assert any(u.endswith("/js/offline.js") for u in precached)
     assert any(u.endswith("/js/views/review.js") for u in precached)
+    assert any(u.endswith("/js/views/profile.js") for u in precached)
     for asset_url in precached:
         r_asset = client.get(asset_url)
         assert r_asset.status_code == 200, f"Precached asset returned {r_asset.status_code}: {asset_url}"
@@ -406,7 +407,8 @@ def test_unified_settings_agents_md_preservation_and_accent_mode_mapping(tmp_pat
     sdata = settings_resp.json()
     assert sdata["app"]["key"] == "language"
     assert sdata["app"]["values"]["accent_mode"] == "deep"
-    assert any(dl["tab"] == "decks" for dl in sdata["app"]["deep_links"])
+    assert any(dl["tab"] == "profile" for dl in sdata["app"]["deep_links"])
+    assert any(dl["tab"] == "review" and dl.get("hash") == "#tab=review&view=cards" for dl in sdata["app"]["deep_links"])
     assert any("/api/export?format=json" in a["url"] for a in sdata["data_actions"]["exports"])
     assert any("/api/export?format=csv" in a["url"] for a in sdata["data_actions"]["exports"])
 

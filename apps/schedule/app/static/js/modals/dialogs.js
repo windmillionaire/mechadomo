@@ -12,33 +12,35 @@ import { apiFetch } from "../api.js";
 import {
   $,
   addDaysIso,
+  allLoadedTasks,
   formatDayLabel,
   formatMins,
   formatShortDay,
   setButtonLoading,
 } from "../dom.js";
 import { loadBoard, runtime, state } from "../state.js";
+import { collectKnownTags, createTagChipInput } from "../tag_input.js";
 import { moveTaskToDate } from "../tasks.js";
 
-export function populateTagSelect() {
-  const sel = $("td-tag");
-  if (!sel) return;
-  const cur = sel.value;
-  sel.replaceChildren();
-  const noneOpt = document.createElement("option");
-  noneOpt.value = "";
-  noneOpt.textContent = "None";
-  sel.append(noneOpt);
-  for (const tag of state.profile?.tags || ["School", "Work", "Project", "Errand", "Fun", "Rest"]) {
-    const opt = document.createElement("option");
-    opt.value = tag;
-    opt.textContent = tag;
-    sel.append(opt);
-  }
-  sel.value = cur;
+export function initTaskTagInput() {
+  if (runtime.taskTagInput) return runtime.taskTagInput;
+  const widget = $("td-tag-widget");
+  if (!widget) return null;
+  runtime.taskTagInput = createTagChipInput(widget, {
+    maxTags: 1,
+    maxTagLength: 32,
+  });
+  return runtime.taskTagInput;
+}
+
+export function refreshTaskTagSuggestions() {
+  const tagCtrl = initTaskTagInput();
+  if (!tagCtrl) return;
+  tagCtrl.setSuggestions(collectKnownTags(state, allLoadedTasks(), { includeDefaults: false }));
 }
 
 export function initTaskAutofillController() {
+  initTaskTagInput();
   const dialog = $("task-dialog");
   if (!dialog) return;
   runtime.taskAutofill = attachAutofillPane(dialog, {
@@ -89,11 +91,10 @@ export function initTaskAutofillController() {
         $("td-effort").value = data.effort;
         touched.push($("td-effort"));
       }
-      const tagSel = $("td-tag");
-      if (tagSel && data.tag !== undefined) {
-        const hasOpt = Array.from(tagSel.options).some((opt) => opt.value === data.tag);
-        tagSel.value = hasOpt ? data.tag : "";
-        if (hasOpt && data.tag) touched.push(tagSel);
+      const tagCtrl = initTaskTagInput();
+      if (tagCtrl && data.tag !== undefined) {
+        tagCtrl.setTags(data.tag ? [data.tag] : []);
+        if (data.tag) touched.push(tagCtrl.control);
       }
       if (data.due_date !== undefined) {
         $("td-due").value = data.due_date || "";
@@ -110,7 +111,7 @@ export function initTaskAutofillController() {
 }
 
 export function openTaskDialog(task = null, defaultDate = "") {
-  populateTagSelect();
+  refreshTaskTagSuggestions();
   const dialog = $("task-dialog");
   $("task-dialog-title").textContent = task ? "Edit Task" : "New Task";
   $("td-id").value = task ? task.id : "";
@@ -120,7 +121,7 @@ export function openTaskDialog(task = null, defaultDate = "") {
   $("td-date").value = task ? (task.scheduled_date || "") : defaultDate;
   $("td-slot").value = task ? (task.time_slot || "anytime") : "anytime";
   $("td-effort").value = task ? (task.effort || "medium") : "medium";
-  $("td-tag").value = task ? (task.tag || "") : "";
+  initTaskTagInput()?.setTags(task?.tag ? [task.tag] : []);
   $("td-due").value = task ? (task.due_date || "") : "";
   $("td-notes").value = task ? (task.notes || "") : "";
   $("td-delete-btn").hidden = !task;
@@ -139,6 +140,9 @@ export async function saveTaskDialog(e) {
     $("td-af-extract-btn")?.click();
     return;
   }
+  const tagCtrl = initTaskTagInput();
+  tagCtrl?.commitPending();
+  const selectedTags = tagCtrl ? tagCtrl.getTags() : [];
   const id = $("td-id").value.trim();
   const payload = {
     title: $("td-title").value.trim(),
@@ -147,7 +151,7 @@ export async function saveTaskDialog(e) {
     scheduled_date: $("td-date").value.trim(),
     time_slot: $("td-slot").value,
     effort: $("td-effort").value,
-    tag: $("td-tag").value,
+    tag: selectedTags[0] || "",
     due_date: $("td-due").value.trim(),
     notes: $("td-notes").value.trim(),
   };

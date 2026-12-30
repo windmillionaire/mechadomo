@@ -336,7 +336,7 @@ export function wireTopbarAndTabs() {
   $("reset-all-data-btn").addEventListener("click", async () => {
     const ok = await confirmAction({
       title: "Reset all portfolio data?",
-      body: "This removes all accounts, snapshots, rebalance checklists, and saved What-If scenarios. Your Targets & Policy settings will be kept.",
+      body: "This removes all accounts, snapshots, rebalance checklists, and saved What-If scenarios. Your targets and policy settings will be kept.",
       confirmLabel: "Reset All Data",
       danger: true,
     });

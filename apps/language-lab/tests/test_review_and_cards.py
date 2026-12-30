@@ -300,3 +300,195 @@ def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypat
     assert r_bad_mime_keyed.status_code == 400
     assert client.post("/api/cards/extract", data={"text": "   "}).status_code == 400
     assert client.post("/api/drills/extract", data={"text": "   "}).status_code == 400
+
+
+def test_multi_profile_management_and_separate_profile_deck_review(tmp_path: Path) -> None:
+    """Multiple profiles expose deck stats and can be reviewed/managed independently by profile_id."""
+    client, _, _ = signed_in_client(tmp_path)
+
+    # 1. Initial Spanish profile comes enriched with card/deck/due stats and is_active=True
+    p0 = client.get("/api/profiles").json()
+    assert len(p0["profiles"]) == 1
+    es_prof = p0["profiles"][0]
+    assert es_prof["is_active"] is True
+    assert es_prof["card_count"] >= 15
+    assert es_prof["deck_count"] >= 3
+    assert es_prof["due_count"] == min(es_prof["daily_new_limit"], es_prof["card_count"])
+
+    # 2. Add French with activate=False -> Spanish stays active, both profiles listed with stats
+    fr_resp = client.post(
+        "/api/profiles",
+        json={"preset_key": "french_travel", "activate": False},
+    )
+    assert fr_resp.status_code == 200
+    fr_body = fr_resp.json()
+    fr_prof = fr_body["profile"]
+    assert fr_prof["target_lang"] == "fr"
+    assert fr_prof["is_active"] is False
+    assert fr_prof["card_count"] >= 10
+    assert fr_prof["due_count"] >= 1
+    assert fr_body["active_profile"]["id"] == es_prof["id"]
+    assert len(fr_body["profiles"]) == 2
+
+    # 3. Add a custom German profile without explicit target_lang -> derives target_lang='de' & listening='de-DE'
+    de_resp = client.post(
+        "/api/profiles",
+        json={
+            "preset_key": "custom",
+            "name": "German — Munich",
+            "spoken_dialect": "de-DE",
+            "cefr_level": "B1",
+            "activate": False,
+        },
+    )
+    assert de_resp.status_code == 200
+    de_prof = de_resp.json()["profile"]
+    assert de_prof["target_lang"] == "de"
+    assert de_prof["listening_dialect"] == "de-DE"
+    assert de_prof["card_count"] == 0
+    assert de_prof["due_count"] == 0
+    assert de_resp.json()["active_profile"]["id"] == es_prof["id"]
+
+    # 4. Open & review French's deck separately via profile_id while Spanish stays active
+    fr_queue = client.get(f"/api/review/queue?profile_id={fr_prof['id']}").json()
+    assert fr_queue["profile"]["id"] == fr_prof["id"]
+    assert fr_queue["total_cards"] == fr_prof["card_count"]
+    assert any("Bonjour" in c["back"] for c in fr_queue["cards"])
+
+    # Spanish active queue is untouched
+    es_queue = client.get("/api/review/queue").json()
+    assert es_queue["profile"]["id"] == es_prof["id"]
+    assert not any("Bonjour" in c["back"] for c in es_queue["cards"])
+
+    # 5. Add & import cards specifically into German's deck via profile_id
+    added = client.post(
+        "/api/cards",
+        json={
+            "profile_id": de_prof["id"],
+            "deck": "Biergarten",
+            "card_type": "speak",
+            "front": "Ask for the check in German",
+            "back": "Die Rechnung, bitte.",
+        },
+    )
+    assert added.status_code == 200
+    assert added.json()["card"]["profile_id"] == de_prof["id"]
+
+    imported = client.post(
+        "/api/cards/import",
+        json={
+            "profile_id": de_prof["id"],
+            "cards": [
+                {
+                    "deck": "Transit",
+                    "card_type": "recall",
+                    "front": "Train station",
+                    "back": "Der Bahnhof",
+                }
+            ],
+        },
+    )
+    assert imported.status_code == 200
+    assert imported.json()["imported"] == 1
+
+    de_cards = client.get(f"/api/cards?profile_id={de_prof['id']}").json()
+    assert de_cards["profile_id"] == de_prof["id"]
+    assert de_cards["decks"] == ["Biergarten", "Transit"]
+    assert len(de_cards["cards"]) == 2
+    assert not any(c["deck"] == "Biergarten" for c in client.get("/api/cards").json()["cards"])
+
+    # Grade one German card -> German due_count drops from 2 to 1, Spanish untouched
+    de_card_id = de_cards["cards"][0]["id"]
+    assert client.post("/api/review/grade", json={"card_id": de_card_id, "grade": 3}).status_code == 200
+    refreshed = {p["id"]: p for p in client.get("/api/profiles").json()["profiles"]}
+    assert refreshed[de_prof["id"]]["card_count"] == 2
+    assert refreshed[de_prof["id"]]["due_count"] == 1
+    assert refreshed[es_prof["id"]]["due_count"] == es_prof["due_count"]
+
+    # Per-profile CSV export & placement calibration honor profile_id
+    de_csv = client.get(f"/api/export?format=csv&profile_id={de_prof['id']}")
+    assert de_csv.status_code == 200
+    assert "Die Rechnung, bitte." in de_csv.text
+    assert "café con hielo" not in de_csv.text
+
+    pl_items = client.get(f"/api/placement/items?profile_id={fr_prof['id']}").json()
+    assert pl_items["profile_id"] == fr_prof["id"]
+    pl_eval = client.post(
+        "/api/placement/evaluate",
+        json={
+            "profile_id": fr_prof["id"],
+            "responses": [{"id": "p1", "prompt": "Order coffee", "answer": "Un café, s'il vous plaît."}],
+        },
+    ).json()
+    assert pl_eval["profile"]["id"] == fr_prof["id"]
+    assert pl_eval["profile"]["cefr_level"] == "B1"
+
+    # Unknown profile_id fails cleanly with 404
+    assert client.get("/api/review/queue?profile_id=prof_missing").status_code == 404
+    assert client.get("/api/cards?profile_id=prof_missing").status_code == 404
+    assert client.get("/api/export?format=json&profile_id=prof_missing").status_code == 404
+    assert client.get("/api/placement/items?profile_id=prof_missing").status_code == 404
+
+    # 6. Edit an inactive profile & delete an inactive profile without changing active Spanish profile
+    patched = client.patch(f"/api/profiles/{fr_prof['id']}", json={"name": "French — Lyon"}).json()
+    assert patched["profile"]["name"] == "French — Lyon"
+    assert patched["active_profile"]["id"] == es_prof["id"]
+
+    del_de = client.delete(f"/api/profiles/{de_prof['id']}").json()
+    assert del_de["ok"] is True
+    assert del_de["active_profile"]["id"] == es_prof["id"]
+    assert len(del_de["profiles"]) == 2
+
+    # Delete active Spanish profile -> falls over cleanly to French; deleting last remaining profile fails with 400
+    del_es = client.delete(f"/api/profiles/{es_prof['id']}").json()
+    assert del_es["ok"] is True
+    assert del_es["active_profile"]["id"] == fr_prof["id"]
+    assert len(del_es["profiles"]) == 1
+    assert client.delete(f"/api/profiles/{fr_prof['id']}").status_code == 400
+
+
+def test_tabs_separated_profile_table_and_tab_bar_alignment_markup() -> None:
+    """Verify exact tabs, separated Profile table (no select switcher), per-profile Deck link, and tab alignment."""
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    profile_js = (static_dir / "js" / "views" / "profile.js").read_text(encoding="utf-8")
+
+    # Primary tabs are strictly Review / Watch / Speak / Profile
+    for tab_id, label in (
+        ('id="tab-review"', "<span>Review</span>"),
+        ('id="tab-watch"', "<span>Watch</span>"),
+        ('id="tab-speak"', "<span>Speak</span>"),
+        ('id="tab-profile"', "<span>Profile</span>"),
+    ):
+        assert tab_id in html and label in html
+    assert 'id="tab-decks"' not in html
+    assert "Decks &amp; Profile" not in html
+
+    # No <select> profile switcher remains; Profile tab uses .tb-table-wrapper.stackable
+    assert 'id="profile-switcher"' not in html
+    profile_section_start = html.index('id="panel-profile"')
+    review_section_start = html.index('id="panel-review"')
+    profile_section = html[profile_section_start:]
+    review_section = html[review_section_start:profile_section_start]
+
+    assert "tb-table-wrapper stackable" in profile_section
+    assert 'id="profiles-table-body"' in profile_section
+    assert 'id="add-profile-btn"' in profile_section
+    assert 'id="cards-table-body"' not in profile_section
+
+    # Separated Deck (Study + Cards) lives inside Review tab with profile deck chips
+    assert 'id="deck-study-pane"' in review_section
+    assert 'id="deck-cards-pane"' in review_section
+    assert 'id="cards-table-body"' in review_section
+    assert 'id="review-profile-chips"' in review_section
+
+    # Per-profile Deck links in profile.js target #tab=review&profile=...
+    assert "#tab=review&profile=" in profile_js
+    assert "profile-deck-link" in profile_js
+
+    # .tabs-bar is centered to match .main-inner (1060px + 1rem padding-inline)
+    assert ".tabs-bar {" in css
+    assert "inline-size: min(100%, 1060px);" in css
+    assert "margin-inline: auto;" in css
+

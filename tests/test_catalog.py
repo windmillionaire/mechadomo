@@ -349,6 +349,7 @@ def test_catalog_optional_secrets_deduplicates_across_selected_apps(tmp_path: Pa
     assert catalog_optional_secrets(cat, ["health", "focus", "radar"]) == [
         "PUSH_API_TOKEN",
         "GOOGLE_PLACES_API_KEY",
+        "SHARE_API_TOKEN",
     ]
     assert catalog_optional_secrets(cat, ["portfolio", "language", "health"]) == [
         "TIINGO_API_KEY",

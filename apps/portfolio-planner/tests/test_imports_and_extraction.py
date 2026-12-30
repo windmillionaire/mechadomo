@@ -64,12 +64,6 @@ def test_end_to_end_csv_upload_commit_raw_purge_whatif_and_ics(tmp_path: Path) -
     assert prom.status_code == 200
     assert any(a["ticker"] == "NVDA" for a in prom.json()["plan"]["actions"])
 
-    # Download recurring .ics calendar reminder
-    ics = client.get("/api/reminders/calendar.ics")
-    assert ics.status_code == 200
-    assert "text/calendar" in ics.headers["content-type"]
-    assert "BEGIN:VCALENDAR" in ics.text
-
 
 def test_sample_portfolio_detection_and_clear(tmp_path: Path) -> None:
     app = create_portfolio_app(make_settings(tmp_path))

@@ -1,13 +1,13 @@
-"""Schedule items, ideas pool, day proposals, offline /plan API, and .ics calendar export routes."""
+"""Schedule items, ideas pool, day proposals, and offline /plan API routes."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.exports import build_ics_calendar, build_offline_plan_payload, build_user_export_payload
+from app.exports import build_offline_plan_payload, build_user_export_payload
 from app.routes.deps import (
     get_current_user,
     get_db,
@@ -319,29 +319,6 @@ def get_offline_plan(
     if not plan:
         raise HTTPException(status_code=404, detail="Trip not found.")
     return plan
-
-
-@router.get("/api/trips/{trip_id}/export.ics")
-def export_trip_ics(
-    request: Request,
-    trip_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> Response:
-    db = get_db(request)
-    require_trip(request, trip_id, user)
-    plan = build_offline_plan_payload(db, trip_id)
-    if not plan:
-        raise HTTPException(status_code=404, detail="Trip not found.")
-    ics_body = build_ics_calendar(plan)
-    safe_slug = (
-        "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in plan["trip"]["title"].lower()).strip("-")
-        or "trip"
-    )
-    return Response(
-        content=ics_body,
-        media_type="text/calendar; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{safe_slug}.ics"'},
-    )
 
 
 @router.get("/api/export")

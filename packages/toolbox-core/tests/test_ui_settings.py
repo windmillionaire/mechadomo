@@ -494,16 +494,12 @@ menu.setUtilities([{{ id: "suite-export-btn", label: "Export JSON", icon: "downl
 const tiles = menu.findAll((n) => n.className === "suite-tile");
 assert.equal(tiles.length, 2, "Personal Suite tiles must survive setUtilities() after setSuite()");
 
-// Trailing external icons on Wake Hub & Manage Allowlists render at 14px (not cramped 12px)
+// Wake Hub & Manage Allowlists live in Settings modal, not inside <tb-suite-menu>
 const externalRows = menu.findAll((n) => n.tagName === "A" && n.className === "suite-row");
-assert.equal(externalRows.length, 2, "Expected Wake Hub and Manage Allowlists rows");
-for (const row of externalRows) {{
-  const svg = row.findAll((n) => n.tagName === "SVG")[0];
-  assert.ok(svg, "Expected trailing external SVG icon");
-  assert.equal(svg.getAttribute("width"), "14");
-  assert.equal(svg.getAttribute("height"), "14");
-  assert.equal(svg.getAttribute("class"), "ui-icon");
-}}
+assert.equal(externalRows.length, 0, "Wake Hub and Manage Allowlists must not render in suite switcher");
+assert.doesNotMatch(menu.allText(), /Wake Hub|Manage Allowlists/);
+const emailEl = menu.findAll((n) => n.id === "suite-account-user")[0];
+assert.equal(emailEl?.textContent, "alex@example.com");
 
 const utilsSec = menu.findAll((n) => n.className.includes("suite-utils"))[0];
 assert.ok(utilsSec, "Expected .suite-utils section");
@@ -1132,6 +1128,12 @@ const csvLink = ctrl.element.querySelector('[data-tb-admin-usage-csv="true"]');
 assert.equal(csvLink.href, "/api/usage?format=csv&month=2026-11");
 
 const promptTa = ctrl.element.querySelector("#tb-admin-custom-prompt");
+assert.match(promptTa.className, /\\btb-autogrow\\b/);
+assert.match(promptTa.className, /\\btb-settings-prompt\\b/);
+const suiteNotesTaCheck = ctrl.element.querySelector("#tb-suite-ai-notes");
+assert.match(suiteNotesTaCheck.className, /\\btb-autogrow\\b/);
+const appNotesTaCheck = ctrl.element.querySelector("#tb-app-ai-notes");
+assert.match(appNotesTaCheck.className, /\\btb-autogrow\\b/);
 promptTa.value = "Always show monthly totals.";
 saveBtn.click();
 await new Promise((r) => setTimeout(r, 20));

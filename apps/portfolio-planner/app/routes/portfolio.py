@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 
 from app.market_data import _is_quotable_symbol
 from app.privacy import suggest_classification
-from app.reminders import generate_review_ics
 from app.routes.deps import (
     build_full_overview,
     get_current_user,
@@ -228,26 +227,6 @@ def mark_reviewed(request: Request, user: dict[str, Any] = Depends(get_current_u
         user_email=str(user.get("email") or ""),
     )
     return {"policy": overview["policy"], "review_status": overview["review_status"]}
-
-
-@router.get("/api/reminders/calendar.ics")
-def download_review_ics(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> Response:
-    cfg = request.app.state.settings
-    db = request.app.state.db
-    tz = request_tz(request, user)
-    policy = db.get_policy(user["id"])
-    ics_body = generate_review_ics(
-        policy=policy,
-        app_origin=cfg.origin,
-        user_email=user["email"],
-        today=today_in_tz(tz),
-        tz_name=tz,
-    )
-    return Response(
-        content=ics_body,
-        media_type="text/calendar; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="portfolio-review-reminder.ics"'},
-    )
 
 
 @router.get("/api/export")

@@ -1433,7 +1433,10 @@ export function initChatComposer({
     typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
 
   const resize = () => {
-    if (nativeFieldSizing) return;
+    if (nativeFieldSizing) {
+      if (textareaEl.style.height) textareaEl.style.height = "";
+      return;
+    }
     textareaEl.style.height = "auto";
     const maxPx = 220;
     textareaEl.style.height = `${Math.min(maxPx, Math.max(44, textareaEl.scrollHeight))}px`;
@@ -1507,7 +1510,9 @@ export function initChatComposer({
     }
   };
 
-  textareaEl.addEventListener("input", onInput);
+  if (!nativeFieldSizing) {
+    textareaEl.addEventListener("input", onInput);
+  }
   textareaEl.addEventListener("keydown", onKeyDown);
   textareaEl.addEventListener("paste", onPaste);
   if (form) form.addEventListener("submit", onFormSubmit);
@@ -1518,7 +1523,9 @@ export function initChatComposer({
     resize,
     destroy() {
       onInput.cancel();
-      textareaEl.removeEventListener("input", onInput);
+      if (!nativeFieldSizing) {
+        textareaEl.removeEventListener("input", onInput);
+      }
       textareaEl.removeEventListener("keydown", onKeyDown);
       textareaEl.removeEventListener("paste", onPaste);
       if (form) form.removeEventListener("submit", onFormSubmit);

@@ -1,11 +1,18 @@
-import { initSettingsModal, initShortcutsDialog, initToolboxTimezone, scrollIntoViewSafe, swapPanel } from "toolbox-ui";
+import {
+  flushPendingUndoCommits,
+  initSettingsModal,
+  initShortcutsDialog,
+  initToolboxTimezone,
+  scrollIntoViewSafe,
+  swapPanel,
+} from "toolbox-ui";
 import {
   initAdvisorControllers,
   loadTutorThreads,
   openAdvisorWithPrompt,
   wireAdvisorEvents,
 } from "./js/advisor.js";
-import { loadPublicConfig } from "./js/api.js";
+import { apiJson, loadPublicConfig } from "./js/api.js";
 import { cancelRecording } from "./js/audio.js";
 import {
   bootAuthenticated,
@@ -24,24 +31,61 @@ import {
   wireModalEvents,
 } from "./js/modals/dialogs.js";
 import { syncPendingReviews } from "./js/offline.js";
-import { actions, refs, state } from "./js/state.js";
+import { actions, getDeckProfile, refs, state } from "./js/state.js";
 import { loadAllCards, wireDecksEvents } from "./js/views/decks.js";
 import {
+  loadProfiles,
+  renderProfilesTab,
+  resetTransientProfileViews,
+  wireProfileEvents,
+} from "./js/views/profile.js";
+import {
   loadReviewQueue,
+  renderDeckContextHeader,
   renderReviewTab,
   revealCurrentCardAnswer,
+  setDeckView,
   submitReviewGrade,
   wireReviewEvents,
 } from "./js/views/review.js";
 import { loadSpeakData, wireSpeakEvents } from "./js/views/speak.js";
 import { loadVideos, stopVideoLoop, wireWatchEvents } from "./js/views/watch.js";
 
-// ── Tabs & URL Hash Sync ─────────────────────────────────────────────────────
+// ── Tabs, Per-Profile Deck Navigation & URL Hash Sync ────────────────────────
+
+function syncUrlHash() {
+  const params = new URLSearchParams();
+  const tab = state.activeTab;
+  if (tab === "review") {
+    const deckProf = getDeckProfile();
+    const includeProfile = Boolean(
+      deckProf?.id && (state.profiles.length > 1 || deckProf.id !== state.profile?.id),
+    );
+    const includeView = state.deckView === "cards";
+    if (includeProfile || includeView) {
+      params.set("tab", "review");
+      if (includeProfile) params.set("profile", deckProf.id);
+      if (includeView) params.set("view", "cards");
+    }
+  } else {
+    params.set("tab", tab);
+  }
+  const nextHash = params.toString() ? `#${params.toString()}` : "";
+  const nextUrl = `${window.location.pathname}${nextHash}`;
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (currentUrl !== nextUrl) {
+    history.pushState(null, "", nextUrl);
+  }
+}
 
 function switchTab(tabKey, { updateHash = true } = {}) {
   cancelRecording();
-  const valid = new Set(["review", "watch", "speak", "decks"]);
-  const next = valid.has(tabKey) ? tabKey : "review";
+  const rawKey = tabKey === "decks" ? "review" : tabKey;
+  if (tabKey === "decks") {
+    state.deckView = "cards";
+  }
+  const valid = new Set(["review", "watch", "speak", "profile"]);
+  const next = valid.has(rawKey) ? rawKey : "review";
   state.activeTab = next;
 
   const panelsRoot = $("panel-review")?.parentElement || document.body;
@@ -57,25 +101,88 @@ function switchTab(tabKey, { updateHash = true } = {}) {
     }
   });
   if (updateHash) {
-    const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    if (next === "review") params.delete("tab");
-    else params.set("tab", next);
-    const nextHash = params.toString() ? `#${params.toString()}` : "";
-    const nextUrl = `${window.location.pathname}${nextHash}`;
-    const currentUrl = `${window.location.pathname}${window.location.hash}`;
-    if (currentUrl !== nextUrl) {
-      history.pushState(null, "", nextUrl);
+    syncUrlHash();
+  }
+  if (next === "review") {
+    renderDeckContextHeader();
+    if (state.deckView === "cards") {
+      loadAllCards();
+    } else if (state.reviewQueue?.profile?.id !== getDeckProfile()?.id) {
+      loadReviewQueue();
     }
   }
   if (next === "watch") loadVideos();
   if (next === "speak") loadSpeakData();
-  if (next === "decks") loadAllCards();
+  if (next === "profile") loadProfiles();
+}
+
+async function openProfileDeck(profileId, { view = "study", activate = true } = {}) {
+  const pid = String(profileId || "").trim();
+  if (!pid) return;
+  flushPendingUndoCommits({ keepalive: true });
+  resetTransientProfileViews();
+  state.viewedProfileId = pid;
+  state.deckView = view === "cards" ? "cards" : "study";
+
+  if (activate && pid !== state.profile?.id) {
+    try {
+      const res = await apiJson(`/api/profiles/${encodeURIComponent(pid)}/activate`, {
+        method: "POST",
+      });
+      if (res.active_profile || res.profile) {
+        state.profile = res.active_profile || res.profile;
+      }
+      if (res.profiles) {
+        state.profiles = res.profiles;
+      }
+      if (refs.advisorDrawer?.isOpen()) {
+        loadTutorThreads();
+      }
+    } catch {
+      // Fall back to read-scoped profile_id queries if activation fails
+    }
+  }
+
+  syncProfileChrome();
+  switchTab("review", { updateHash: true });
+  const jobs = [loadReviewQueue({ profileId: pid })];
+  if (state.deckView === "cards") {
+    jobs.push(loadAllCards({ profileId: pid }));
+  }
+  await Promise.all(jobs);
 }
 
 function applyHashState({ resetDefaults = false } = {}) {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-  const tab = params.get("tab") || (resetDefaults ? "review" : state.activeTab);
+  const rawTab = params.get("tab");
+  const hashProfile = params.get("profile") || "";
+  const hashView = params.get("view") || "";
+
+  let profileChanged = false;
+  if (hashProfile && state.profiles.some((p) => p.id === hashProfile)) {
+    if (state.viewedProfileId !== hashProfile) {
+      state.viewedProfileId = hashProfile;
+      state.reviewDeckFilter = "";
+      profileChanged = true;
+    }
+  } else if (resetDefaults && state.profile?.id && state.viewedProfileId !== state.profile.id) {
+    state.viewedProfileId = state.profile.id;
+    state.reviewDeckFilter = "";
+    profileChanged = true;
+  }
+
+  if (rawTab === "decks" || hashView === "cards") {
+    state.deckView = "cards";
+  } else if (hashView === "study" || resetDefaults) {
+    state.deckView = "study";
+  }
+
+  const tab = rawTab || (resetDefaults ? "review" : state.activeTab);
   switchTab(tab, { updateHash: false });
+  if (profileChanged && state.activeTab === "review") {
+    loadReviewQueue({ profileId: state.viewedProfileId });
+    if (state.deckView === "cards") loadAllCards({ profileId: state.viewedProfileId });
+  }
 }
 
 function registerActions() {
@@ -84,14 +191,20 @@ function registerActions() {
     bootAuthenticated,
     syncProfileChrome,
     toggleAccentMode,
+    syncUrlHash,
     switchTab,
+    openProfileDeck,
     applyHashState,
     loadReviewQueue,
+    renderDeckContextHeader,
     renderReviewTab,
+    setDeckView,
     loadVideos,
     stopVideoLoop,
     loadSpeakData,
     loadAllCards,
+    loadProfiles,
+    renderProfilesTab,
     loadTutorThreads,
     openAdvisorWithPrompt,
     openCardDialog,
@@ -107,6 +220,7 @@ function wireEvents() {
   wireWatchEvents();
   wireSpeakEvents();
   wireDecksEvents();
+  wireProfileEvents();
   wireModalEvents();
   wireAdvisorEvents();
 
@@ -128,12 +242,23 @@ function wireEvents() {
       tag === "input" || tag === "textarea" || tag === "select" || Boolean(targetEl?.isContentEditable);
     if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if (state.activeTab === "review" && e.key === " " && !state.cardRevealed && $("reveal-card-btn")) {
+    if (
+      state.activeTab === "review" &&
+      state.deckView === "study" &&
+      e.key === " " &&
+      !state.cardRevealed &&
+      $("reveal-card-btn")
+    ) {
       e.preventDefault();
       revealCurrentCardAnswer();
       return;
     }
-    if (state.activeTab === "review" && state.cardRevealed && ["1", "2", "3", "4"].includes(e.key)) {
+    if (
+      state.activeTab === "review" &&
+      state.deckView === "study" &&
+      state.cardRevealed &&
+      ["1", "2", "3", "4"].includes(e.key)
+    ) {
       const card = state.reviewQueue?.cards?.[state.reviewIndex];
       if (card) {
         e.preventDefault();
@@ -141,7 +266,7 @@ function wireEvents() {
         return;
       }
     }
-    const tabMap = { 1: "review", 2: "watch", 3: "speak", 4: "decks" };
+    const tabMap = { 1: "review", 2: "watch", 3: "speak", 4: "profile" };
     if (tabMap[e.key]) {
       e.preventDefault();
       switchTab(tabMap[e.key]);
@@ -219,13 +344,21 @@ async function init() {
       if (rawMode && state.user) {
         state.user.accent_mode = rawMode === "fast" ? "fast" : "deep";
         syncProfileChrome();
-        if (state.activeTab === "review" && !state.recorder) {
+        if (state.activeTab === "review" && state.deckView === "study" && !state.recorder) {
           renderReviewTab();
         }
       }
     },
     onDeepLink: (detail) => {
-      if (detail?.tab) switchTab(detail.tab);
+      if (detail?.hash) {
+        const params = new URLSearchParams(detail.hash.replace(/^#/, ""));
+        const view = params.get("view") === "cards" ? "cards" : "study";
+        const tab = params.get("tab") || detail.tab || "review";
+        if (tab === "review") setDeckView(view, { updateHash: false });
+        switchTab(tab);
+      } else if (detail?.tab) {
+        switchTab(detail.tab);
+      }
     },
   });
 

@@ -72,6 +72,18 @@ def test_canonical_makita_chassis_topbar_suite_menu_and_layer_app() -> None:
 
     assert "@layer app {" in css
 
+    tabs_bar = re.search(r'<div class="tabs-bar"[^>]*>(.*?)</div>', html, re.S)
+    assert tabs_bar is not None
+    tab_labels = [
+        re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"<[^>]+>", "", re.sub(r'<span[^>]*class="[^"]*tb-count[^"]*"[^>]*>.*?</span>\s*</span>', "", m, flags=re.S)),
+        ).strip()
+        for m in re.findall(r'<button[^>]+role="tab"[^>]*>(.*?)</button>', tabs_bar.group(1), re.S)
+    ]
+    assert tab_labels == ["Overview", "Organizations", "Grants", "Thesis"]
+
 
 def test_close_button_svg_and_autofill_modal_contract() -> None:
     from toolbox_core.testing import audit_close_button_glyphs

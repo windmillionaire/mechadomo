@@ -6,6 +6,7 @@ import { tbIcon } from "./icons.js";
 import { copyText } from "./markdown.js";
 import { createQueryEpoch, scrollIntoViewSafe, swapPanel } from "./motion.js";
 import { renderPushSettingsSection } from "./push.js";
+import { renderShareSettingsSection } from "./share.js";
 import { showToast } from "./toast.js";
 import { detectBrowserTimezone, getTimezoneHeaders, initToolboxTimezone, isValidIanaTimezone } from "./tz.js";
 import { safeHttpUrl } from "./url.js";
@@ -438,6 +439,8 @@ export class TbSettingsModalElement extends BaseElement {
     this._usageEpoch = createQueryEpoch();
     /** @type {{ refresh: (d?: any) => Promise<void>, destroy: () => void } | null} */
     this._pushCtrl = null;
+    /** @type {{ refresh: () => Promise<void>, destroy: () => void } | null} */
+    this._shareCtrl = null;
     /** @type {(() => Promise<void>) | null} */
     this._appSubmitHandler = null;
     /** @type {(() => Promise<void>) | null} */
@@ -463,6 +466,8 @@ export class TbSettingsModalElement extends BaseElement {
     this._usageEpoch.abort();
     this._pushCtrl?.destroy();
     this._pushCtrl = null;
+    this._shareCtrl?.destroy();
+    this._shareCtrl = null;
   }
 
   /** @returns {HTMLDialogElement | null} */
@@ -895,6 +900,8 @@ export class TbSettingsModalElement extends BaseElement {
     if (!panel) return;
     this._pushCtrl?.destroy();
     this._pushCtrl = null;
+    this._shareCtrl?.destroy();
+    this._shareCtrl = null;
     this._appSubmitHandler = null;
 
     const appData = (data.app && typeof data.app === "object" && data.app) || {};
@@ -903,10 +910,12 @@ export class TbSettingsModalElement extends BaseElement {
     const aiNotes = (appData.ai_notes && typeof appData.ai_notes === "object" && appData.ai_notes) || {};
     const deepLinks = Array.isArray(appData.deep_links) ? appData.deep_links : [];
     const pushData = (data.push && typeof data.push === "object" && data.push) || {};
+    const shareData = (data.shares && typeof data.shares === "object" && data.shares) || {};
 
     const hasAiNotes = Boolean(aiNotes.supported);
     const hasSchema = schema.length > 0;
     const hasPush = Boolean(pushData.supported);
+    const hasShares = Boolean(shareData.supported);
     const hasDeepLinks = deepLinks.length > 0;
     this._hasAppSaveable = hasSchema || hasAiNotes;
 
@@ -1010,7 +1019,7 @@ export class TbSettingsModalElement extends BaseElement {
             disableAutofill(ta);
             ta.id = fieldId;
             ta.name = key;
-            ta.className = "tb-textarea";
+            ta.className = "tb-textarea tb-autogrow tb-settings-textarea";
             ta.rows = Number(field.rows || 3);
             if (field.placeholder) ta.placeholder = String(field.placeholder);
             if (field.max_length) ta.maxLength = Number(field.max_length);
@@ -1077,7 +1086,7 @@ export class TbSettingsModalElement extends BaseElement {
         disableAutofill(ta);
         ta.id = "tb-app-ai-notes";
         ta.name = "ai_notes";
-        ta.className = "tb-textarea";
+        ta.className = "tb-textarea tb-autogrow tb-settings-textarea";
         ta.rows = 4;
         ta.maxLength = Number(aiNotes.max_length || 4000);
         ta.placeholder = String(aiNotes.placeholder || "Preferences for this advisor");
@@ -1162,6 +1171,25 @@ export class TbSettingsModalElement extends BaseElement {
       });
     }
 
+    if (hasShares) {
+      const shareMount = document.createElement("div");
+      shareMount.dataset.tbSettingsShareMount = "true";
+      frag.append(shareMount);
+      this._shareCtrl = renderShareSettingsSection(shareMount, {
+        shareData,
+        apiFetch: this._opts.apiFetch,
+        onUpdated: (nextShares) => {
+          if (this._data) this._data.shares = nextShares;
+          this.dispatchEvent(
+            new CustomEvent("tb-settings-saved", {
+              bubbles: true,
+              detail: { scope: "shares", data: nextShares },
+            }),
+          );
+        },
+      });
+    }
+
     if (hasDeepLinks) {
       const dlSec = document.createElement("section");
       dlSec.className = "tb-settings-section";
@@ -1223,7 +1251,7 @@ export class TbSettingsModalElement extends BaseElement {
       frag.append(dlSec);
     }
 
-    if (!hasSchema && !hasAiNotes && !hasPush && !hasDeepLinks) {
+    if (!hasSchema && !hasAiNotes && !hasPush && !hasShares && !hasDeepLinks) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const p = document.createElement("p");
@@ -1454,7 +1482,7 @@ export class TbSettingsModalElement extends BaseElement {
     disableAutofill(suiteNotesTa);
     suiteNotesTa.id = "tb-suite-ai-notes";
     suiteNotesTa.name = "suite_ai_notes";
-    suiteNotesTa.className = "tb-textarea";
+    suiteNotesTa.className = "tb-textarea tb-autogrow tb-settings-textarea";
     suiteNotesTa.rows = 3;
     suiteNotesTa.maxLength = 2000;
     suiteNotesTa.placeholder = "Shared context across your advisors";
@@ -1550,7 +1578,34 @@ export class TbSettingsModalElement extends BaseElement {
     remSec.append(remGrid, remFoot);
     form.append(remSec);
 
-    // 4. Conditional Shared Finance Tax Assumptions
+    // 4. Public Sharing Attribution
+    const shareSec = document.createElement("section");
+    shareSec.className = "tb-settings-section";
+    const shareH = document.createElement("h3");
+    shareH.className = "tb-settings-heading";
+    shareH.textContent = "Public Sharing";
+    const shareNameField = document.createElement("div");
+    shareNameField.className = "tb-field";
+    const shareNameLbl = document.createElement("label");
+    shareNameLbl.htmlFor = "tb-suite-share-name";
+    shareNameLbl.textContent = "Public share name";
+    const shareNameInput = document.createElement("input");
+    disableAutofill(shareNameInput);
+    shareNameInput.type = "text";
+    shareNameInput.id = "tb-suite-share-name";
+    shareNameInput.name = "share_name";
+    shareNameInput.className = "tb-input";
+    shareNameInput.maxLength = 40;
+    shareNameInput.placeholder = "e.g. Chris";
+    shareNameInput.value = String(prefs.share_name || "");
+    const shareNameHelp = document.createElement("span");
+    shareNameHelp.className = "tb-settings-help muted tiny";
+    shareNameHelp.textContent = "Optional name shown on shared links. Leave blank to share anonymously.";
+    shareNameField.append(shareNameLbl, shareNameInput, shareNameHelp);
+    shareSec.append(shareH, shareNameField);
+    form.append(shareSec);
+
+    // 5. Conditional Shared Finance Tax Assumptions
     /** @type {HTMLSelectElement | null} */
     let filingSelect = null;
     /** @type {HTMLInputElement | null} */
@@ -1688,6 +1743,7 @@ export class TbSettingsModalElement extends BaseElement {
           default_currency: currencySelect.value,
           home_city: cityInput.value.trim(),
           home_area: areaInput.value.trim(),
+          share_name: shareNameInput.value.trim(),
           ai_tier: aiTier,
           suite_ai_notes: suiteNotesTa.value,
           reminder_morning_time: amInput.value || "08:30",
@@ -1712,6 +1768,7 @@ export class TbSettingsModalElement extends BaseElement {
         if (this._data) this._data.suite_prefs = savedPrefs;
         initToolboxTimezone(savedPrefs);
         void this._pushCtrl?.refresh();
+        void this._shareCtrl?.refresh();
         this._setFooterStatus("Saved.");
         showToast("Suite defaults saved", { tone: "ok" });
         this._opts.onSuiteSaved?.(savedPrefs, resp);
@@ -2275,7 +2332,7 @@ export class TbSettingsModalElement extends BaseElement {
       disableAutofill(ta);
       ta.id = "tb-admin-custom-prompt";
       ta.name = "custom_prompt";
-      ta.className = "tb-textarea";
+      ta.className = "tb-textarea tb-autogrow tb-settings-prompt";
       ta.rows = 5;
       ta.maxLength = 8000;
       ta.placeholder = "App-wide advisor instructions";

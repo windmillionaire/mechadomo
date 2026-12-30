@@ -262,14 +262,12 @@ export function initSuiteSwitcher({
     if (!popover) return;
     const suite = payload?.suite || payload || {};
     const apps = Array.isArray(suite.suite_apps) ? suite.suite_apps : [];
-    const wakeOrigin = safeHref(suite.wake_origin || "");
-    const isAdmin = Boolean(suite.is_admin || user?.is_admin || user?.role === "admin");
     const email = String(user?.email || payload?.user?.email || payload?.email || "").trim();
 
     const frag = document.createDocumentFragment();
 
     // 1. Personal Suite 2-column Editorial Jewel tile grid
-    if (apps.length > 0 || wakeOrigin) {
+    if (apps.length > 0) {
       const sec = document.createElement("div");
       sec.className = "suite-section";
 
@@ -278,62 +276,34 @@ export function initSuiteSwitcher({
       label.textContent = "Personal Suite";
       sec.append(label);
 
-      if (apps.length > 0) {
-        const grid = document.createElement("ul");
-        grid.className = "suite-grid";
+      const grid = document.createElement("ul");
+      grid.className = "suite-grid";
 
-        for (const item of apps) {
-          const li = document.createElement("li");
-          const link = document.createElement("a");
-          link.className = "suite-tile";
-          const href = item.url && item.url !== "#" ? safeHref(item.url, true) : "";
-          link.href = href || "#";
-          if (item.current) link.setAttribute("aria-current", "page");
+      for (const item of apps) {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.className = "suite-tile";
+        const href = item.url && item.url !== "#" ? safeHref(item.url, true) : "";
+        link.href = href || "#";
+        if (item.current) link.setAttribute("aria-current", "page");
 
-          const light = String(item.color_light || item.accent || "#5c626b").trim();
-          const dark = String(item.color_dark || item.accent_dark || light).trim();
-          link.style.setProperty("--tile-accent-light", light);
-          link.style.setProperty("--tile-accent-dark", dark);
+        const light = String(item.color_light || item.accent || "#5c626b").trim();
+        const dark = String(item.color_dark || item.accent_dark || light).trim();
+        link.style.setProperty("--tile-accent-light", light);
+        link.style.setProperty("--tile-accent-dark", dark);
 
-          const dot = document.createElement("span");
-          dot.className = "suite-dot";
-          dot.setAttribute("aria-hidden", "true");
+        const dot = document.createElement("span");
+        dot.className = "suite-dot";
+        dot.setAttribute("aria-hidden", "true");
 
-          const nameSpan = document.createElement("span");
-          nameSpan.textContent = String(item.name || item.key || "App");
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = String(item.name || item.key || "App");
 
-          link.append(dot, nameSpan);
-          li.append(link);
-          grid.append(li);
-        }
-        sec.append(grid);
+        link.append(dot, nameSpan);
+        li.append(link);
+        grid.append(li);
       }
-
-      if (wakeOrigin) {
-        const hubLink = document.createElement("a");
-        hubLink.className = "suite-row";
-        hubLink.href = wakeOrigin;
-        const hubMain = document.createElement("span");
-        hubMain.className = "suite-row-main";
-        const hubLabel = document.createElement("span");
-        hubLabel.textContent = "Wake Hub";
-        hubMain.append(hubLabel);
-        hubLink.append(hubMain, tbIcon("external", 14));
-        sec.append(hubLink);
-
-        if (isAdmin) {
-          const alLink = document.createElement("a");
-          alLink.className = "suite-row";
-          alLink.href = `${wakeOrigin.replace(/\/+$/, "")}/admin`;
-          const alMain = document.createElement("span");
-          alMain.className = "suite-row-main";
-          const alLabel = document.createElement("span");
-          alLabel.textContent = "Manage Allowlists";
-          alMain.append(alLabel);
-          alLink.append(alMain, tbIcon("external", 14));
-          sec.append(alLink);
-        }
-      }
+      sec.append(grid);
 
       frag.append(sec);
     }

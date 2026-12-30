@@ -223,6 +223,17 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     assert 'data-tab="settings"' not in html
     assert 'id="tab-settings"' not in html
     assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in html
+    tabs_nav = re.search(r'<nav class="tabs-bar"[^>]*>(.*?)</nav>', html, re.S)
+    assert tabs_nav is not None
+    tab_labels = [
+        re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"<[^>]+>", "", re.sub(r'<span[^>]*class="[^"]*tb-count[^"]*"[^>]*>.*?</span>\s*</span>', "", m, flags=re.S)),
+        ).strip()
+        for m in re.findall(r'<button[^>]+role="tab"[^>]*>(.*?)</button>', tabs_nav.group(1), re.S)
+    ]
+    assert tab_labels == ["New", "Decisions", "Calibration"]
     events_js = (STATIC_DIR / "js" / "events.js").read_text(encoding="utf-8")
     assert "setUtilities(" not in events_js
     workbench_js = (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")

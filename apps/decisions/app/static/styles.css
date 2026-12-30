@@ -94,7 +94,18 @@
     color: var(--warm);
   }
 
-  /* ===== Main Panels & Form Layout ===== */
+  /* ===== Tabs Alignment, Main Panels & Form Layout ===== */
+  .tabs-bar {
+    inline-size: 100%;
+    max-inline-size: calc(860px + 2.5rem);
+    margin-inline: auto;
+    padding-inline: 1.25rem;
+  }
+
+  .tabs-bar [role="tab"]:first-child {
+    padding-inline-start: 0;
+  }
+
   .tab-panel {
     flex: 1 0 auto;
     padding: 1.25rem;
@@ -1214,6 +1225,11 @@
   }
 
   @media (max-width: 960px) {
+    .tabs-bar {
+      max-inline-size: calc(860px + 1.8rem);
+      padding-inline: 0.9rem;
+    }
+
     .tab-panel {
       padding: 0.9rem;
     }

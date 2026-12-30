@@ -124,8 +124,8 @@
               <span>Today</span>
               <span id="tab-badge-today" class="tb-count tb-count-accent" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" role="tab" data-tab="days" aria-selected="false">
-              <span>Days</span>
+            <button type="button" class="tab-btn" role="tab" data-tab="upcoming" aria-selected="false">
+              <span>Upcoming</span>
               <span id="tab-badge-backlog" class="tb-count" hidden><span>0</span></span>
             </button>
             <button type="button" class="tab-btn" role="tab" data-tab="plan" aria-selected="false">
@@ -264,7 +264,7 @@
               <p class="muted">Add a task above, pull from Backlog, or start a plan.</p>
               <div class="empty-actions">
                 <button type="button" id="today-start-plan-btn" class="btn btn-primary"><span>Plan next few days</span></button>
-                <button type="button" id="today-open-days-btn" class="btn btn-secondary"><span>Browse Days &amp; Backlog</span></button>
+                <button type="button" id="today-open-upcoming-btn" class="btn btn-secondary"><span>Browse Upcoming &amp; Backlog</span></button>
               </div>
             </div>
 
@@ -276,8 +276,8 @@
           </div>
         </section>
 
-        <!-- Tab 2: Days (Rolling Multi-Day Board + Backlog) -->
-        <section id="tab-days" class="tab-panel" aria-label="Multi-day board" hidden>
+        <!-- Tab 2: Upcoming (Rolling Multi-Day Board + Backlog) -->
+        <section id="tab-upcoming" class="tab-panel" aria-label="Upcoming" hidden>
           <div class="days-toolbar no-print">
             <div class="days-toolbar-left">
               <div class="tb-segmented" role="group" aria-label="Number of days">
@@ -577,18 +577,38 @@
               <h3>Tag Palette</h3>
               <form id="profile-form" class="profile-form" autocomplete="off">
                 <div class="field">
-                  <label for="prof-tags">Tags (comma-separated)</label>
-                  <input
-                    type="text"
-                    id="prof-tags"
-                    name="tags"
-                    placeholder="School, Work, Errand, Fun"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  >
+                  <label for="prof-tags-input">Tags</label>
+                  <div id="prof-tags-widget" class="tag-chip-widget">
+                    <div class="tag-chip-control" data-tag-control="true">
+                      <div class="tag-chip-list" data-tag-list="true" role="list" aria-label="Selected tags" hidden></div>
+                      <div class="tag-chip-entry">
+                        <input
+                          type="text"
+                          id="prof-tags-input"
+                          class="tag-chip-text-input"
+                          name="tags_entry"
+                          maxlength="240"
+                          placeholder="Add a tag..."
+                          enterkeyhint="done"
+                          aria-describedby="prof-tags-hint"
+                          autocomplete="off"
+                          data-1p-ignore="true"
+                          data-lpignore="true"
+                          data-bwignore="true"
+                          data-form-type="other"
+                        >
+                        <button type="button" class="btn btn-secondary btn-sm tag-chip-add-btn" data-tag-add="true" aria-label="Add tag">
+                          <tb-icon name="plus" size="sm"></tb-icon>
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    </div>
+                    <span id="prof-tags-hint" class="muted tiny">Press Enter or comma to add.</span>
+                    <div class="tag-chip-suggestions" data-tag-suggestions="true" hidden>
+                      <span class="tag-chip-suggestions-label muted tiny">Suggestions</span>
+                      <div class="tb-chip-bar" data-tag-suggestions-list="true" role="group" aria-label="Suggested tags"></div>
+                    </div>
+                  </div>
                 </div>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-primary btn-sm"><span>Save Tags</span></button>
@@ -745,7 +765,7 @@
               </select>
             </div>
           </div>
-          <div class="form-grid-3">
+          <div class="form-grid-2">
             <div class="field">
               <label for="td-effort">Focus level</label>
               <select id="td-effort">
@@ -753,10 +773,6 @@
                 <option value="medium">Medium</option>
                 <option value="deep">Deep focus</option>
               </select>
-            </div>
-            <div class="field">
-              <label for="td-tag">Tag</label>
-              <select id="td-tag"></select>
             </div>
             <div class="field">
               <label for="td-due">Due date (optional)</label>
@@ -769,6 +785,40 @@
                 data-bwignore="true"
                 data-form-type="other"
               >
+            </div>
+          </div>
+          <div class="field">
+            <label for="td-tag-input">Tag (optional)</label>
+            <div id="td-tag-widget" class="tag-chip-widget">
+              <div class="tag-chip-control" data-tag-control="true">
+                <div class="tag-chip-list" data-tag-list="true" role="list" aria-label="Selected tag" hidden></div>
+                <div class="tag-chip-entry">
+                  <input
+                    type="text"
+                    id="td-tag-input"
+                    class="tag-chip-text-input"
+                    name="tag_entry"
+                    maxlength="240"
+                    placeholder="Add a tag..."
+                    enterkeyhint="done"
+                    aria-describedby="td-tag-hint"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <button type="button" class="btn btn-secondary btn-sm tag-chip-add-btn" data-tag-add="true" aria-label="Add tag">
+                    <tb-icon name="plus" size="sm"></tb-icon>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+              <span id="td-tag-hint" class="muted tiny">Pick a tag or type your own.</span>
+              <div class="tag-chip-suggestions" data-tag-suggestions="true" hidden>
+                <span class="tag-chip-suggestions-label muted tiny">Quick pick</span>
+                <div class="tb-chip-bar" data-tag-suggestions-list="true" role="group" aria-label="Suggested tags"></div>
+              </div>
             </div>
           </div>
           <div class="field">

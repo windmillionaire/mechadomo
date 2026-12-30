@@ -45,6 +45,7 @@ EXPECTED_STATIC_FILES = {
     "suite.js",
     "tz.js",
     "push.js",
+    "share.js",
     "settings.js",
     "dialog.js",
     "toast.js",
@@ -89,6 +90,7 @@ EXPECTED_ICONS = {
     "undo",
     "settings",
     "bell",
+    "share",
 }
 
 
@@ -1086,7 +1088,7 @@ def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     assert "opacity: 0.88;" in loading_disabled_match.group(1)
     assert "cursor: progress;" in loading_disabled_match.group(1)
 
-    # D3-A SVG sprite: exact 28 icons, ZERO sparkles/star
+    # D3-A SVG sprite: exact icon set, ZERO sparkles/star, clean 24x24 hex nut settings icon
     svg_text = (UI_STATIC_DIR / "icons.svg").read_text(encoding="utf-8")
     assert "sparkle" not in svg_text.lower()
     root = ET.fromstring(svg_text)
@@ -1095,6 +1097,23 @@ def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     ids = {sym.attrib["id"] for sym in symbols}
     expected_ids = {f"tb-icon-{name}" for name in EXPECTED_ICONS}
     assert ids == expected_ids
+    settings_sym = next(sym for sym in symbols if sym.attrib["id"] == "tb-icon-settings")
+    assert settings_sym.attrib.get("viewBox") == "0 0 24 24"
+    assert settings_sym.attrib.get("stroke") == "currentColor"
+    settings_xml = ET.tostring(settings_sym, encoding="unicode")
+    assert "var(--surface" not in settings_xml
+
+    # Bounded field-sizing: content auto-grow utility (.tb-autogrow) & shared Advisor composer (.chat-input)
+    assert "textarea.tb-autogrow," in components_css
+    assert "field-sizing: content;" in components_css
+    assert "@supports (field-sizing: content)" in components_css
+    assert "min-block-size: var(--tb-autogrow-min," in components_css
+    assert "max-block-size: var(--tb-autogrow-max," in components_css
+    assert "align-self: start;" in components_css
+    assert "field-sizing: content;" in advisor_css
+    assert "max-block-size: 10lh;" in advisor_css
+    advisor_js = (UI_STATIC_DIR / "advisor.js").read_text(encoding="utf-8")
+    assert 'CSS.supports("field-sizing", "content")' in advisor_js
 
 
 def test_all_static_js_files_pass_node_check_and_toolbox_hygiene() -> None:
@@ -1793,20 +1812,21 @@ assert.equal(links.length, 2);
 assert.equal(links[0].href, "https://example.com/ok");
 assert.equal(links[1].href, "https://toolbox.example.test/docs");
 
-// suite.js delegates href sanitization to safeHttpUrl
+// suite.js delegates href sanitization to safeHttpUrl and omits Wake Hub / Manage Allowlists links
 const {{ initSuiteSwitcher }} = await import({json.dumps(suite_uri)});
 const btn = new MiniEl("button");
 const pop = new MiniEl("nav");
 const suiteCtrl = initSuiteSwitcher({{ button: btn, popover: pop }});
 suiteCtrl.render({{
-  wake_origin: "javascript:alert(1)",
+  wake_origin: "https://wake.example.test",
+  is_admin: true,
   suite_apps: [
     {{ key: "ok", name: "Good App", url: "https://good.example.test/" }},
     {{ key: "bad", name: "Bad App", url: "javascript:alert(2)" }},
   ],
 }});
 const suiteLinks = pop.findAll((n) => n.tagName === "A");
-assert.equal(suiteLinks.length, 2, "Malicious wake_origin must not render Wake Hub link");
+assert.equal(suiteLinks.length, 2, "Suite switcher must render only suite app tiles (no Wake Hub/Allowlists links)");
 assert.equal(suiteLinks[0].href, "https://good.example.test/");
 assert.equal(suiteLinks[1].href, "#");
 suiteCtrl.destroy();

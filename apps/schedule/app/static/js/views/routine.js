@@ -2,8 +2,29 @@
 
 import { closeDialog, openDialog, showToast } from "toolbox-ui";
 import { apiFetch } from "../api.js";
-import { $, formatMins } from "../dom.js";
-import { loadBoard, state } from "../state.js";
+import { $, allLoadedTasks, formatMins } from "../dom.js";
+import { loadBoard, runtime, state } from "../state.js";
+import { collectKnownTags, createTagChipInput } from "../tag_input.js";
+
+let _routineTagsDirty = false;
+let _lastSyncedProfileTagsKey = "";
+
+export function initRoutineTagInput() {
+  if (runtime.routineTagInput) return runtime.routineTagInput;
+  const widget = $("prof-tags-widget");
+  if (!widget) return null;
+  runtime.routineTagInput = createTagChipInput(widget, {
+    maxTags: 16,
+    maxTagLength: 32,
+    onChange: () => {
+      _routineTagsDirty = true;
+    },
+    onLimitReached: (limit) => {
+      showToast(`Up to ${limit} tags allowed.`, { tone: "warn" });
+    },
+  });
+  return runtime.routineTagInput;
+}
 
 export function renderRoutineView() {
   const grid = $("presets-grid");
@@ -60,9 +81,18 @@ export function renderRoutineView() {
     }
   }
 
-  if (state.profile) {
-    const tagsInput = $("prof-tags");
-    if (tagsInput) tagsInput.value = (state.profile.tags || []).join(", ");
+  const tagCtrl = initRoutineTagInput();
+  if (tagCtrl) {
+    tagCtrl.setSuggestions(collectKnownTags(state, allLoadedTasks(), { includeDefaults: true }));
+    if (state.profile) {
+      const serverTags = state.profile.tags || [];
+      const serverKey = JSON.stringify(serverTags);
+      if (!_routineTagsDirty || serverKey !== _lastSyncedProfileTagsKey) {
+        tagCtrl.setTags(serverTags);
+        _lastSyncedProfileTagsKey = serverKey;
+        _routineTagsDirty = false;
+      }
+    }
   }
 }
 
@@ -118,17 +148,21 @@ export async function savePresetDialog(e) {
 
 export async function saveProfileForm(e) {
   e.preventDefault();
-  const tags = $("prof-tags").value
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const tagCtrl = initRoutineTagInput();
+  tagCtrl?.commitPending();
+  const tags = tagCtrl ? tagCtrl.getTags() : [];
   try {
-    await apiFetch("/api/profile", {
+    const res = await apiFetch("/api/profile", {
       method: "PATCH",
       body: { tags },
     });
+    _routineTagsDirty = false;
+    if (res?.profile?.tags && tagCtrl) {
+      _lastSyncedProfileTagsKey = JSON.stringify(res.profile.tags);
+      tagCtrl.setTags(res.profile.tags);
+    }
     await loadBoard({ silent: true });
-    showToast("Tags saved.", { tone: "ok" });
+    showToast(tags.length === 0 ? "Restored starter tags." : "Tags saved.", { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not save tags.", { tone: "danger" });
   }

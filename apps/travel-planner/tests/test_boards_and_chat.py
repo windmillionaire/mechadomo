@@ -295,7 +295,7 @@ def test_shared_chat_dual_billing_artifacts_approvals_decisions_and_schedule(
     uploaded = up_res.json()["uploads"][0]
     assert uploaded["offline_include"] is True
 
-    # 8. Verify Offline /plan JSON dossier & .ics export
+    # 8. Verify Offline /plan JSON dossier
     plan = alice.get(f"/api/trips/{tid}/plan").json()
     assert plan["trip"]["title"] == "Japan Autumn"
     assert len(plan["days"]) == 8  # Nov 10..17 inclusive
@@ -309,12 +309,6 @@ def test_shared_chat_dual_billing_artifacts_approvals_decisions_and_schedule(
     assert len(plan["ideas_pool"]) == 1
     assert plan["cost_rollup"]["USD"]["total"] == 2480.0
     assert any(u["filename"] == uploaded["filename"] for u in plan["offline_uploads"])
-
-    ics = alice.get(f"/api/trips/{tid}/export.ics")
-    assert ics.status_code == 200
-    assert "BEGIN:VCALENDAR" in ics.text
-    assert "Sushi Counter Dinner" in ics.text
-    assert "Stay: Hotel Aoyama" in ics.text
 
 
 def test_all_seven_templates_manual_edits_and_schedule_interactions(

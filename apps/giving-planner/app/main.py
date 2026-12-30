@@ -402,7 +402,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         },
         deep_links=[
             {
-                "label": "Thesis & Causes",
+                "label": "Thesis",
                 "description": "Giving thesis, tax rates, and cause bucket weights",
                 "tab": "thesis",
                 "hash": "#tab=thesis",

@@ -2,6 +2,8 @@
 
 @layer app {
   :root {
+    --panel-max-w: 780px;
+    --panel-pad-x: 1rem;
     --want: #7c2d8f;
     --want-soft: color-mix(in oklab, var(--want) 12%, transparent);
     --want-border: color-mix(in oklab, var(--want) 32%, var(--border));
@@ -132,7 +134,18 @@
     gap: 0.2rem;
   }
 
-  /* ── Offline Banner & Main Panels ── */
+  /* ── Offline Banner, Centered Tabs Bar & Main Panels ── */
+  .tabs-bar {
+    inline-size: 100%;
+    max-inline-size: calc(var(--panel-max-w) + (var(--panel-pad-x) * 2));
+    margin-inline: auto;
+    padding-inline: var(--panel-pad-x);
+  }
+
+  .tabs-bar [role="tab"]:first-child {
+    padding-inline-start: 0;
+  }
+
   .offline-banner {
     flex-shrink: 0;
     display: flex;
@@ -148,13 +161,13 @@
 
   .tab-panel {
     flex-shrink: 0;
-    padding: 1rem;
+    padding: 1rem var(--panel-pad-x);
     padding-bottom: max(2.25rem, calc(1.5rem + env(safe-area-inset-bottom, 0px)));
   }
 
   .panel-container {
     width: 100%;
-    max-width: 780px;
+    max-width: var(--panel-max-w);
     margin-inline: auto;
     display: flex;
     flex-direction: column;
@@ -1193,6 +1206,137 @@
     gap: 0.5rem;
   }
 
+  /* ── Tactile Tag Chip Input ── */
+  .tag-chip-widget {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+    min-inline-size: 0;
+  }
+
+  .tag-chip-control {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.4rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    cursor: text;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  .tag-chip-control:has(.tag-chip-text-input:focus-visible) {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @supports not selector(:has(*)) {
+    .tag-chip-control:focus-within {
+      border-color: var(--accent);
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+  }
+
+  .tag-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .tb-chip.tag-chip-pill {
+    cursor: default;
+    padding: 0.22rem 0.28rem 0.22rem 0.58rem;
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .tb-chip.tag-chip-pill > .btn-chip-close {
+    color: currentColor;
+  }
+
+  @media (hover: hover) {
+    .tb-chip.tag-chip-pill > .btn-chip-close.btn-icon-danger:hover:where(:not(:disabled)) {
+      color: var(--danger);
+      background: var(--danger-tint);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .tag-chip-list {
+      gap: 0.65rem 0.55rem;
+    }
+  }
+
+  .tb-chip.tag-chip-pill::before,
+  .tb-chip.tag-suggest-chip::before {
+    display: none;
+  }
+
+  .tb-chip.tag-chip-pill:hover {
+    background: var(--accent-tint);
+  }
+
+  .tag-chip-entry {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .tag-chip-entry > .tag-chip-text-input {
+    flex: 1 1 0;
+    min-inline-size: 6rem;
+    min-block-size: max(32px, var(--target-size));
+    padding: 0.22rem 0.3rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: 1rem;
+  }
+
+  .tag-chip-entry > .tag-chip-text-input:focus-visible {
+    outline: none;
+    border-color: transparent;
+  }
+
+  .tag-chip-add-btn {
+    flex-shrink: 0;
+  }
+
+  .tag-chip-suggestions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+  }
+
+  .tag-chip-suggestions-label {
+    font-weight: 600;
+  }
+
+  .tb-chip.tag-suggest-chip {
+    color: var(--muted);
+    padding: 0.22rem 0.58rem;
+  }
+
+  @media (hover: hover) {
+    .tb-chip.tag-suggest-chip:hover:where(:not(:disabled)) {
+      color: var(--text);
+      border-color: color-mix(in oklab, var(--accent) 42%, var(--border));
+      background: var(--surface-2);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .tag-chip-control:focus-within {
+      outline: 2px solid Highlight;
+    }
+  }
+
   .inline-row {
     display: flex;
     align-items: center;
@@ -1269,12 +1413,20 @@
       padding: 0.32rem 0.55rem;
       font-size: 0.84rem;
     }
+
+    .tag-chip-entry > .tag-chip-text-input {
+      font-size: 0.9375rem;
+    }
   }
 
   /* ── Responsive Mobile & Tablet Rules ── */
   @media (max-width: 960px) {
+    :root {
+      --panel-pad-x: 0.75rem;
+    }
+
     .tab-panel {
-      padding: 0.75rem;
+      padding: 0.75rem var(--panel-pad-x);
       padding-bottom: max(2.25rem, calc(1.5rem + env(safe-area-inset-bottom, 0px)));
     }
 

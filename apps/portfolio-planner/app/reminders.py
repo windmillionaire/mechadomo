@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
-from toolbox_core.tz import validate_tz
-
 CADENCE_META: dict[str, dict[str, Any]] = {
-    "quarterly": {"label": "Quarterly", "days": 90, "rrule": "FREQ=MONTHLY;INTERVAL=3"},
-    "semi_annual": {"label": "Semi-Annual", "days": 182, "rrule": "FREQ=MONTHLY;INTERVAL=6"},
-    "annual": {"label": "Annual", "days": 365, "rrule": "FREQ=YEARLY;INTERVAL=1"},
+    "quarterly": {"label": "Quarterly", "days": 90},
+    "semi_annual": {"label": "Semi-Annual", "days": 182},
+    "annual": {"label": "Annual", "days": 365},
 }
 
 
@@ -65,77 +63,3 @@ def compute_review_status(
         "message": message,
         "stale_accounts": stale_accounts,
     }
-
-
-def _ics_escape(text: str) -> str:
-    return (
-        text.replace("\\", "\\\\")
-        .replace(";", "\\;")
-        .replace(",", "\\,")
-        .replace("\n", "\\n")
-    )
-
-
-def generate_review_ics(
-    *,
-    policy: dict[str, Any],
-    app_origin: str,
-    user_email: str = "",
-    today: date | None = None,
-    tz_name: str = "",
-) -> str:
-    """Generate a standards-compliant RFC 5545 recurring .ics calendar reminder."""
-    cadence_key = str(policy.get("review_cadence") or "quarterly")
-    meta = CADENCE_META.get(cadence_key, CADENCE_META["quarterly"])
-    ref_today = today or date.today()
-    review = compute_review_status(policy, [], today=ref_today)
-
-    # Schedule first occurrence on next_review_due (or next Saturday if overdue/today) at 10:00 local time
-    due = date.fromisoformat(review["next_review_due"])
-    if due <= ref_today:
-        # Pick upcoming Saturday (weekday 5) so it's a relaxed weekend review
-        days_to_sat = (5 - ref_today.weekday()) % 7 or 7
-        due = ref_today + timedelta(days=days_to_sat)
-
-    dtstart = due.strftime("%Y%m%d") + "T100000"
-    dtend = due.strftime("%Y%m%d") + "T104500"
-    valid_tz = validate_tz(tz_name)
-    dtstart_line = f"DTSTART;TZID={valid_tz}:{dtstart}" if (valid_tz and valid_tz != "UTC") else f"DTSTART:{dtstart}"
-    dtend_line = f"DTEND;TZID={valid_tz}:{dtend}" if (valid_tz and valid_tz != "UTC") else f"DTEND:{dtend}"
-    dtstamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    uid = f"portfolio-review-{cadence_key}@portfolio-planner"
-    app_url = app_origin.rstrip("/")
-
-    description = (
-        f"Scheduled {meta['label']} Portfolio & Rebalance Check-In.\\n\\n"
-        f"1. Open Portfolio Planner: {app_url}\\n"
-        "2. Drop in latest broker CSV/PDF statements (or click Refresh Prices).\\n"
-        "3. Check drift bands and generate your tax-aware Rebalance To-Do List.\\n"
-        "4. Click 'Mark Reviewed' once done."
-    )
-
-    summary_text = _ics_escape(f"Portfolio Rebalance Review ({meta['label']})")
-    lines = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//Portfolio Planner//Review Cadence//EN",
-        "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        "BEGIN:VEVENT",
-        f"UID:{uid}",
-        f"DTSTAMP:{dtstamp}",
-        dtstart_line,
-        dtend_line,
-        f"RRULE:{meta['rrule']}",
-        f"SUMMARY:{summary_text}",
-        f"DESCRIPTION:{description}",
-        f"URL:{app_url}",
-        "BEGIN:VALARM",
-        "TRIGGER:-PT30M",
-        "ACTION:DISPLAY",
-        "DESCRIPTION:Time for your scheduled portfolio drift & rebalance check-in.",
-        "END:VALARM",
-        "END:VEVENT",
-        "END:VCALENDAR",
-    ]
-    return "\r\n".join(lines) + "\r\n"

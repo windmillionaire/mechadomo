@@ -9,12 +9,21 @@ import {
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, setBtnLoading, setSelectValueWithFallback } from "../dom.js";
-import { actions, refs, state } from "../state.js";
+import { actions, getDeckProfile, refs, state } from "../state.js";
 
 // ── Shared attachAutofillPane Modals (Cards + Drills) ────────────────────────
 
+function defaultDeckName() {
+  return (
+    $("cards-deck-filter")?.value ||
+    state.reviewQueue?.decks?.[0]?.deck ||
+    state.allCardDecks?.[0] ||
+    "Everyday Phrases"
+  );
+}
+
 function populateCardFormFields(item) {
-  const defaultVoice = state.profile?.spoken_dialect || "es-MX";
+  const defaultVoice = getDeckProfile()?.spoken_dialect || "es-MX";
   const filled = [];
   const setVal = (id, val) => {
     const el = $(id);
@@ -22,7 +31,7 @@ function populateCardFormFields(item) {
     el.value = clean;
     if (clean) filled.push(el);
   };
-  setVal("card-deck-input", item.deck || "Ordering & Tapas");
+  setVal("card-deck-input", item.deck || defaultDeckName());
   const validTypes = new Set(["speak", "recall", "listen", "cloze", "sign"]);
   $("card-type-input").value = validTypes.has(item.card_type) ? item.card_type : "speak";
   setVal("card-front-input", item.front || "");
@@ -115,6 +124,7 @@ function renderCardBatchPreview() {
     importBtn.disabled = true;
     impSpan.textContent = "Importing...";
     try {
+      const deckProf = getDeckProfile();
       const payloadCards = refs.extractedBatchCards.map((c) => ({
         deck: c.deck,
         card_type: c.card_type,
@@ -122,14 +132,21 @@ function renderCardBatchPreview() {
         back: c.back,
         example: c.example || "",
         notes: c.notes || "",
-        voice_dialect: c.tts_dialect || c.voice_dialect || state.profile?.spoken_dialect || "es-MX",
+        voice_dialect: c.tts_dialect || c.voice_dialect || deckProf?.spoken_dialect || "es-MX",
       }));
       const res = await apiJson("/api/cards/import", {
         method: "POST",
-        body: JSON.stringify({ cards: payloadCards }),
+        body: JSON.stringify({
+          profile_id: deckProf?.id || "",
+          cards: payloadCards,
+        }),
       });
       closeDialog($("card-dialog"));
-      await Promise.all([actions.loadAllCards?.(), actions.loadReviewQueue?.()]);
+      await Promise.all([
+        actions.loadAllCards?.(),
+        actions.loadReviewQueue?.(),
+        actions.loadProfiles?.(),
+      ]);
       const count = Number(res.imported ?? payloadCards.length);
       showToast(
         count > 0 ? `Imported ${count} flashcard${count === 1 ? "" : "s"}.` : "Those cards already exist in your deck.",
@@ -153,8 +170,9 @@ export function initAutofillDialogs() {
     mode: "autofill",
     buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
+      const deckProf = getDeckProfile();
       if (text) fd.append("text", text);
-      if (state.profile?.id) fd.append("profile_id", state.profile.id);
+      if (deckProf?.id) fd.append("profile_id", deckProf.id);
       if (file) fd.append("file", file, file.name || "capture.png");
       return {
         method: "POST",
@@ -199,8 +217,9 @@ export function initAutofillDialogs() {
     mode: "autofill",
     buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
+      const deckProf = getDeckProfile();
       if (text) fd.append("text", text);
-      if (state.profile?.id) fd.append("profile_id", state.profile.id);
+      if (deckProf?.id) fd.append("profile_id", deckProf.id);
       if (file) fd.append("file", file, file.name || "capture.png");
       return {
         method: "POST",
@@ -243,17 +262,18 @@ export function initAutofillDialogs() {
 
 export function openCardDialog(card = null) {
   const isEdit = Boolean(card);
+  const deckProf = getDeckProfile();
   refs.extractedBatchCards = [];
   renderCardBatchPreview();
   refs.cardAutofillCtrl.reset();
   $("card-dialog-title").textContent = isEdit ? "Edit Flashcard" : "Add Flashcard";
   $("card-edit-id").value = card ? card.id : "";
-  $("card-deck-input").value = card ? card.deck : "Ordering & Tapas";
+  $("card-deck-input").value = card ? card.deck : defaultDeckName();
   $("card-type-input").value = card ? card.card_type : "speak";
   $("card-front-input").value = card ? card.front : "";
   $("card-back-input").value = card ? card.back : "";
   $("card-example-input").value = card ? card.example : "";
-  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : state.profile?.spoken_dialect || "es-MX");
+  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : deckProf?.spoken_dialect || "es-MX");
   $("card-notes-input").value = card ? card.notes : "";
   $("card-mode-toggle").hidden = isEdit;
   setBtnLoading($("card-save-btn"), false);
@@ -279,9 +299,9 @@ export function openDrillDialog() {
 export function fillProfileFieldsFromPreset(presetKey) {
   const found = state.presets.find((p) => p.key === presetKey);
   const p = found?.profile || {
-    name: "New Language",
-    spoken_dialect: "es-MX",
-    listening_dialect: "es-MX",
+    name: "",
+    spoken_dialect: "",
+    listening_dialect: "",
     secondary_lang: "",
     cefr_level: "A2",
     goal_title: "",
@@ -300,11 +320,14 @@ export function fillProfileFieldsFromPreset(presetKey) {
   $("profile-notes-input").value = p.notes || "";
 }
 
-export function openProfileDialog(mode = "edit") {
+export function openProfileDialog(mode = "edit", targetProfile = null) {
   $("profile-mode-input").value = mode;
   const presetWrap = $("profile-preset-wrap");
+  setBtnLoading($("profile-save-btn"), false);
   if (mode === "new") {
-    $("profile-dialog-title").textContent = "New Language Profile";
+    $("profile-edit-id").value = "";
+    $("profile-dialog-title").textContent = "Add Language Profile";
+    $("profile-save-label").textContent = "Add Profile";
     presetWrap.hidden = false;
     const sel = $("profile-preset-select");
     sel.replaceChildren();
@@ -320,9 +343,11 @@ export function openProfileDialog(mode = "edit") {
     sel.append(cust);
     fillProfileFieldsFromPreset(sel.value);
   } else {
+    const p = targetProfile || state.profile || {};
+    $("profile-edit-id").value = p.id || "";
     $("profile-dialog-title").textContent = "Edit Language Profile";
+    $("profile-save-label").textContent = "Save Profile";
     presetWrap.hidden = true;
-    const p = state.profile || {};
     $("profile-name-input").value = p.name || "";
     $("profile-spoken-input").value = p.spoken_dialect || "es-MX";
     $("profile-listening-input").value = p.listening_dialect || p.spoken_dialect || "es-MX";
@@ -333,18 +358,24 @@ export function openProfileDialog(mode = "edit") {
     $("profile-daily-limit-input").value = String(p.daily_new_limit || 12);
     $("profile-notes-input").value = p.notes || "";
   }
-  openDialog($("profile-dialog"));
+  openDialog($("profile-dialog"), { initialFocus: $("profile-name-input") });
 }
 
 // ── 3-Minute Placement Check Dialog ──────────────────────────────────────────
 
-export async function openPlacementDialog() {
+export async function openPlacementDialog(profileId = "") {
+  const pid = profileId || state.profile?.id || "";
+  $("placement-profile-id").value = pid;
   $("placement-result-host").hidden = true;
   $("placement-result-host").replaceChildren();
   const host = $("placement-items-host");
   host.replaceChildren();
   try {
-    const data = await apiJson("/api/placement/items");
+    const qs = pid ? `?profile_id=${encodeURIComponent(pid)}` : "";
+    const data = await apiJson(`/api/placement/items${qs}`);
+    $("placement-dialog-title").textContent = data.profile_name
+      ? `3-Minute Placement Check · ${data.profile_name}`
+      : "3-Minute Placement Check";
     for (const item of data.items || []) {
       const box = document.createElement("div");
       box.className = "list-item-card";
@@ -405,7 +436,9 @@ export function wireModalEvents() {
       return;
     }
     const editId = $("card-edit-id").value;
+    const deckProf = getDeckProfile();
     const payload = {
+      profile_id: deckProf?.id || "",
       deck: $("card-deck-input").value.trim(),
       card_type: $("card-type-input").value,
       front: $("card-front-input").value.trim(),
@@ -425,7 +458,11 @@ export function wireModalEvents() {
         await apiJson("/api/cards", { method: "POST", body: JSON.stringify(payload) });
       }
       closeDialog($("card-dialog"));
-      await Promise.all([actions.loadAllCards?.(), actions.loadReviewQueue?.()]);
+      await Promise.all([
+        actions.loadAllCards?.(),
+        actions.loadReviewQueue?.(),
+        actions.loadProfiles?.(),
+      ]);
       showToast(editId ? "Updated flashcard." : "Added flashcard.", { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Could not save flashcard.", { tone: "danger" });
@@ -439,10 +476,13 @@ export function wireModalEvents() {
   $("profile-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const mode = $("profile-mode-input").value;
+    const editId = $("profile-edit-id").value || state.profile?.id || "";
+    const spoken = $("profile-spoken-input").value.trim();
+    const listening = $("profile-listening-input").value.trim() || spoken;
     const payload = {
       name: $("profile-name-input").value.trim(),
-      spoken_dialect: $("profile-spoken-input").value.trim(),
-      listening_dialect: $("profile-listening-input").value.trim(),
+      spoken_dialect: spoken,
+      listening_dialect: listening,
       secondary_lang: $("profile-secondary-input").value.trim(),
       cefr_level: $("profile-cefr-input").value,
       goal_title: $("profile-goal-title-input").value.trim(),
@@ -450,27 +490,50 @@ export function wireModalEvents() {
       daily_new_limit: Number($("profile-daily-limit-input").value || 12),
       notes: $("profile-notes-input").value.trim(),
     };
+    setBtnLoading($("profile-save-btn"), true);
     try {
+      let res;
       if (mode === "new") {
-        payload.preset_key = $("profile-preset-select").value;
-        await apiJson("/api/profiles", { method: "POST", body: JSON.stringify(payload) });
+        const presetKey = $("profile-preset-select").value;
+        payload.preset_key = presetKey;
+        payload.activate = state.profiles.length === 0;
+        if (presetKey === "custom" && spoken) {
+          payload.target_lang = spoken.replace("_", "-").split("-")[0].toLowerCase();
+        }
+        res = await apiJson("/api/profiles", { method: "POST", body: JSON.stringify(payload) });
       } else {
-        await apiJson(`/api/profiles/${encodeURIComponent(state.profile.id)}`, {
+        res = await apiJson(`/api/profiles/${encodeURIComponent(editId)}`, {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
       }
+      if (res.profiles) state.profiles = res.profiles;
+      if (res.active_profile) state.profile = res.active_profile;
+      else if (res.profile && res.profile.id === state.profile?.id) state.profile = res.profile;
+      if (!state.viewedProfileId && state.profile?.id) {
+        state.viewedProfileId = state.profile.id;
+      }
       closeDialog($("profile-dialog"));
-      await actions.bootAuthenticated?.();
-      showToast(mode === "new" ? "Created language profile & starter deck!" : "Saved profile.", { tone: "ok" });
+      actions.syncProfileChrome?.();
+      actions.renderProfilesTab?.();
+      if (mode === "edit" && editId === getDeckProfile()?.id) {
+        await actions.loadReviewQueue?.();
+      }
+      showToast(
+        mode === "new" ? `Added profile “${res.profile?.name || payload.name}”.` : "Saved profile.",
+        { tone: "ok" },
+      );
     } catch (err) {
       showToast(err.message || "Could not save profile.", { tone: "danger" });
+    } finally {
+      setBtnLoading($("profile-save-btn"), false);
     }
   });
 
   $("placement-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = $("placement-submit-btn");
+    const pid = $("placement-profile-id").value || state.profile?.id || "";
     const responses = [];
     $("placement-items-host")
       .querySelectorAll("textarea")
@@ -481,10 +544,13 @@ export function wireModalEvents() {
     try {
       const res = await apiJson("/api/placement/evaluate", {
         method: "POST",
-        body: JSON.stringify({ responses }),
+        body: JSON.stringify({ profile_id: pid, responses }),
       });
-      state.profile = res.profile;
+      if (res.profiles) state.profiles = res.profiles;
+      if (res.active_profile) state.profile = res.active_profile;
+      else if (res.profile) state.profile = res.profile;
       actions.syncProfileChrome?.();
+      actions.renderProfilesTab?.();
       const host = $("placement-result-host");
       host.replaceChildren();
       host.hidden = false;

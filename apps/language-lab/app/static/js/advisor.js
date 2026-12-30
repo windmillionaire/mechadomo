@@ -22,6 +22,7 @@ async function refreshAfterProposalMutation(action) {
     actions.loadSpeakData?.(),
     actions.loadVideos?.(),
     actions.loadAllCards?.(),
+    actions.loadProfiles?.(),
   ].filter(Boolean);
   if (action === "update_profile") {
     jobs.push(

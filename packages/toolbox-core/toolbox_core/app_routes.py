@@ -1908,6 +1908,7 @@ def register_settings_routes(
     ai_notes_config: Mapping[str, Any] | None = None,
     deep_links: Sequence[Mapping[str, Any]] | Callable[..., Sequence[Mapping[str, Any]]] = (),
     push_status_builder: Callable[..., Mapping[str, Any]] | None = None,
+    share_status_builder: Callable[..., Mapping[str, Any]] | None = None,
     bridges_builder: Callable[..., Mapping[str, Any]] | None = None,
     usage_builder: Callable[..., Mapping[str, Any]] | None = None,
     usage_aliases: Sequence[str] = (),
@@ -2201,6 +2202,20 @@ def register_settings_routes(
         else:
             push_block = {"supported": False}
 
+        effective_share_builder = share_status_builder or getattr(
+            app.state, "_share_status_builder", None
+        )
+        if callable(effective_share_builder):
+            raw_shares = await _call_offloaded(
+                effective_share_builder, user, request, request=request
+            )
+            shares_block = (
+                dict(raw_shares) if isinstance(raw_shares, Mapping) else {"supported": False}
+            )
+            shares_block.setdefault("supported", True)
+        else:
+            shares_block = {"supported": False}
+
         if bridges_builder is not None:
             raw_bridges = await _call_offloaded(bridges_builder, user, request, request=request)
             bridges_block = (
@@ -2245,6 +2260,7 @@ def register_settings_routes(
                 "deep_links": resolved_links,
             },
             "push": push_block,
+            "shares": shares_block,
             "bridges": bridges_block,
             "usage": {
                 "supported": usage_block["supported"],

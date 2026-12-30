@@ -87,6 +87,7 @@
   }
 
   .tabs-bar-inner {
+    inline-size: 100%;
     max-inline-size: 1060px;
     margin: 0 auto;
     padding: 0 1.15rem;
@@ -98,6 +99,10 @@
 
   .tabs-bar-inner > .tabs-bar {
     padding-inline: 0;
+  }
+
+  .tabs-bar-inner > .tabs-bar [role="tab"]:first-child {
+    padding-inline-start: 0;
   }
 
   /* ===== Main Panels & Editorial Proportions (Matches Picks 1060px Rhythm) ===== */

@@ -152,51 +152,151 @@
             <button type="button" role="tab" id="tab-speak" class="tab-btn" data-tab="speak" aria-selected="false">
               <span>Speak</span>
             </button>
-            <button type="button" role="tab" id="tab-decks" class="tab-btn" data-tab="decks" aria-selected="false">
-              <span>Decks<span class="brand-sub"> &amp; Profile</span></span>
+            <button type="button" role="tab" id="tab-profile" class="tab-btn" data-tab="profile" aria-selected="false">
+              <span>Profile</span>
             </button>
           </div>
         </div>
 
         <div class="main-inner">
-          <!-- TAB 1: REVIEW (FSRS Daily Queue) -->
+          <!-- TAB 1: REVIEW & DECK (FSRS Daily Queue + Scoped Deck Cards) -->
           <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="tab-panel">
-            <div class="kpi-strip">
-              <div class="kpi-card">
-                <div class="kpi-label">Due Now</div>
-                <div id="kpi-due" class="kpi-value num">0</div>
+            <div class="card deck-context-card">
+              <div class="section-head">
+                <div class="min-w-0">
+                  <div class="row-inline wrap">
+                    <h2 id="deck-profile-name" class="deck-profile-title">Language Deck</h2>
+                    <span id="profile-chip" class="badge badge-quiet" title="Active deck language"></span>
+                    <span id="countdown-chip" class="pill pill-accent" hidden></span>
+                  </div>
+                  <p id="deck-profile-dialects" class="muted small-copy"></p>
+                </div>
+                <div class="row-inline wrap">
+                  <div id="deck-view-toggle" class="tb-segmented" role="group" aria-label="Deck view mode">
+                    <button type="button" data-deck-view="study" aria-pressed="true">
+                      <span>Study</span>
+                    </button>
+                    <button type="button" data-deck-view="cards" aria-pressed="false">
+                      <span>Cards</span>
+                      <span id="deck-cards-count-badge" class="tb-count"><span>0</span></span>
+                    </button>
+                  </div>
+                  <a href="#tab=profile" id="deck-profiles-link" class="btn btn-ghost btn-sm">
+                    <tb-icon name="arrow-left" size="sm"></tb-icon>
+                    <span>Profiles</span>
+                  </a>
+                </div>
               </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Reviewed Today</div>
-                <div id="kpi-reviewed" class="kpi-value num">0</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Streak</div>
-                <div id="kpi-streak" class="kpi-value num">0d</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label" id="kpi-goal-label">Goal</div>
-                <div id="kpi-goal-value" class="kpi-value num">—</div>
+
+              <div id="review-profile-chips-wrap" class="deck-profile-bar" hidden>
+                <span class="muted tiny deck-profile-bar-label">Decks</span>
+                <div id="review-profile-chips" class="tb-chip-bar" role="group" aria-label="Switch profile deck"></div>
               </div>
             </div>
 
-            <div id="review-deck-chips" class="tb-chip-bar" role="group" aria-label="Filter review queue by deck"></div>
+            <div id="deck-study-pane" class="deck-pane tb-panel-swap">
+              <div class="kpi-strip">
+                <div class="kpi-card">
+                  <div class="kpi-label">Due Now</div>
+                  <div id="kpi-due" class="kpi-value num">0</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Reviewed Today</div>
+                  <div id="kpi-reviewed" class="kpi-value num">0</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Streak</div>
+                  <div id="kpi-streak" class="kpi-value num">0d</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label" id="kpi-goal-label">Goal</div>
+                  <div id="kpi-goal-value" class="kpi-value num">—</div>
+                </div>
+              </div>
 
-            <div id="review-card-host" class="flashcard-stage">
-              <article class="card tb-skeleton" aria-busy="true">
-                <h3>Loading daily review queue</h3>
-                <p>Preparing due FSRS flashcards and audio cache for your active language profile.</p>
-                <div class="row-inline"><span class="badge">Speak</span><span class="badge">Deck</span></div>
-              </article>
+              <div id="review-deck-chips" class="tb-chip-bar" role="group" aria-label="Filter review queue by deck"></div>
+
+              <div id="review-card-host" class="flashcard-stage">
+                <article class="card tb-skeleton" aria-busy="true">
+                  <h3>Loading daily review queue</h3>
+                  <p>Preparing due FSRS flashcards and audio cache for your active language profile.</p>
+                  <div class="row-inline"><span class="badge">Speak</span><span class="badge">Deck</span></div>
+                </article>
+              </div>
+
+              <div id="review-empty" class="empty-state" hidden>
+                <h2>All caught up for now</h2>
+                <p class="muted">No due cards left in this deck.</p>
+                <div class="row-inline wrap-center">
+                  <button type="button" id="review-empty-add-card-btn" class="btn btn-primary">
+                    <tb-icon name="plus" size="sm"></tb-icon>
+                    <span>Add Card</span>
+                  </button>
+                  <button type="button" id="review-empty-browse-cards-btn" class="btn btn-secondary"><span>Manage Cards</span></button>
+                  <button type="button" class="btn btn-secondary" data-jump-tab="watch"><span>Open Watch</span></button>
+                  <button type="button" class="btn btn-secondary" data-jump-tab="speak"><span>Practice Speaking</span></button>
+                  <button type="button" id="review-practice-more-btn" class="btn btn-ghost"><span>All Sub-Decks</span></button>
+                </div>
+              </div>
             </div>
 
-            <div id="review-empty" class="empty-state" hidden>
-              <h2>All caught up for now</h2>
-              <p class="muted">No due cards left in this deck.</p>
-              <div class="row-inline wrap-center">
-                <button type="button" class="btn btn-primary" data-jump-tab="watch"><span>Open Watch Immersion</span></button>
-                <button type="button" class="btn btn-secondary" data-jump-tab="speak"><span>Practice Speaking</span></button>
-                <button type="button" id="review-practice-more-btn" class="btn btn-ghost"><span>Review All Decks</span></button>
+            <div id="deck-cards-pane" class="deck-pane tb-panel-swap" hidden>
+              <div class="card">
+                <div class="section-head">
+                  <h3>Cards (<span id="cards-total-count" class="num">0</span>)</h3>
+                  <div class="row-inline wrap">
+                    <a id="deck-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>
+                      <tb-icon name="download" size="sm"></tb-icon>
+                      <span>Export CSV</span>
+                    </a>
+                    <button type="button" id="add-card-btn" class="btn btn-primary btn-sm">
+                      <tb-icon name="plus" size="sm"></tb-icon>
+                      <span>Add Card</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="filter-bar">
+                  <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
+                  <input
+                    id="cards-search-input"
+                    class="tb-input"
+                    type="search"
+                    placeholder="Search cards or notes..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <select id="cards-deck-filter" class="tb-select" aria-label="Filter by sub-deck">
+                    <option value="">All sub-decks</option>
+                  </select>
+                  <select id="cards-type-filter" class="tb-select" aria-label="Filter by card type">
+                    <option value="">All types</option>
+                    <option value="speak">Speak</option>
+                    <option value="recall">Recall</option>
+                    <option value="listen">Listen</option>
+                    <option value="cloze">Cloze</option>
+                    <option value="sign">Sign</option>
+                  </select>
+                </div>
+
+                <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Flashcards table">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Front / Prompt</th>
+                        <th scope="col">Target / Back</th>
+                        <th scope="col">Deck</th>
+                        <th scope="col">Type</th>
+                        <th scope="col">FSRS</th>
+                        <th scope="col" class="actions-col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="cards-table-body"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </section>
@@ -400,97 +500,58 @@
             </div>
           </section>
 
-          <!-- TAB 4: DECKS & PROFILE -->
-          <section id="panel-decks" role="tabpanel" aria-labelledby="tab-decks" class="tab-panel" hidden>
-            <div class="card profile-summary-card">
-              <div class="section-head">
-                <div>
-                  <div class="row-inline wrap">
-                    <h2 id="profile-detail-name">Language Profile</h2>
-                    <span id="profile-chip" class="badge badge-quiet" title="Active language profile"></span>
-                    <span id="countdown-chip" class="pill pill-accent" hidden></span>
-                  </div>
-                  <p id="profile-detail-dialects" class="muted small-copy"></p>
-                </div>
-                <div class="row-inline wrap">
-                  <select id="profile-switcher" class="tb-select profile-select" aria-label="Switch language profile"></select>
-                  <button type="button" id="edit-profile-btn" class="btn btn-secondary btn-sm">
-                    <tb-icon name="edit" size="sm"></tb-icon>
-                    <span>Edit Profile</span>
-                  </button>
-                  <button type="button" id="new-profile-btn" class="btn btn-secondary btn-sm">
-                    <tb-icon name="plus" size="sm"></tb-icon>
-                    <span>New Profile</span>
-                  </button>
-                </div>
-              </div>
-              <p id="profile-detail-notes" class="small-copy profile-notes"></p>
-              <div class="row-inline wrap">
-                <button type="button" id="open-placement-btn" class="btn btn-ai btn-sm">
-                  <tb-icon name="robot"></tb-icon>
-                  <span>3-Min Placement Check</span>
-                </button>
-                <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download>
-                  <tb-icon name="download" size="sm"></tb-icon>
-                  <span>Export JSON</span>
-                </a>
-                <a href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>
-                  <tb-icon name="download" size="sm"></tb-icon>
-                  <span>Export CSV</span>
-                </a>
-              </div>
-            </div>
-
+          <!-- TAB 4: PROFILE (Multi-Profile Management Table) -->
+          <section id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" class="tab-panel" hidden>
             <div class="card">
               <div class="section-head">
-                <h3>Flashcards (<span id="cards-total-count" class="num">0</span>)</h3>
-                <button type="button" id="add-card-btn" class="btn btn-primary btn-sm">
+                <h2>Language Profiles</h2>
+                <button type="button" id="add-profile-btn" class="btn btn-primary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
-                  <span>Add Card</span>
+                  <span>Add Profile</span>
                 </button>
               </div>
 
-              <div class="filter-bar">
-                <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
-                <input
-                  id="cards-search-input"
-                  class="tb-input"
-                  type="search"
-                  placeholder="Search cards or notes..."
-                  autocomplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                >
-                <select id="cards-deck-filter" class="tb-select" aria-label="Filter by deck">
-                  <option value="">All decks</option>
-                </select>
-                <select id="cards-type-filter" class="tb-select" aria-label="Filter by card type">
-                  <option value="">All types</option>
-                  <option value="speak">Speak</option>
-                  <option value="recall">Recall</option>
-                  <option value="listen">Listen</option>
-                  <option value="cloze">Cloze</option>
-                  <option value="sign">Sign</option>
-                </select>
-              </div>
-
-              <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Flashcards table">
+              <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Language profiles">
                 <table>
                   <thead>
                     <tr>
-                      <th scope="col">Front / Prompt</th>
-                      <th scope="col">Target / Back</th>
+                      <th scope="col">Profile</th>
+                      <th scope="col">Language</th>
                       <th scope="col">Deck</th>
-                      <th scope="col">Type</th>
-                      <th scope="col">FSRS</th>
+                      <th scope="col" class="num">Daily New</th>
                       <th scope="col" class="actions-col">Actions</th>
                     </tr>
                   </thead>
-                  <tbody id="cards-table-body"></tbody>
+                  <tbody id="profiles-table-body"></tbody>
                 </table>
               </div>
+            </div>
+
+            <div class="card profile-notes-card">
+              <div class="section-head">
+                <div class="min-w-0">
+                  <div class="row-inline wrap">
+                    <h3 id="profile-active-heading">Active Profile</h3>
+                    <span id="profile-active-badge" class="badge badge-quiet"></span>
+                  </div>
+                  <p id="profile-active-dialects" class="muted small-copy"></p>
+                </div>
+                <div class="row-inline wrap">
+                  <button type="button" id="open-placement-btn" class="btn btn-ai btn-sm">
+                    <tb-icon name="robot"></tb-icon>
+                    <span>3-Min Placement Check</span>
+                  </button>
+                  <a id="profile-export-json-link" href="/api/export?format=json" class="btn btn-ghost btn-sm" download>
+                    <tb-icon name="download" size="sm"></tb-icon>
+                    <span>Export JSON</span>
+                  </a>
+                  <a id="profile-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>
+                    <tb-icon name="download" size="sm"></tb-icon>
+                    <span>Export CSV</span>
+                  </a>
+                </div>
+              </div>
+              <p id="profile-detail-notes" class="small-copy profile-notes"></p>
             </div>
           </section>
         </div>
@@ -635,22 +696,23 @@
       </div>
       <div class="tb-dialog-body">
         <input type="hidden" id="profile-mode-input" value="edit">
+        <input type="hidden" id="profile-edit-id" value="">
         <label id="profile-preset-wrap" class="tb-field" for="profile-preset-select" hidden>
           <span>Starter Preset</span>
           <select id="profile-preset-select" class="tb-select"></select>
         </label>
         <label class="tb-field" for="profile-name-input">
           <span>Profile Name</span>
-          <input id="profile-name-input" class="tb-input" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="profile-name-input" class="tb-input" type="text" placeholder="e.g. French — Paris" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <div class="form-grid-2">
           <label class="tb-field" for="profile-spoken-input">
             <span>Spoken Dialect (Your Output)</span>
-            <input id="profile-spoken-input" class="tb-input" type="text" placeholder="es-MX" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="profile-spoken-input" class="tb-input" type="text" placeholder="e.g. es-MX" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="tb-field" for="profile-listening-input">
             <span>Listening Dialect (Destination Ear)</span>
-            <input id="profile-listening-input" class="tb-input" type="text" placeholder="es-MX" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="profile-listening-input" class="tb-input" type="text" placeholder="e.g. es-ES" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
         </div>
         <div class="form-grid-2">
@@ -685,12 +747,15 @@
         </label>
         <label class="tb-field" for="profile-notes-input">
           <span>Learner Background &amp; Accent Notes</span>
-          <textarea id="profile-notes-input" class="tb-textarea" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          <textarea id="profile-notes-input" class="tb-textarea" rows="3" placeholder="Dialect focus, background, or goals..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
         </label>
       </div>
       <div class="tb-dialog-foot">
         <button type="button" class="btn btn-ghost" commandfor="profile-dialog" command="close"><span>Cancel</span></button>
-        <button type="submit" class="btn btn-primary"><span>Save Profile</span></button>
+        <button type="submit" id="profile-save-btn" class="btn btn-primary btn-loadable" data-loading="false">
+          <span class="btn-content"><span id="profile-save-label">Save Profile</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Saving profile"></progress>
+        </button>
       </div>
     </form>
   </dialog>
@@ -808,6 +873,7 @@
         </button>
       </div>
       <div class="tb-dialog-body">
+        <input type="hidden" id="placement-profile-id" value="">
         <p class="muted small-copy">
           Answer naturally or leave blank if unsure to calibrate your CEFR level and daily pace.
         </p>

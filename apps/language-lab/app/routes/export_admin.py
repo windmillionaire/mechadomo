@@ -10,7 +10,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.db import Database
-from app.routes.deps import AppRuntime, get_current_user, get_runtime, resolve_user_tz
+from app.routes.deps import (
+    AppRuntime,
+    get_current_user,
+    get_runtime,
+    resolve_user_profile,
+    resolve_user_tz,
+)
 from toolbox_core.csv_safe import sanitize_csv_row
 from toolbox_core.tz import today_iso_in_tz
 
@@ -50,10 +56,11 @@ def build_language_usage(
 def export_data(
     request: Request,
     format: str = Query(default="json"),
+    profile_id: str = Query(default=""),
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> Response:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], profile_id)
     today_local = today_iso_in_tz(resolve_user_tz(request, rt, user))
     data = rt.db.export_user_data(user["id"], prof["id"])
     if format.lower() == "csv":

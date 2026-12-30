@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.shares import revoke_item_share_best_effort
 
 from app.csv_io import export_csv_text, import_csv_text
 from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, sanitize_http_url
@@ -405,8 +406,16 @@ def delete_library(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, bool]:
     db = get_db(request)
-    if not db.delete_item(user["email"], item_id):
+    existing = db.get_item(user["email"], item_id)
+    if not existing or not db.delete_item(user["email"], item_id):
         raise HTTPException(status_code=404, detail="Item not found.")
+    revoke_item_share_best_effort(
+        request.app,
+        getattr(request.app.state, "share_client", None),
+        user["email"],
+        str(existing.get("medium") or "book"),
+        item_id,
+    )
     return {"ok": True}
 
 

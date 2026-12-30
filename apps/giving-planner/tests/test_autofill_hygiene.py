@@ -302,7 +302,7 @@ def test_giving_unified_settings_and_finance_defaults(tmp_path: Path) -> None:
     assert "target_pct_of_portfolio" in schema_keys
     assert "review_cadence_months" in schema_keys
     assert "sync_suite_tax_rates" in schema_keys
-    assert data["app"]["deep_links"][0]["label"] == "Thesis & Causes"
+    assert data["app"]["deep_links"][0]["label"] == "Thesis"
     assert any(b["name"] == "portfolio_context" for b in data["bridges"]["consumes"])
     assert any(b["name"] == "giving_context" for b in data["bridges"]["provides"])
     assert any(h["filename"] == "custom_parsers.py" for h in data["admin"]["custom_hooks"])

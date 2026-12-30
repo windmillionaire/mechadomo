@@ -10,7 +10,7 @@ from app.portfolio_engine import (
     compute_portfolio_overview,
 )
 from app.privacy import parse_bond_metadata
-from app.reminders import compute_review_status, generate_review_ics
+from app.reminders import compute_review_status
 
 
 def _seed_portfolio(tmp_path: Path) -> tuple[Database, str, dict[str, str]]:
@@ -209,16 +209,11 @@ def test_whatif_flyer_overlap_risk_and_stress_tests(tmp_path: Path) -> None:
     assert any(s["move_pct"] == 100.0 and s["flyer_delta_usd"] > 0 for s in res["stress_tests"])
 
 
-def test_review_status_and_ics_reminder() -> None:
+def test_review_status() -> None:
     policy = {"review_cadence": "quarterly", "last_reviewed_at": "2026-01-01"}
     status = compute_review_status(policy, [])
     assert status["cadence"] == "quarterly"
     assert status["status"] == "overdue"
-    ics = generate_review_ics(policy=policy, app_origin="https://portfolio.example.com")
-    assert "BEGIN:VCALENDAR" in ics
-    assert "RRULE:FREQ=MONTHLY;INTERVAL=3" in ics
-    assert "https://portfolio.example.com" in ics
-    assert "BEGIN:VALARM" in ics
 
 
 def test_nested_buckets_parent_rollup(tmp_path: Path) -> None:

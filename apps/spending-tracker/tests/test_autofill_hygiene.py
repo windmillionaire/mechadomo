@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -148,7 +149,20 @@ def test_spending_unified_settings_routes(tmp_path: Path) -> None:
     schema_keys = {f["key"] for f in data["app"]["schema"]}
     assert schema_keys == {"llc_label", "opaque_threshold_usd"}
     assert data["app"]["ai_notes"]["supported"] is True
-    assert any(dl["label"] == "Rules & Categories" for dl in data["app"]["deep_links"])
+    assert any(dl["label"] == "Rules" for dl in data["app"]["deep_links"])
+
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    tabs_nav = re.search(r'<nav class="tabs-bar"[^>]*>(.*?)</nav>', html, re.S)
+    assert tabs_nav is not None
+    tab_labels = [
+        re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"<[^>]+>", "", re.sub(r'<span[^>]*class="[^"]*tb-count[^"]*"[^>]*>.*?</span>\s*</span>', "", m, flags=re.S)),
+        ).strip()
+        for m in re.findall(r'<button[^>]+role="tab"[^>]*>(.*?)</button>', tabs_nav.group(1), re.S)
+    ]
+    assert tab_labels == ["Overview", "Transactions", "Import", "Rules"]
     assert any(b["from_app"] == "portfolio" for b in data["bridges"]["consumes"])
     assert any(p["name"] == "spending_context" for p in data["bridges"]["provides"])
     export_urls = {e["url"] for e in data["data_actions"]["exports"]}

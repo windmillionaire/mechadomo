@@ -80,6 +80,8 @@ export const runtime = {
   shortcutsCtrl: null,
   settingsCtrl: null,
   taskAutofill: null,
+  routineTagInput: null,
+  taskTagInput: null,
 };
 
 /** @type {Record<string, (...args: any[]) => any>} */
@@ -99,7 +101,7 @@ export const appHooks = {
   openAdvisorWithPrompt: async () => {},
   ensureAdvisorThreadsLoaded: async () => {},
   renderDaysView: () => {},
-  populateTagSelect: () => {},
+  refreshTaskTagSuggestions: () => {},
 };
 
 export function renderAllViews() {

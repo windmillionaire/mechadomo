@@ -17,6 +17,8 @@ export const state = {
   suite: null,
   capabilities: {},
   activeTab: "review",
+  viewedProfileId: "",
+  deckView: "study",
   // Review state
   reviewDeckFilter: "",
   reviewQueue: null,
@@ -44,6 +46,7 @@ export const state = {
   speakEvalSeq: 0,
   // Decks state
   allCards: [],
+  allCardDecks: [],
   // Tutor state
   threads: [],
   activeThreadId: "",
@@ -56,6 +59,14 @@ export const state = {
   recorderKey: "",
   recorderCancel: null,
 };
+
+export function getDeckProfile() {
+  if (state.viewedProfileId) {
+    const found = state.profiles.find((p) => p.id === state.viewedProfileId);
+    if (found) return found;
+  }
+  return state.profile || state.profiles[0] || null;
+}
 
 export const refs = {
   gsiCtrl: null,

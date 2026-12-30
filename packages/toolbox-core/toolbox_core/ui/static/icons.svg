@@ -135,15 +135,20 @@
     <path d="M6.5 3.25L3.75 5.75l2.75 2.5"/>
   </symbol>
 
-  <symbol id="tb-icon-settings" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
-    <circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface, #fff)"/>
-    <circle cx="10.5" cy="8" r="1.4" fill="var(--surface, #fff)"/>
-    <circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface, #fff)"/>
+  <symbol id="tb-icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.73 10.48Q21.60 12.00 20.73 13.52L17.68 18.80Q16.80 20.31 15.05 20.31L8.95 20.31Q7.20 20.31 6.33 18.80L3.28 13.52Q2.40 12.00 3.27 10.48L6.32 5.20Q7.20 3.69 8.95 3.69L15.05 3.69Q16.80 3.69 17.68 5.20Z"/>
+    <circle cx="12" cy="12" r="3.35"/>
   </symbol>
 
   <symbol id="tb-icon-bell" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
     <path d="M12.25 10.75H3.75c.95-.95 1.25-2.1 1.25-4a3 3 0 0 1 6 0c0 1.9.3 3.05 1.25 4z"/>
     <path d="M6.65 12.75a1.5 1.5 0 0 0 2.7 0"/>
+  </symbol>
+
+  <symbol id="tb-icon-share" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="3.5" r="1.75"/>
+    <circle cx="4" cy="8" r="1.75"/>
+    <circle cx="12" cy="12.5" r="1.75"/>
+    <path d="M5.55 7.1l4.9-2.7M5.55 8.9l4.9 2.7"/>
   </symbol>
 </svg>

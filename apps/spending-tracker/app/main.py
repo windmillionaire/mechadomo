@@ -398,7 +398,7 @@ def create_spending_app(
         },
         deep_links=[
             {
-                "label": "Rules & Categories",
+                "label": "Rules",
                 "description": "Categories, merchant rules, and transfer matching",
                 "tab": "settings",
                 "hash": "#tab=settings",

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 
 from app.audio_coach import GeminiAudioCoach, GeminiTTSClient
 from app.config import Settings
@@ -46,6 +46,17 @@ def resolve_user_tz(request: Request, rt: AppRuntime, user: dict[str, Any]) -> s
     """Resolve request timezone honoring the user's pinned Suite timezone."""
     suite_tz = effective_suite_tz(rt.suite_prefs_db.get_prefs(str(user.get("email") or "")))
     return resolve_request_tz(request, suite_tz=suite_tz)
+
+
+def resolve_user_profile(rt: AppRuntime, user_id: str, profile_id: str = "") -> dict[str, Any]:
+    """Resolve an explicit user-owned profile_id (404 if missing) or the active profile."""
+    pid = (profile_id or "").strip()
+    if pid:
+        prof = rt.db.get_profile(user_id, pid)
+        if not prof:
+            raise HTTPException(status_code=404, detail="Profile not found.")
+        return prof
+    return rt.db.get_active_profile(user_id)
 
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:

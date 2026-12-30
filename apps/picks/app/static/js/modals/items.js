@@ -5,6 +5,7 @@ import {
   focusIfFinePointer,
   getTimezoneHeaders,
   openDialog,
+  openShareModal,
   safeHttpUrl,
   showToast,
   tbIcon,
@@ -646,6 +647,26 @@ function renderItemDetailDialog(item, { enriching = false } = {}) {
     openItemDialog(item);
   });
   actions.append(editBtn);
+
+  if (state.capabilities?.share_enabled) {
+    const shareBtn = document.createElement("button");
+    shareBtn.type = "button";
+    shareBtn.className = "btn btn-secondary btn-sm";
+    const shLbl = document.createElement("span");
+    shLbl.textContent = "Share";
+    shareBtn.append(tbIcon("share", "sm"), shLbl);
+    shareBtn.addEventListener("click", () => {
+      closeDialog(dlg);
+      void openShareModal({
+        itemType: item.medium,
+        itemId: item.id,
+        itemTitle: item.title,
+        itemSubtitle: bylineParts.join(" · "),
+        apiFetch: apiJson,
+      });
+    });
+    actions.append(shareBtn);
+  }
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";

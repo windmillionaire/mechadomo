@@ -211,6 +211,19 @@ OPTIONAL_SECRET_SPECS: Mapping[str, _OptionalSecretTemplate] = {
         placeholder="Optional",
         help_text="Leave blank unless configuring optional Web Push notifications.",
     ),
+    "SHARE_API_TOKEN": _OptionalSecretTemplate(
+        section_id="share",
+        field_name="share_api_token",
+        title_base="Public Share API Token",
+        default_app_label="Picks & Radar",
+        description=(
+            "Shared bearer token for optional edge public share cards hosted on `public.<domain>` via "
+            "your Cloudflare Worker. Leave blank to skip (or generate locally via `./setup.sh share-setup`)."
+        ),
+        field_label="Share API Token",
+        placeholder="Optional",
+        help_text="Leave blank unless configuring optional public share links.",
+    ),
 }
 
 

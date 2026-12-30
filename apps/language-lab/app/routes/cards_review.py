@@ -19,6 +19,7 @@ from app.routes.deps import (
     get_current_user,
     get_runtime,
     parse_form_or_json,
+    resolve_user_profile,
     resolve_user_tz,
 )
 from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES, ExtractionError
@@ -27,6 +28,7 @@ router = APIRouter()
 
 
 class CardCreatePayload(BaseModel):
+    profile_id: str = ""
     deck: str = "General"
     card_type: str = "recall"
     front: str
@@ -51,6 +53,7 @@ class CardUpdatePayload(BaseModel):
 
 
 class CardImportPayload(BaseModel):
+    profile_id: str = ""
     cards: list[dict[str, Any]]
 
 
@@ -79,12 +82,13 @@ class TTSPhrasePayload(BaseModel):
 @router.get("/api/review/queue")
 def review_queue(
     request: Request,
+    profile_id: str = Query(default=""),
     deck: str = Query(default=""),
     limit: int = Query(default=30, ge=1, le=100),
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], profile_id)
     tz = resolve_user_tz(request, rt, user)
     queue = rt.db.get_due_queue(user["id"], prof["id"], deck=deck, limit=limit, tz_name=tz)
     return {"profile": prof, "effective_timezone": tz, **queue}
@@ -156,6 +160,7 @@ def review_sync(
 
 @router.get("/api/cards")
 def list_cards(
+    profile_id: str = Query(default=""),
     deck: str = Query(default=""),
     card_type: str = Query(default=""),
     search: str = Query(default=""),
@@ -163,7 +168,7 @@ def list_cards(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], profile_id)
     cards = rt.db.list_cards(
         user["id"],
         prof["id"],
@@ -172,7 +177,8 @@ def list_cards(
         search=search,
         include_suspended=include_suspended,
     )
-    return {"profile_id": prof["id"], "cards": cards}
+    decks = rt.db.list_card_decks(user["id"], prof["id"])
+    return {"profile_id": prof["id"], "profile": prof, "decks": decks, "cards": cards}
 
 
 @router.post("/api/cards")
@@ -183,7 +189,7 @@ def create_card(
 ) -> dict[str, Any]:
     if not body.front.strip() or not body.back.strip():
         raise HTTPException(status_code=400, detail="Both front and back are required.")
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], body.profile_id)
     card = rt.db.add_card(
         user["id"],
         prof["id"],
@@ -208,7 +214,7 @@ def import_cards(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], body.profile_id)
     created = rt.db.add_cards_bulk(user["id"], prof["id"], body.cards[:250], source="import")
     return {"ok": True, "imported": len(created), "cards": created}
 

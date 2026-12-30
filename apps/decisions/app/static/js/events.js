@@ -26,7 +26,7 @@ export function bindEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { description: "Toggle AI Adviser", keys: ["Ctrl/Cmd", ".", "or", "a"] },
-      { description: "Switch tabs (Workbench / Decisions / Calibration)", keys: ["1", "2", "3"] },
+      { description: "Switch tabs (New / Decisions / Calibration)", keys: ["1", "2", "3"] },
       { description: "New Decision (Autofill / Manual)", keys: ["n"] },
       { description: "Open Settings", keys: [","] },
       { description: "Show keyboard shortcuts", keys: ["?"] },

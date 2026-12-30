@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from toolbox_core.sqlite import Migration, SQLiteDatabase, run_migrations
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 from toolbox_core.tz import validate_tz
 
 VALID_TIMEZONE_MODES: frozenset[str] = frozenset({"auto", "pinned"})
@@ -25,12 +25,14 @@ VALID_FILING_STATUSES: frozenset[str] = frozenset({"", "single", "mfj", "hoh", "
 
 MAX_HOME_CITY_LEN = 80
 MAX_HOME_AREA_LEN = 80
+MAX_SHARE_NAME_LEN = 40
 MAX_SUITE_AI_NOTES_LEN = 2000
 MAX_APP_AI_NOTES_LEN = 4000
 
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_DISALLOWED_SHARE_NAME_RE = re.compile(r"[\x00-\x1f\x7f<>]")
 
 _BOOTSTRAP_PREF_KEYS: tuple[str, ...] = (
     "timezone_mode",
@@ -39,6 +41,7 @@ _BOOTSTRAP_PREF_KEYS: tuple[str, ...] = (
     "default_currency",
     "home_city",
     "home_area",
+    "share_name",
     "ai_tier",
     "finance_defaults",
 )
@@ -118,6 +121,7 @@ def default_suite_prefs() -> dict[str, Any]:
         "default_currency": "USD",
         "home_city": "",
         "home_area": "",
+        "share_name": "",
         "ai_tier": "auto",
         "suite_ai_notes": "",
         "reminder_morning_time": "08:30",
@@ -128,6 +132,23 @@ def default_suite_prefs() -> dict[str, Any]:
         "version": 1,
         "updated_at": "",
     }
+
+
+def normalize_share_name(raw: Any, *, strict: bool = True) -> str:
+    """Normalize and validate the optional public share attribution name."""
+    if raw is None:
+        return ""
+    text = str(raw)
+    if _DISALLOWED_SHARE_NAME_RE.search(text):
+        if strict:
+            raise ValueError("share_name must not contain control characters or angle brackets.")
+        text = _DISALLOWED_SHARE_NAME_RE.sub(" ", text)
+    cleaned = " ".join(text.split())
+    if len(cleaned) > MAX_SHARE_NAME_LEN:
+        if strict:
+            raise ValueError(f"share_name must be at most {MAX_SHARE_NAME_LEN} characters.")
+        cleaned = cleaned[:MAX_SHARE_NAME_LEN].rstrip()
+    return cleaned
 
 
 def default_bootstrap_prefs() -> dict[str, Any]:
@@ -254,8 +275,17 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "suite_user_prefs",
+        {"share_name": "TEXT NOT NULL DEFAULT ''"},
+    )
+
+
 _MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="initial_suite_prefs", up=_migrate_v1),
+    Migration(version=2, name="add_share_name", up=_migrate_v2),
 )
 
 
@@ -304,6 +334,8 @@ class SuitePrefsDB(SQLiteDatabase):
         if mode not in VALID_TIMEZONE_MODES:
             mode = "auto"
         tz_val = "" if mode == "auto" else (validate_tz(str(row["timezone"] or "")) or "")
+        row_keys = set(row.keys()) if hasattr(row, "keys") else set()
+        raw_share_name = row["share_name"] if "share_name" in row_keys else ""
         return {
             "timezone_mode": mode,
             "timezone": tz_val,
@@ -311,6 +343,7 @@ class SuitePrefsDB(SQLiteDatabase):
             "default_currency": str(row["default_currency"] or "USD"),
             "home_city": str(row["home_city"] or ""),
             "home_area": str(row["home_area"] or ""),
+            "share_name": normalize_share_name(raw_share_name, strict=False),
             "ai_tier": str(row["ai_tier"] or "auto"),
             "suite_ai_notes": str(row["suite_ai_notes"] or ""),
             "reminder_morning_time": str(row["reminder_morning_time"] or "08:30"),
@@ -402,6 +435,12 @@ class SuitePrefsDB(SQLiteDatabase):
             else:
                 home_area = cur["home_area"]
 
+            # Public share attribution name
+            if "share_name" in patch:
+                share_name = normalize_share_name(patch["share_name"], strict=True)
+            else:
+                share_name = cur["share_name"]
+
             # AI tier
             if "ai_tier" in patch:
                 ai_tier = str(patch["ai_tier"] or "").strip().lower()
@@ -473,11 +512,11 @@ class SuitePrefsDB(SQLiteDatabase):
                 """
                 INSERT INTO suite_user_prefs (
                     user_email, timezone_mode, timezone, units, default_currency,
-                    home_city, home_area, ai_tier, suite_ai_notes,
+                    home_city, home_area, share_name, ai_tier, suite_ai_notes,
                     reminder_morning_time, reminder_evening_time,
                     quiet_hours_start, quiet_hours_end,
                     finance_defaults_json, updated_at, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_email) DO UPDATE SET
                     timezone_mode = excluded.timezone_mode,
                     timezone = excluded.timezone,
@@ -485,6 +524,7 @@ class SuitePrefsDB(SQLiteDatabase):
                     default_currency = excluded.default_currency,
                     home_city = excluded.home_city,
                     home_area = excluded.home_area,
+                    share_name = excluded.share_name,
                     ai_tier = excluded.ai_tier,
                     suite_ai_notes = excluded.suite_ai_notes,
                     reminder_morning_time = excluded.reminder_morning_time,
@@ -503,6 +543,7 @@ class SuitePrefsDB(SQLiteDatabase):
                     currency,
                     home_city,
                     home_area,
+                    share_name,
                     ai_tier,
                     suite_ai_notes,
                     morning_time,
@@ -603,6 +644,7 @@ __all__ = [
     "MAX_APP_AI_NOTES_LEN",
     "MAX_HOME_AREA_LEN",
     "MAX_HOME_CITY_LEN",
+    "MAX_SHARE_NAME_LEN",
     "MAX_SUITE_AI_NOTES_LEN",
     "SuitePrefsDB",
     "VALID_AI_TIERS",
@@ -614,6 +656,7 @@ __all__ = [
     "default_suite_prefs",
     "effective_suite_tz",
     "normalize_finance_defaults",
+    "normalize_share_name",
     "resolve_settings_suite_prefs_db",
     "resolve_suite_prefs_db_path",
 ]

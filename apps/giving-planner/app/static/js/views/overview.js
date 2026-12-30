@@ -105,7 +105,7 @@ export function renderOverview() {
 
   $("cause-alloc-sub").textContent =
     ov.target_pct_sum && Math.abs(ov.target_pct_sum - 100) > 0.5
-      ? `Cause targets currently sum to ${ov.target_pct_sum.toFixed(1)}% (adjust in Thesis & Causes).`
+      ? `Cause targets currently sum to ${ov.target_pct_sum.toFixed(1)}% (adjust in Thesis).`
       : "Vertical ticks mark target weights.";
 
   renderCauseAllocationBars($("cause-bars-host"), ov.cause_allocation, (causeId) => {
