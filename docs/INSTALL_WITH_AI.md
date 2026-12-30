@@ -1,6 +1,6 @@
-# Installing Personal Toolbox with an AI Assistant
+# Installing Mechadomo with an AI Assistant
 
-You can install, configure, customize, and back up any subset of the Personal Toolbox apps (listed in [`catalog.json`](../catalog.json) plus optional gitignored `catalog.local.json`) using any local desktop or IDE AI assistant with tool execution (Antigravity, Claude Code, Codex, Cursor, GitHub Copilot, or Gemini CLI) **without pasting API keys, secrets, OAuth JSON, or bank statements into chat**.
+You can install, configure, customize, and back up any subset of the Mechadomo apps (listed in [`catalog.json`](../catalog.json) plus optional gitignored `catalog.local.json`) using any local desktop or IDE AI assistant with tool execution (Antigravity, Claude Code, Codex, Cursor, GitHub Copilot, or Gemini CLI) **without pasting API keys, secrets, OAuth JSON, or bank statements into chat**.
 
 ## How It Keeps Secrets Out of Chat and Git
 
@@ -25,7 +25,7 @@ When the assistant runs `./setup.sh install --agent --answers .setup/answers.jso
 Open a fresh conversation in your AI assistant on the target machine (home Linux box/mini PC or remote VPS/VM over SSH) and paste:
 
 ```text
-Clone https://github.com/windmillionaire/toolbox into a local folder, read
+Clone https://github.com/windmillionaire/mechadomo into a local folder, read
 AGENTS.md and catalog.json, and tell me what apps and hosting/backup options I
 can install and how to set them up. Never ask me to paste API keys, OAuth
 credentials, secrets, or raw bank/financial CSV rows into chat.
@@ -33,7 +33,7 @@ credentials, secrets, or raw bank/financial CSV rows into chat.
 
 ## Rootless `systemd --user` & `ops/generated/apply-host.sh`
 
-Personal Toolbox supports four `service_scope` modes (`"auto" | "user" | "system" | "local"`):
+Mechadomo supports four `service_scope` modes (`"auto" | "user" | "system" | "local"`):
 
 - **`"auto"` (default):**
   - Resolves to **`"local"`** on macOS or when `hosting_mode == "local"` (managed by `./setup.sh start|stop|restart|reload|status|logs` via `.setup/pids/` and `.setup/logs/`).

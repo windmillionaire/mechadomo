@@ -1,9 +1,9 @@
 ---
-description: Personal Toolbox canonical agent entrypoint, bundled skills map, and mandatory secret-safety, autofill-suppression, dark-mode Google Sign-In, and public-repo hygiene rules.
+description: Mechadomo canonical agent entrypoint, bundled skills map, and mandatory secret-safety, autofill-suppression, dark-mode Google Sign-In, and public-repo hygiene rules.
 alwaysApply: true
 ---
 
-# Personal Toolbox — Cursor Rules
+# Mechadomo — Cursor Rules
 
 Read `AGENTS.md` and `catalog.json` (plus optional gitignored `catalog.local.json`) first for repo orientation, allocated ports, and CLI commands. Follow the bundled skills in `.agents/skills/` and canonical rules in `.agents/rules/toolbox-rules.md`:
 

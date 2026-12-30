@@ -2,7 +2,7 @@
 
 # Radar
 
-Personal places & events radar PWA with neighborhood-level lookup, interactive Leaflet maps, Google Places verification, Picks-compatible ratings, and AI Scout discovery in the [Personal Toolbox](../../README.md) suite.
+Personal places & events radar PWA with neighborhood-level lookup, interactive Leaflet maps, Google Places verification, Picks-compatible ratings, and AI Scout discovery in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

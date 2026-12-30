@@ -1,8 +1,8 @@
 # Optional Wake Portal, Cloudflare Worker, Web Push & VM Host Sync
 
-If you host Personal Toolbox on an **always-on home mini PC or VPS**, you do **not** need this layer — use local allowlists (`./setup.sh users`), rootless `systemd --user`, and Cloudflare Tunnel directly.
+If you host Mechadomo on an **always-on home mini PC or VPS**, you do **not** need this layer — use local allowlists (`./setup.sh users`), rootless `systemd --user`, and Cloudflare Tunnel directly.
 
-If you host Toolbox on an **on-demand GCE VM** that auto-stops after idle inactivity to minimize cloud costs, deploy the three companion components included in this repository:
+If you host Mechadomo on an **on-demand GCE VM** that auto-stops after idle inactivity to minimize cloud costs, deploy the three companion components included in this repository:
 
 - **`portal/` (Cloud Run):** Always-on FastAPI service behind `https://wake.example.com` providing Google Sign-In, a user-filtered app chooser with live `/healthz` probes, zero-friction auto-wake (`/?next=<app>`), super-admin allowlist editor (`/admin` backed by versioned GCS `apps.json`), AI improvement feedback inbox (`/feedback`, backed by optional `GCS_FEEDBACK_OBJECT` or `LOCAL_FEEDBACK_FILE`), and pull-only `/internal/allowlists` (`ETag` + `SYNC_TOKEN`). App names and light/dark jewel accents are loaded **dynamically from `catalog.json`** (plus optional `catalog.local.json`) via CSS custom properties — no Portal CSS/JS edits or Cloud Run redeploys are needed when you add new apps!
 - **`worker/` (Cloudflare Worker):** Routes all app hostnames in `APP_ROUTES`, passes traffic straight through when awake, redirects HTTP `530` HTML `GET` requests to `WAKE_URL?next=<appKey>` when asleep, and optionally hosts the multi-app edge Web Push reminder hub (`/_toolbox/push/*` + scheduled Cron Trigger).
@@ -96,7 +96,7 @@ Root `Dockerfile` and `.dockerignore` package **only** `portal/` (plus `catalog.
      --source=. \
      --service-account=YOUR_WAKE_SA@YOUR_PROJECT.iam.gserviceaccount.com \
      --allow-unauthenticated \
-     --set-env-vars="PUBLIC_ORIGIN=https://wake.example.com,HUB_TITLE=Toolbox Hub,GOOGLE_OAUTH_CLIENT_ID=YOUR_CLIENT_ID,SUPER_ADMIN_EMAILS=you@gmail.com,GCS_BUCKET=YOUR_PROJECT-wake-hub,GCS_OBJECT=apps.json,VM_PROJECT=YOUR_PROJECT,VM_ZONE=us-central1-a,VM_INSTANCE=devbox" \
+     --set-env-vars="PUBLIC_ORIGIN=https://wake.example.com,HUB_TITLE=Mechadomo Hub,GOOGLE_OAUTH_CLIENT_ID=YOUR_CLIENT_ID,SUPER_ADMIN_EMAILS=you@gmail.com,GCS_BUCKET=YOUR_PROJECT-wake-hub,GCS_OBJECT=apps.json,VM_PROJECT=YOUR_PROJECT,VM_ZONE=us-central1-a,VM_INSTANCE=devbox" \
      --set-secrets="APP_SECRET_KEY=wake-hub-app-secret:latest,SYNC_TOKEN=wake-hub-sync-token:latest"
    ```
 

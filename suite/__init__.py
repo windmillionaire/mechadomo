@@ -1,1 +1,1 @@
-"""Personal Toolbox unified installer, customization, diagnostics, and backup CLI."""
+"""Mechadomo unified installer, customization, diagnostics, and backup CLI."""

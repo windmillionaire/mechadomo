@@ -1,6 +1,6 @@
-# Customizing Personal Toolbox On the Fly (With Your AI Agent)
+# Customizing Mechadomo On the Fly (With Your AI Agent)
 
-Personal Toolbox is intentionally built to be **tailored to your life by an AI coding assistant** — without leaking private financial data into chat transcripts and without creating painful `git pull` merge conflicts later.
+Mechadomo is intentionally built to be **tailored to your life by an AI coding assistant** — without leaking private financial data into chat transcripts and without creating painful `git pull` merge conflicts later.
 
 ## Upgrade-Safe Customization Layers
 

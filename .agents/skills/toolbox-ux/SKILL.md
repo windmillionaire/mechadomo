@@ -2,15 +2,15 @@
 name: toolbox-ux
 description: >-
   Canonical UI/UX, design token, split-pane, streaming, and accessibility
-  contract for all Personal Toolbox web apps (registered in `catalog.json` +
+  contract for all Mechadomo web apps (registered in `catalog.json` +
   optional `catalog.local.json`, plus Wake Portal) and any future scaffolded
-  Toolbox app. Use whenever creating, updating, styling, refactoring, or
-  auditing any Toolbox app so theme tokens, the catalog-driven allowlist-aware
+  Mechadomo app. Use whenever creating, updating, styling, refactoring, or
+  auditing any Mechadomo app so theme tokens, the catalog-driven allowlist-aware
   suite switcher, AI advisor/studio drawers, zero-leak proposal streaming,
   dialogs/toasts, charts/tables, and global rules stay in sync.
 ---
 
-# Personal Toolbox UI/UX Contract (14/14 Locked Spec)
+# Mechadomo UI/UX Contract (14/14 Locked Spec)
 
 Machine-readable source of truth: [`packages/toolbox-core/toolbox_core/ui/static/manifest.json`](../../../packages/toolbox-core/toolbox_core/ui/static/manifest.json) (served at `/_toolbox/ui/manifest.json`). Inspect live primitives across Light/Dark × 12 accents × Mobile/Desktop with `./setup.sh ui-lab` (`/_toolbox/lab`). Companion to `toolbox-hosting`.
 

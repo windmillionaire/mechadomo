@@ -2,7 +2,7 @@
 
 # Travel Planner
 
-Collaborative multi-stage trip workbench with voting boards, Leaflet maps, shared AI trip chat, and an offline pocket itinerary PWA in the [Personal Toolbox](../../README.md) suite.
+Collaborative multi-stage trip workbench with voting boards, Leaflet maps, shared AI trip chat, and an offline pocket itinerary PWA in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

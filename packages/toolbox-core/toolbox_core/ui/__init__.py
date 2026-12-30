@@ -1106,7 +1106,7 @@ def sw_response(
 
 def create_lab_app() -> FastAPI:
     """Create a standalone FastAPI app serving ``/_toolbox/ui/*`` and ``/_toolbox/lab``."""
-    app = FastAPI(title="Personal Toolbox UI Lab", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Mechadomo UI Lab", docs_url=None, redoc_url=None, openapi_url=None)
     mount_toolbox_ui(app, enable_lab=True)
 
     @app.get("/", include_in_schema=False)

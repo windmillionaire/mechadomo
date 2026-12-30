@@ -2,7 +2,7 @@
 
 # Study Studio
 
-Private family & student AI tutor with Python math verification, photo-graded practice tests, and isolated interactive HTML study tools in the [Personal Toolbox](../../README.md) suite.
+Private family & student AI tutor with Python math verification, photo-graded practice tests, and isolated interactive HTML study tools in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

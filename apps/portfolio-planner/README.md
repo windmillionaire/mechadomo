@@ -2,7 +2,7 @@
 
 # Portfolio Planner
 
-Privacy-first asset allocation, tax-aware rebalancing, What-If / flyer sizing, and AI Portfolio Advisor in the [Personal Toolbox](../../README.md) suite.
+Privacy-first asset allocation, tax-aware rebalancing, What-If / flyer sizing, and AI Portfolio Advisor in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

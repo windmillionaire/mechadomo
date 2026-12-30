@@ -352,7 +352,7 @@ def get_answers_schema(
         "ok": True,
         "status": "ok",
         "schema_version": 1,
-        "title": "Personal Toolbox Non-Secret Answers Schema",
+        "title": "Mechadomo Non-Secret Answers Schema",
         "description": (
             "Strictly non-secret configuration fields accepted by .setup/answers.json. "
             "Secrets and credentials are rejected and must only be entered via the localhost browser vault."
@@ -557,7 +557,7 @@ def emit_agent_result(payload: Mapping[str, object], *, json_output: bool) -> No
 
 def _build_vault_ready_callback(*, json_output: bool) -> Callable[[str], None]:
     def _on_ready(url: str) -> None:
-        msg = f"\n[Personal Toolbox Vault] Open this one-shot localhost URL in your browser:\n  {url}\n"
+        msg = f"\n[Mechadomo Vault] Open this one-shot localhost URL in your browser:\n  {url}\n"
         stream = sys.stderr if json_output else sys.stdout
         stream.write(msg)
         stream.flush()
@@ -1073,7 +1073,7 @@ def _collect_shared_vault_credentials(
         return VaultSubmitResult(ok=True, summary=tuple(summary))
 
     result = vault_runner(
-        title="Personal Toolbox Credentials",
+        title="Mechadomo Credentials",
         subtitle=(
             f"Enter credentials once to configure {len(env_paths)} selected app(s) "
             "(written directly to chmod 600 .env files)."
@@ -1305,7 +1305,7 @@ def run_agent_install(
                 missing.append(
                     MissingField(
                         field="apps",
-                        question="Which Personal Toolbox apps would you like to install?",
+                        question="Which Mechadomo apps would you like to install?",
                         options=tuple(cat.apps.keys()),
                         default="all",
                     )
@@ -1913,7 +1913,7 @@ def run_agent_install(
                 "status": "dry_run",
                 "dry_run": True,
                 "message": (
-                    f"Dry-run plan for {len(selected_apps)} Personal Toolbox app(s): "
+                    f"Dry-run plan for {len(selected_apps)} Mechadomo app(s): "
                     f"{', '.join(selected_apps)} (no files modified)."
                 ),
                 "apps": selected_apps,
@@ -2161,7 +2161,7 @@ def run_agent_install(
 
         return EXIT_OK, {
             "status": "ok" if doctor_report["ok"] else "warning",
-            "message": f"Configured {len(selected_apps)} Personal Toolbox app(s): {', '.join(selected_apps)}.",
+            "message": f"Configured {len(selected_apps)} Mechadomo app(s): {', '.join(selected_apps)}.",
             "apps": selected_apps,
             "all_suite_apps": union_apps,
             "service_scope": service_scope,

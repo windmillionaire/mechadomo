@@ -1,7 +1,7 @@
 ---
 name: toolbox-customize
 description: >-
-  On-the-fly agent customization and extension skill for Personal Toolbox apps:
+  On-the-fly agent customization and extension skill for Mechadomo apps:
   privacy-safe bank/credit-card/brokerage/DAF CSV parser loop, structured DB
   config (`apply-config`), per-app `custom_prompt.md` overrides, personal
   external connectors (`data/custom_<slug>/`), marker-preserving `AGENTS.md`
@@ -10,7 +10,7 @@ description: >-
   `catalog.local.json`.
 ---
 
-# Personal Toolbox — On-the-Fly Customization Skill
+# Mechadomo — On-the-Fly Customization Skill
 
 Follow [`docs/CUSTOMIZATION.md`](../../../docs/CUSTOMIZATION.md) so customizations stay **privacy-safe, test-backed, backed up automatically, and conflict-free on `./setup.sh update` / `git pull`**.
 

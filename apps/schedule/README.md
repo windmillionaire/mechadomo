@@ -2,7 +2,7 @@
 
 # Schedule
 
-Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, and an AI Schedule Advisor in the [Personal Toolbox](../../README.md) suite.
+Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, and an AI Schedule Advisor in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

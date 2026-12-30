@@ -25,7 +25,7 @@ find_supported_python() {
 }
 
 if [ ! -x "$VENV_PYTHON" ]; then
-    printf '%s\n' "Preparing Personal Toolbox Python environment..." >&2
+    printf '%s\n' "Preparing Mechadomo Python environment..." >&2
     PYTHON_PIN=""
     if [ -f "$REPO_ROOT/.python-version" ]; then
         PYTHON_PIN=$(tr -d ' \t\r\n' < "$REPO_ROOT/.python-version")
@@ -49,7 +49,7 @@ if [ ! -x "$VENV_PYTHON" ]; then
 
         if [ -z "$BOOTSTRAP_PYTHON" ]; then
             printf '%s\n' \
-                "[X] Personal Toolbox requires Python 3.12 or newer." \
+                "[X] Mechadomo requires Python 3.12 or newer." \
                 "Install Python 3.12+, reopen your terminal, and run ./setup.sh again." >&2
             exit 1
         fi
@@ -60,7 +60,7 @@ if [ ! -x "$VENV_PYTHON" ]; then
 fi
 
 if ! "$VENV_PYTHON" -c "import suite, requests, dotenv" >/dev/null 2>&1; then
-    printf '%s\n' "Installing Personal Toolbox Python dependencies into .venv..." >&2
+    printf '%s\n' "Installing Mechadomo Python dependencies into .venv..." >&2
     if command -v uv >/dev/null 2>&1; then
         uv pip install --quiet --python "$VENV_PYTHON" -e "$REPO_ROOT" >&2
     else

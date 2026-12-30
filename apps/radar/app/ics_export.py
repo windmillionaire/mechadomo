@@ -94,7 +94,7 @@ def generate_event_ics(event: dict[str, Any]) -> str:
     raw_lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Personal Toolbox//Radar//EN",
+        "PRODID:-//Mechadomo//Radar//EN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         "BEGIN:VEVENT",

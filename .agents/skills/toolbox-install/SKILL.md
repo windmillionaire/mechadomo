@@ -2,13 +2,13 @@
 name: toolbox-install
 description: >-
   Guided AI-assisted installation, configuration, user management, process
-  lifecycle, diagnostics, backups, and updates for Personal Toolbox
+  lifecycle, diagnostics, backups, and updates for Mechadomo
   (`./setup.sh`). Activate whenever the user asks what they can install/set up
-  in Toolbox, asks to install or remove apps, rotate credentials, add/remove
+  in Mechadomo, asks to install or remove apps, rotate credentials, add/remove
   family users, check health, or set up automated backups or Wake/Push.
 ---
 
-# Personal Toolbox — Guided Agent Installer Skill
+# Mechadomo — Guided Agent Installer Skill
 
 Follow [`docs/INSTALL_WITH_AI.md`](../../../docs/INSTALL_WITH_AI.md) and keep the conversation friendly, paced, and strictly secret-free.
 

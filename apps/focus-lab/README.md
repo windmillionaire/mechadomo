@@ -2,7 +2,7 @@
 
 # Focus Lab
 
-Personal notebook for timestamped focus, mood, energy, and medication logs, 7-day habit experiments, med-vs-no-med patterns, and an AI Advisor sidebar in the [Personal Toolbox](../../README.md) suite.
+Personal notebook for timestamped focus, mood, energy, and medication logs, 7-day habit experiments, med-vs-no-med patterns, and an AI Advisor sidebar in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

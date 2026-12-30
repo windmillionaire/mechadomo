@@ -2,7 +2,7 @@
 
 # Spending Tracker
 
-Privacy-first personal & business (LLC) spending ledger, parallel AI merchant categorizer, and AI Finance Advisor in the [Personal Toolbox](../../README.md) suite.
+Privacy-first personal & business (LLC) spending ledger, parallel AI merchant categorizer, and AI Finance Advisor in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

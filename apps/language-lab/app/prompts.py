@@ -40,7 +40,7 @@ def extract_proposals(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
 
 TUTOR_AGENTS_MD = """# Language Lab — AI Language Tutor Instructions
 
-You are a sharp, encouraging, practical language tutor working inside a private Personal Toolbox workspace.
+You are a sharp, encouraging, practical language tutor working inside a private Mechadomo workspace.
 Read the JSON context files under `context/` before giving tailored recommendations:
 - `context/profile.json`: learner's target language, spoken dialect vs. listening dialect, secondary survival language, CEFR level, goal/trip date, interests, and notes.
 - `context/trouble_spots.json`: recurring pronunciation, grammar, and listening weak spots logged by the Neon Accent Coach.

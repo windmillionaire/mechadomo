@@ -2,7 +2,7 @@
 
 # Language Lab
 
-Mobile-first AI language learning PWA with dialect-asymmetric profiles, FSRS flashcards, two-pass Gemini accent coaching, YouTube shadowing, and an AI Tutor in the [Personal Toolbox](../../README.md) suite.
+Mobile-first AI language learning PWA with dialect-asymmetric profiles, FSRS flashcards, two-pass Gemini accent coaching, YouTube shadowing, and an AI Tutor in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

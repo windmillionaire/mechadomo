@@ -1,4 +1,4 @@
-"""Localhost one-shot browser secret vault for AI-assisted Personal Toolbox installs.
+"""Localhost one-shot browser secret vault for AI-assisted Mechadomo installs.
 
 Binds strictly to ``127.0.0.1`` on an ephemeral or caller-requested port with a
 256-bit single-use URL token, per-session CSRF token, strict loopback Host/Origin
@@ -1204,7 +1204,7 @@ def start_detached_vault(
     include_sentry: bool = False,
     optional_secret_keys: Sequence[str] = (),
     authorized_origins: Sequence[tuple[str, str]] | None = None,
-    title: str = "Personal Toolbox Credentials",
+    title: str = "Mechadomo Credentials",
     subtitle: str = "",
     skip_live_gemini_probe: bool = False,
 ) -> dict[str, Any]:
@@ -1496,7 +1496,7 @@ def _run_detached_worker(*, daemonize: bool = False) -> int:
     need_sentry_backend = bool(cfg.get("need_sentry_backend", False))
     need_sentry_frontend = bool(cfg.get("need_sentry_frontend", False))
     authorized_origins = [(str(a), str(b)) for a, b in (cfg.get("authorized_origins") or [])]
-    title = str(cfg.get("title") or "Personal Toolbox Credentials")
+    title = str(cfg.get("title") or "Mechadomo Credentials")
     subtitle = str(cfg.get("subtitle") or "")
     skip_live_gemini_probe = bool(cfg.get("skip_live_gemini_probe", False))
 

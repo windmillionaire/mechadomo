@@ -2,7 +2,7 @@
 
 # Giving Planner
 
-Donor-Advised Fund (DAF) and charitable giving portfolio, keyless IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor in the [Personal Toolbox](../../README.md) suite.
+Donor-Advised Fund (DAF) and charitable giving portfolio, keyless IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

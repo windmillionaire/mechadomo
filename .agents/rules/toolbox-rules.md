@@ -1,9 +1,9 @@
 ---
 trigger: always_on
-description: Mandatory global safety, autofill-suppression, dark-mode Google Sign-In, and public-repo hygiene rules for Personal Toolbox.
+description: Mandatory global safety, autofill-suppression, dark-mode Google Sign-In, and public-repo hygiene rules for Mechadomo.
 ---
 
-# Personal Toolbox Mandatory Rules
+# Mechadomo Mandatory Rules
 
 ## Secret Safety (Agent Installer & Operations)
 - NEVER ask the user to paste `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `GOOGLE_PLACES_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, Sentry DSNs, `SYNC_TOKEN`, or Google OAuth JSON into chat.

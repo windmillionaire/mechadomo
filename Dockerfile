@@ -1,4 +1,4 @@
-# Cloud Run container image for the optional Personal Toolbox Wake Portal (`portal/`).
+# Cloud Run container image for the optional Mechadomo Wake Portal (`portal/`).
 # Note: This builds ONLY the Wake Portal web service (used by `gcloud run deploy --source .`).
 # For the local Docker AI agent sandbox image, see `docker/agent.Dockerfile`.
 FROM python:3.12-slim

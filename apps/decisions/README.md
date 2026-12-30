@@ -2,7 +2,7 @@
 
 # Decisions
 
-Low-cognitive-load decision workbench designed to break mental loops and ease working-memory overload in the [Personal Toolbox](../../README.md) suite.
+Low-cognitive-load decision workbench designed to break mental loops and ease working-memory overload in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

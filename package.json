@@ -1,7 +1,7 @@
 {
   "name": "personal-toolbox-dev",
   "private": true,
-  "description": "Dev-only Node test dependencies for Personal Toolbox frontend smoke tests (not installed on production hosts).",
+  "description": "Dev-only Node test dependencies for Mechadomo frontend smoke tests (not installed on production hosts).",
   "devDependencies": {
     "happy-dom": "^21.0.4"
   },

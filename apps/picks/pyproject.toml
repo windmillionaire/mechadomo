@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "toolbox-picks"
 version = "0.1.0"
-description = "Picks — Personal Toolbox app"
+description = "Picks — Mechadomo app"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0,<1.0",

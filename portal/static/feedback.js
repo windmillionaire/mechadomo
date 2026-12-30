@@ -670,7 +670,7 @@ els.copyVisibleBtn.addEventListener("click", () => {
   const visible = getFilteredItems();
   if (visible.length === 0) return;
   const text = [
-    `## Personal Toolbox Feedback (${visible.length} item${visible.length === 1 ? "" : "s"})`,
+    `## Mechadomo Feedback (${visible.length} item${visible.length === 1 ? "" : "s"})`,
     "",
     ...visible.map(formatItemAsPrompt),
   ].join("\n\n");

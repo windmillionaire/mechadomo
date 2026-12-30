@@ -1,4 +1,4 @@
-"""Atomic, permission-safe .env reader and updater for Personal Toolbox."""
+"""Atomic, permission-safe .env reader and updater for Mechadomo."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def upsert_env_file(
     updates: Mapping[str, str],
     *,
     ensure_app_secret: bool = True,
-    header_comment: str = "# Personal Toolbox app configuration (managed by ./setup.sh; never commit)",
+    header_comment: str = "# Mechadomo app configuration (managed by ./setup.sh; never commit)",
 ) -> tuple[bool, list[str]]:
     """Merge key/value updates into ``env_path`` atomically with mode 0600.
 

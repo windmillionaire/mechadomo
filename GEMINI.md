@@ -1,4 +1,4 @@
-# Personal Toolbox — Gemini CLI Guide
+# Mechadomo — Gemini CLI Guide
 
 Read [`AGENTS.md`](AGENTS.md) and [`catalog.json`](catalog.json) (plus optional gitignored `catalog.local.json`) first — they are the canonical agent entrypoint and app registry for this monorepo.
 

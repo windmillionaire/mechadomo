@@ -88,7 +88,7 @@ def render_lab_html(
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%2311645c'/%3E%3Cg fill='%23ffffff'%3E%3Crect x='3' y='3' width='4.2' height='4.2' rx='1'/%3E%3Crect x='8.8' y='3' width='4.2' height='4.2' rx='1'/%3E%3Crect x='3' y='8.8' width='4.2' height='4.2' rx='1'/%3E%3Crect x='8.8' y='8.8' width='4.2' height='4.2' rx='1'/%3E%3C/g%3E%3C/svg%3E">
-  <title>Personal Toolbox — UI Component Lab</title>
+  <title>Mechadomo — UI Component Lab</title>
   {head_tags}
   <style>
     /* Lab-only preview framing (scoped strictly to /_toolbox/lab) */
@@ -281,7 +281,7 @@ def render_lab_html(
 <body>
   <header class="lab-bar">
     <div class="lab-bar-group">
-      <strong class="brand-name">Personal Toolbox UI Lab</strong>
+      <strong class="brand-name">Mechadomo UI Lab</strong>
       <span class="lab-hash" id="lab-ui-hash">v/{html.escape(ui_hash)}</span>
     </div>
     <div class="lab-bar-group">

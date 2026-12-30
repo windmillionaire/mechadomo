@@ -827,7 +827,7 @@ def test_cli_deploy_run_dry_run_execution_and_error_paths(
     )
     assert rc_dry_human == EXIT_OK
     dry_human_txt = capsys.readouterr().out
-    assert "Personal Toolbox Deploy Run (dry-run)" in dry_human_txt
+    assert "Mechadomo Deploy Run (dry-run)" in dry_human_txt
     assert "run-wake-gate" in dry_human_txt
 
     # 4. Successful full --all run invokes portal test -> gcloud deploy -> health probe -> worker test -> npm run deploy

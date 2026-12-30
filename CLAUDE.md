@@ -1,4 +1,4 @@
-# Personal Toolbox (Claude Code Guide)
+# Mechadomo (Claude Code Guide)
 
 @AGENTS.md
 @.agents/rules/toolbox-rules.md

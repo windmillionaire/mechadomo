@@ -1,4 +1,4 @@
-"""Personal Toolbox agent-first CLI entrypoint (`./setup.sh`)."""
+"""Mechadomo agent-first CLI entrypoint (`./setup.sh`)."""
 
 from __future__ import annotations
 
@@ -313,7 +313,7 @@ def _build_parser() -> _JSONArgumentParser:
     parser = _JSONArgumentParser(
         prog="./setup.sh",
         description=(
-            "Personal Toolbox unified installer, process manager, diagnostics, "
+            "Mechadomo unified installer, process manager, diagnostics, "
             "customization, and backup CLI."
         ),
     )
@@ -357,7 +357,7 @@ def _build_parser() -> _JSONArgumentParser:
     p_install = subparsers.add_parser(
         "install",
         parents=[json_parent],
-        help="Install or update Personal Toolbox apps (default when no subcommand is given).",
+        help="Install or update Mechadomo apps (default when no subcommand is given).",
     )
     p_install.add_argument(
         "--agent",
@@ -1313,7 +1313,7 @@ def _print_schema_human(schema: dict[str, Any]) -> None:
 
 
 def _print_doctor_human(report: dict[str, Any]) -> None:
-    print(f"Personal Toolbox Doctor — {report['status'].upper()}")
+    print(f"Mechadomo Doctor — {report['status'].upper()}")
     for item in report.get("shared_checks", []):
         tag = {"ok": "OK  ", "warn": "WARN", "error": "FAIL"}.get(item["status"], "INFO")
         print(f"  [{tag}] {item['name']}: {item['detail']}")
@@ -1343,7 +1343,7 @@ def _print_process_human(command: str, payload: dict[str, Any]) -> None:
             print(payload["note"])
         return
 
-    print(f"Personal Toolbox `{command}` — {str(payload.get('status', 'ok')).upper()}")
+    print(f"Mechadomo `{command}` — {str(payload.get('status', 'ok')).upper()}")
     for key, info in (payload.get("apps") or {}).items():
         if not isinstance(info, dict):
             continue
@@ -1368,7 +1368,7 @@ def _print_feedback_list_human(payload: dict[str, Any]) -> None:
     source = payload.get("source", "local")
     items = payload.get("items") or []
     local_queued = payload.get("local_outbox_queued") or []
-    print(f"Personal Toolbox Feedback ({source}) — {len(items)} item(s)")
+    print(f"Mechadomo Feedback ({source}) — {len(items)} item(s)")
     for item in items:
         trig = " [User Request]" if item.get("trigger") == "user_request" else ""
         occ = f" ({item['occurrences']}x)" if int(item.get("occurrences") or 1) > 1 else ""
@@ -1428,7 +1428,7 @@ def _print_users_human(payload: dict[str, Any]) -> None:
         emit_agent_result(payload, json_output=False)
         return
     action = payload.get("action", "list")
-    print(f"Personal Toolbox Users ({action})")
+    print(f"Mechadomo Users ({action})")
     for key, info in (payload.get("apps") or {}).items():
         admins = ", ".join(info.get("admins") or []) or "(none)"
         members = ", ".join(info.get("members") or []) or "(none)"
@@ -1441,7 +1441,7 @@ def _print_deploy_human(payload: dict[str, Any]) -> None:
     if action == "run":
         targets = ", ".join(payload.get("targets") or []) or "(none)"
         mode = "dry-run" if payload.get("dry_run") else ("ok" if payload.get("ok") else "failed")
-        print(f"Personal Toolbox Deploy Run ({mode}) — targets: {targets}")
+        print(f"Mechadomo Deploy Run ({mode}) — targets: {targets}")
         if payload.get("dry_run"):
             plan = payload.get("plan") or {}
             for target, spec in plan.items():
@@ -1482,7 +1482,7 @@ def _print_deploy_human(payload: dict[str, Any]) -> None:
                 print(f"Hint:  {payload['hint']}")
         return
 
-    print(f"Personal Toolbox Deploy Registry ({action}) — {deploy_file}")
+    print(f"Mechadomo Deploy Registry ({action}) — {deploy_file}")
     cfg = payload.get("config") or {}
     sources = payload.get("sources") or {}
     if cfg:
@@ -1518,7 +1518,7 @@ def _print_deploy_human(payload: dict[str, Any]) -> None:
 
 def _prompt_interactive_answers(root: Path) -> dict[str, Any]:
     cat = load_catalog(root)
-    print("Personal Toolbox Interactive Setup")
+    print("Mechadomo Interactive Setup")
     print("Non-secret choices are asked here; API keys and OAuth IDs open once in a local browser vault.\n")
     print("Available apps:", ", ".join(cat.apps.keys()))
     apps_raw = input("Apps to enable (comma-separated or 'all') [all]: ").strip() or "all"

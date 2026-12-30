@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "personal-toolbox-core"
 version = "1.0.0"
-description = "Shared runtime, auth, config, sandbox, bridge, override, and hygiene helpers for Personal Toolbox apps"
+description = "Shared runtime, auth, config, sandbox, bridge, override, and hygiene helpers for Mechadomo apps"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

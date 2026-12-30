@@ -1,6 +1,6 @@
 # Hosting Options, Prerequisites, and Rough Costs
 
-All Personal Toolbox apps (listed in [`catalog.json`](../catalog.json) plus optional gitignored `catalog.local.json`) are lightweight Python FastAPI + SQLite web servers (~50–80 MB RAM each at rest) built on shared `packages/toolbox-core` that share a single ephemeral Docker sandbox image (`study-agent:latest` / `suite-agent:latest`, capped at 2 GiB RAM / 1.5 CPU per active AI turn). Because AI inference runs through Google's API, **no GPU is required**.
+All Mechadomo apps (listed in [`catalog.json`](../catalog.json) plus optional gitignored `catalog.local.json`) are lightweight Python FastAPI + SQLite web servers (~50–80 MB RAM each at rest) built on shared `packages/toolbox-core` that share a single ephemeral Docker sandbox image (`study-agent:latest` / `suite-agent:latest`, capped at 2 GiB RAM / 1.5 CPU per active AI turn). Because AI inference runs through Google's API, **no GPU is required**.
 
 ## Host Machine Requirements
 

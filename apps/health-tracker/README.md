@@ -2,7 +2,7 @@
 
 # Health Tracker
 
-Offline-capable PWA health logger, lab PDF & consent-gated screenshot extractor, lag-aware correlation explorer, N-of-1 habits & experiments, and AI Health Advisor in the [Personal Toolbox](../../README.md) suite.
+Offline-capable PWA health logger, lab PDF & consent-gated screenshot extractor, lag-aware correlation explorer, N-of-1 habits & experiments, and AI Health Advisor in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

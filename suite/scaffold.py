@@ -1,4 +1,4 @@
-"""Scaffold thin, battery-powered Personal Toolbox apps (`advisor` | `studio` | `minimal`)."""
+"""Scaffold thin, battery-powered Mechadomo apps (`advisor` | `studio` | `minimal`)."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _py_docstring(text: str) -> str:
 
 
 def _render_pyproject(key: str, name: str) -> str:
-    desc_literal = json.dumps(f"{name} — Personal Toolbox app", ensure_ascii=False)
+    desc_literal = json.dumps(f"{name} — Mechadomo app", ensure_ascii=False)
     return (
         '[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n'
         f'[project]\nname = "toolbox-{key}"\nversion = "0.1.0"\n'

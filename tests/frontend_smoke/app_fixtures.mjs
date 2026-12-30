@@ -65,7 +65,7 @@ export function makePublicConfig(appKey, appName) {
   return {
     app_key: appKey,
     app_name: appName,
-    hub_title: "Personal Toolbox",
+    hub_title: "Mechadomo",
     google_oauth_client_id: TEST_CLIENT_ID,
     google_client_id: TEST_CLIENT_ID,
     googleClientId: TEST_CLIENT_ID,
@@ -186,7 +186,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
           ],
           accents: PORTAL_ACCENTS,
           catalog_apps: PORTAL_ACCENTS,
-          hub_title: "Personal Toolbox",
+          hub_title: "Mechadomo",
         });
       }
       const extra = {};

@@ -2,7 +2,7 @@
 
 # Learn
 
-Mobile-first curiosity and rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, searchable Atlas & Reading/Watch Shelf, and an AI Guide in the [Personal Toolbox](../../README.md) suite.
+Mobile-first curiosity and rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, searchable Atlas & Reading/Watch Shelf, and an AI Guide in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

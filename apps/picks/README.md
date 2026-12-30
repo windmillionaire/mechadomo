@@ -2,7 +2,7 @@
 
 # Picks
 
-Interactive, taste-driven Book & Movie discovery PWA with verified covers, trailers, deterministic library filtering, and an AI Curator drawer in the [Personal Toolbox](../../README.md) suite.
+Interactive, taste-driven Book & Movie discovery PWA with verified covers, trailers, deterministic library filtering, and an AI Curator drawer in the [Mechadomo](../../README.md) suite.
 
 ## Highlights
 

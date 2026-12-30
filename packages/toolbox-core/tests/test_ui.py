@@ -370,7 +370,7 @@ def test_mount_toolbox_ui_enables_lab_via_env(monkeypatch: pytest.MonkeyPatch) -
     client = TestClient(app)
     r = client.get("/_toolbox/lab")
     assert r.status_code == 200
-    assert "Personal Toolbox UI Lab" in r.text
+    assert "Mechadomo UI Lab" in r.text
 
 
 def test_create_lab_app_serves_showcase_and_mock_extract(tmp_path: Path) -> None:

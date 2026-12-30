@@ -1,4 +1,4 @@
-# Personal Toolbox
+# Mechadomo
 
 A private, self-hosted personal software platform and suite of **13 AI-powered web apps** for individuals and households — built on a single shared backend, UI kit, and sandboxed AI agent chassis.
 
@@ -88,10 +88,10 @@ The repo ships discovery entrypoints for every major local coding agent (`AGENTS
 
 > **Runtime stack note:** Any local coding agent can install, customize, or scaffold apps in this repo, while the running web apps themselves are built on Google's stack (Google Sign-In, the Gemini API, and sandboxed Antigravity `agy` containers). Because the agent runner and extraction layer are mostly centralized in `packages/toolbox-core` and `docker/agent.Dockerfile` (plus a few app-specific direct Gemini/`agy` helpers in `learn`, `picks`, `decisions`, `schedule`, `spending`, and `language`), forking to swap in Claude or OpenAI at runtime is feasible — just not an out-of-the-box config toggle.
 
-**To install and configure Toolbox**, paste this into your local agent on the host machine:
+**To install and configure Mechadomo**, paste this into your local agent on the host machine:
 
 ```text
-Clone https://github.com/windmillionaire/toolbox into a local folder, read
+Clone https://github.com/windmillionaire/mechadomo into a local folder, read
 AGENTS.md and catalog.json, and tell me what apps and hosting/backup options I
 can install and how to set them up. Never ask me to paste API keys, OAuth
 credentials, secrets, or raw bank/financial CSV rows into chat.
@@ -100,7 +100,7 @@ credentials, secrets, or raw bank/financial CSV rows into chat.
 **To build your own app on the same platform later**, just ask your agent:
 
 ```text
-Scaffold a new Personal Toolbox app called "Home Maintenance" using ./setup.sh
+Scaffold a new Mechadomo app called "Home Maintenance" using ./setup.sh
 scaffold, follow .agents/skills/toolbox-ux and toolbox-hosting, and wire up a
 recurring task tracker with an AI Advisor.
 ```

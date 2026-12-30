@@ -1,6 +1,6 @@
 # Backup, Restore & Safe Update Guide (WAL-Safe SQLite + Uploads + Overlay)
 
-All Personal Toolbox apps (see [`catalog.json`](../catalog.json) + optional gitignored `catalog.local.json`) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`, `lessons/`) and any local drop-in customizations (`data/custom_*`, including `custom_prompt.md`, `custom_parsers.py`, and `custom_broker_parsers.py`).
+All Mechadomo apps (see [`catalog.json`](../catalog.json) + optional gitignored `catalog.local.json`) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`, `lessons/`) and any local drop-in customizations (`data/custom_*`, including `custom_prompt.md`, `custom_parsers.py`, and `custom_broker_parsers.py`).
 
 Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt database if a write happens mid-copy. `./setup.sh backup` solves this safely with zero downtime, atomic `fcntl.flock` locking (`.setup/backup.lock` + `/run/suite-backup/active.lock` so idle auto-shutdown never interrupts a backup), and per-scope content digests (`digests_by_scope`) so `--if-changed` works accurately for both full-suite and single-app runs.
 

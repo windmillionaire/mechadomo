@@ -4,14 +4,14 @@ description: >-
   Host architecture, `packages/toolbox-core` app contract, rootless
   `systemd --user` + `ops/generated/apply-host.sh`, Cloudflare Tunnel,
   optional Wake Portal / Web Push (`wake-setup`/`push-setup`), and WAL-safe
-  backup/restore runbook for Personal Toolbox web apps. Use whenever deploying,
+  backup/restore runbook for Mechadomo web apps. Use whenever deploying,
   exposing, updating, backing up, scaffolding/adding a new app, or
-  troubleshooting a Toolbox app, subdomain, systemd service, or idle rule.
+  troubleshooting a Mechadomo app, subdomain, systemd service, or idle rule.
 ---
 
-# Personal Toolbox Hosting & App Contract
+# Mechadomo Hosting & App Contract
 
-Conventions and procedures for hosting multi-user Personal Toolbox web apps on a Linux host (home mini-PC, always-on VPS, or on-demand GCE VM) behind Cloudflare Tunnel and optional Wake Portal (`portal/` + `worker/` + `host/`).
+Conventions and procedures for hosting multi-user Mechadomo web apps on a Linux host (home mini-PC, always-on VPS, or on-demand GCE VM) behind Cloudflare Tunnel and optional Wake Portal (`portal/` + `worker/` + `host/`).
 
 ## Host Architecture Overview
 

@@ -1,4 +1,4 @@
-"""Machine-readable catalog loader and live status inspector for Personal Toolbox."""
+"""Machine-readable catalog loader and live status inspector for Mechadomo."""
 
 from __future__ import annotations
 
@@ -452,7 +452,7 @@ def load_catalog(root_dir: Path | None = None) -> Catalog:
 
     return Catalog(
         schema_version=int(raw.get("schema_version") or 1),
-        suite_name=str(raw.get("suite_name") or "Personal Toolbox"),
+        suite_name=str(raw.get("suite_name") or "Mechadomo"),
         repo_url=str(raw.get("repo_url") or ""),
         sandbox=sandbox,
         apps=apps,
