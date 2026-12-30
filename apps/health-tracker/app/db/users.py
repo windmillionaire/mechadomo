@@ -1,10 +1,9 @@
-"""Users, profiles, nudges, omni receipts, and API usage persistence."""
+"""Users, profiles, nudges, and omni receipts persistence."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
 from typing import Any
 
 from app.db.schema import (
@@ -186,59 +185,3 @@ class UsersMixin(BaseDatabase):
                 return False
             self.update_profile(user_id, {"nudge_notes": kept})
             return True
-
-    def record_usage(
-        self,
-        user_id: str,
-        *,
-        workflow: str,
-        model: str,
-        auth_mode: str,
-        usage: dict[str, int] | None,
-    ) -> None:
-        u = usage or {}
-        in_tok = int(u.get("input_tokens") or 0)
-        out_tok = int(u.get("output_tokens") or 0)
-        cached = int(u.get("cached_tokens") or 0)
-        # Rough blended Gemini API estimate for cap accounting when auth_mode == api_key
-        est_usd = round(((max(0, in_tok - cached) * 1.25 + cached * 0.30 + out_tok * 5.0) / 1_000_000), 5)
-        with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO usage_events (
-                    id, user_id, workflow, model, auth_mode,
-                    input_tokens, output_tokens, cached_tokens, est_usd, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (new_id("use"), user_id, workflow, model, auth_mode, in_tok, out_tok, cached, est_usd, utc_now()),
-            )
-
-    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
-        month_prefix = datetime.now(UTC).strftime("%Y-%m")
-        with self.connect() as conn:
-            if user_id:
-                row = conn.execute(
-                    """
-                    SELECT
-                      COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tokens,
-                      COALESCE(SUM(est_usd), 0.0) AS total_usd
-                    FROM usage_events
-                    WHERE user_id = ? AND auth_mode = 'api_key' AND created_at LIKE ?
-                    """,
-                    (user_id, f"{month_prefix}%"),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """
-                    SELECT
-                      COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tokens,
-                      COALESCE(SUM(est_usd), 0.0) AS total_usd
-                    FROM usage_events
-                    WHERE auth_mode = 'api_key' AND created_at LIKE ?
-                    """,
-                    (f"{month_prefix}%",),
-                ).fetchone()
-            return {
-                "total_tokens": int(row["total_tokens"] or 0),
-                "total_usd": round(float(row["total_usd"] or 0.0), 4),
-            }

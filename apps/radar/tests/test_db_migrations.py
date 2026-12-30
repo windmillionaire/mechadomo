@@ -155,3 +155,64 @@ def test_radar_rmw_methods_atomic_inside_transaction(tmp_path: Path) -> None:
     assert p_after is not None and p_after["notes"] == "" and p_after["visit_count"] == 0
     assert e_after is not None and e_after["notes"] == ""
     assert db.get_preferences(email)["home_city"] == "New York"
+
+
+def test_radar_advisor_store_contract(tmp_path: Path) -> None:
+    from toolbox_core.advisor_store import AdvisorStoreMixin
+
+    db = RadarDB(tmp_path / "radar_advisor.db")
+    assert isinstance(db, AdvisorStoreMixin)
+    alice, bob = "alice@example.com", "bob@example.com"
+
+    # Non-mutating get_thread never creates phantom rows on missing ID
+    assert db.get_thread(alice, "thr_missing") is None
+    assert db.list_threads(alice) == []
+
+    th = db.create_thread(alice)
+    assert db.get_or_create_thread(alice, th["id"])["id"] == th["id"]
+    assert db.get_thread(bob, th["id"]) is None
+    assert db.update_thread_conversation_id(alice, th["id"], "conv_1") is True
+    loaded = db.get_thread(alice, th["id"])
+    assert loaded is not None and loaded["conversation_id"] == "conv_1"
+
+    db.append_message(alice, th["id"], role="user", content="Find jazz bars in Brooklyn")
+    titled = db.get_thread(alice, th["id"])
+    assert titled is not None and titled["title"] == "Find jazz bars in Brooklyn"
+
+    asst = db.append_message(
+        alice,
+        th["id"],
+        role="assistant",
+        content="Try Smalls.",
+        tool_trace=[{"tool": "places_search", "status": "ok"}],
+        proposals=[{"id": "prop_r1", "action": "save_place", "title": "Save Smalls", "payload": {"name": "Smalls"}}],
+        model="gemini-helium",
+    )
+    assert len(db.list_messages(alice, th["id"])) == 2
+    found = db.find_advisor_proposal(alice, "prop_r1")
+    assert found is not None and found[0] == asst["id"]
+    assert db.find_advisor_proposal(bob, "prop_r1") is None
+
+    # Atomic rollback of append_message + replace_advisor_proposal inside transaction
+    with pytest.raises(RuntimeError, match="abort"):
+        with db.transaction():
+            db.append_message(alice, th["id"], role="user", content="Rolled back")
+            assert db.replace_advisor_proposal(alice, "prop_r1", {**found[1], "status": "applied"}) is True
+            raise RuntimeError("abort")
+
+    assert len(db.list_messages(alice, th["id"])) == 2
+    after_rb = db.find_advisor_proposal(alice, "prop_r1")
+    assert after_rb is not None and after_rb[1]["status"] == "pending"
+
+    assert db.replace_advisor_proposal(alice, "prop_r1", {**found[1], "status": "applied"}) is True
+    after_ok = db.find_advisor_proposal(alice, "prop_r1")
+    assert after_ok is not None and after_ok[1]["status"] == "applied"
+
+    db.record_usage(alice, workflow="advisor_chat", model="gemini-helium", usage={"input_tokens": 300, "output_tokens": 200})
+    u = db.get_monthly_usage(alice)
+    assert u["total_tokens"] == 500 and u["cost_usd"] > 0
+    assert db.get_monthly_usage(None)["total_tokens"] == 500
+
+    assert db.delete_thread(bob, th["id"]) is False
+    assert db.delete_thread(alice, th["id"]) is True
+    assert db.get_thread(alice, th["id"]) is None

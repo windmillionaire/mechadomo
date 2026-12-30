@@ -165,3 +165,61 @@ def test_focus_rmw_methods_participate_in_atomic_transactions(tmp_path: Path) ->
     assert refreshed_pulse["note"] == "start"
     refreshed_exp = db.get_experiment(uid, exp["id"])
     assert refreshed_exp is not None and refreshed_exp["status"] == "active"
+
+
+def test_focus_advisor_store_contract(tmp_path: Path) -> None:
+    from toolbox_core.advisor_store import AdvisorStoreMixin
+
+    db = FocusDB(tmp_path / "focus_advisor.db")
+    assert isinstance(db, AdvisorStoreMixin)
+    u1 = db.upsert_user(email="alice@example.com", name="Alice", picture="", role="admin")["id"]
+    u2 = db.upsert_user(email="bob@example.com", name="Bob", picture="", role="member")["id"]
+
+    # Non-mutating get_thread never creates phantom rows on missing ID
+    assert db.get_thread(u1, "thr_missing") is None
+    assert db.list_threads(u1) == []
+
+    th = db.create_thread(u1)
+    assert db.get_or_create_thread(u1, th["id"])["id"] == th["id"]
+    assert db.get_thread(u2, th["id"]) is None
+    assert db.update_thread_conversation_id(u1, th["id"], "conv_f1") is True
+    loaded = db.get_thread(u1, th["id"])
+    assert loaded is not None and loaded["conversation_id"] == "conv_f1"
+
+    db.append_message(u1, th["id"], role="user", content="Spot afternoon crash patterns")
+    asst = db.append_message(
+        u1,
+        th["id"],
+        role="assistant",
+        content="Try an earlier walk.",
+        proposals=[{"id": "prop_f1", "action": "start_experiment", "title": "Afternoon Walk", "payload": {"title": "Walk", "rule_text": "Walk 10m"}}],
+        model="gemini-helium",
+    )
+    assert len(db.list_messages(u1, th["id"])) == 2
+    found = db.find_advisor_proposal(u1, "prop_f1")
+    assert found is not None and found[0] == asst["id"]
+    assert db.find_advisor_proposal(u2, "prop_f1") is None
+
+    with pytest.raises(RuntimeError, match="abort"):
+        with db.transaction():
+            db.append_message(u1, th["id"], role="user", content="Rolled back")
+            assert db.replace_advisor_proposal(u1, "prop_f1", {**found[1], "status": "applied"}) is True
+            raise RuntimeError("abort")
+
+    assert len(db.list_messages(u1, th["id"])) == 2
+    after_rb = db.find_advisor_proposal(u1, "prop_f1")
+    assert after_rb is not None and after_rb[1]["status"] == "pending"
+
+    assert db.replace_advisor_proposal(u1, "prop_f1", {**found[1], "status": "applied"}, applied_result={"exp_id": "e1"}) is True
+    after_ok = db.find_advisor_proposal(u1, "prop_f1")
+    assert after_ok is not None and after_ok[1]["status"] == "applied" and after_ok[1]["applied_result"] == {"exp_id": "e1"}
+
+    db.record_usage(u1, workflow="advisor_chat", model="gemini-helium", auth_mode="api_key", usage={"input_tokens": 300, "output_tokens": 200})
+    db.record_usage(u1, workflow="advisor_chat", model="gemini-helium", auth_mode="subscription", usage={"input_tokens": 900, "output_tokens": 900})
+    usage = db.get_monthly_usage(u1)
+    assert usage["total_tokens"] == 500 and usage["cost_usd"] > 0
+    assert db.get_monthly_usage(None)["total_tokens"] == 500
+
+    assert db.delete_thread(u2, th["id"]) is False
+    assert db.delete_thread(u1, th["id"]) is True
+    assert db.get_thread(u1, th["id"]) is None

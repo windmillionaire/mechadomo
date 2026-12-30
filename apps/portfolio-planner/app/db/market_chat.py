@@ -3,14 +3,45 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.db.base import BasePortfolioDB
 from app.db.schema import new_id, utc_now
+from toolbox_core.advisor_store import AdvisorStoreConfig, AdvisorStoreMixin
 
 
-class MarketChatMixin(BasePortfolioDB):
+class MarketChatMixin(AdvisorStoreMixin, BasePortfolioDB):
+    ADVISOR_STORE_CONFIG = AdvisorStoreConfig(
+        owner_col="user_id",
+        threads_table="chat_threads",
+        messages_table="chat_messages",
+        proposals_mode="table",
+        proposals_table="chat_proposals",
+        usage_table="usage_logs",
+        conversation_id_col="agy_conversation_id",
+        steps_col="steps_json",
+        model_col=None,
+        message_has_owner_col=True,
+        message_context_col="context_json",
+        proposal_action_col="proposal_type",
+        proposal_has_undo_col=True,
+        proposal_has_meta_col=True,
+        proposal_has_applied_result_col=False,
+        proposal_has_applied_at_col=True,
+        proposal_has_updated_at_col=False,
+        proposal_has_envelope_col=False,
+        default_thread_title="Portfolio Advisor",
+        usage_usd_col="cost_usd",
+        usage_has_workflow_col=True,
+        usage_has_auth_mode_col=True,
+        usage_has_cached_tokens_col=True,
+        usage_has_total_tokens_col=True,
+        usage_has_month_key_col=False,
+        usage_extra_cols=("email", "user_role", "duration_seconds"),
+        include_message_count=True,
+    )
+
     # ── Market Data Cache ─────────────────────────────────────────────────────
 
     def get_market_cache(self, symbols: list[str]) -> dict[str, dict[str, Any]]:
@@ -79,7 +110,117 @@ class MarketChatMixin(BasePortfolioDB):
                 ),
             )
 
-    # ── Chat Threads, Messages, Proposals & Usage ─────────────────────────────
+    # ── Canonical AdvisorStoreMixin Overrides ────────────────────────────────
+
+    def append_message(
+        self,
+        owner: str,
+        thread_id: str,
+        *,
+        role: str,
+        content: str,
+        proposals: Sequence[Mapping[str, Any]] | None = None,
+        tool_trace: Sequence[Mapping[str, Any]] | None = None,
+        steps: Sequence[Mapping[str, Any]] | None = None,
+        model: str = "",
+        usage: Mapping[str, Any] | None = None,
+        context: Mapping[str, Any] | None = None,
+        extra: Mapping[str, Any] | None = None,
+        proposal_extra: Mapping[str, Any] | None = None,
+        auto_title: bool = True,
+    ) -> dict[str, Any]:
+        with self.transaction() as conn:
+            msg = super().append_message(
+                owner,
+                thread_id,
+                role=role,
+                content=content,
+                proposals=proposals,
+                tool_trace=tool_trace,
+                steps=steps,
+                model=model,
+                usage=usage,
+                context=context,
+                extra=extra,
+                proposal_extra=proposal_extra,
+                auto_title=auto_title,
+            )
+            if auto_title and role == "user" and content.strip():
+                trow = conn.execute(
+                    "SELECT title FROM chat_threads WHERE id = ? AND user_id = ?",
+                    (thread_id, self._norm_owner(owner)),
+                ).fetchone()
+                if trow and trow["title"] == "New Thread":
+                    first_line = content.strip().splitlines()[0].strip()
+                    auto_t = (first_line[:52] + "…") if len(first_line) > 52 else first_line
+                    conn.execute(
+                        "UPDATE chat_threads SET title = ?, updated_at = ? WHERE id = ?",
+                        (auto_t or "Portfolio Advisor", utc_now(), thread_id),
+                    )
+            return msg
+
+    def record_usage(
+        self,
+        owner: str,
+        *,
+        workflow: str = "chat",
+        model: str = "",
+        usage: Mapping[str, Any] | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        total_tokens: int | None = None,
+        auth_mode: str = "api_key",
+        cost_usd: float | None = None,
+        extra: Mapping[str, Any] | None = None,
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        norm_owner = self._norm_owner(owner)
+        u = dict(usage or {})
+        eff_in = (
+            input_tokens
+            if input_tokens is not None
+            else (
+                int(u["prompt_tokens"])
+                if "prompt_tokens" in u and "input_tokens" not in u
+                else None
+            )
+        )
+        eff_out = (
+            output_tokens
+            if output_tokens is not None
+            else (
+                int(u["completion_tokens"])
+                if "completion_tokens" in u and "output_tokens" not in u
+                else None
+            )
+        )
+        merged_extra = dict(extra or {})
+        if "email" not in merged_extra or "user_role" not in merged_extra:
+            with self._conn() as conn:
+                urow = conn.execute(
+                    "SELECT email, role FROM users WHERE id = ?",
+                    (norm_owner,),
+                ).fetchone()
+            merged_extra.setdefault("email", str(urow["email"]) if urow else "")
+            merged_extra.setdefault("user_role", str(urow["role"]) if urow else "member")
+        merged_extra.setdefault("duration_seconds", 0.0)
+        return super().record_usage(
+            norm_owner,
+            workflow=workflow,
+            model=model,
+            usage=u or None,
+            input_tokens=eff_in,
+            output_tokens=eff_out,
+            cached_tokens=cached_tokens,
+            total_tokens=total_tokens,
+            auth_mode=auth_mode,
+            cost_usd=cost_usd,
+            extra=merged_extra,
+            created_at=created_at,
+        )
+
+    # ── Legacy Chat Thread, Message, Proposal & Usage Aliases ────────────────
 
     def list_chat_threads(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -98,8 +239,9 @@ class MarketChatMixin(BasePortfolioDB):
             ).fetchall()
             out: list[dict[str, Any]] = []
             for r in rows:
-                d = dict(r)
-                first_msg = str(d.pop("first_user_msg") or "").strip().splitlines()[0] if d.get("first_user_msg") else ""
+                d = self._hydrate_thread_row(r)
+                first_raw = d.pop("first_user_msg", None)
+                first_msg = str(first_raw or "").strip().splitlines()[0] if first_raw else ""
                 if d.get("title") in {"", "Portfolio Advisor"} and first_msg:
                     d["display_title"] = (first_msg[:50] + "…") if len(first_msg) > 50 else first_msg
                 else:
@@ -109,59 +251,16 @@ class MarketChatMixin(BasePortfolioDB):
             return out
 
     def get_chat_thread(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM chat_threads WHERE id = ? AND user_id = ?",
-                (thread_id, user_id),
-            ).fetchone()
-            return dict(row) if row else None
+        return self.get_thread(user_id, thread_id)
 
     def delete_chat_thread(self, user_id: str, thread_id: str) -> bool:
-        with self._conn() as conn:
-            cur = conn.execute(
-                "DELETE FROM chat_threads WHERE id = ? AND user_id = ?",
-                (thread_id, user_id),
-            )
-            return cur.rowcount > 0
+        return self.delete_thread(user_id, thread_id)
 
     def get_or_create_default_thread(self, user_id: str) -> dict[str, Any]:
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM chat_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1",
-                (user_id,),
-            ).fetchone()
-            if row:
-                return dict(row)
-            now = utc_now()
-            tid = new_id("thr")
-            conn.execute(
-                """
-                INSERT INTO chat_threads (id, user_id, title, agy_conversation_id, created_at, updated_at)
-                VALUES (?, ?, 'Portfolio Advisor', '', ?, ?)
-                """,
-                (tid, user_id, now, now),
-            )
-            return dict(conn.execute("SELECT * FROM chat_threads WHERE id = ?", (tid,)).fetchone())
+        return self.get_or_create_thread(user_id, reuse_latest=True)
 
     def reset_chat_thread(self, user_id: str) -> dict[str, Any]:
-        now = utc_now()
-        tid = new_id("thr")
-        with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO chat_threads (id, user_id, title, agy_conversation_id, created_at, updated_at)
-                VALUES (?, ?, 'New Thread', '', ?, ?)
-                """,
-                (tid, user_id, now, now),
-            )
-            return dict(conn.execute("SELECT * FROM chat_threads WHERE id = ?", (tid,)).fetchone())
-
-    def update_thread_conversation_id(self, user_id: str, thread_id: str, conversation_id: str) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE chat_threads SET agy_conversation_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                (conversation_id, utc_now(), thread_id, user_id),
-            )
+        return self.create_thread(user_id, title="New Thread")
 
     def add_chat_message(
         self,
@@ -173,81 +272,18 @@ class MarketChatMixin(BasePortfolioDB):
         steps: list[dict[str, Any]] | None = None,
         context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        now = utc_now()
-        mid = new_id("msg")
-        with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO chat_messages (id, thread_id, user_id, role, content, steps_json, context_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (mid, thread_id, user_id, role, content, json.dumps(steps or []), json.dumps(context or {}), now),
-            )
-            # Auto-title new threads from the first user message
-            if role == "user" and content.strip():
-                trow = conn.execute(
-                    "SELECT title FROM chat_threads WHERE id = ? AND user_id = ?", (thread_id, user_id)
-                ).fetchone()
-                if trow and trow["title"] in {"", "Portfolio Advisor", "New Thread"}:
-                    first_line = content.strip().splitlines()[0].strip()
-                    auto_title = (first_line[:52] + "…") if len(first_line) > 52 else first_line
-                    conn.execute(
-                        "UPDATE chat_threads SET title = ?, updated_at = ? WHERE id = ?",
-                        (auto_title or "Portfolio Advisor", now, thread_id),
-                    )
-                else:
-                    conn.execute("UPDATE chat_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
-            else:
-                conn.execute("UPDATE chat_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
-            row = dict(conn.execute("SELECT * FROM chat_messages WHERE id = ?", (mid,)).fetchone())
-            row["steps"] = json.loads(row.pop("steps_json") or "[]")
-            row["context"] = json.loads(row.pop("context_json") or "{}")
-            return row
-
-    @staticmethod
-    def _hydrate_chat_proposal(raw: dict[str, Any]) -> dict[str, Any]:
-        d = dict(raw)
-        d["payload"] = json.loads(d.pop("payload_json") or "{}")
-        undo_raw = d.pop("undo_payload_json", "") or ""
-        try:
-            d["undo_payload"] = json.loads(undo_raw) if undo_raw else None
-        except json.JSONDecodeError:
-            d["undo_payload"] = None
-        meta_raw = d.pop("meta_json", "") or "{}"
-        try:
-            meta = json.loads(meta_raw)
-            d["meta"] = meta if isinstance(meta, dict) else {}
-        except json.JSONDecodeError:
-            d["meta"] = {}
-        d["action"] = str(d.get("proposal_type") or "")
-        return d
+        return self.append_message(
+            user_id,
+            thread_id,
+            role=role,
+            content=content,
+            steps=steps,
+            context=context,
+            auto_title=True,
+        )
 
     def list_chat_messages(self, user_id: str, thread_id: str, limit: int = 80) -> list[dict[str, Any]]:
-        with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM chat_messages
-                WHERE thread_id = ? AND user_id = ?
-                ORDER BY created_at ASC LIMIT ?
-                """,
-                (thread_id, user_id, limit),
-            ).fetchall()
-            proposals = conn.execute(
-                "SELECT * FROM chat_proposals WHERE thread_id = ? AND user_id = ? ORDER BY created_at ASC",
-                (thread_id, user_id),
-            ).fetchall()
-            props_by_msg: dict[str, list[dict[str, Any]]] = {}
-            for p in proposals:
-                pd = self._hydrate_chat_proposal(dict(p))
-                props_by_msg.setdefault(pd["message_id"], []).append(pd)
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["steps"] = json.loads(d.pop("steps_json") or "[]")
-                d["context"] = json.loads(d.pop("context_json") or "{}")
-                d["proposals"] = props_by_msg.get(d["id"], [])
-                out.append(d)
-            return out
+        return self.list_messages(user_id, thread_id, limit=limit)
 
     def create_chat_proposal(
         self,
@@ -264,81 +300,54 @@ class MarketChatMixin(BasePortfolioDB):
         **_extra: Any,
     ) -> dict[str, Any]:
         now = utc_now()
-        pid = new_id("prp")
+        norm_owner = self._norm_owner(user_id)
         resolved_type = (proposal_type or action or "").strip()
-        with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO chat_proposals (
-                    id, thread_id, message_id, user_id, proposal_type, title, summary,
-                    payload_json, undo_payload_json, meta_json, status, created_at, applied_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'pending', ?, '')
-                """,
-                (
-                    pid,
-                    thread_id,
-                    message_id,
-                    user_id,
-                    resolved_type,
-                    title,
-                    summary,
-                    json.dumps(payload),
-                    json.dumps(meta or {}),
-                    now,
-                ),
+        prop_dict = {
+            "id": new_id("prp"),
+            "action": resolved_type,
+            "title": title,
+            "summary": summary,
+            "payload": payload,
+            "meta": dict(meta or {}),
+            "status": "pending",
+        }
+        with self.transaction() as conn:
+            return self._insert_table_proposal(
+                conn,
+                norm_owner=norm_owner,
+                thread_id=thread_id,
+                message_id=message_id,
+                proposal=prop_dict,
+                now=now,
             )
-            row = dict(conn.execute("SELECT * FROM chat_proposals WHERE id = ?", (pid,)).fetchone())
-            return self._hydrate_chat_proposal(row)
 
     def get_chat_proposal(self, user_id: str, proposal_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM chat_proposals WHERE id = ? AND user_id = ?", (proposal_id, user_id)
-            ).fetchone()
-            if not row:
-                return None
-            return self._hydrate_chat_proposal(dict(row))
+        found = self.find_advisor_proposal(user_id, proposal_id)
+        return found[1] if found is not None else None
 
     def mark_chat_proposal(self, user_id: str, proposal_id: str, status: str) -> dict[str, Any] | None:
-        now = utc_now() if status == "applied" else ""
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE chat_proposals SET status = ?, applied_at = ? WHERE id = ? AND user_id = ?",
-                (status, now, proposal_id, user_id),
-            )
-        return self.get_chat_proposal(user_id, proposal_id)
+        with self.transaction():
+            found = self.find_advisor_proposal(user_id, proposal_id)
+            if found is None:
+                return None
+            updated = dict(found[1])
+            updated["status"] = status
+            updated["applied_at"] = utc_now() if status == "applied" else None
+            self.replace_advisor_proposal(user_id, proposal_id, updated)
+            return self.get_chat_proposal(user_id, proposal_id)
 
     def update_chat_proposal_envelope(
         self, user_id: str, proposal_id: str, envelope: dict[str, Any]
     ) -> dict[str, Any] | None:
-        status = str(envelope.get("status") or "pending")
-        applied_at = str(envelope.get("applied_at") or "")
-        undo_payload = envelope.get("undo_payload")
-        undo_json = json.dumps(undo_payload) if undo_payload is not None else ""
-        meta = envelope.get("meta") if isinstance(envelope.get("meta"), dict) else {}
-        with self._conn() as conn:
-            cur = conn.execute(
-                """
-                UPDATE chat_proposals
-                SET status = ?, applied_at = ?, undo_payload_json = ?, meta_json = ?
-                WHERE id = ? AND user_id = ?
-                """,
-                (status, applied_at, undo_json, json.dumps(meta), proposal_id, user_id),
-            )
-            if cur.rowcount <= 0:
+        with self.transaction():
+            found = self.find_advisor_proposal(user_id, proposal_id)
+            if found is None:
                 return None
-        return self.get_chat_proposal(user_id, proposal_id)
-
-    @staticmethod
-    def _estimate_cost_usd(usage: dict[str, Any], model: str) -> float:
-        inp = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
-        out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
-        cached = int(usage.get("cached_tokens") or 0)
-        uncached = max(0, inp - cached)
-        low_m = (model or "").lower()
-        if "neon" in low_m or "pro" in low_m:
-            return round((uncached * 1.25 + cached * 0.3125 + out * 10.0) / 1_000_000.0, 6)
-        return round((uncached * 0.30 + cached * 0.075 + out * 2.50) / 1_000_000.0, 6)
+            merged = dict(found[1])
+            merged.update(envelope)
+            merged["id"] = proposal_id
+            self.replace_advisor_proposal(user_id, proposal_id, merged)
+            return self.get_chat_proposal(user_id, proposal_id)
 
     def log_usage(
         self,
@@ -353,68 +362,22 @@ class MarketChatMixin(BasePortfolioDB):
         duration_seconds: float,
         cost_usd: float | None = None,
     ) -> None:
-        inp = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
-        out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
-        cached = int(usage.get("cached_tokens") or 0)
-        tot = int(usage.get("total_tokens") or (inp + out))
-        if cost_usd is not None:
-            est_cost = float(cost_usd)
-        elif usage.get("cost_usd") is not None:
-            est_cost = float(usage["cost_usd"])
-        else:
-            est_cost = self._estimate_cost_usd(usage, model)
-        with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO usage_logs (
-                    id, user_id, email, user_role, auth_mode, workflow, model,
-                    input_tokens, output_tokens, cached_tokens, total_tokens,
-                    cost_usd, duration_seconds, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    new_id("usg"),
-                    user_id,
-                    email,
-                    user_role,
-                    auth_mode,
-                    workflow,
-                    model,
-                    inp,
-                    out,
-                    cached,
-                    tot,
-                    round(max(0.0, est_cost), 6),
-                    round(float(duration_seconds), 2),
-                    utc_now(),
-                ),
-            )
+        self.record_usage(
+            user_id,
+            workflow=workflow,
+            model=model,
+            usage=usage,
+            auth_mode=auth_mode,
+            cost_usd=cost_usd,
+            extra={
+                "email": email,
+                "user_role": user_role,
+                "duration_seconds": round(float(duration_seconds), 2),
+            },
+        )
 
     def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
-        prefix = datetime.now(UTC).strftime("%Y-%m")
-        with self._conn() as conn:
-            if user_id:
-                row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
-                    FROM usage_logs WHERE user_id = ? AND created_at LIKE ?
-                    """,
-                    (user_id, f"{prefix}%"),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
-                    FROM usage_logs WHERE created_at LIKE ?
-                    """,
-                    (f"{prefix}%",),
-                ).fetchone()
-            return {
-                "total_tokens": int(row["total_tokens"] or 0),
-                "total_cost_usd": round(float(row["total_cost_usd"] or 0.0), 6),
-            }
+        return self.get_monthly_usage(user_id)
 
     def monthly_token_usage(self, user_id: str) -> int:
-        return int(self.monthly_usage(user_id)["total_tokens"])
+        return int(self.get_monthly_usage(user_id)["total_tokens"])

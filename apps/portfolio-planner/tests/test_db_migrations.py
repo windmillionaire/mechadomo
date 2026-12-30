@@ -218,3 +218,65 @@ def test_portfolio_legacy_user_version_zero_upgrade_backfills_and_idempotency(tm
     db2 = Database(db_path)
     with db2._conn() as conn:
         assert str(conn.execute("SELECT interim_snapshot_id FROM rebalance_actions WHERE id = 'act1'").fetchone()[0]) == ""
+
+
+def test_portfolio_advisor_store_contract(tmp_path: Path) -> None:
+    from toolbox_core.advisor_store import AdvisorStoreMixin
+
+    db = Database(tmp_path / "portfolio_advisor.db")
+    assert isinstance(db, AdvisorStoreMixin)
+    u1 = db.upsert_user(email="alice@example.com", name="Alice", picture="", role="admin")["id"]
+    u2 = db.upsert_user(email="bob@example.com", name="Bob", picture="", role="member")["id"]
+
+    # Non-mutating get_thread never creates phantom rows on missing ID (with or without existing threads)
+    before_ids = [t["id"] for t in db.list_threads(u1)]
+    assert db.get_thread(u1, "thr_missing") is None
+    assert [t["id"] for t in db.list_threads(u1)] == before_ids
+    for tid in before_ids:
+        assert db.delete_thread(u1, tid) is True
+    assert db.get_thread(u1, "thr_missing_empty") is None
+    assert db.list_threads(u1) == []
+
+    th = db.create_thread(u1)
+    assert db.get_or_create_thread(u1, th["id"])["id"] == th["id"]
+    assert db.get_thread(u2, th["id"]) is None
+    assert db.update_thread_conversation_id(u1, th["id"], "conv_pf1") is True
+    loaded = db.get_thread(u1, th["id"])
+    assert loaded is not None and loaded["conversation_id"] == "conv_pf1"
+    assert loaded["agy_conversation_id"] == "conv_pf1"
+
+    db.append_message(u1, th["id"], role="user", content="Rebalance my Roth IRA")
+    asst = db.append_message(
+        u1,
+        th["id"],
+        role="assistant",
+        content="Buy VTI to close drift.",
+        proposals=[{"id": "prop_pf1", "action": "update_policy", "title": "Update Policy", "payload": {"min_trade_usd": 500}}],
+    )
+    assert len(db.list_messages(u1, th["id"])) == 2
+    found = db.find_advisor_proposal(u1, "prop_pf1")
+    assert found is not None and found[0] == asst["id"]
+    assert db.find_advisor_proposal(u2, "prop_pf1") is None
+
+    with pytest.raises(RuntimeError, match="abort"):
+        with db.transaction():
+            db.append_message(u1, th["id"], role="user", content="Rolled back")
+            assert db.replace_advisor_proposal(u1, "prop_pf1", {**found[1], "status": "applied"}) is True
+            raise RuntimeError("abort")
+
+    assert len(db.list_messages(u1, th["id"])) == 2
+    after_rb = db.find_advisor_proposal(u1, "prop_pf1")
+    assert after_rb is not None and after_rb[1]["status"] == "pending"
+
+    assert db.replace_advisor_proposal(u1, "prop_pf1", {**found[1], "status": "applied"}) is True
+    after_ok = db.find_advisor_proposal(u1, "prop_pf1")
+    assert after_ok is not None and after_ok[1]["status"] == "applied"
+
+    db.record_usage(u1, workflow="chat", model="gemini-helium", auth_mode="api_key", usage={"input_tokens": 300, "output_tokens": 200})
+    usage = db.get_monthly_usage(u1)
+    assert usage["total_tokens"] == 500 and usage["cost_usd"] > 0
+    assert db.get_monthly_usage(None)["total_tokens"] == 500
+
+    assert db.delete_thread(u2, th["id"]) is False
+    assert db.delete_thread(u1, th["id"]) is True
+    assert db.get_thread(u1, th["id"]) is None

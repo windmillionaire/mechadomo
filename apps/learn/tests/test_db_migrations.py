@@ -141,3 +141,60 @@ def test_learn_rmw_methods_atomic_inside_transaction(tmp_path: Path) -> None:
     assert refreshed is not None
     assert refreshed["depth_mode"] == "standard"
     assert len(refreshed["sections"]) == 1
+
+
+def test_learn_advisor_store_contract(tmp_path: Path) -> None:
+    from toolbox_core.advisor_store import AdvisorStoreMixin
+
+    db = Database(tmp_path / "learn_advisor.db")
+    assert isinstance(db, AdvisorStoreMixin)
+    u1 = db.upsert_user(email="alice@example.com", name="Alice", role="admin")["id"]
+    u2 = db.upsert_user(email="bob@example.com", name="Bob", role="member")["id"]
+
+    # Non-mutating get_thread never creates phantom rows on missing ID
+    assert db.get_thread(u1, "thr_missing") is None
+    assert db.list_threads(u1) == []
+
+    th = db.create_thread(u1)
+    assert db.get_or_create_thread(u1, th["id"])["id"] == th["id"]
+    assert db.get_thread(u2, th["id"]) is None
+    assert db.update_thread_conversation_id(u1, th["id"], "conv_lrn1") is True
+    loaded = db.get_thread(u1, th["id"])
+    assert loaded is not None and loaded["conversation_id"] == "conv_lrn1"
+
+    db.append_message(u1, th["id"], role="user", content="Explain entropy intuitively")
+    asst = db.append_message(
+        u1,
+        th["id"],
+        role="assistant",
+        content="Entropy counts microstates.",
+        proposals=[{"id": "prop_lrn1", "action": "add_cards", "title": "Add Entropy Card", "payload": {"cards": []}}],
+        model="gemini-helium",
+    )
+    assert len(db.list_messages(u1, th["id"])) == 2
+    found = db.find_advisor_proposal(u1, "prop_lrn1")
+    assert found is not None and found[0] == asst["id"]
+    assert db.find_advisor_proposal(u2, "prop_lrn1") is None
+
+    with pytest.raises(RuntimeError, match="abort"):
+        with db.transaction():
+            db.append_message(u1, th["id"], role="user", content="Rolled back")
+            assert db.replace_advisor_proposal(u1, "prop_lrn1", {**found[1], "status": "applied"}) is True
+            raise RuntimeError("abort")
+
+    assert len(db.list_messages(u1, th["id"])) == 2
+    after_rb = db.find_advisor_proposal(u1, "prop_lrn1")
+    assert after_rb is not None and after_rb[1]["status"] == "pending"
+
+    assert db.replace_advisor_proposal(u1, "prop_lrn1", {**found[1], "status": "applied"}) is True
+    after_ok = db.find_advisor_proposal(u1, "prop_lrn1")
+    assert after_ok is not None and after_ok[1]["status"] == "applied"
+
+    db.record_usage(u1, workflow="advisor_chat", model="gemini-helium", usage={"input_tokens": 250, "output_tokens": 250})
+    usage = db.get_monthly_usage(u1)
+    assert usage["total_tokens"] == 500 and usage["cost_usd"] > 0
+    assert db.get_monthly_usage(None)["total_tokens"] == 500
+
+    assert db.delete_thread(u2, th["id"]) is False
+    assert db.delete_thread(u1, th["id"]) is True
+    assert db.get_thread(u1, th["id"]) is None

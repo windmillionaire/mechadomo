@@ -1,11 +1,11 @@
-"""User accounts, domain preferences, and AI token/spend usage tracking."""
+"""User accounts and domain preferences."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from app.db.schema import BaseDatabase, _loads_json, estimate_cost_usd, new_id, utc_now_iso
+from app.db.schema import BaseDatabase, _loads_json, new_id, utc_now_iso
 
 
 class UsersMixin(BaseDatabase):
@@ -113,74 +113,3 @@ class UsersMixin(BaseDatabase):
                 ),
             )
             return self.get_preferences(user_id)
-
-    def record_usage(
-        self,
-        user_id: str,
-        *,
-        workflow: str,
-        model: str = "",
-        usage: dict[str, Any] | None = None,
-        auth_mode: str = "api_key",
-    ) -> None:
-        u = usage or {}
-        in_tok = int(u.get("input_tokens") or u.get("promptTokenCount") or 0)
-        out_tok = int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0)
-        cached_tok = int(
-            u.get("cached_tokens")
-            or u.get("cache_read_tokens")
-            or u.get("cachedContentTokenCount")
-            or 0
-        )
-        tot_tok = int(u.get("total_tokens") or u.get("totalTokenCount") or (in_tok + out_tok))
-        est_usd = (
-            0.0
-            if auth_mode in {"subscription", "oauth"}
-            else estimate_cost_usd(model, in_tok, out_tok, cached_tok)
-        )
-        with self.connect() as conn:
-            conn.execute(
-                """INSERT INTO usage_events (
-                    id, user_id, workflow, model, auth_mode,
-                    input_tokens, output_tokens, cached_tokens, total_tokens, est_usd, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    new_id("usg"),
-                    user_id,
-                    workflow[:60],
-                    model[:80],
-                    auth_mode[:32],
-                    in_tok,
-                    out_tok,
-                    cached_tok,
-                    tot_tok,
-                    est_usd,
-                    utc_now_iso(),
-                ),
-            )
-
-    def get_monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
-        month_prefix = utc_now_iso()[:7]  # YYYY-MM
-        with self.connect() as conn:
-            if user_id:
-                row = conn.execute(
-                    """SELECT COALESCE(SUM(total_tokens), 0) AS tokens,
-                              COALESCE(SUM(est_usd), 0.0) AS usd,
-                              COUNT(*) AS calls
-                       FROM usage_events WHERE user_id = ? AND created_at LIKE ?""",
-                    (user_id, f"{month_prefix}%"),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """SELECT COALESCE(SUM(total_tokens), 0) AS tokens,
-                              COALESCE(SUM(est_usd), 0.0) AS usd,
-                              COUNT(*) AS calls
-                       FROM usage_events WHERE created_at LIKE ?""",
-                    (f"{month_prefix}%",),
-                ).fetchone()
-        return {
-            "month": month_prefix,
-            "total_tokens": int(row["tokens"] or 0),
-            "est_usd": round(float(row["usd"] or 0.0), 4),
-            "calls": int(row["calls"] or 0),
-        }

@@ -1,30 +1,184 @@
-"""AI Guide drawer threads, messages, and persisted proposal state."""
+"""AI Guide drawer threads, messages, persisted proposal state, and usage metering."""
 
 from __future__ import annotations
 
-import json
+import sqlite3
+from collections.abc import Mapping
 from typing import Any
 
-from app.db.schema import BaseDatabase, _loads_json, new_id, utc_now_iso
+from app.db.schema import BaseDatabase
+from toolbox_core.advisor_store import AdvisorStoreConfig, AdvisorStoreMixin
 from toolbox_core.proposals import extract_proposals_from_text, normalize_proposal
 
 
-class AdvisorMixin(BaseDatabase):
-    def list_advisor_threads(self, user_id: str, *, lesson_id: str | None = None) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            if lesson_id:
+class AdvisorMixin(AdvisorStoreMixin, BaseDatabase):
+    ADVISOR_STORE_CONFIG = AdvisorStoreConfig(
+        owner_col="user_id",
+        threads_table="advisor_threads",
+        messages_table="advisor_messages",
+        proposals_mode="inline_json",
+        proposals_table=None,
+        proposals_col="proposals_json",
+        usage_table="usage_events",
+        conversation_id_col="conversation_id",
+        steps_col="steps_json",
+        model_col="model",
+        message_has_owner_col=True,
+        default_thread_title="Curiosity Guide",
+        thread_extra_cols=("lesson_id", "model"),
+        usage_usd_col="est_usd",
+        usage_has_workflow_col=True,
+        usage_has_auth_mode_col=True,
+        usage_has_cached_tokens_col=True,
+        usage_has_total_tokens_col=True,
+        usage_has_month_key_col=False,
+    )
+
+    def _hydrate_message_row(
+        self,
+        row: sqlite3.Row,
+        *,
+        proposals: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        d = super()._hydrate_message_row(row, proposals=proposals)
+        raw_props = d.get("proposals") or []
+        norm_props: list[dict[str, Any]] = []
+        for p in raw_props:
+            if isinstance(p, dict):
+                try:
+                    norm_props.append(normalize_proposal(p))
+                except Exception:
+                    continue
+        content = str(d.get("content") or "")
+        # Cleanly migrate legacy raw learn-proposal markdown fences on read
+        if str(d.get("role") or "") == "assistant" and not norm_props and "```learn-proposal" in content.lower():
+            clean_content, extracted, _malformed = extract_proposals_from_text(content, "learn-proposal")
+            content = clean_content
+            norm_props = extracted
+        d["content"] = content
+        d["proposals"] = norm_props
+        return d
+
+    def list_threads(
+        self,
+        owner: str,
+        *,
+        limit: int = 40,
+        filters: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        lesson_id = str((filters or {}).get("lesson_id") or "").strip() if filters else ""
+        if lesson_id:
+            norm_owner = self._norm_owner(owner)
+            with self.connect() as conn:
                 rows = conn.execute(
                     """SELECT * FROM advisor_threads
                        WHERE user_id = ? AND (lesson_id = ? OR lesson_id IS NULL)
-                       ORDER BY updated_at DESC LIMIT 30""",
-                    (user_id, lesson_id),
+                       ORDER BY updated_at DESC, rowid DESC LIMIT ?""",
+                    (norm_owner, lesson_id, max(1, int(limit))),
                 ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM advisor_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT 30",
-                    (user_id,),
-                ).fetchall()
-        return [dict(r) for r in rows]
+            return [self._hydrate_thread_row(r) for r in rows]
+        return super().list_threads(owner, limit=limit, filters=filters)
+
+    def create_thread(
+        self,
+        owner: str,
+        *,
+        title: str | None = None,
+        thread_id: str | None = None,
+        conversation_id: str = "",
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        norm_owner = self._norm_owner(owner)
+        sanitized: dict[str, Any] = {}
+        if extra:
+            if "lesson_id" in extra:
+                raw_lid = str(extra["lesson_id"] or "").strip()
+                if raw_lid:
+                    with self.connect() as conn:
+                        ok = conn.execute(
+                            "SELECT id FROM lessons WHERE id = ? AND user_id = ?",
+                            (raw_lid, norm_owner),
+                        ).fetchone()
+                    sanitized["lesson_id"] = raw_lid if ok else None
+                else:
+                    sanitized["lesson_id"] = None
+            if "model" in extra:
+                sanitized["model"] = str(extra["model"] or "")[:80]
+        return super().create_thread(
+            norm_owner,
+            title=title,
+            thread_id=thread_id,
+            conversation_id=conversation_id,
+            extra=sanitized or None,
+        )
+
+    def find_advisor_proposal(
+        self,
+        owner: str,
+        proposal_id: str,
+    ) -> tuple[str, dict[str, Any]] | None:
+        found = super().find_advisor_proposal(owner, proposal_id)
+        if found is None:
+            return None
+        mid, prop = found
+        try:
+            return mid, normalize_proposal(prop)
+        except Exception:
+            return mid, prop
+
+    def record_usage(
+        self,
+        owner: str,
+        *,
+        workflow: str = "chat",
+        model: str = "",
+        usage: Mapping[str, Any] | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        total_tokens: int | None = None,
+        auth_mode: str = "api_key",
+        cost_usd: float | None = None,
+        extra: Mapping[str, Any] | None = None,
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        clean_mode = (auth_mode or "api_key").strip()[:32]
+        resolved_cost = (
+            0.0
+            if (cost_usd is None and clean_mode in {"subscription", "oauth"})
+            else cost_usd
+        )
+        return super().record_usage(
+            owner,
+            workflow=(workflow or "")[:60],
+            model=(model or "")[:80],
+            usage=usage,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            total_tokens=total_tokens,
+            auth_mode=clean_mode,
+            cost_usd=resolved_cost,
+            extra=extra,
+            created_at=created_at,
+        )
+
+    def get_monthly_usage(
+        self,
+        owner: str | None = None,
+        *,
+        month_key: str | None = None,
+    ) -> dict[str, Any]:
+        out = super().get_monthly_usage(owner, month_key=month_key)
+        out["est_usd"] = round(float(out["cost_usd"]), 4)
+        out["calls"] = int(out["events"])
+        return out
+
+    # ── Legacy route/test aliases ────────────────────────────────────────────
+
+    def list_advisor_threads(self, user_id: str, *, lesson_id: str | None = None) -> list[dict[str, Any]]:
+        filters = {"lesson_id": lesson_id} if lesson_id else None
+        return self.list_threads(user_id, limit=30, filters=filters)
 
     def create_advisor_thread(
         self,
@@ -34,67 +188,18 @@ class AdvisorMixin(BaseDatabase):
         title: str = "Curiosity Guide",
         model: str = "",
     ) -> dict[str, Any]:
-        tid = new_id("thr")
-        now = utc_now_iso()
-        with self.connect() as conn:
-            if lesson_id:
-                ok = conn.execute(
-                    "SELECT id FROM lessons WHERE id = ? AND user_id = ?",
-                    (lesson_id, user_id),
-                ).fetchone()
-                if not ok:
-                    lesson_id = None
-            conn.execute(
-                """INSERT INTO advisor_threads
-                   (id, user_id, lesson_id, title, conversation_id, model, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, '', ?, ?, ?)""",
-                (tid, user_id, lesson_id, title.strip()[:120] or "Curiosity Guide", model[:80], now, now),
-            )
-            row = conn.execute("SELECT * FROM advisor_threads WHERE id = ?", (tid,)).fetchone()
-        return dict(row)
+        return self.create_thread(
+            user_id,
+            title=title,
+            extra={"lesson_id": lesson_id, "model": model},
+        )
 
     def get_advisor_thread(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_threads WHERE id = ? AND user_id = ?",
-                (thread_id, user_id),
-            ).fetchone()
-            if not row:
-                return None
-            msgs = conn.execute(
-                "SELECT * FROM advisor_messages WHERE thread_id = ? ORDER BY created_at ASC",
-                (thread_id,),
-            ).fetchall()
-        out = dict(row)
-        messages: list[dict[str, Any]] = []
-        for m in msgs:
-            content = str(m["content"])
-            stored_props = _loads_json(m["proposals_json"], []) if "proposals_json" in m.keys() else []
-            proposals: list[dict[str, Any]] = []
-            for p in stored_props if isinstance(stored_props, list) else []:
-                if isinstance(p, dict):
-                    try:
-                        proposals.append(normalize_proposal(p))
-                    except Exception:
-                        continue
-            # Cleanly migrate legacy raw learn-proposal markdown fences on read
-            if str(m["role"]) == "assistant" and not proposals and "```learn-proposal" in content.lower():
-                clean_content, extracted, _malformed = extract_proposals_from_text(content, "learn-proposal")
-                content = clean_content
-                proposals = extracted
-            messages.append(
-                {
-                    "id": str(m["id"]),
-                    "role": str(m["role"]),
-                    "content": content,
-                    "proposals": proposals,
-                    "steps": _loads_json(m["steps_json"], []),
-                    "model": str(m["model"] or ""),
-                    "created_at": str(m["created_at"]),
-                }
-            )
-        out["messages"] = messages
-        return out
+        thread = self.get_thread(user_id, thread_id)
+        if thread is None:
+            return None
+        thread["messages"] = self.list_messages(user_id, thread_id)
+        return thread
 
     def update_advisor_thread(
         self,
@@ -105,26 +210,14 @@ class AdvisorMixin(BaseDatabase):
         title: str | None = None,
         model: str | None = None,
     ) -> None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_threads WHERE id = ? AND user_id = ?",
-                (thread_id, user_id),
-            ).fetchone()
-            if not row:
-                return
-            conn.execute(
-                """UPDATE advisor_threads
-                   SET conversation_id = ?, title = ?, model = ?, updated_at = ?
-                   WHERE id = ? AND user_id = ?""",
-                (
-                    row["conversation_id"] if conversation_id is None else conversation_id,
-                    row["title"] if title is None else title[:120],
-                    row["model"] if model is None else model[:80],
-                    utc_now_iso(),
-                    thread_id,
-                    user_id,
-                ),
-            )
+        extra = {"model": model[:80]} if model is not None else None
+        self.update_thread(
+            user_id,
+            thread_id,
+            title=title,
+            conversation_id=conversation_id,
+            extra=extra,
+        )
 
     def add_advisor_message(
         self,
@@ -137,105 +230,16 @@ class AdvisorMixin(BaseDatabase):
         steps: list[Any] | None = None,
         model: str = "",
     ) -> dict[str, Any]:
-        mid = new_id("msg")
-        now = utc_now_iso()
-        clean_props = list(proposals or [])
-        with self.connect() as conn:
-            conn.execute(
-                """INSERT INTO advisor_messages
-                   (id, thread_id, user_id, role, content, proposals_json, steps_json, model, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    mid,
-                    thread_id,
-                    user_id,
-                    role,
-                    content,
-                    json.dumps(clean_props, ensure_ascii=False),
-                    json.dumps(steps or [], ensure_ascii=False),
-                    model[:80],
-                    now,
-                ),
-            )
-            conn.execute(
-                "UPDATE advisor_threads SET updated_at = ? WHERE id = ? AND user_id = ?",
-                (now, thread_id, user_id),
-            )
-        return {
-            "id": mid,
-            "role": role,
-            "content": content,
-            "proposals": clean_props,
-            "steps": steps or [],
-            "model": model,
-            "created_at": now,
-        }
-
-    def find_advisor_proposal(
-        self,
-        user_id: str,
-        proposal_id: str,
-    ) -> tuple[str, dict[str, Any]] | None:
-        pid = str(proposal_id or "").strip()
-        if not pid:
-            return None
-        with self.connect() as conn:
-            rows = conn.execute(
-                """SELECT id, proposals_json FROM advisor_messages
-                   WHERE user_id = ? AND role = 'assistant' AND proposals_json != '[]'
-                   ORDER BY created_at DESC LIMIT 200""",
-                (user_id,),
-            ).fetchall()
-        for row in rows:
-            props = _loads_json(row["proposals_json"], [])
-            if not isinstance(props, list):
-                continue
-            for item in props:
-                if isinstance(item, dict) and str(item.get("id") or "") == pid:
-                    try:
-                        return str(row["id"]), normalize_proposal(item)
-                    except Exception:
-                        return str(row["id"]), dict(item)
-        return None
-
-    def replace_advisor_proposal(
-        self,
-        user_id: str,
-        proposal_id: str,
-        updated_proposal: dict[str, Any],
-    ) -> bool:
-        pid = str(proposal_id or "").strip()
-        if not pid:
-            return False
-        with self.connect() as conn:
-            rows = conn.execute(
-                """SELECT id, proposals_json FROM advisor_messages
-                   WHERE user_id = ? AND role = 'assistant' AND proposals_json != '[]'
-                   ORDER BY created_at DESC LIMIT 200""",
-                (user_id,),
-            ).fetchall()
-            for row in rows:
-                props = _loads_json(row["proposals_json"], [])
-                if not isinstance(props, list):
-                    continue
-                replaced = False
-                for idx, item in enumerate(props):
-                    if isinstance(item, dict) and str(item.get("id") or "") == pid:
-                        props[idx] = dict(updated_proposal)
-                        replaced = True
-                        break
-                if replaced:
-                    conn.execute(
-                        "UPDATE advisor_messages SET proposals_json = ? WHERE id = ? AND user_id = ?",
-                        (json.dumps(props, ensure_ascii=False), str(row["id"]), user_id),
-                    )
-                    return True
-        return False
+        return self.append_message(
+            user_id,
+            thread_id,
+            role=role,
+            content=content,
+            proposals=proposals,
+            steps=steps,
+            model=model[:80],
+            auto_title=False,
+        )
 
     def delete_advisor_thread(self, user_id: str, thread_id: str) -> bool:
-        with self.connect() as conn:
-            cur = conn.execute(
-                "DELETE FROM advisor_threads WHERE id = ? AND user_id = ?",
-                (thread_id, user_id),
-            )
-        return cur.rowcount > 0
+        return self.delete_thread(user_id, thread_id)

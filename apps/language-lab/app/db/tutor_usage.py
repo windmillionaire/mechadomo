@@ -3,97 +3,84 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from app.db.base import DatabaseBase
-from app.db.schema import _json_loads, _new_id, current_month_prefix, estimate_cost_usd, utc_now
+from app.db.schema import _json_loads
+from toolbox_core.advisor_store import AdvisorStoreConfig, AdvisorStoreMixin
 
 
-class TutorUsageMixin(DatabaseBase):
+class TutorUsageMixin(AdvisorStoreMixin, DatabaseBase):
     """Tutor threads, chat messages, embedded proposal updates, and monthly usage accounting."""
+
+    ADVISOR_STORE_CONFIG = AdvisorStoreConfig(
+        owner_col="user_id",
+        threads_table="advisor_threads",
+        messages_table="advisor_messages",
+        proposals_mode="inline_json",
+        proposals_table=None,
+        proposals_col="proposals_json",
+        usage_table="usage_logs",
+        conversation_id_col="conversation_id",
+        steps_col="steps_json",
+        model_col="model",
+        message_has_owner_col=True,
+        message_extra_cols=("duration_seconds",),
+        default_thread_title="Language Tutor",
+        thread_extra_cols=("profile_id",),
+        usage_usd_col="estimated_usd",
+        usage_has_workflow_col=True,
+        usage_has_auth_mode_col=True,
+        usage_has_cached_tokens_col=True,
+        usage_has_total_tokens_col=False,
+        usage_has_month_key_col=True,
+    )
 
     # ── AI Tutor Threads & Messages ──
 
-    def list_threads(self, user_id: str, profile_id: str = "") -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            if profile_id:
+    def list_threads(
+        self,
+        owner: str,
+        profile_id: str = "",
+        *,
+        limit: int = 40,
+        filters: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        eff_profile = str(profile_id or (filters.get("profile_id") if filters else "") or "").strip()
+        if eff_profile:
+            norm_owner = self._norm_owner(owner)
+            with self.connect() as conn:
                 rows = conn.execute(
                     """SELECT * FROM advisor_threads
                        WHERE user_id = ? AND (profile_id = ? OR profile_id = '')
-                       ORDER BY updated_at DESC""",
-                    (user_id, profile_id),
+                       ORDER BY updated_at DESC, rowid DESC LIMIT ?""",
+                    (norm_owner, eff_profile, max(1, int(limit))),
                 ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM advisor_threads WHERE user_id = ? ORDER BY updated_at DESC",
-                    (user_id,),
-                ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._hydrate_thread_row(r) for r in rows]
+        return super().list_threads(owner, limit=limit, filters=filters)
 
-    def create_thread(self, user_id: str, profile_id: str, title: str = "Language Tutor") -> dict[str, Any]:
-        tid = _new_id("thr")
-        now = utc_now()
-        with self.connect() as conn:
-            conn.execute(
-                """INSERT INTO advisor_threads (id, user_id, profile_id, title, conversation_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, '', ?, ?)""",
-                (tid, user_id, profile_id, title.strip()[:100] or "Language Tutor", now, now),
-            )
-            row = conn.execute("SELECT * FROM advisor_threads WHERE id = ?", (tid,)).fetchone()
-            assert row is not None
-            return dict(row)
-
-    def get_thread(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_threads WHERE user_id = ? AND id = ?",
-                (user_id, thread_id),
-            ).fetchone()
-            return dict(row) if row else None
-
-    def update_thread(
+    def create_thread(
         self,
-        user_id: str,
-        thread_id: str,
-        *,
+        owner: str,
+        profile_id: str = "",
         title: str | None = None,
-        conversation_id: str | None = None,
-    ) -> None:
-        updates: dict[str, Any] = {"updated_at": utc_now()}
-        if title is not None:
-            updates["title"] = title.strip()[:100]
-        if conversation_id is not None:
-            updates["conversation_id"] = conversation_id.strip()
-        cols = ", ".join(f"{k} = ?" for k in updates)
-        with self.connect() as conn:
-            conn.execute(
-                f"UPDATE advisor_threads SET {cols} WHERE user_id = ? AND id = ?",
-                (*updates.values(), user_id, thread_id),
-            )
-
-    def delete_thread(self, user_id: str, thread_id: str) -> bool:
-        with self.connect() as conn:
-            cur = conn.execute(
-                "DELETE FROM advisor_threads WHERE user_id = ? AND id = ?",
-                (user_id, thread_id),
-            )
-            return cur.rowcount > 0
-
-    def list_messages(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                """SELECT * FROM advisor_messages
-                   WHERE user_id = ? AND thread_id = ?
-                   ORDER BY created_at ASC""",
-                (user_id, thread_id),
-            ).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["proposals"] = _json_loads(d.pop("proposals_json", "[]"), [])
-            d["steps"] = _json_loads(d.pop("steps_json", "[]"), [])
-            out.append(d)
-        return out
+        *,
+        thread_id: str | None = None,
+        conversation_id: str = "",
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        merged_extra = dict(extra or {})
+        if profile_id and "profile_id" not in merged_extra:
+            merged_extra["profile_id"] = profile_id
+        merged_extra.setdefault("profile_id", "")
+        return super().create_thread(
+            owner,
+            title=title[:100] if title is not None else None,
+            thread_id=thread_id,
+            conversation_id=conversation_id,
+            extra=merged_extra,
+        )
 
     def add_message(
         self,
@@ -107,37 +94,17 @@ class TutorUsageMixin(DatabaseBase):
         model: str = "",
         duration_seconds: float = 0.0,
     ) -> dict[str, Any]:
-        mid = _new_id("msg")
-        now = utc_now()
-        with self.connect() as conn:
-            conn.execute(
-                """INSERT INTO advisor_messages (
-                    id, thread_id, user_id, role, content, proposals_json, steps_json,
-                    model, duration_seconds, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    mid,
-                    thread_id,
-                    user_id,
-                    role,
-                    content,
-                    json.dumps(proposals or [], ensure_ascii=False),
-                    json.dumps(steps or [], ensure_ascii=False),
-                    model,
-                    round(float(duration_seconds or 0.0), 2),
-                    now,
-                ),
-            )
-            conn.execute(
-                "UPDATE advisor_threads SET updated_at = ? WHERE id = ?",
-                (now, thread_id),
-            )
-            row = conn.execute("SELECT * FROM advisor_messages WHERE id = ?", (mid,)).fetchone()
-            assert row is not None
-            d = dict(row)
-            d["proposals"] = _json_loads(d.pop("proposals_json", "[]"), [])
-            d["steps"] = _json_loads(d.pop("steps_json", "[]"), [])
-            return d
+        return self.append_message(
+            user_id,
+            thread_id,
+            role=role,
+            content=content,
+            proposals=proposals,
+            steps=steps,
+            model=model,
+            extra={"duration_seconds": round(float(duration_seconds or 0.0), 2)},
+            auto_title=False,
+        )
 
     def update_message_proposals(self, user_id: str, message_id: str, proposals: list[dict[str, Any]]) -> None:
         with self.connect() as conn:
@@ -186,6 +153,8 @@ class TutorUsageMixin(DatabaseBase):
         *,
         message_id: str = "",
     ) -> bool:
+        if not message_id:
+            return self.replace_advisor_proposal(user_id, proposal_id, updated)
         with self.transaction():
             found = self.find_proposal(user_id, proposal_id, message_id=message_id)
             if found is None:
@@ -208,46 +177,33 @@ class TutorUsageMixin(DatabaseBase):
         output_tokens: int = 0,
         cached_tokens: int = 0,
     ) -> None:
-        est = estimate_cost_usd(model, input_tokens, output_tokens, cached_tokens)
-        with self.connect() as conn:
-            conn.execute(
-                """INSERT INTO usage_logs (
-                    id, user_id, workflow, model, auth_mode, input_tokens, output_tokens,
-                    cached_tokens, estimated_usd, month_key, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    _new_id("usg"),
-                    user_id,
-                    workflow,
-                    model,
-                    auth_mode,
-                    int(input_tokens or 0),
-                    int(output_tokens or 0),
-                    int(cached_tokens or 0),
-                    est,
-                    current_month_prefix(),
-                    utc_now(),
-                ),
-            )
+        self.record_usage(
+            user_id,
+            workflow=workflow,
+            model=model,
+            auth_mode=auth_mode,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+        )
 
-    def get_monthly_usage(self, *, month_key: str | None = None, user_id: str | None = None) -> dict[str, Any]:
-        mk = month_key or current_month_prefix()
+    def get_monthly_usage(
+        self,
+        owner: str | None = None,
+        *,
+        month_key: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
+        target_owner = owner if owner is not None else user_id
+        out = super().get_monthly_usage(target_owner, month_key=month_key)
+        mk = out["month"]
         clauses = ["month_key = ?"]
         params: list[Any] = [mk]
-        if user_id:
+        if target_owner:
             clauses.append("user_id = ?")
-            params.append(user_id)
+            params.append(self._norm_owner(target_owner))
         where = " AND ".join(clauses)
         with self.connect() as conn:
-            tot = conn.execute(
-                f"""SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                           COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                           COALESCE(SUM(estimated_usd), 0.0) AS estimated_usd,
-                           COUNT(*) AS calls
-                    FROM usage_logs WHERE {where}""",
-                params,
-            ).fetchone()
             by_wf = conn.execute(
                 f"""SELECT workflow, model, COUNT(*) AS calls,
                            SUM(input_tokens + output_tokens) AS total_tokens,
@@ -257,15 +213,7 @@ class TutorUsageMixin(DatabaseBase):
                     ORDER BY total_tokens DESC""",
                 params,
             ).fetchall()
-        in_tok = int(tot["input_tokens"])
-        out_tok = int(tot["output_tokens"])
-        return {
-            "month": mk,
-            "input_tokens": in_tok,
-            "output_tokens": out_tok,
-            "total_tokens": in_tok + out_tok,
-            "cached_tokens": int(tot["cached_tokens"]),
-            "estimated_usd": round(float(tot["estimated_usd"]), 4),
-            "calls": int(tot["calls"]),
-            "breakdown": [dict(r) for r in by_wf],
-        }
+        out["estimated_usd"] = round(float(out["cost_usd"]), 4)
+        out["calls"] = int(out["events"])
+        out["breakdown"] = [dict(r) for r in by_wf]
+        return out

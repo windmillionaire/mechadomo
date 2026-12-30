@@ -2,87 +2,83 @@
 
 from __future__ import annotations
 
-import json
+import sqlite3
 from typing import Any
 
 from app.db.ledger import LedgerMixin
-from app.db.schema import current_month_prefix, new_id, utc_now_iso
+from toolbox_core.advisor_store import AdvisorStoreConfig, AdvisorStoreMixin
 
 
-class AdvisorMixin(LedgerMixin):
+class AdvisorMixin(AdvisorStoreMixin, LedgerMixin):
+    ADVISOR_STORE_CONFIG = AdvisorStoreConfig(
+        owner_col="user_id",
+        threads_table="advisor_threads",
+        messages_table="advisor_messages",
+        proposals_mode="inline_json",
+        proposals_table=None,
+        proposals_col="proposals_json",
+        usage_table="usage_ledger",
+        conversation_id_col="conversation_id",
+        steps_col="tool_steps_json",
+        model_col="model",
+        message_has_owner_col=False,
+        message_extra_cols=("effort", "input_tokens", "output_tokens", "cached_tokens", "cost_usd"),
+        default_thread_title="New Giving Audit",
+        usage_usd_col="cost_usd",
+        usage_has_workflow_col=False,
+        usage_has_auth_mode_col=True,
+        usage_has_cached_tokens_col=True,
+        usage_has_total_tokens_col=False,
+        usage_has_month_key_col=True,
+        include_message_count=True,
+    )
+
+    def _hydrate_message_row(
+        self,
+        row: sqlite3.Row,
+        *,
+        proposals: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        d = super()._hydrate_message_row(row, proposals=proposals)
+        d["tool_steps"] = d["steps"]
+        return d
+
+    def get_monthly_usage(
+        self,
+        owner: str | None = None,
+        month_key: str | None = None,
+    ) -> dict[str, Any]:
+        out = super().get_monthly_usage(owner, month_key=month_key)
+        out["month_key"] = out["month"]
+        return out
+
+    # ── Legacy route/test aliases ────────────────────────────────────────────
+
     def list_advisor_threads(self, user_id: str) -> list[dict[str, Any]]:
-        with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT t.*, (SELECT COUNT(*) FROM advisor_messages m WHERE m.thread_id = t.id) AS message_count
-                FROM advisor_threads t
-                WHERE t.user_id = ?
-                ORDER BY t.updated_at DESC
-                """,
-                (user_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
+        return self.list_threads(user_id, limit=200)
 
     def create_advisor_thread(self, user_id: str, title: str = "New Giving Audit") -> dict[str, Any]:
-        tid = new_id("thr")
-        now = utc_now_iso()
-        with self._conn() as conn:
-            conn.execute(
-                "INSERT INTO advisor_threads (id, user_id, title, conversation_id, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)",
-                (tid, user_id, title.strip()[:120] or "New Giving Audit", now, now),
-            )
-            row = dict(conn.execute("SELECT * FROM advisor_threads WHERE id = ?", (tid,)).fetchone())
-            row["message_count"] = 0
-            return row
+        return self.create_thread(user_id, title=title)
 
     def get_advisor_thread(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_threads WHERE id = ? AND user_id = ?", (thread_id, user_id)
-            ).fetchone()
-            if not row:
-                return None
-            thread = dict(row)
-            msgs = []
-            for m in conn.execute(
-                "SELECT * FROM advisor_messages WHERE thread_id = ? ORDER BY created_at ASC",
-                (thread_id,),
-            ).fetchall():
-                d = dict(m)
-                try:
-                    d["tool_steps"] = json.loads(d.get("tool_steps_json") or "[]")
-                except json.JSONDecodeError:
-                    d["tool_steps"] = []
-                try:
-                    d["proposals"] = json.loads(d.get("proposals_json") or "[]")
-                except json.JSONDecodeError:
-                    d["proposals"] = []
-                msgs.append(d)
-            thread["messages"] = msgs
-            return thread
+        thread = self.get_thread(user_id, thread_id)
+        if thread is None:
+            return None
+        thread["messages"] = self.list_messages(user_id, thread_id)
+        return thread
 
     def update_advisor_thread(
-        self, user_id: str, thread_id: str, *, title: str | None = None, conversation_id: str | None = None
+        self,
+        user_id: str,
+        thread_id: str,
+        *,
+        title: str | None = None,
+        conversation_id: str | None = None,
     ) -> None:
-        now = utc_now_iso()
-        with self._conn() as conn:
-            if title is not None:
-                conn.execute(
-                    "UPDATE advisor_threads SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                    (title.strip()[:120], now, thread_id, user_id),
-                )
-            if conversation_id is not None:
-                conn.execute(
-                    "UPDATE advisor_threads SET conversation_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                    (conversation_id.strip(), now, thread_id, user_id),
-                )
+        self.update_thread(user_id, thread_id, title=title, conversation_id=conversation_id)
 
     def delete_advisor_thread(self, user_id: str, thread_id: str) -> bool:
-        with self._conn() as conn:
-            cur = conn.execute(
-                "DELETE FROM advisor_threads WHERE id = ? AND user_id = ?", (thread_id, user_id)
-            )
-            return cur.rowcount > 0
+        return self.delete_thread(user_id, thread_id)
 
     def add_advisor_message(
         self,
@@ -99,181 +95,55 @@ class AdvisorMixin(LedgerMixin):
         cached_tokens: int = 0,
         cost_usd: float = 0.0,
     ) -> dict[str, Any]:
-        mid = new_id("msg")
-        now = utc_now_iso()
-        stamped_props = []
-        for idx, p in enumerate(proposals or []):
-            stamped = dict(p)
-            stamped.setdefault("id", f"{mid}_p{idx}")
-            stamped.setdefault("status", "pending")
-            stamped_props.append(stamped)
         with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO advisor_messages
-                (id, thread_id, role, content, model, effort, tool_steps_json, proposals_json,
-                 input_tokens, output_tokens, cached_tokens, cost_usd, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    mid,
-                    thread_id,
-                    role,
-                    content,
-                    model,
-                    effort,
-                    json.dumps(tool_steps or []),
-                    json.dumps(stamped_props),
-                    int(input_tokens),
-                    int(output_tokens),
-                    int(cached_tokens),
-                    float(cost_usd),
-                    now,
-                ),
-            )
-            conn.execute("UPDATE advisor_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
-            row = dict(conn.execute("SELECT * FROM advisor_messages WHERE id = ?", (mid,)).fetchone())
-            row["tool_steps"] = tool_steps or []
-            row["proposals"] = stamped_props
-            return row
+            row = conn.execute(
+                "SELECT user_id FROM advisor_threads WHERE id = ?",
+                (thread_id,),
+            ).fetchone()
+        if row is None:
+            raise LookupError(f"Thread {thread_id!r} not found.")
+        return self.append_message(
+            str(row["user_id"]),
+            thread_id,
+            role=role,
+            content=content,
+            proposals=proposals,
+            tool_trace=tool_steps,
+            model=model,
+            extra={
+                "effort": effort,
+                "input_tokens": int(input_tokens),
+                "output_tokens": int(output_tokens),
+                "cached_tokens": int(cached_tokens),
+                "cost_usd": float(cost_usd),
+            },
+            auto_title=False,
+        )
 
     def find_proposal(self, user_id: str, proposal_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        found = self.find_advisor_proposal(user_id, proposal_id)
+        if found is None:
+            return None
+        mid, prop = found
         with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT m.* FROM advisor_messages m
-                JOIN advisor_threads t ON t.id = m.thread_id
-                WHERE t.user_id = ? AND m.proposals_json LIKE ?
-                """,
-                (user_id, f"%{proposal_id}%"),
-            ).fetchall()
-            for r in rows:
-                try:
-                    props = json.loads(r["proposals_json"] or "[]")
-                except json.JSONDecodeError:
-                    continue
-                for p in props:
-                    if p.get("id") == proposal_id:
-                        return dict(r), p
-        return None
+            row = conn.execute("SELECT * FROM advisor_messages WHERE id = ?", (mid,)).fetchone()
+        if row is None:
+            return None
+        return dict(row), prop
 
     def set_proposal_status(self, user_id: str, proposal_id: str, status: str, result_note: str = "") -> bool:
-        with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT m.id, m.proposals_json FROM advisor_messages m
-                JOIN advisor_threads t ON t.id = m.thread_id
-                WHERE t.user_id = ? AND m.proposals_json LIKE ?
-                """,
-                (user_id, f"%{proposal_id}%"),
-            ).fetchall()
-            for r in rows:
-                try:
-                    props = json.loads(r["proposals_json"] or "[]")
-                except json.JSONDecodeError:
-                    continue
-                changed = False
-                for p in props:
-                    if p.get("id") == proposal_id:
-                        p["status"] = status
-                        if result_note:
-                            p["result_note"] = result_note
-                        changed = True
-                if changed:
-                    conn.execute(
-                        "UPDATE advisor_messages SET proposals_json = ? WHERE id = ?",
-                        (json.dumps(props), r["id"]),
-                    )
-                    return True
-        return False
+        with self.transaction():
+            found = self.find_advisor_proposal(user_id, proposal_id)
+            if found is None:
+                return False
+            _, prop = found
+            updated = dict(prop)
+            updated["status"] = status
+            if result_note:
+                updated["result_note"] = result_note
+            return self.replace_advisor_proposal(user_id, proposal_id, updated)
 
     def replace_proposal(self, user_id: str, proposal_id: str, updated_proposal: dict[str, Any]) -> bool:
-        with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT m.id, m.proposals_json FROM advisor_messages m
-                JOIN advisor_threads t ON t.id = m.thread_id
-                WHERE t.user_id = ? AND m.proposals_json LIKE ?
-                """,
-                (user_id, f"%{proposal_id}%"),
-            ).fetchall()
-            for r in rows:
-                try:
-                    props = json.loads(r["proposals_json"] or "[]")
-                except json.JSONDecodeError:
-                    continue
-                changed = False
-                for idx, p in enumerate(props):
-                    if p.get("id") == proposal_id:
-                        merged = dict(updated_proposal)
-                        merged["id"] = proposal_id
-                        props[idx] = merged
-                        changed = True
-                if changed:
-                    conn.execute(
-                        "UPDATE advisor_messages SET proposals_json = ? WHERE id = ?",
-                        (json.dumps(props), r["id"]),
-                    )
-                    return True
-        return False
-
-    def record_usage(
-        self,
-        user_id: str,
-        *,
-        model: str,
-        auth_mode: str,
-        input_tokens: int,
-        output_tokens: int,
-        cached_tokens: int = 0,
-        cost_usd: float = 0.0,
-    ) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO usage_ledger
-                (id, user_id, month_key, model, auth_mode, input_tokens, output_tokens, cached_tokens, cost_usd, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    new_id("usg"),
-                    user_id,
-                    current_month_prefix(),
-                    model,
-                    auth_mode,
-                    int(input_tokens),
-                    int(output_tokens),
-                    int(cached_tokens),
-                    float(cost_usd),
-                    utc_now_iso(),
-                ),
-            )
-
-    def get_monthly_usage(self, user_id: str | None = None, month_key: str | None = None) -> dict[str, Any]:
-        mk = month_key or current_month_prefix()
-        with self._conn() as conn:
-            if user_id:
-                row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tokens,
-                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
-                    FROM usage_ledger WHERE user_id = ? AND month_key = ?
-                    """,
-                    (user_id, mk),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tokens,
-                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
-                    FROM usage_ledger WHERE month_key = ?
-                    """,
-                    (mk,),
-                ).fetchone()
-            cost = round(float(row["total_cost_usd"] or 0.0), 4)
-            return {
-                "month_key": mk,
-                "total_tokens": int(row["total_tokens"] or 0),
-                "total_cost_usd": cost,
-                "cost_usd": cost,
-            }
+        merged = dict(updated_proposal)
+        merged["id"] = proposal_id
+        return self.replace_advisor_proposal(user_id, proposal_id, merged)

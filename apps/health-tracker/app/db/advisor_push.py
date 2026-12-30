@@ -1,41 +1,79 @@
-"""Advisor threads, messages, proposals, weekly reviews, and Web Push persistence."""
+"""Advisor threads, messages, proposals, weekly reviews, usage metering, and Web Push persistence."""
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Mapping
 from typing import Any
 
 from app.db.schema import (
     BaseDatabase,
-    _json_dumps,
-    _json_loads,
-    _row_to_proposal,
     new_id,
     utc_now,
 )
+from toolbox_core.advisor_store import AdvisorStoreConfig, AdvisorStoreMixin
 
 
-class AdvisorPushMixin(BaseDatabase):
+class AdvisorPushMixin(AdvisorStoreMixin, BaseDatabase):
+    ADVISOR_STORE_CONFIG = AdvisorStoreConfig(
+        owner_col="user_id",
+        threads_table="advisor_threads",
+        messages_table="advisor_messages",
+        proposals_mode="table",
+        proposals_table="advisor_proposals",
+        usage_table="usage_events",
+        conversation_id_col="conversation_id",
+        steps_col="steps_json",
+        model_col="model",
+        message_has_owner_col=True,
+        proposal_action_col="action",
+        proposal_has_undo_col=True,
+        proposal_has_meta_col=True,
+        proposal_has_applied_result_col=False,
+        proposal_has_applied_at_col=True,
+        proposal_has_updated_at_col=False,
+        proposal_has_envelope_col=False,
+        default_thread_title="Health Advisor",
+        thread_extra_cols=("kind", "checkin_date", "checkin_completed_at"),
+        usage_usd_col="est_usd",
+        usage_has_workflow_col=True,
+        usage_has_auth_mode_col=True,
+        usage_has_cached_tokens_col=True,
+        usage_has_total_tokens_col=False,
+        usage_has_month_key_col=False,
+        usage_filter_api_key_only=True,
+    )
+
+    def _hydrate_proposal_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        out = super()._hydrate_proposal_row(row)
+        out["user_id"] = str(row["user_id"])
+        out["meta"].setdefault("v", 1)
+        return out
+
     # ── Advisor Threads, Messages, Proposals & Weekly Reviews ─────────────────
 
     def create_thread(
         self,
-        user_id: str,
-        title: str = "Health Advisor",
+        owner: str,
+        title: str | None = None,
         *,
         kind: str = "general",
         checkin_date: str = "",
+        thread_id: str | None = None,
+        conversation_id: str = "",
+        extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        now = utc_now()
-        tid = new_id("thr")
-        with self.connect() as conn:
-            conn.execute(
-                "INSERT INTO advisor_threads "
-                "(id, user_id, title, kind, checkin_date, checkin_completed_at, conversation_id, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, '', '', ?, ?)",
-                (tid, user_id, title[:120], kind[:32], checkin_date[:10], now, now),
-            )
-            row = conn.execute("SELECT * FROM advisor_threads WHERE id = ?", (tid,)).fetchone()
-            return dict(row)
+        merged_extra = dict(extra or {})
+        merged_extra.setdefault("kind", kind[:32])
+        merged_extra.setdefault("checkin_date", checkin_date[:10])
+        merged_extra.setdefault("checkin_completed_at", "")
+        return super().create_thread(
+            owner,
+            title=title[:120] if title is not None else None,
+            thread_id=thread_id,
+            conversation_id=conversation_id,
+            extra=merged_extra,
+        )
 
     def get_checkin_thread(self, user_id: str, local_date: str) -> dict[str, Any] | None:
         ld = local_date[:10]
@@ -45,7 +83,7 @@ class AdvisorPushMixin(BaseDatabase):
                 "ORDER BY created_at DESC LIMIT 1",
                 (user_id, ld),
             ).fetchone()
-            return dict(row) if row else None
+            return self._hydrate_thread_row(row) if row else None
 
     def get_or_create_checkin_thread(self, user_id: str, local_date: str) -> tuple[dict[str, Any], bool]:
         existing = self.get_checkin_thread(user_id, local_date)
@@ -60,52 +98,7 @@ class AdvisorPushMixin(BaseDatabase):
         return created, True
 
     def mark_checkin_thread_completed(self, user_id: str, thread_id: str) -> None:
-        now = utc_now()
-        with self.connect() as conn:
-            conn.execute(
-                "UPDATE advisor_threads SET checkin_completed_at = ?, updated_at = ? "
-                "WHERE id = ? AND user_id = ?",
-                (now, now, thread_id, user_id),
-            )
-
-    def list_threads(self, user_id: str) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM advisor_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT 40",
-                (user_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
-
-    def get_thread(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_threads WHERE id = ? AND user_id = ?", (thread_id, user_id)
-            ).fetchone()
-            return dict(row) if row else None
-
-    def update_thread(
-        self, user_id: str, thread_id: str, *, title: str | None = None, conversation_id: str | None = None
-    ) -> None:
-        cols = ["updated_at = ?"]
-        vals: list[Any] = [utc_now()]
-        if title is not None:
-            cols.append("title = ?")
-            vals.append(title[:120])
-        if conversation_id is not None:
-            cols.append("conversation_id = ?")
-            vals.append(conversation_id)
-        vals.extend([thread_id, user_id])
-        with self.connect() as conn:
-            conn.execute(
-                f"UPDATE advisor_threads SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals
-            )
-
-    def delete_thread(self, user_id: str, thread_id: str) -> bool:
-        with self.connect() as conn:
-            cur = conn.execute(
-                "DELETE FROM advisor_threads WHERE id = ? AND user_id = ?", (thread_id, user_id)
-            )
-            return cur.rowcount > 0
+        self.update_thread(user_id, thread_id, extra={"checkin_completed_at": utc_now()})
 
     def add_message(
         self,
@@ -117,99 +110,71 @@ class AdvisorPushMixin(BaseDatabase):
         steps: list[dict[str, Any]] | None = None,
         model: str = "",
     ) -> dict[str, Any]:
-        now = utc_now()
-        mid = new_id("msg")
-        with self.connect() as conn:
-            conn.execute(
-                "INSERT INTO advisor_messages (id, thread_id, user_id, role, content, steps_json, model, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (mid, thread_id, user_id, role, content, _json_dumps(steps or []), model, now),
-            )
-            conn.execute("UPDATE advisor_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
-            row = conn.execute("SELECT * FROM advisor_messages WHERE id = ?", (mid,)).fetchone()
-            d = dict(row)
-            d["steps"] = _json_loads(d.pop("steps_json", "[]"), [])
-            return d
-
-    def list_messages(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM advisor_messages WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC",
-                (user_id, thread_id),
-            ).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["steps"] = _json_loads(d.pop("steps_json", "[]"), [])
-                out.append(d)
-            return out
+        return self.append_message(
+            user_id,
+            thread_id,
+            role=role,
+            content=content,
+            steps=steps,
+            model=model,
+            auto_title=False,
+        )
 
     def create_proposals(
         self, user_id: str, thread_id: str, message_id: str, proposals: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         now = utc_now()
+        norm_owner = self._norm_owner(user_id)
         created: list[dict[str, Any]] = []
-        with self.connect() as conn:
+        with self.transaction() as conn:
             for p in proposals:
                 raw_id = str(p.get("id") or "").strip()
-                pid = raw_id if raw_id else new_id("prop")
-                exists = conn.execute("SELECT 1 FROM advisor_proposals WHERE id = ?", (pid,)).fetchone()
-                if exists:
-                    pid = new_id("prop")
+                pid = (
+                    raw_id
+                    if raw_id
+                    and not conn.execute("SELECT 1 FROM advisor_proposals WHERE id = ?", (raw_id,)).fetchone()
+                    else new_id("prop")
+                )
                 meta = dict(p.get("meta") or {}) if isinstance(p.get("meta"), dict) else {}
                 meta.setdefault("v", 1)
                 undo_payload = p.get("undo_payload") if isinstance(p.get("undo_payload"), dict) else None
-                conn.execute(
-                    """
-                    INSERT INTO advisor_proposals (
-                        id, thread_id, message_id, user_id, action, title, summary,
-                        payload_json, undo_payload_json, meta_json, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-                    """,
-                    (
-                        pid,
-                        thread_id,
-                        message_id,
-                        user_id,
-                        str(p.get("action") or ""),
-                        str(p.get("title") or "Suggested change")[:160],
-                        str(p.get("summary") or "")[:400],
-                        _json_dumps(p.get("payload") or {}),
-                        _json_dumps(undo_payload) if undo_payload is not None else "",
-                        _json_dumps(meta),
-                        now,
-                    ),
+                prop_dict = {
+                    **p,
+                    "id": pid,
+                    "action": str(p.get("action") or "log_entry"),
+                    "title": str(p.get("title") or "Suggested change")[:160],
+                    "summary": str(p.get("summary") or "")[:400],
+                    "payload": p.get("payload") if isinstance(p.get("payload"), dict) else {},
+                    "undo_payload": undo_payload,
+                    "meta": meta,
+                    "status": "pending",
+                }
+                created.append(
+                    self._insert_table_proposal(
+                        conn,
+                        norm_owner=norm_owner,
+                        thread_id=thread_id,
+                        message_id=message_id,
+                        proposal=prop_dict,
+                        now=now,
+                    )
                 )
-                row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (pid,)).fetchone()
-                created.append(_row_to_proposal(row))
         return created
 
-    def list_proposals(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM advisor_proposals WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC, rowid ASC",
-                (user_id, thread_id),
-            ).fetchall()
-            return [_row_to_proposal(r) for r in rows]
-
     def get_proposal(self, user_id: str, proposal_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_proposals WHERE id = ? AND user_id = ?", (proposal_id, user_id)
-            ).fetchone()
-            return _row_to_proposal(row) if row else None
+        found = self.find_advisor_proposal(user_id, proposal_id)
+        return found[1] if found is not None else None
 
     def set_proposal_status(self, user_id: str, proposal_id: str, status: str) -> dict[str, Any] | None:
-        now = utc_now() if status == "applied" else ""
-        with self.connect() as conn:
-            cur = conn.execute(
-                "UPDATE advisor_proposals SET status = ?, applied_at = ? WHERE id = ? AND user_id = ?",
-                (status, now, proposal_id, user_id),
-            )
-            if cur.rowcount == 0:
+        with self.transaction():
+            found = self.find_advisor_proposal(user_id, proposal_id)
+            if found is None:
                 return None
-            row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
-            return _row_to_proposal(row)
+            updated = dict(found[1])
+            updated["status"] = status
+            updated["applied_at"] = utc_now() if status == "applied" else None
+            self.replace_advisor_proposal(user_id, proposal_id, updated)
+            return self.get_proposal(user_id, proposal_id)
 
     def update_proposal_record(
         self,
@@ -221,23 +186,22 @@ class AdvisorPushMixin(BaseDatabase):
         undo_payload: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        applied_str = str(applied_at or "") if applied_at is not None else ""
-        undo_str = _json_dumps(undo_payload) if isinstance(undo_payload, dict) else ""
-        meta_obj = dict(meta or {}) if isinstance(meta, dict) else {}
-        meta_obj.setdefault("v", 1)
-        with self.connect() as conn:
-            cur = conn.execute(
-                """
-                UPDATE advisor_proposals
-                SET status = ?, applied_at = ?, undo_payload_json = ?, meta_json = ?
-                WHERE id = ? AND user_id = ?
-                """,
-                (status, applied_str, undo_str, _json_dumps(meta_obj), proposal_id, user_id),
-            )
-            if cur.rowcount == 0:
+        with self.transaction():
+            found = self.find_advisor_proposal(user_id, proposal_id)
+            if found is None:
                 return None
-            row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
-            return _row_to_proposal(row)
+            updated = dict(found[1])
+            updated["status"] = status
+            updated["applied_at"] = str(applied_at or "") or None
+            updated["undo_payload"] = undo_payload if isinstance(undo_payload, dict) else None
+            meta_obj = dict(meta or {}) if isinstance(meta, dict) else {}
+            meta_obj.setdefault("v", 1)
+            updated["meta"] = meta_obj
+            self.replace_advisor_proposal(user_id, proposal_id, updated)
+            return self.get_proposal(user_id, proposal_id)
+
+    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
+        return self.get_monthly_usage(user_id)
 
     def create_weekly_review(
         self, user_id: str, *, week_end_date: str, content: str, model: str, is_sample: bool = False

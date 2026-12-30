@@ -111,3 +111,60 @@ def test_giving_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path)
     db2 = Database(db_path)
     contribs = db2.list_contributions("u1")
     assert len(contribs) == 1 and contribs[0]["id"] == "c_old" and contribs[0]["fmv_usd"] == 1000.0
+
+
+def test_giving_advisor_store_contract(tmp_path: Path) -> None:
+    from toolbox_core.advisor_store import AdvisorStoreMixin
+
+    db = Database(tmp_path / "giving_advisor.db")
+    assert isinstance(db, AdvisorStoreMixin)
+    u1 = db.upsert_user(email="alice@example.com", name="Alice", picture="", role="admin")["id"]
+    u2 = db.upsert_user(email="bob@example.com", name="Bob", picture="", role="member")["id"]
+
+    # Non-mutating get_thread never creates phantom rows on missing ID
+    assert db.get_thread(u1, "thr_missing") is None
+    assert db.list_threads(u1) == []
+
+    th = db.create_thread(u1)
+    assert db.get_or_create_thread(u1, th["id"])["id"] == th["id"]
+    assert db.get_thread(u2, th["id"]) is None
+    assert db.update_thread_conversation_id(u1, th["id"], "conv_g1") is True
+    loaded = db.get_thread(u1, th["id"])
+    assert loaded is not None and loaded["conversation_id"] == "conv_g1"
+
+    db.append_message(u1, th["id"], role="user", content="Audit my global health grants")
+    asst = db.append_message(
+        u1,
+        th["id"],
+        role="assistant",
+        content="Suggested grant update.",
+        proposals=[{"id": "prop_g1", "action": "add_org", "title": "Add GiveDirectly", "payload": {"name": "GiveDirectly"}}],
+        model="gemini-helium",
+    )
+    assert len(db.list_messages(u1, th["id"])) == 2
+    found = db.find_advisor_proposal(u1, "prop_g1")
+    assert found is not None and found[0] == asst["id"]
+    assert db.find_advisor_proposal(u2, "prop_g1") is None
+
+    with pytest.raises(RuntimeError, match="abort"):
+        with db.transaction():
+            db.append_message(u1, th["id"], role="user", content="Rolled back")
+            assert db.replace_advisor_proposal(u1, "prop_g1", {**found[1], "status": "applied"}) is True
+            raise RuntimeError("abort")
+
+    assert len(db.list_messages(u1, th["id"])) == 2
+    after_rb = db.find_advisor_proposal(u1, "prop_g1")
+    assert after_rb is not None and after_rb[1]["status"] == "pending"
+
+    assert db.replace_advisor_proposal(u1, "prop_g1", {**found[1], "status": "applied"}) is True
+    after_ok = db.find_advisor_proposal(u1, "prop_g1")
+    assert after_ok is not None and after_ok[1]["status"] == "applied"
+
+    db.record_usage(u1, model="gemini-helium", auth_mode="api_key", input_tokens=300, output_tokens=200)
+    usage = db.get_monthly_usage(u1)
+    assert usage["total_tokens"] == 500 and usage["cost_usd"] > 0
+    assert db.get_monthly_usage(None)["total_tokens"] == 500
+
+    assert db.delete_thread(u2, th["id"]) is False
+    assert db.delete_thread(u1, th["id"]) is True
+    assert db.get_thread(u1, th["id"]) is None
