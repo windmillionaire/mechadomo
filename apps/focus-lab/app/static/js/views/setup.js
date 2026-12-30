@@ -295,11 +295,13 @@ export function wireSetupEvents() {
     e.preventDefault();
     const facetsPayload = {};
     for (const slot of FACET_SLOTS) {
-      const cb = document.querySelector(`[data-fcheck="${slot}"]`);
-      const titleEl = document.querySelector(`[data-ftitle="${slot}"]`);
+      const cb = /** @type {HTMLInputElement | null} */ (document.querySelector(`[data-fcheck="${slot}"]`));
+      const titleEl = /** @type {HTMLInputElement | null} */ (document.querySelector(`[data-ftitle="${slot}"]`));
       const opts = {};
       for (const k of ["1", "2", "3"]) {
-        const inp = document.querySelector(`[data-fopt-slot="${slot}"][data-fopt-key="${k}"]`);
+        const inp = /** @type {HTMLInputElement | null} */ (
+          document.querySelector(`[data-fopt-slot="${slot}"][data-fopt-key="${k}"]`)
+        );
         opts[k] = (inp?.value || "").trim();
       }
       facetsPayload[slot] = {

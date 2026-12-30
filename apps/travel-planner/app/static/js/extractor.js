@@ -5,7 +5,7 @@ import {
   swapPanel,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
-import { fillAttachmentSelect } from "./dom.js";
+import { $, fillAttachmentSelect } from "./dom.js";
 import {
   isExtractableFile,
   isExtractableUploadFilename,
@@ -28,25 +28,25 @@ export function createScreenshotExtractor({
   onExtracted,
   onUploadsUpdated = null,
 }) {
-  const closeBtn = document.getElementById(`${prefix}-dialog-close`);
-  const autofillModeBtn = document.getElementById(`${prefix}-mode-autofill-btn`);
-  const manualModeBtn = document.getElementById(`${prefix}-mode-manual-btn`);
-  const autofillPane = document.getElementById(`${prefix}-autofill-pane`);
-  const manualPane = document.getElementById(`${prefix}-manual-pane`);
-  const bannerEl = document.getElementById(`${prefix}-autofilled-banner`);
+  const closeBtn = $(`${prefix}-dialog-close`);
+  const autofillModeBtn = $(`${prefix}-mode-autofill-btn`);
+  const manualModeBtn = $(`${prefix}-mode-manual-btn`);
+  const autofillPane = $(`${prefix}-autofill-pane`);
+  const manualPane = $(`${prefix}-manual-pane`);
+  const bannerEl = $(`${prefix}-autofilled-banner`);
 
-  const zone = document.getElementById(`${prefix}-extract-zone`);
-  const previewChip = document.getElementById(`${prefix}-extract-preview-chip`);
-  const thumb = document.getElementById(`${prefix}-extract-thumb`);
-  const fileBadge = document.getElementById(`${prefix}-extract-file-badge`);
-  const fileNameEl = document.getElementById(`${prefix}-extract-filename`);
-  const clearFileBtn = document.getElementById(`${prefix}-extract-clear-file`);
-  const browseBtn = document.getElementById(`${prefix}-extract-browse-btn`);
-  const attachBtn = document.getElementById(`${prefix}-extract-attach-btn`);
-  const fileEl = document.getElementById(`${prefix}-extract-file-input`);
-  const loadingEl = document.getElementById(`${prefix}-extract-loading`);
-  const statusEl = document.getElementById(`${prefix}-extract-status`);
-  const errorEl = document.getElementById(`${prefix}-extract-error`);
+  const zone = $(`${prefix}-extract-zone`);
+  const previewChip = $(`${prefix}-extract-preview-chip`);
+  const thumb = $(`${prefix}-extract-thumb`);
+  const fileBadge = $(`${prefix}-extract-file-badge`);
+  const fileNameEl = $(`${prefix}-extract-filename`);
+  const clearFileBtn = $(`${prefix}-extract-clear-file`);
+  const browseBtn = $(`${prefix}-extract-browse-btn`);
+  const attachBtn = $(`${prefix}-extract-attach-btn`);
+  const fileEl = $(`${prefix}-extract-file-input`);
+  const loadingEl = $(`${prefix}-extract-loading`);
+  const statusEl = $(`${prefix}-extract-status`);
+  const errorEl = $(`${prefix}-extract-error`);
 
   let mode = "autofill";
   let stagedFile = null;

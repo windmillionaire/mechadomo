@@ -58,7 +58,7 @@ export function syncIllustrationModalUi() {
   }
 }
 
-export function openIllustrationDialog({ lesson, replaceMedia = null } = {}) {
+export function openIllustrationDialog({ lesson = null, replaceMedia = null } = {}) {
   const lsn = lesson || state.activeLesson;
   if (!lsn) return;
   state.illustrationContext = {

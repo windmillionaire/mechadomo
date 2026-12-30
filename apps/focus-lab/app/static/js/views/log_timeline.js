@@ -71,7 +71,7 @@ export function syncTimelineFilterUi() {
     afternoon: f.timeOfDay === "afternoon",
     evening: f.timeOfDay === "evening",
   };
-  for (const btn of document.querySelectorAll("#timeline-quick-filters [data-tfilter]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#timeline-quick-filters [data-tfilter]"))) {
     btn.setAttribute("aria-pressed", String(Boolean(chipState[btn.dataset.tfilter])));
   }
 
@@ -661,7 +661,7 @@ export function wireLogTimelineEvents() {
     ensureTimelineRangePulses(true);
     renderTodayMoments();
   });
-  for (const btn of document.querySelectorAll("#timeline-quick-filters [data-tfilter]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#timeline-quick-filters [data-tfilter]"))) {
     btn.addEventListener("click", () => {
       const key = btn.dataset.tfilter;
       if (key === "crash") state.timelineFilter.crash = !state.timelineFilter.crash;

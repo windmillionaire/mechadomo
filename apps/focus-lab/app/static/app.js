@@ -130,7 +130,7 @@ function syncWindowSelects(daysVal) {
   const str = String(daysVal);
   const topSel = $("days-select");
   if (topSel) topSel.value = str;
-  for (const el of document.querySelectorAll(".window-days-mirror")) {
+  for (const el of /** @type {NodeListOf<HTMLSelectElement>} */ (document.querySelectorAll(".window-days-mirror"))) {
     el.value = str;
   }
 }
@@ -203,7 +203,7 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
     syncViewHash({ replace: !changed });
   }
   const highlightedTab = next === "doctor" ? "setup" : next;
-  const tabs = [...document.querySelectorAll('.tabs-bar [role="tab"]')];
+  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.tabs-bar [role="tab"]')]);
   for (const tab of tabs) {
     const selected = tab.dataset.tab === highlightedTab;
     tab.setAttribute("aria-selected", String(selected));
@@ -212,8 +212,8 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
       scrollIntoViewSafe(tab, { block: "nearest", inline: "center" });
     }
   }
-  swapPanel(document.querySelector(".workspace-main"), () => {
-    for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
+  swapPanel(/** @type {HTMLElement | null} */ (document.querySelector(".workspace-main")), () => {
+    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tabpanel"]'))) {
       panel.hidden = panel.id !== `panel-${next}`;
     }
   });
@@ -258,7 +258,10 @@ async function loadDashboard() {
     }
 
     await updateOfflineBadge();
-    const scroller = window.innerWidth <= 960 ? window : document.querySelector(".workspace-main");
+    const scroller =
+      window.innerWidth <= 960
+        ? window
+        : /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
     await commitTransition(
       () => {
         preserveViewportState(
@@ -395,7 +398,7 @@ function wireEvents() {
   });
 
   // Tablist clicks + accessible arrow-key navigation
-  const tabs = [...document.querySelectorAll('.tabs-bar [role="tab"]')];
+  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.tabs-bar [role="tab"]')]);
   for (const tab of tabs) {
     tab.addEventListener("click", () => switchTab(tab.dataset.tab));
     tab.addEventListener("keydown", (e) => {
@@ -424,8 +427,8 @@ function wireEvents() {
     dealLabCards(false);
   };
   $("days-select").addEventListener("change", (e) => onWindowChange(e.target.value));
-  for (const mirrorSel of document.querySelectorAll(".window-days-mirror")) {
-    mirrorSel.addEventListener("change", (e) => onWindowChange(e.target.value));
+  for (const mirrorSel of /** @type {NodeListOf<HTMLSelectElement>} */ (document.querySelectorAll(".window-days-mirror"))) {
+    mirrorSel.addEventListener("change", () => onWindowChange(mirrorSel.value));
   }
 
   // Re-sync when online or tab regains focus

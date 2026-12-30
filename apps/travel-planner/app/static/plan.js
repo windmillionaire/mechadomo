@@ -50,9 +50,9 @@ const menuSaveBtn = document.getElementById("menu-save-offline-btn");
 const moreBtn = document.getElementById("plan-more-btn");
 const morePopover = document.getElementById("plan-more-popover");
 const copyItineraryBtn = document.getElementById("copy-itinerary-btn");
-const icsLink = document.getElementById("plan-ics-link");
-const tripSwitcher = document.getElementById("plan-trip-switcher");
-const wakeLink = document.getElementById("wake-sync-link");
+const icsLink = /** @type {HTMLAnchorElement | null} */ (document.getElementById("plan-ics-link"));
+const tripSwitcher = /** @type {HTMLSelectElement | null} */ (document.getElementById("plan-trip-switcher"));
+const wakeLink = /** @type {HTMLAnchorElement | null} */ (document.getElementById("wake-sync-link"));
 const printBtn = document.getElementById("print-btn");
 
 let currentPlan = null;
@@ -122,7 +122,11 @@ function wireMorePopoverFallback() {
     setOpen(!morePopover.classList.contains(":popover-open"));
   });
   document.addEventListener("click", (e) => {
-    if (morePopover.classList.contains(":popover-open") && !morePopover.contains(e.target) && e.target !== moreBtn) {
+    if (
+      morePopover.classList.contains(":popover-open") &&
+      !(e.target instanceof Node && morePopover.contains(e.target)) &&
+      e.target !== moreBtn
+    ) {
       setOpen(false);
     }
   });

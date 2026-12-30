@@ -276,6 +276,7 @@ export function renderReviewTab() {
   const suggested = state.cardSpeakResult?.suggested_fsrs_grade || 0;
   const grid = document.createElement("div");
   grid.className = "fsrs-grade-grid";
+  /** @type {Array<[number, string]>} */
   const labels = [
     [1, "Again"],
     [2, "Hard"],

@@ -860,10 +860,10 @@ export function wireExperimentsEvents() {
     goalBox.append(b);
   }
 
-  for (const btn of document.querySelectorAll("#lab-effort-chips .chip-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#lab-effort-chips .chip-btn"))) {
     btn.addEventListener("click", () => {
       state.labEffort = btn.dataset.effort;
-      for (const sib of document.querySelectorAll("#lab-effort-chips .chip-btn")) {
+      for (const sib of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#lab-effort-chips .chip-btn"))) {
         sib.setAttribute("aria-pressed", String(sib.dataset.effort === state.labEffort));
       }
       dealLabCards(false);
@@ -876,10 +876,10 @@ export function wireExperimentsEvents() {
     if (e.target.open) loadFullCatalog();
   });
 
-  for (const btn of document.querySelectorAll("#experiments-filter-chips .chip-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#experiments-filter-chips .chip-btn"))) {
     btn.addEventListener("click", () => {
       state.experimentsFilter = btn.dataset.status;
-      for (const sib of document.querySelectorAll("#experiments-filter-chips .chip-btn")) {
+      for (const sib of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#experiments-filter-chips .chip-btn"))) {
         sib.setAttribute("aria-pressed", String(sib.dataset.status === state.experimentsFilter));
       }
       renderExperimentsList();

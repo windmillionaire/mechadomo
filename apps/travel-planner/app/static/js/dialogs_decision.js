@@ -1,23 +1,23 @@
 import { flashAutofilled, focusIfFinePointer, openDialog } from "toolbox-ui";
 import { apiJson } from "./api.js";
-import { fillAttachmentSelect, showToast } from "./dom.js";
+import { $, fillAttachmentSelect, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { escapeRegExp, setCurrencySelectValue, state } from "./state.js";
 import { applyScheduleBundle, renderUploads } from "./workspace.js";
 
-const decisionDialog = document.getElementById("decision-dialog");
-const decForm = document.getElementById("decision-form");
-const decPrefillBar = document.getElementById("dec-prefill-bar");
-const decPrefillDot = document.getElementById("dec-prefill-dot");
-const decPrefillStatus = document.getElementById("dec-prefill-status");
-const decPrefillBtn = document.getElementById("dec-prefill-btn");
-const decPrefillLabel = document.getElementById("dec-prefill-label");
-const decApplyLegsBox = document.getElementById("dec-apply-legs-box");
-const decApplyLegsCheck = document.getElementById("dec-apply-legs-check");
-const decStartDateWrap = document.getElementById("dec-start-date-wrap");
-const decMetaRow = document.getElementById("dec-meta-row");
-const decStatusSelect = document.getElementById("dec-status-select");
-const decBookingDetails = document.getElementById("dec-booking-details");
+const decisionDialog = $("decision-dialog");
+const decForm = $("decision-form");
+const decPrefillBar = $("dec-prefill-bar");
+const decPrefillDot = $("dec-prefill-dot");
+const decPrefillStatus = $("dec-prefill-status");
+const decPrefillBtn = $("dec-prefill-btn");
+const decPrefillLabel = $("dec-prefill-label");
+const decApplyLegsBox = $("dec-apply-legs-box");
+const decApplyLegsCheck = $("dec-apply-legs-check");
+const decStartDateWrap = $("dec-start-date-wrap");
+const decMetaRow = $("dec-meta-row");
+const decStatusSelect = $("dec-status-select");
+const decBookingDetails = $("dec-booking-details");
 
 let decisionCtx = {};
 let decPrefillAbort = null;
@@ -127,8 +127,8 @@ export async function runDecisionHeliumPrefill({ force = false, flipToManual = f
           artifact_id: decisionCtx.artifact?.id || "",
           option_id: decisionCtx.option?.id || "",
           decision_id: decisionCtx.decision?.id || "",
-          title_hint: document.getElementById("dec-title-input").value.trim(),
-          summary_hint: document.getElementById("dec-summary-input").value.trim(),
+          title_hint: $("dec-title-input").value.trim(),
+          summary_hint: $("dec-summary-input").value.trim(),
         }),
       },
     );
@@ -138,16 +138,16 @@ export async function runDecisionHeliumPrefill({ force = false, flipToManual = f
     const filled = [];
     const canFill = (el) => Boolean(el && (force || !decDirtyFields.has(el.id)));
 
-    const titleEl = document.getElementById("dec-title-input");
-    const summaryEl = document.getElementById("dec-summary-input");
-    const legEl = document.getElementById("dec-leg-select");
+    const titleEl = $("dec-title-input");
+    const summaryEl = $("dec-summary-input");
+    const legEl = $("dec-leg-select");
     const statusEl = decStatusSelect;
-    const confEl = document.getElementById("dec-conf-input");
-    const costEl = document.getElementById("dec-cost-input");
-    const curEl = document.getElementById("dec-currency-select");
-    const urlEl = document.getElementById("dec-url-input");
-    const attachEl = document.getElementById("dec-attach-select");
-    const startDateEl = document.getElementById("dec-start-date-input");
+    const confEl = $("dec-conf-input");
+    const costEl = $("dec-cost-input");
+    const curEl = $("dec-currency-select");
+    const urlEl = $("dec-url-input");
+    const attachEl = $("dec-attach-select");
+    const startDateEl = $("dec-start-date-input");
 
     if (pf.title && canFill(titleEl) && (force || !titleEl.value.trim())) {
       if (titleEl.value.trim() !== pf.title) {
@@ -283,9 +283,9 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     extractedCurrency: decision?.currency || option?.currency || "",
     extractedDetails: {},
   };
-  document.getElementById("decision-dialog-title").textContent = decision ? "Edit Saved Decision" : "Save Trip Decision";
+  $("decision-dialog-title").textContent = decision ? "Edit Saved Decision" : "Save Trip Decision";
 
-  const legSel = document.getElementById("dec-leg-select");
+  const legSel = $("dec-leg-select");
   legSel.replaceChildren(new Option("Trip-wide", ""));
   for (const l of legs) {
     legSel.append(new Option(l.name, l.id));
@@ -293,8 +293,8 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
 
   const title = decision?.title || option?.name || option?.title || option?.route_label || "";
   const summary = decision?.summary || option?.tagline || option?.summary || option?.neighborhood || option?.carrier || "";
-  document.getElementById("dec-title-input").value = title;
-  document.getElementById("dec-summary-input").value = summary;
+  $("dec-title-input").value = title;
+  $("dec-summary-input").value = summary;
 
   if (decMetaRow) decMetaRow.hidden = isDestinationStage;
   if (decBookingDetails) decBookingDetails.hidden = isDestinationStage;
@@ -302,23 +302,23 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
   if (isDestinationStage) {
     legSel.value = "";
     decStatusSelect.value = "decided";
-    document.getElementById("dec-conf-input").value = "";
-    document.getElementById("dec-cost-input").value = "";
-    setCurrencySelectValue(document.getElementById("dec-currency-select"), "USD");
-    document.getElementById("dec-url-input").value = "";
-    fillAttachmentSelect(document.getElementById("dec-attach-select"), "");
+    $("dec-conf-input").value = "";
+    $("dec-cost-input").value = "";
+    setCurrencySelectValue($("dec-currency-select"), "USD");
+    $("dec-url-input").value = "";
+    fillAttachmentSelect($("dec-attach-select"), "");
     if (decBookingDetails) decBookingDetails.open = false;
   } else {
     const inferredLegId = decision?.leg_id || inferLegIdForDecision(legs, { stage: resolvedStage, artifact, option });
     const matchedLeg = legs.find((l) => l.id === inferredLegId) || null;
     legSel.value = inferredLegId;
     decStatusSelect.value = decision?.booking_status || "decided";
-    document.getElementById("dec-conf-input").value = decision?.confirmation_code || "";
-    document.getElementById("dec-cost-input").value =
+    $("dec-conf-input").value = decision?.confirmation_code || "";
+    $("dec-cost-input").value =
       decision?.estimated_cost ?? computeFallbackOptionCost(option, matchedLeg);
-    setCurrencySelectValue(document.getElementById("dec-currency-select"), decision?.currency || option?.currency || "USD");
-    document.getElementById("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
-    fillAttachmentSelect(document.getElementById("dec-attach-select"), decision?.attachment_filename || "");
+    setCurrencySelectValue($("dec-currency-select"), decision?.currency || option?.currency || "USD");
+    $("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
+    fillAttachmentSelect($("dec-attach-select"), decision?.attachment_filename || "");
     // Exploratory option from a board starts collapsed; editing a saved decision or adding manually starts expanded.
     if (decBookingDetails) decBookingDetails.open = Boolean(decision) || !option;
   }
@@ -332,7 +332,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
   decApplyLegsBox.hidden = !canApplyLegs;
   decApplyLegsCheck.checked = canApplyLegs;
   if (decStartDateWrap) decStartDateWrap.hidden = !decApplyLegsCheck.checked;
-  document.getElementById("dec-start-date-input").value =
+  $("dec-start-date-input").value =
     canApplyLegs ? (legs.find((l) => l.start_date)?.start_date || "") : "";
 
   decExtractor?.reset();
@@ -366,26 +366,26 @@ export function initDecisionDialog() {
   decExtractor = createScreenshotExtractor({
     dialog: decisionDialog,
     prefix: "dec",
-    primaryInputEl: document.getElementById("dec-title-input"),
-    attachSelectEl: document.getElementById("dec-attach-select"),
-    snippetInputEl: document.getElementById("dec-snippet-input"),
-    snippetBtnEl: document.getElementById("dec-extract-text-btn"),
-    saveBtnEl: document.getElementById("dec-submit-btn"),
+    primaryInputEl: $("dec-title-input"),
+    attachSelectEl: $("dec-attach-select"),
+    snippetInputEl: $("dec-snippet-input"),
+    snippetBtnEl: $("dec-extract-text-btn"),
+    saveBtnEl: $("dec-submit-btn"),
     target: "decision",
     getStage: () => decisionCtx.stage || state.activeStage,
-    getExistingTitle: () => document.getElementById("dec-title-input").value.trim(),
+    getExistingTitle: () => $("dec-title-input").value.trim(),
     onUploadsUpdated: renderUploads,
     onExtracted(ext, upload) {
       cancelDecisionHeliumPrefill();
       const filled = [];
-      const titleEl = document.getElementById("dec-title-input");
-      const summaryEl = document.getElementById("dec-summary-input");
-      const legEl = document.getElementById("dec-leg-select");
-      const statusEl = document.getElementById("dec-status-select");
-      const confEl = document.getElementById("dec-conf-input");
-      const costEl = document.getElementById("dec-cost-input");
-      const urlEl = document.getElementById("dec-url-input");
-      const bookingDet = document.getElementById("dec-booking-details");
+      const titleEl = $("dec-title-input");
+      const summaryEl = $("dec-summary-input");
+      const legEl = $("dec-leg-select");
+      const statusEl = $("dec-status-select");
+      const confEl = $("dec-conf-input");
+      const costEl = $("dec-cost-input");
+      const urlEl = $("dec-url-input");
+      const bookingDet = $("dec-booking-details");
       let revealBookingDetails = Boolean(upload?.filename);
 
       if (ext.title && !titleEl.value.trim()) {
@@ -430,7 +430,7 @@ export function initDecisionDialog() {
       }
       if (ext.currency) {
         decisionCtx.extractedCurrency = ext.currency;
-        const curSel = document.getElementById("dec-currency-select");
+        const curSel = $("dec-currency-select");
         setCurrencySelectValue(curSel, ext.currency);
         filled.push({ el: curSel, label: "Currency" });
       }
@@ -452,11 +452,11 @@ export function initDecisionDialog() {
   });
 
   decForm?.addEventListener("input", (event) => {
-    const id = event.target?.id;
+    const id = event.target instanceof Element ? event.target.id : "";
     if (id) decDirtyFields.add(id);
   });
   decForm?.addEventListener("change", (event) => {
-    const id = event.target?.id;
+    const id = event.target instanceof Element ? event.target.id : "";
     if (id) decDirtyFields.add(id);
   });
   decPrefillBtn?.addEventListener("click", () => {
@@ -476,7 +476,13 @@ export function initDecisionDialog() {
   decForm?.addEventListener(
     "invalid",
     (event) => {
-      if (decBookingDetails && !decBookingDetails.hidden && !decBookingDetails.open && decBookingDetails.contains(event.target)) {
+      if (
+        decBookingDetails &&
+        !decBookingDetails.hidden &&
+        !decBookingDetails.open &&
+        event.target instanceof Node &&
+        decBookingDetails.contains(event.target)
+      ) {
         decBookingDetails.open = true;
       }
     },
@@ -491,7 +497,7 @@ export function initDecisionDialog() {
     if (rv !== "save" || !state.activeTripId) return;
     const isDestinationStage = decisionCtx.stage === "destinations";
     const prev = decisionCtx.decision;
-    const costVal = document.getElementById("dec-cost-input").value;
+    const costVal = $("dec-cost-input").value;
     const extraDetails = decisionCtx.extractedDetails || {};
     const mergedDetails = Object.keys(extraDetails).length
       ? { ...prev?.details, ...extraDetails }
@@ -500,8 +506,8 @@ export function initDecisionDialog() {
     if (isDestinationStage) {
       base = prev
         ? {
-            title: document.getElementById("dec-title-input").value.trim(),
-            summary: document.getElementById("dec-summary-input").value.trim(),
+            title: $("dec-title-input").value.trim(),
+            summary: $("dec-summary-input").value.trim(),
             leg_id: prev.leg_id || "",
             booking_status: prev.booking_status || "decided",
             confirmation_code: prev.confirmation_code || "",
@@ -511,8 +517,8 @@ export function initDecisionDialog() {
             attachment_filename: prev.attachment_filename || "",
           }
         : {
-            title: document.getElementById("dec-title-input").value.trim(),
-            summary: document.getElementById("dec-summary-input").value.trim(),
+            title: $("dec-title-input").value.trim(),
+            summary: $("dec-summary-input").value.trim(),
             leg_id: "",
             booking_status: "decided",
             confirmation_code: "",
@@ -523,15 +529,15 @@ export function initDecisionDialog() {
           };
     } else {
       base = {
-        title: document.getElementById("dec-title-input").value.trim(),
-        summary: document.getElementById("dec-summary-input").value.trim(),
-        leg_id: document.getElementById("dec-leg-select").value,
-        booking_status: document.getElementById("dec-status-select").value,
-        confirmation_code: document.getElementById("dec-conf-input").value.trim(),
+        title: $("dec-title-input").value.trim(),
+        summary: $("dec-summary-input").value.trim(),
+        leg_id: $("dec-leg-select").value,
+        booking_status: $("dec-status-select").value,
+        confirmation_code: $("dec-conf-input").value.trim(),
         estimated_cost: costVal !== "" ? Number(costVal) : null,
-        currency: document.getElementById("dec-currency-select").value || "USD",
-        booking_url: document.getElementById("dec-url-input").value.trim(),
-        attachment_filename: document.getElementById("dec-attach-select").value,
+        currency: $("dec-currency-select").value || "USD",
+        booking_url: $("dec-url-input").value.trim(),
+        attachment_filename: $("dec-attach-select").value,
         ...(mergedDetails ? { details: mergedDetails } : {}),
       };
     }
@@ -553,7 +559,7 @@ export function initDecisionDialog() {
             option_id: decisionCtx.option?.id || "",
             replace_existing: decisionCtx.stage !== "flights",
             apply_legs: applyLegs,
-            trip_start_date: applyLegs ? document.getElementById("dec-start-date-input").value : "",
+            trip_start_date: applyLegs ? $("dec-start-date-input").value : "",
           }),
         });
       }

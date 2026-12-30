@@ -65,7 +65,7 @@ export function renderShareRecipientChips() {
   }
 }
 
-export async function openShareDialog({ lesson, artifact = null } = {}) {
+export async function openShareDialog({ lesson = null, artifact = null } = {}) {
   const lsn = lesson || state.activeLesson;
   if (!lsn) return;
   state.shareContext = { lesson: lsn, artifact };

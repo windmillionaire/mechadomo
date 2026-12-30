@@ -67,7 +67,7 @@ export const boardCallbacks = {
     state.scheduleFilter = filter || "all";
     renderBoardPane();
   },
-  setScheduleMapOptions({ day, showStays, showIdeas } = {}) {
+  setScheduleMapOptions({ day = undefined, showStays = undefined, showIdeas = undefined } = {}) {
     if (day !== undefined) state.scheduleMapDay = day;
     if (showStays !== undefined) state.scheduleMapShowStays = Boolean(showStays);
     if (showIdeas !== undefined) state.scheduleMapShowIdeas = Boolean(showIdeas);

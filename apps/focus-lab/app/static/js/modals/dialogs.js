@@ -64,7 +64,7 @@ function renderEditPulseMedControls() {
 }
 
 function syncEditPulseUi() {
-  for (const row of document.querySelectorAll("#edit-pulse-form [data-epfield]")) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#edit-pulse-form [data-epfield]"))) {
     const field = row.dataset.epfield;
     if (field === "med_event") continue;
     const cur = state.editPulseDraft[field];
@@ -72,7 +72,7 @@ function syncEditPulseUi() {
       btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
     }
   }
-  for (const btn of document.querySelectorAll("#edit-pulse-tags-row .chip-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#edit-pulse-tags-row .chip-btn"))) {
     btn.setAttribute("aria-pressed", String(state.editPulseDraft.tags.includes(btn.dataset.value)));
   }
   renderEditPulseMedControls();
@@ -158,7 +158,7 @@ export function openEditPulseDialog(item) {
     if (leg) leg.textContent = sp.label;
     const row = document.querySelector(`#edit-pulse-form [data-epfield="${slot}"]`);
     if (row) {
-      for (const btn of row.querySelectorAll(".seg-btn")) {
+      for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
         btn.textContent = sp.options?.[btn.dataset.value] || btn.dataset.value;
       }
     }
@@ -298,10 +298,10 @@ export function openVerdictDialog(exp) {
 }
 
 function syncVerdictUi() {
-  for (const row of document.querySelectorAll("#verdict-form [data-vfield]")) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#verdict-form [data-vfield]"))) {
     const field = row.dataset.vfield;
     const cur = state.verdictDraft[field];
-    for (const btn of row.querySelectorAll(".seg-btn")) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
       btn.setAttribute("aria-pressed", String(btn.dataset.value === cur));
     }
   }
@@ -431,7 +431,7 @@ export function wireModalEvents() {
   });
 
   // Edit logged pulse modal taps
-  for (const row of document.querySelectorAll("#edit-pulse-form [data-epfield]")) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#edit-pulse-form [data-epfield]"))) {
     const field = row.dataset.epfield;
     for (const btn of row.querySelectorAll("button")) {
       btn.addEventListener("click", () => {
@@ -620,9 +620,9 @@ export function wireModalEvents() {
   });
 
   // Review modal taps
-  for (const row of document.querySelectorAll("#verdict-form [data-vfield]")) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#verdict-form [data-vfield]"))) {
     const field = row.dataset.vfield;
-    for (const btn of row.querySelectorAll(".seg-btn")) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
       btn.addEventListener("click", () => {
         state.verdictDraft[field] = btn.dataset.value;
         syncVerdictUi();

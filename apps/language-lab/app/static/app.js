@@ -107,19 +107,21 @@ function wireEvents() {
   wireAdvisorEvents();
 
   // Tabs
-  document.querySelectorAll("#main-tablist .tab-btn").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#main-tablist .tab-btn"))) {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-  });
-  document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+  }
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-jump-tab]"))) {
     btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
-  });
+  }
 
   // Review & tab keyboard shortcuts (? and Cmd/Ctrl+./a/Esc are handled by toolbox-ui)
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
     if (document.querySelector("dialog:modal")) return;
-    const tag = (e.target?.tagName || "").toLowerCase();
-    const isTyping = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    const targetEl = e.target instanceof HTMLElement ? e.target : null;
+    const tag = (targetEl?.tagName || "").toLowerCase();
+    const isTyping =
+      tag === "input" || tag === "textarea" || tag === "select" || Boolean(targetEl?.isContentEditable);
     if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (state.activeTab === "review" && e.key === " " && !state.cardRevealed && $("reveal-card-btn")) {

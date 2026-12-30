@@ -1,17 +1,17 @@
 import { closeDialog, flashAutofilled, openDialog } from "toolbox-ui";
 import { diffPlainDays, formatPlainDate, parsePlainDate } from "../dates.js";
 import { apiJson } from "./api.js";
-import { confirmAction, fillAttachmentSelect, showToast } from "./dom.js";
+import { $, confirmAction, fillAttachmentSelect, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { setCurrencySelectValue, state } from "./state.js";
 import { applyScheduleBundle, renderUploads } from "./workspace.js";
 
-const legDialog = document.getElementById("leg-dialog");
-const legStartInput = document.getElementById("leg-start-input");
-const legEndInput = document.getElementById("leg-end-input");
-const legNightsInput = document.getElementById("leg-nights-input");
-const legDeleteBtn = document.getElementById("leg-delete-btn");
-const scheduleDialog = document.getElementById("schedule-dialog");
+const legDialog = $("leg-dialog");
+const legStartInput = $("leg-start-input");
+const legEndInput = $("leg-end-input");
+const legNightsInput = $("leg-nights-input");
+const legDeleteBtn = $("leg-delete-btn");
+const scheduleDialog = $("schedule-dialog");
 
 let editingLeg = null;
 let editingScheduleItem = null;
@@ -54,15 +54,15 @@ function ensureDayOption(daySel, isoDate) {
 
 export function openLegDialog(leg) {
   editingLeg = leg;
-  document.getElementById("leg-dialog-title").textContent = leg ? `Edit Stop: ${leg.name}` : "Add Trip Stop / Leg";
-  document.getElementById("leg-name-input").value = leg?.name || "";
-  document.getElementById("leg-country-input").value = leg?.country || "";
-  const legTzInput = document.getElementById("leg-tz-input");
+  $("leg-dialog-title").textContent = leg ? `Edit Stop: ${leg.name}` : "Add Trip Stop / Leg";
+  $("leg-name-input").value = leg?.name || "";
+  $("leg-country-input").value = leg?.country || "";
+  const legTzInput = $("leg-tz-input");
   if (legTzInput) legTzInput.value = leg?.timezone || "";
   legStartInput.value = leg?.start_date || "";
   legEndInput.value = leg?.end_date || "";
   legNightsInput.value = leg?.nights ?? 3;
-  document.getElementById("leg-notes-input").value = leg?.notes || "";
+  $("leg-notes-input").value = leg?.notes || "";
   legDeleteBtn.hidden = !leg;
   openDialog(legDialog, { initialFocus: "#leg-name-input" });
 }
@@ -74,8 +74,8 @@ export function openScheduleDialog(itemOrDefaults = null) {
   editingScheduleItem = isExisting ? itemOrDefaults : null;
   scheduleSeedMeta = itemOrDefaults ? { ...itemOrDefaults } : {};
 
-  document.getElementById("schedule-dialog-title").textContent = isExisting ? "Edit Schedule Item" : "Add Schedule Item";
-  const daySel = document.getElementById("sched-day-select");
+  $("schedule-dialog-title").textContent = isExisting ? "Edit Schedule Item" : "Add Schedule Item";
+  const daySel = $("sched-day-select");
   daySel.replaceChildren(new Option("Ideas Pool (unscheduled)", "pool"));
   for (const d of state.tripDetail?.days || []) {
     const val = d.day_date ? `date:${d.day_date}:${d.leg_id || ""}` : `idx:${d.day_index}:${d.leg_id || ""}`;
@@ -94,23 +94,23 @@ export function openScheduleDialog(itemOrDefaults = null) {
   }
   daySel.value = selectedDay;
 
-  document.getElementById("sched-title-input").value = scheduleSeedMeta.title || "";
-  document.getElementById("sched-slot-select").value = scheduleSeedMeta.time_slot || "anytime";
-  document.getElementById("sched-start-input").value = scheduleSeedMeta.start_time || "";
-  document.getElementById("sched-end-input").value = scheduleSeedMeta.end_time || "";
-  const catSel = document.getElementById("sched-category-select");
+  $("sched-title-input").value = scheduleSeedMeta.title || "";
+  $("sched-slot-select").value = scheduleSeedMeta.time_slot || "anytime";
+  $("sched-start-input").value = scheduleSeedMeta.start_time || "";
+  $("sched-end-input").value = scheduleSeedMeta.end_time || "";
+  const catSel = $("sched-category-select");
   catSel.value = Array.from(catSel.options).some((o) => o.value === scheduleSeedMeta.category)
     ? scheduleSeedMeta.category
     : "sight";
-  document.getElementById("sched-status-select").value = scheduleSeedMeta.booking_status || "idea";
-  document.getElementById("sched-loc-input").value = scheduleSeedMeta.location_name || "";
-  document.getElementById("sched-addr-input").value = scheduleSeedMeta.address || "";
-  document.getElementById("sched-conf-input").value = scheduleSeedMeta.confirmation_code || "";
-  document.getElementById("sched-cost-input").value = scheduleSeedMeta.estimated_cost ?? "";
-  setCurrencySelectValue(document.getElementById("sched-currency-select"), scheduleSeedMeta.currency || "USD");
-  document.getElementById("sched-url-input").value = scheduleSeedMeta.booking_url || "";
-  document.getElementById("sched-notes-input").value = scheduleSeedMeta.notes || "";
-  fillAttachmentSelect(document.getElementById("sched-attach-select"), scheduleSeedMeta.attachment_filename || "");
+  $("sched-status-select").value = scheduleSeedMeta.booking_status || "idea";
+  $("sched-loc-input").value = scheduleSeedMeta.location_name || "";
+  $("sched-addr-input").value = scheduleSeedMeta.address || "";
+  $("sched-conf-input").value = scheduleSeedMeta.confirmation_code || "";
+  $("sched-cost-input").value = scheduleSeedMeta.estimated_cost ?? "";
+  setCurrencySelectValue($("sched-currency-select"), scheduleSeedMeta.currency || "USD");
+  $("sched-url-input").value = scheduleSeedMeta.booking_url || "";
+  $("sched-notes-input").value = scheduleSeedMeta.notes || "";
+  fillAttachmentSelect($("sched-attach-select"), scheduleSeedMeta.attachment_filename || "");
 
   schedExtractor?.reset();
   const initialSchedMode = (isExisting || Boolean(scheduleSeedMeta.title)) ? "manual" : "autofill";
@@ -120,12 +120,12 @@ export function openScheduleDialog(itemOrDefaults = null) {
   });
   if (scheduleSeedMeta._flashPrefill) {
     flashAutofilled([
-      document.getElementById("sched-title-input"),
+      $("sched-title-input"),
       daySel,
-      scheduleSeedMeta.start_time ? document.getElementById("sched-start-input") : null,
-      scheduleSeedMeta.confirmation_code ? document.getElementById("sched-conf-input") : null,
+      scheduleSeedMeta.start_time ? $("sched-start-input") : null,
+      scheduleSeedMeta.confirmation_code ? $("sched-conf-input") : null,
       scheduleSeedMeta.estimated_cost !== null && scheduleSeedMeta.estimated_cost !== undefined
-        ? document.getElementById("sched-cost-input")
+        ? $("sched-cost-input")
         : null,
     ]);
   }
@@ -199,13 +199,13 @@ export function initScheduleDialogs() {
     legDialog.returnValue = "";
     if (rv !== "save" || !state.activeTripId) return;
     const payload = {
-      name: document.getElementById("leg-name-input").value.trim(),
-      country: document.getElementById("leg-country-input").value.trim(),
-      timezone: (document.getElementById("leg-tz-input")?.value || "").trim(),
+      name: $("leg-name-input").value.trim(),
+      country: $("leg-country-input").value.trim(),
+      timezone: ($("leg-tz-input")?.value || "").trim(),
       start_date: legStartInput.value,
       end_date: legEndInput.value,
       nights: Number(legNightsInput.value || 0),
-      notes: document.getElementById("leg-notes-input").value.trim(),
+      notes: $("leg-notes-input").value.trim(),
     };
     if (!payload.name) return;
     try {
@@ -222,30 +222,30 @@ export function initScheduleDialogs() {
   schedExtractor = createScreenshotExtractor({
     dialog: scheduleDialog,
     prefix: "sched",
-    primaryInputEl: document.getElementById("sched-title-input"),
-    attachSelectEl: document.getElementById("sched-attach-select"),
-    snippetInputEl: document.getElementById("sched-snippet-input"),
-    snippetBtnEl: document.getElementById("sched-extract-text-btn"),
-    saveBtnEl: document.getElementById("sched-submit-btn"),
+    primaryInputEl: $("sched-title-input"),
+    attachSelectEl: $("sched-attach-select"),
+    snippetInputEl: $("sched-snippet-input"),
+    snippetBtnEl: $("sched-extract-text-btn"),
+    saveBtnEl: $("sched-submit-btn"),
     target: "schedule",
     getStage: () => "schedule",
-    getExistingTitle: () => document.getElementById("sched-title-input").value.trim(),
+    getExistingTitle: () => $("sched-title-input").value.trim(),
     onUploadsUpdated: renderUploads,
     onExtracted(ext) {
       const filled = [];
-      const titleEl = document.getElementById("sched-title-input");
-      const dayEl = document.getElementById("sched-day-select");
-      const slotEl = document.getElementById("sched-slot-select");
-      const startEl = document.getElementById("sched-start-input");
-      const endEl = document.getElementById("sched-end-input");
-      const catEl = document.getElementById("sched-category-select");
-      const statusEl = document.getElementById("sched-status-select");
-      const locEl = document.getElementById("sched-loc-input");
-      const addrEl = document.getElementById("sched-addr-input");
-      const confEl = document.getElementById("sched-conf-input");
-      const costEl = document.getElementById("sched-cost-input");
-      const urlEl = document.getElementById("sched-url-input");
-      const notesEl = document.getElementById("sched-notes-input");
+      const titleEl = $("sched-title-input");
+      const dayEl = $("sched-day-select");
+      const slotEl = $("sched-slot-select");
+      const startEl = $("sched-start-input");
+      const endEl = $("sched-end-input");
+      const catEl = $("sched-category-select");
+      const statusEl = $("sched-status-select");
+      const locEl = $("sched-loc-input");
+      const addrEl = $("sched-addr-input");
+      const confEl = $("sched-conf-input");
+      const costEl = $("sched-cost-input");
+      const urlEl = $("sched-url-input");
+      const notesEl = $("sched-notes-input");
 
       const wasBlankForm = !titleEl.value.trim();
 
@@ -302,7 +302,7 @@ export function initScheduleDialogs() {
       }
       if (ext.currency) {
         scheduleSeedMeta = { ...scheduleSeedMeta, currency: ext.currency };
-        const curSel = document.getElementById("sched-currency-select");
+        const curSel = $("sched-currency-select");
         setCurrencySelectValue(curSel, ext.currency);
         filled.push({ el: curSel, label: "Currency" });
       }
@@ -329,7 +329,7 @@ export function initScheduleDialogs() {
     scheduleDialog.returnValue = "";
     schedExtractor?.reset();
     if (rv !== "save" || !state.activeTripId) return;
-    const target = document.getElementById("sched-day-select").value;
+    const target = $("sched-day-select").value;
     let day_date = "";
     let day_index = null;
     let leg_id = scheduleSeedMeta.leg_id || "";
@@ -346,25 +346,25 @@ export function initScheduleDialogs() {
       if (lid) leg_id = lid;
     }
 
-    const costRaw = document.getElementById("sched-cost-input").value;
+    const costRaw = $("sched-cost-input").value;
     const payload = {
-      title: document.getElementById("sched-title-input").value.trim(),
+      title: $("sched-title-input").value.trim(),
       leg_id,
       day_date,
       day_index,
-      time_slot: document.getElementById("sched-slot-select").value,
-      start_time: document.getElementById("sched-start-input").value,
-      end_time: document.getElementById("sched-end-input").value,
-      category: document.getElementById("sched-category-select").value,
-      booking_status: document.getElementById("sched-status-select").value,
-      location_name: document.getElementById("sched-loc-input").value.trim(),
-      address: document.getElementById("sched-addr-input").value.trim(),
-      confirmation_code: document.getElementById("sched-conf-input").value.trim(),
+      time_slot: $("sched-slot-select").value,
+      start_time: $("sched-start-input").value,
+      end_time: $("sched-end-input").value,
+      category: $("sched-category-select").value,
+      booking_status: $("sched-status-select").value,
+      location_name: $("sched-loc-input").value.trim(),
+      address: $("sched-addr-input").value.trim(),
+      confirmation_code: $("sched-conf-input").value.trim(),
       estimated_cost: costRaw !== "" ? Number(costRaw) : null,
-      currency: document.getElementById("sched-currency-select").value || "USD",
-      booking_url: document.getElementById("sched-url-input").value.trim(),
-      attachment_filename: document.getElementById("sched-attach-select").value,
-      notes: document.getElementById("sched-notes-input").value.trim(),
+      currency: $("sched-currency-select").value || "USD",
+      booking_url: $("sched-url-input").value.trim(),
+      attachment_filename: $("sched-attach-select").value,
+      notes: $("sched-notes-input").value.trim(),
       lat: scheduleSeedMeta.lat ?? null,
       lng: scheduleSeedMeta.lng ?? null,
       source_artifact_id: scheduleSeedMeta.source_artifact_id || "",

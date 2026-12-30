@@ -95,12 +95,12 @@ export function openOutcomeDialog(dec) {
   $("outcome-decision-id").value = dec.id;
   $("outcome-decision-subtitle").textContent = dec.title;
   $("outcome-takeaway").value = "";
-  document.querySelectorAll("[data-outcome-rating]").forEach((b) => {
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-outcome-rating]"))) {
     b.setAttribute("aria-pressed", String(b.dataset.outcomeRating === "glad"));
-  });
-  document.querySelectorAll("[data-worry-happened]").forEach((b) => {
+  }
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-worry-happened]"))) {
     b.setAttribute("aria-pressed", String(b.dataset.worryHappened === "no"));
-  });
+  }
   openDialog($("outcome-dialog"), { initialFocus: "#outcome-cancel-btn" });
 }
 
@@ -109,17 +109,17 @@ export function openOutcomeDialog(dec) {
 export function syncModalPace(mode) {
   const target = ["guided", "quick", "deep"].includes(mode) ? mode : "guided";
   $("new-dec-mode-input").value = target;
-  document.querySelectorAll("[data-modal-mode]").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-mode]"))) {
     btn.setAttribute("aria-pressed", String(btn.dataset.modalMode === target));
-  });
+  }
 }
 
 export function syncModalRev(rev) {
   const target = ["two_way", "costly", "one_way"].includes(rev) ? rev : "two_way";
   $("new-dec-rev-input").value = target;
-  document.querySelectorAll("[data-modal-rev]").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-rev]"))) {
     btn.setAttribute("aria-pressed", String(btn.dataset.modalRev === target));
-  });
+  }
 }
 
 export function openNewDecisionDialog({ mode = "autofill" } = {}) {
@@ -135,12 +135,12 @@ export function initNewDecisionDialog() {
   const dlg = $("new-decision-dialog");
   if (!dlg) return;
 
-  document.querySelectorAll("[data-modal-mode]").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-mode]"))) {
     btn.addEventListener("click", () => syncModalPace(btn.dataset.modalMode));
-  });
-  document.querySelectorAll("[data-modal-rev]").forEach((btn) => {
+  }
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-rev]"))) {
     btn.addEventListener("click", () => syncModalRev(btn.dataset.modalRev));
-  });
+  }
 
   _newDecisionAutofill = attachAutofillPane(dlg, {
     endpoint: "/api/decisions/extract",

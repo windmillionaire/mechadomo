@@ -84,15 +84,15 @@ export async function applyUrlHash({ resetDefaults = false } = {}) {
 
 export function setActiveTab(tabKey, { skipHash = false } = {}) {
   state.activeTab = tabKey;
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
     const isActive = btn.dataset.tab === tabKey;
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
     if (isActive) {
       scrollIntoViewSafe(btn, { inline: "center", block: "nearest", behavior: "smooth" });
     }
-  });
-  const mainPane = document.querySelector(".workspace-main");
+  }
+  const mainPane = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   swapPanel(mainPane, () => {
     ["work", "list", "journal", "settings"].forEach((k) => {
       $(`tab-${k}`).hidden = k !== tabKey;
@@ -268,7 +268,7 @@ export function renderWorkbench() {
   const startView = $("work-start-view");
   const activeView = $("work-active-view");
   const tabWork = $("tab-work");
-  const mainPane = document.querySelector(".workspace-main");
+  const mainPane = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const dec = state.currentDecision;
 
   if (!dec) {

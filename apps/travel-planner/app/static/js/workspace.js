@@ -668,7 +668,7 @@ export function renderStageBar() {
   const decidedStages = new Set((detail.decisions || []).map((d) => d.stage));
   const hasSchedule = (detail.schedule_items || []).some((it) => it.day_date || it.day_index !== null);
 
-  for (const btn of document.querySelectorAll(".stage-pill")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".stage-pill"))) {
     const st = btn.dataset.stage;
     btn.classList.toggle("active", st === state.activeStage);
     const isDecided = st === "schedule" ? hasSchedule : decidedStages.has(st);

@@ -1,27 +1,17 @@
+/* Focus Lab — AI Advisor Split-Pane backed by toolbox-ui createAdvisorController */
+
 import {
-  ariaNotify,
-  copyText,
-  flashAutofilled,
-  focusIfFinePointer,
+  createAdvisorController,
   initAdvisorDrawer,
-  initChatAutoScroll,
-  initChatComposer,
   initPaneResizer,
-  readSSEStream,
-  renderLiveActivity,
-  renderMarkdown,
-  renderProposalBatchBar,
-  renderProposalCard,
-  renderTurnFooter,
-  sanitizeStreamingProposals,
-  syncPendingProposalPlaceholder,
 } from "toolbox-ui";
-import { apiJson } from "./api.js";
 import { $, showToast } from "./dom.js";
 import { FACET_SLOTS, effortDisplay, localDateIso, tzHeaders } from "./format.js";
 import { actions, facetSpec, refs, state, tagLabelFor } from "./state.js";
 
-let _advisorThreadsInFlight = null;
+/** @type {ReturnType<typeof createAdvisorController> | null} */
+let _advisorCtrl = null;
+let _initialized = false;
 
 export function setAdvisorOpenSafe(open, { persist = true } = {}) {
   if (!refs.advisorPaneCtl) return;
@@ -29,10 +19,17 @@ export function setAdvisorOpenSafe(open, { persist = true } = {}) {
   refs.advisorPaneCtl.setOpen(Boolean(open) && allowed, { persist });
 }
 
+/** @param {Record<string, any> | null | undefined} step @returns {string} */
 export function friendlyToolLabel(step) {
   const raw = String(step?.tool || "").toLowerCase();
   const detail = String(step?.detail || "").toLowerCase();
-  if (raw.includes("python") || detail.includes("python") || raw.includes("command") || raw.includes("bash") || raw.includes("shell")) {
+  if (
+    raw.includes("python") ||
+    detail.includes("python") ||
+    raw.includes("command") ||
+    raw.includes("bash") ||
+    raw.includes("shell")
+  ) {
     return "Looking for patterns...";
   }
   if (raw.includes("read") || raw.includes("view") || detail.includes("focus_snapshot")) {
@@ -47,100 +44,11 @@ export function friendlyToolLabel(step) {
   return "Reviewing your logs...";
 }
 
-export function buildStepsDetails(steps, { open = false } = {}) {
-  const details = document.createElement("details");
-  details.className = "tb-tool-trace";
-  details.open = Boolean(open);
-  const summary = document.createElement("summary");
-  summary.textContent = `Analysis steps (${steps.length})`;
-  const body = document.createElement("div");
-  body.className = "tb-tool-body";
-  for (const st of steps) {
-    const row = document.createElement("div");
-    const lbl = friendlyToolLabel(st).replace(/\.\.\.$/, "");
-    const dur = st.duration ? `${st.duration}s` : st.state === "DONE" ? "done" : "...";
-    row.textContent = `${lbl} (${dur})`;
-    body.append(row);
-  }
-  details.append(summary, body);
-  return details;
-}
-
-export function appendMalformedProposals(container, blocks) {
-  for (const raw of blocks || []) {
-    container.append(
-      renderProposalCard({
-        state: "malformed",
-        title: "Unparsed proposal block (click to inspect)",
-        malformedRaw: raw,
-      }),
-    );
-  }
-}
-
-export function renderThreadSelect() {
-  const sel = $("chat-thread-select");
-  sel.replaceChildren();
-  const visibleThreads = (state.advisorThreads || []).filter(
-    (th) => !state.pendingDeletes.threads.has(th.id),
-  );
-  for (const th of visibleThreads) {
-    const opt = document.createElement("option");
-    opt.value = th.id;
-    opt.textContent = th.title || "Advisor";
-    if (th.id === state.activeThreadId) opt.selected = true;
-    sel.append(opt);
-  }
-  $("chat-delete-thread-btn").hidden = visibleThreads.length <= 1;
-}
-
-export async function loadAdvisorThreads() {
-  if (_advisorThreadsInFlight) return _advisorThreadsInFlight;
-  _advisorThreadsInFlight = (async () => {
-    try {
-      const res = await apiJson("/api/advisor/threads");
-      state.advisorThreads = res.threads || [];
-      if (!state.advisorThreads.length) {
-        const created = await apiJson("/api/advisor/threads", {
-          method: "POST",
-          body: JSON.stringify({ title: "Advisor" }),
-        });
-        state.advisorThreads = [created.thread];
-      }
-      if (!state.activeThreadId || !state.advisorThreads.some((t) => t.id === state.activeThreadId)) {
-        state.activeThreadId = state.advisorThreads[0].id;
-      }
-      renderThreadSelect();
-      await loadAdvisorThread(state.activeThreadId);
-    } catch (err) {
-      $("advisor-status").textContent = err.message;
-    } finally {
-      _advisorThreadsInFlight = null;
-    }
-  })();
-  return _advisorThreadsInFlight;
-}
-
-function buildChatActionBar({ cleanMarkdown = "", model = "", retryPrompt = "" } = {}) {
-  return renderTurnFooter({
-    text: cleanMarkdown,
-    model,
-    onCopy: async (txt) => {
-      const ok = await copyText(txt);
-      if (ok) ariaNotify("Copied response to clipboard");
-      else showToast("Could not copy automatically", { tone: "warm" });
-    },
-    onRetry: retryPrompt
-      ? () => {
-          if (!state.advisorStreaming) sendAdvisorMessage(retryPrompt);
-        }
-      : null,
-  });
-}
-
+/** @param {Record<string, any>} pr @returns {HTMLElement | null} */
 function buildProposalPreview(pr) {
   const p = pr.payload || {};
   const action = pr.action || pr.action_type || "";
+  /** @type {Array<[string, string]>} */
   const rows = [];
   if (action === "update_facets") {
     const fObj = p.facets && typeof p.facets === "object" ? p.facets : p;
@@ -158,7 +66,10 @@ function buildProposalPreview(pr) {
         optsList = ["1", "2", "3"].map((k) => cur.options[k]);
       }
       const visText = patch.enabled === false ? " (hidden)" : "";
-      rows.push([cur.label === nextLbl ? nextLbl : `${cur.label} → ${nextLbl}`, `${optsList.join(" / ")}${visText}`]);
+      rows.push([
+        cur.label === nextLbl ? nextLbl : `${cur.label} → ${nextLbl}`,
+        `${optsList.join(" / ")}${visText}`,
+      ]);
     }
     if ("show_meds" in p) {
       rows.push(["Medication bar", p.show_meds === true ? "Show" : p.show_meds === false ? "Hide" : "Auto"]);
@@ -166,7 +77,10 @@ function buildProposalPreview(pr) {
     const isFresh = ["discontinuous", "fresh", "reset", "new", "new_metric", "break"].includes(
       String(p.continuity || "").toLowerCase(),
     );
-    rows.push(["History", isFresh ? "Start fresh from today (older logs stay separate)" : "Keep mapped onto existing logs"]);
+    rows.push([
+      "History",
+      isFresh ? "Start fresh from today (older logs stay separate)" : "Keep mapped onto existing logs",
+    ]);
   } else if (action === "manage_tags") {
     const addList = (Array.isArray(p.add) ? p.add : Array.isArray(p.tags) ? p.tags : [])
       .map((i) => (typeof i === "string" ? i : i?.label || i?.tag || i?.slug || ""))
@@ -181,7 +95,9 @@ function buildProposalPreview(pr) {
       .map((m) => {
         if (!m || typeof m !== "object") return "";
         const rawFrom = m.from_slugs || m.from || [];
-        const from = (Array.isArray(rawFrom) ? rawFrom : [rawFrom]).map((s) => tagLabelFor(String(s))).filter(Boolean);
+        const from = (Array.isArray(rawFrom) ? rawFrom : [rawFrom])
+          .map((s) => tagLabelFor(String(s)))
+          .filter(Boolean);
         const into = m.into_label || (m.into_slug || m.into ? tagLabelFor(String(m.into_slug || m.into)) : "");
         return from.length && into ? `${from.join(" + ")} → ${into}` : "";
       })
@@ -256,9 +172,10 @@ function buildProposalPreview(pr) {
     details.append(summary, pre);
     wrap.append(details);
   }
-  return wrap;
+  return wrap.childElementCount > 0 ? wrap : null;
 }
 
+/** @param {string} actionType @returns {string} */
 function proposalActionLabel(actionType) {
   if (actionType === "update_facets") return "Update buttons";
   if (actionType === "manage_tags") return "Update tags";
@@ -271,488 +188,59 @@ function proposalActionLabel(actionType) {
   return "Apply";
 }
 
-function buildProposalCard(pr) {
-  const action = pr.action || pr.action_type || "";
-  const envelope = {
-    ...pr,
-    action,
-    actionLabel: proposalActionLabel(action),
-    summary: pr.summary || pr.payload?.rule_text || "",
-  };
-
-  const card = renderProposalCard(envelope, {
-    undoWindowMs: 10000,
-    onApply: async (prop) => {
-      try {
-        const res = await apiJson("/api/advisor/apply-proposal", {
-          method: "POST",
-          body: JSON.stringify({
-            proposal_id: prop.id || "",
-            action: prop.action || prop.action_type || "",
-            title: prop.title || "",
-            summary: prop.summary || "",
-            payload: prop.payload || {},
-          }),
-        });
-        if (res.proposal) {
-          Object.assign(prop, res.proposal);
-          Object.assign(pr, res.proposal);
-        }
-        state.fullCatalogLoaded = false;
-        showToast(res.summary || "Applied", { tone: "ok" });
-        await actions.loadDashboard();
-        if (action === "add_catalog_idea") {
-          await actions.dealLabCards(false);
-        }
-      } catch (err) {
-        showToast(err.message || "Failed to apply proposal", { tone: "danger" });
-        throw err;
-      }
-    },
-    onDismiss: async (prop) => {
-      try {
-        const res = await apiJson("/api/advisor/proposals/dismiss", {
-          method: "POST",
-          body: JSON.stringify({ proposal_id: prop.id || "" }),
-        });
-        const updated = res.dismissed?.[0];
-        if (updated) {
-          Object.assign(prop, updated);
-          Object.assign(pr, updated);
-        }
-      } catch (err) {
-        showToast(err.message || "Failed to dismiss proposal", { tone: "danger" });
-        throw err;
-      }
-    },
-    onUndo: async (prop) => {
-      try {
-        const res = await apiJson(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/undo`, {
-          method: "POST",
-        });
-        if (res.proposal) {
-          Object.assign(prop, res.proposal);
-          Object.assign(pr, res.proposal);
-        }
-        state.fullCatalogLoaded = false;
-        showToast(res.summary || "Undid change", { tone: "warm" });
-        await actions.loadDashboard();
-        if (action === "add_catalog_idea") {
-          await actions.dealLabCards(false);
-        }
-      } catch (err) {
-        showToast(err.message || "Undo window expired", { tone: "danger" });
-        throw err;
-      }
-    },
-  });
-
-  const wrap = document.createElement("div");
-  wrap.className = "stack-xs";
-  const preview = buildProposalPreview(pr);
-  wrap.append(card);
-  if (preview.childElementCount > 0) {
-    wrap.append(preview);
+function syncVisibleThreadSelect() {
+  const sel = $("chat-thread-select");
+  if (!sel) return;
+  const visibleThreads = (state.advisorThreads || []).filter(
+    (th) => !state.pendingDeletes.threads.has(th.id),
+  );
+  sel.replaceChildren();
+  for (const th of visibleThreads) {
+    const opt = document.createElement("option");
+    opt.value = th.id;
+    opt.textContent = th.title || "Advisor";
+    if (th.id === state.activeThreadId) opt.selected = true;
+    sel.append(opt);
   }
-  return { wrap, card, envelope };
+  const delBtn = $("chat-delete-thread-btn");
+  if (delBtn) delBtn.hidden = visibleThreads.length <= 1;
 }
 
-function appendProposalsWithBulkBar(container, proposals) {
-  if (!proposals || !proposals.length) return;
-  const pending = proposals.filter((p) => p.status !== "applied" && p.status !== "dismissed" && p.status !== "undone");
-  const cardById = new Map();
-  let batchBar = null;
-
-  if (pending.length >= 2) {
-    batchBar = renderProposalBatchBar(pending.length, {
-      onApplyAll: async () => {
-        try {
-          const ids = pending.map((p) => p.id).filter(Boolean);
-          const res = await apiJson("/api/advisor/proposals/batch-apply", {
-            method: "POST",
-            body: JSON.stringify({ proposal_ids: ids }),
-          });
-          for (const updated of res.applied || []) {
-            const target = cardById.get(updated.id);
-            if (target) {
-              Object.assign(target.envelope, updated);
-              target.card.setProposalState?.("applied");
-            }
-          }
-          batchBar?.remove();
-          state.fullCatalogLoaded = false;
-          showToast(`Applied ${res.applied_count || ids.length} proposals`, { tone: "ok" });
-          await actions.loadDashboard();
-          if (pending.some((p) => (p.action || p.action_type) === "add_catalog_idea")) {
-            await actions.dealLabCards(false);
-          }
-        } catch (err) {
-          showToast(err.message || "Some proposals failed to apply", { tone: "danger" });
-          await loadAdvisorThread(state.activeThreadId);
-          await actions.loadDashboard();
-        }
-      },
-      onDismissAll: async () => {
-        try {
-          const ids = pending.map((p) => p.id).filter(Boolean);
-          await apiJson("/api/advisor/proposals/dismiss", {
-            method: "POST",
-            body: JSON.stringify({ proposal_ids: ids }),
-          });
-          for (const id of ids) {
-            cardById.get(id)?.card.setProposalState?.("dismissed");
-          }
-          batchBar?.remove();
-          showToast("Dismissed all proposals");
-        } catch (err) {
-          showToast(err.message || "Failed to dismiss proposals", { tone: "danger" });
-        }
-      },
-    });
-    container.append(batchBar);
+/**
+ * @param {Record<string, any>} prop
+ * @param {Record<string, any>} data
+ */
+async function refreshAfterProposal(prop, data) {
+  state.fullCatalogLoaded = false;
+  await actions.loadDashboard();
+  const act = String(prop?.action || prop?.action_type || "");
+  const addedIdea =
+    act === "add_catalog_idea" ||
+    (Array.isArray(data?.applied) &&
+      data.applied.some((p) => String(p?.action || p?.action_type || "") === "add_catalog_idea")) ||
+    (Array.isArray(prop?.payload?.proposals) &&
+      prop.payload.proposals.some((p) => String(p?.action || p?.action_type || "") === "add_catalog_idea"));
+  if (addedIdea) {
+    await actions.dealLabCards(false);
   }
+}
 
-  for (const pr of proposals) {
-    const built = buildProposalCard(pr);
-    if (pr.id) cardById.set(pr.id, built);
-    container.append(built.wrap);
-  }
+export async function loadAdvisorThreads() {
+  if (!_advisorCtrl) return;
+  await _advisorCtrl.ensureLoaded({ force: true });
 }
 
 export async function loadAdvisorThread(threadId) {
-  state.activeThreadId = threadId;
-  const res = await apiJson(`/api/advisor/threads/${threadId}`);
-  const box = $("advisor-messages");
-  box.replaceChildren();
-  const msgs = res.messages || [];
-  const proposals = res.proposals || [];
-  const propsByMsg = new Map();
-  for (const p of proposals) {
-    const arr = propsByMsg.get(p.message_id) || [];
-    arr.push(p);
-    propsByMsg.set(p.message_id, arr);
-  }
-
-  if (!msgs.length) {
-    const welcome = document.createElement("div");
-    welcome.className = "chat-msg chat-msg-assistant";
-    welcome.textContent =
-      "Ask if any patterns show up in your logs, tell me something you want to try for a week, or let me know if you want to rename any buttons or clean up tags.";
-    box.append(welcome);
-    return;
-  }
-
-  let lastAssistantIdx = -1;
-  msgs.forEach((m, idx) => {
-    if (m.role === "assistant") lastAssistantIdx = idx;
-  });
-
-  let lastUserPrompt = "";
-  msgs.forEach((m, idx) => {
-    const el = document.createElement("div");
-    el.className = m.role === "user" ? "chat-msg chat-msg-user" : "chat-msg chat-msg-assistant";
-    if (m.role === "assistant") {
-      if (Array.isArray(m.steps) && m.steps.length) {
-        el.append(buildStepsDetails(m.steps, { open: false }));
-      }
-      const proseEl = document.createElement("div");
-      proseEl.className = "prose";
-      const sanitized = sanitizeStreamingProposals(m.content || "", "focus-proposal", { isFinal: true });
-      renderMarkdown(proseEl, sanitized.text);
-      el.append(proseEl);
-      appendMalformedProposals(el, sanitized.malformedBlocks);
-      appendProposalsWithBulkBar(el, propsByMsg.get(m.id) || []);
-      el.append(
-        buildChatActionBar({
-          cleanMarkdown: sanitized.text,
-          model: m.model || "",
-          retryPrompt: idx === lastAssistantIdx ? lastUserPrompt : "",
-        }),
-      );
-    } else {
-      lastUserPrompt = m.content || "";
-      el.textContent = m.content;
-    }
-    box.append(el);
-  });
-  box.scrollTop = box.scrollHeight;
+  if (!_advisorCtrl || !threadId) return;
+  await _advisorCtrl.selectThread(threadId);
 }
 
 export async function sendAdvisorMessage(rawText) {
-  const text = String(rawText || "").trim();
-  if (!text || state.advisorStreaming) return;
-  if (!state.activeThreadId) {
-    await loadAdvisorThreads();
+  if (!_advisorCtrl) return;
+  if (!_advisorCtrl.getThreadId()) {
+    await _advisorCtrl.ensureLoaded();
   }
-
-  state.advisorStreaming = true;
-  state.advisorCancelRequested = false;
-  $("chat-send-btn").disabled = true;
-  $("chat-cancel-btn").disabled = false;
-  $("chat-cancel-btn").hidden = false;
-  $("advisor-status").textContent = "Thinking...";
-
-  const box = $("advisor-messages");
-  const userEl = document.createElement("div");
-  userEl.className = "chat-msg chat-msg-user";
-  userEl.textContent = text;
-  box.append(userEl);
-
-  const botEl = document.createElement("div");
-  botEl.className = "chat-msg chat-msg-assistant";
-
-  const activityBar = document.createElement("div");
-  const stepsSlot = document.createElement("div");
-  const proseEl = document.createElement("div");
-  proseEl.className = "prose";
-  const pendingSlot = document.createElement("div");
-  const proposalsSlot = document.createElement("div");
-  proposalsSlot.className = "stack-xs";
-
-  botEl.append(activityBar, stepsSlot, proseEl, pendingSlot, proposalsSlot);
-  box.append(botEl);
-
-  const scroller = initChatAutoScroll(box);
-  scroller.scrollToBottom(true);
-
-  const startedAt = performance.now();
-  let activityCtl = renderLiveActivity(activityBar, { text: "Thinking...", startedAt, active: true });
-  let renderTimer = null;
-
-  let rawAccumulated = "";
-  let wireProposalState = { building: false, count: 0, titles: [] };
-  let activeSteps = [];
-  let stepsDetailsEl = null;
-  let hasProse = false;
-  let statusLabel = "Thinking...";
-
-  const setActivityLabel = (nextLabel) => {
-    if (nextLabel === statusLabel) return;
-    statusLabel = nextLabel;
-    activityCtl.stop();
-    activityCtl = renderLiveActivity(activityBar, { text: statusLabel, startedAt, active: true });
-    $("advisor-status").textContent = statusLabel;
-  };
-
-  const stopLiveTimers = () => {
-    if (renderTimer !== null) {
-      window.clearTimeout(renderTimer);
-      renderTimer = null;
-    }
-    activityCtl.stop();
-    renderLiveActivity(activityBar, { active: false });
-  };
-
-  const syncLiveBubble = () => {
-    const sanitized = sanitizeStreamingProposals(rawAccumulated, "focus-proposal", { isFinal: false });
-    const isBuildingProposal =
-      wireProposalState.building || sanitized.buildingProposal || sanitized.pendingCount > 0;
-    const pendingCount = Math.max(
-      wireProposalState.count || 0,
-      sanitized.pendingCount || 0,
-      isBuildingProposal ? 1 : 0,
-    );
-    const mergedTitles = wireProposalState.titles?.length ? wireProposalState.titles : sanitized.titles;
-
-    if (sanitized.text) {
-      if (!hasProse) {
-        hasProse = true;
-        if (stepsDetailsEl) stepsDetailsEl.open = false;
-      }
-      renderMarkdown(proseEl, sanitized.text);
-    }
-
-    syncPendingProposalPlaceholder(pendingSlot, {
-      buildingProposal: isBuildingProposal,
-      pendingCount,
-      titles: mergedTitles,
-    });
-
-    if (isBuildingProposal) {
-      setActivityLabel(pendingCount > 1 ? "Preparing 1-click proposals..." : "Preparing 1-click proposal...");
-    } else if (hasProse) {
-      setActivityLabel("Writing response...");
-    }
-    scroller.scrollToBottom();
-  };
-
-  const scheduleRender = () => {
-    if (renderTimer !== null) return;
-    renderTimer = window.setTimeout(() => {
-      renderTimer = null;
-      syncLiveBubble();
-    }, 65);
-  };
-
-  const recordStep = (stepObj) => {
-    if (!stepObj) return;
-    const idx = Number(stepObj.index ?? activeSteps.length);
-    const pos = activeSteps.findIndex((s) => Number(s.index) === idx);
-    if (pos >= 0) activeSteps[pos] = stepObj;
-    else activeSteps.push(stepObj);
-    stepsDetailsEl = buildStepsDetails(activeSteps, { open: !hasProse });
-    stepsSlot.replaceChildren(stepsDetailsEl);
-    setActivityLabel(friendlyToolLabel(stepObj));
-    scroller.scrollToBottom();
-  };
-
-  const abortCtl = new AbortController();
-  refs.activeStreamAbort = abortCtl;
-
-  const renderCancelled = (partialText = "") => {
-    stopLiveTimers();
-    syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
-    if (stepsDetailsEl) stepsDetailsEl.open = false;
-    const sanitized = sanitizeStreamingProposals(partialText || rawAccumulated, "focus-proposal", { isFinal: true });
-    if (sanitized.text) {
-      renderMarkdown(proseEl, sanitized.text);
-      const note = document.createElement("p");
-      note.className = "muted tiny";
-      note.textContent = "Response stopped.";
-      proposalsSlot.replaceChildren(note);
-    } else {
-      proseEl.replaceChildren();
-      const note = document.createElement("p");
-      note.className = "muted";
-      note.textContent = "Request stopped.";
-      proseEl.append(note);
-    }
-    proposalsSlot.append(buildChatActionBar({ cleanMarkdown: sanitized.text, retryPrompt: text }));
-    $("advisor-status").textContent = "Stopped";
-    scroller.scrollToBottom();
-  };
-
-  try {
-    const resp = await fetch(`/api/advisor/threads/${state.activeThreadId}/chat`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: tzHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        message: text,
-        today: localDateIso(),
-        model: "auto",
-        active_tab: state.activeTab || "",
-      }),
-      signal: abortCtl.signal,
-    });
-    if (!resp.ok || !resp.body) {
-      const data = await resp.json().catch(() => ({}));
-      throw new Error(data.detail || `Advisor error (${resp.status})`);
-    }
-
-    let finalized = false;
-    let shouldRefreshThreads = false;
-
-    await readSSEStream(
-      resp,
-      (_evType, ev) => {
-        if (!ev || typeof ev !== "object") return;
-        if (ev.type === "text_delta" && typeof ev.text === "string") {
-          rawAccumulated += ev.text;
-          scheduleRender();
-        } else if (ev.type === "delta" && typeof ev.content === "string") {
-          rawAccumulated = ev.content;
-          scheduleRender();
-        } else if (ev.type === "proposal_building") {
-          const building = Boolean(ev.building);
-          wireProposalState = {
-            building,
-            count: building ? Number(ev.count) || 1 : 0,
-            titles: building && Array.isArray(ev.titles) ? ev.titles : [],
-          };
-          scheduleRender();
-        } else if ((ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "step") && (ev.step || ev.tool)) {
-          recordStep(ev.step || { index: ev.index, tool: ev.tool, detail: ev.detail, duration: ev.duration });
-        } else if (ev.type === "cancelled") {
-          finalized = true;
-          renderCancelled(ev.content || "");
-        } else if (ev.type === "error") {
-          finalized = true;
-          stopLiveTimers();
-          syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
-          if (stepsDetailsEl) stepsDetailsEl.open = false;
-          if (state.advisorCancelRequested) {
-            renderCancelled("");
-          } else {
-            const msg = String(ev.error || ev.message || "Advisor error.");
-            proseEl.textContent = /status 137|sigkill/i.test(msg) ? "Request stopped." : msg;
-            $("advisor-status").textContent = /status 137|sigkill/i.test(msg) ? "Stopped" : "Error";
-            proposalsSlot.replaceChildren(buildChatActionBar({ retryPrompt: text }));
-          }
-        } else if (ev.type === "done") {
-          finalized = true;
-          if (ev.cancelled) {
-            renderCancelled(ev.clean_text || ev.content || "");
-            return;
-          }
-          stopLiveTimers();
-          syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
-          if (stepsDetailsEl) stepsDetailsEl.open = false;
-
-          const finalSanitized = sanitizeStreamingProposals(
-            ev.message?.content ?? ev.clean_text ?? rawAccumulated,
-            "focus-proposal",
-            { isFinal: true },
-          );
-          renderMarkdown(proseEl, finalSanitized.text);
-          proposalsSlot.replaceChildren();
-          appendMalformedProposals(proposalsSlot, finalSanitized.malformedBlocks);
-          appendProposalsWithBulkBar(proposalsSlot, ev.proposals || []);
-          proposalsSlot.append(
-            buildChatActionBar({
-              cleanMarkdown: finalSanitized.text,
-              model: ev.message?.model || ev.model || "",
-              retryPrompt: text,
-            }),
-          );
-          const secs = ev.duration_seconds ?? ev.elapsed_s ?? 0;
-          $("advisor-status").textContent = `Done (${secs}s)`;
-          scroller.scrollToBottom();
-          shouldRefreshThreads = true;
-        }
-      },
-      { signal: abortCtl.signal },
-    );
-
-    if (shouldRefreshThreads) {
-      const thRes = await apiJson("/api/advisor/threads").catch(() => null);
-      if (thRes?.threads) {
-        state.advisorThreads = thRes.threads;
-        renderThreadSelect();
-      }
-    }
-
-    if (!finalized) {
-      if (state.advisorCancelRequested) {
-        renderCancelled("");
-      } else {
-        stopLiveTimers();
-        syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
-        if (stepsDetailsEl) stepsDetailsEl.open = false;
-        syncLiveBubble();
-        $("advisor-status").textContent = "Ready";
-      }
-    }
-  } catch (err) {
-    if (state.advisorCancelRequested || err?.name === "AbortError") {
-      renderCancelled("");
-    } else {
-      stopLiveTimers();
-      syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
-      proseEl.textContent = err.message || "Advisor unavailable.";
-      proposalsSlot.replaceChildren(buildChatActionBar({ retryPrompt: text }));
-      $("advisor-status").textContent = "Unavailable";
-    }
-  } finally {
-    stopLiveTimers();
-    scroller.destroy();
-    if (refs.activeStreamAbort === abortCtl) refs.activeStreamAbort = null;
-    state.advisorStreaming = false;
-    state.advisorCancelRequested = false;
-    $("chat-send-btn").disabled = false;
-    $("chat-cancel-btn").disabled = false;
-    $("chat-cancel-btn").hidden = true;
-  }
+  await _advisorCtrl.send(rawText);
 }
 
 export function openAdvisorWithPrompt(promptText) {
@@ -763,18 +251,7 @@ export function openAdvisorWithPrompt(promptText) {
   const clean = String(promptText || "").trim();
   if (!clean) return;
   setAdvisorOpenSafe(true);
-  const input = $("advisor-input");
-  if (!input) return;
-  input.value = clean;
-  refs.composerCtl?.resize?.();
-  flashAutofilled([input]);
-  if (focusIfFinePointer(input)) {
-    try {
-      input.setSelectionRange(clean.length, clean.length);
-    } catch {
-      /* ignore */
-    }
-  }
+  _advisorCtrl?.prefill(clean, { focus: true, flash: true });
   showToast("Prompt ready in AI Advisor — press Enter to send", { tone: "accent", durationMs: 3200 });
 }
 
@@ -800,6 +277,9 @@ export function buildPrescriberQuestionsPrompt() {
 }
 
 export function wireAdvisorEvents() {
+  if (_initialized) return;
+  _initialized = true;
+
   refs.advisorResizerCtl = initPaneResizer({
     resizer: $("advisor-resizer"),
     container: $("workspace-layout"),
@@ -809,6 +289,7 @@ export function wireAdvisorEvents() {
     maxRatio: 0.72,
     minMainPx: 360,
   });
+
   refs.advisorPaneCtl = initAdvisorDrawer({
     layout: $("workspace-layout"),
     pane: $("advisor-pane"),
@@ -832,18 +313,76 @@ export function wireAdvisorEvents() {
   });
   state.advisorOpen = refs.advisorPaneCtl.isOpen();
 
-  refs.composerCtl = initChatComposer({
-    textarea: $("advisor-input"),
-    form: $("advisor-form"),
-    onSubmit: (raw) => {
-      const val = String(raw || "").trim();
-      if (!val) return;
-      $("advisor-input").value = "";
-      refs.composerCtl?.resize?.();
-      sendAdvisorMessage(val);
+  _advisorCtrl = createAdvisorController({
+    messagesEl: $("advisor-messages"),
+    formEl: $("advisor-form"),
+    inputEl: $("advisor-input"),
+    sendBtn: $("chat-send-btn"),
+    stopBtn: $("chat-cancel-btn"),
+    statusEl: $("advisor-status"),
+    threadSelectEl: $("chat-thread-select"),
+    newThreadBtn: $("chat-reset-btn"),
+    deleteThreadBtn: null,
+    drawerCtrl: refs.advisorPaneCtl,
+    fenceTag: "focus-proposal",
+    useThreads: true,
+    defaultThreadTitle: "Advisor",
+    cancelGraceMs: 1500,
+    streamUrl: "/api/advisor/stream",
+    cancelUrl: "/api/advisor/cancel",
+    applyProposalUrl: "/api/advisor/proposals/apply",
+    batchApplyUrl: "/api/advisor/proposals/batch-apply",
+    dismissUrl: "/api/advisor/proposals/dismiss",
+    undoProposalUrl: "/api/advisor/proposals/undo",
+    threadsUrl: "/api/advisor/threads",
+    getThreadMessagesUrl: (id) => `/api/advisor/threads/${encodeURIComponent(id)}`,
+    getCreateThreadBody: () => ({ title: "Advisor" }),
+    getRequestBody: ({ message, threadId }) => ({
+      message,
+      thread_id: threadId,
+      today: localDateIso(),
+      model: "auto",
+      active_tab: state.activeTab || "",
+    }),
+    getHeaders: () => tzHeaders(),
+    quickPromptSelector: "[data-quick-prompt]",
+    onThreadsChanged: (nextThreads, activeId) => {
+      state.advisorThreads = nextThreads;
+      state.activeThreadId = activeId;
+      syncVisibleThreadSelect();
     },
+    renderEmptyState: () => {
+      const welcome = document.createElement("div");
+      welcome.className = "chat-msg chat-msg-assistant";
+      welcome.textContent =
+        "Ask if any patterns show up in your logs, tell me something you want to try for a week, or let me know if you want to rename any buttons or clean up tags.";
+      return welcome;
+    },
+    formatToolStep: (st) => {
+      const lbl = friendlyToolLabel(st).replace(/\.\.\.$/, "");
+      const dur = st.duration ? `${st.duration}s` : st.state === "DONE" ? "done" : "...";
+      return `${lbl} (${dur})`;
+    },
+    formatProposal: (pr) => {
+      const action = pr.action || pr.action_type || "";
+      return {
+        ...pr,
+        action,
+        actionLabel: proposalActionLabel(action),
+        summary: pr.summary || pr.payload?.rule_text || "",
+      };
+    },
+    renderProposalPreview: (pr) => buildProposalPreview(pr),
+    onProposalApplied: async (prop, data) => {
+      await refreshAfterProposal(prop, data);
+    },
+    onProposalUndone: async (prop, data) => {
+      await refreshAfterProposal(prop, data);
+    },
+    notify: (msg, opts) => showToast(msg, opts),
     onTablePaste: (mdTable) => {
       const ta = $("advisor-input");
+      if (!ta) return;
       const start = ta.selectionStart ?? ta.value.length;
       const end = ta.selectionEnd ?? ta.value.length;
       const before = ta.value.slice(0, start);
@@ -852,75 +391,59 @@ export function wireAdvisorEvents() {
       ta.value = `${before}${prefix}${mdTable}${after}`;
       const caret = before.length + prefix.length + mdTable.length;
       ta.selectionStart = ta.selectionEnd = caret;
-      refs.composerCtl?.resize?.();
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
       showToast("Formatted pasted table as Markdown.", { tone: "ok", durationMs: 2600 });
+    },
+    onEvent: (evType, ev) => {
+      if (evType === "done") {
+        const secs = ev.duration_seconds ?? ev.elapsed_s;
+        if (secs !== undefined && secs !== null) {
+          const statusEl = $("advisor-status");
+          if (statusEl) statusEl.textContent = `Done (${secs}s)`;
+        }
+      }
     },
   });
 
-  $("chat-reset-btn").addEventListener("click", async () => {
-    const created = await apiJson("/api/advisor/threads", {
-      method: "POST",
-      body: JSON.stringify({ title: "Advisor" }),
-    });
-    state.activeThreadId = created.thread.id;
-    await loadAdvisorThreads();
-  });
-  $("chat-thread-select").addEventListener("change", (e) => {
-    loadAdvisorThread(e.target.value);
-  });
-  $("chat-delete-thread-btn").addEventListener("click", async () => {
+  $("chat-delete-thread-btn")?.addEventListener("click", async () => {
     const targetId = state.activeThreadId;
-    if (!targetId) return;
+    if (!targetId || !_advisorCtrl) return;
     const targetThread = state.advisorThreads.find((t) => t.id === targetId);
     const nextThread = state.advisorThreads.find(
       (t) => t.id !== targetId && !state.pendingDeletes.threads.has(t.id),
     );
     state.pendingDeletes.threads.add(targetId);
-    renderThreadSelect();
+    syncVisibleThreadSelect();
     if (nextThread) {
-      await loadAdvisorThread(nextThread.id);
+      await _advisorCtrl.selectThread(nextThread.id);
     }
     showToast(`Deleted thread "${targetThread?.title || "Advisor"}"`, {
       tone: "warm",
       onUndo: async () => {
         state.pendingDeletes.threads.delete(targetId);
         state.activeThreadId = targetId;
-        renderThreadSelect();
-        await loadAdvisorThread(targetId);
+        syncVisibleThreadSelect();
+        await _advisorCtrl?.selectThread(targetId);
       },
       onCommit: async () => {
         try {
-          await fetch(`/api/advisor/threads/${targetId}`, {
+          await fetch(`/api/advisor/threads/${encodeURIComponent(targetId)}`, {
             method: "DELETE",
             credentials: "same-origin",
             keepalive: true,
           });
           state.pendingDeletes.threads.delete(targetId);
           state.advisorThreads = state.advisorThreads.filter((t) => t.id !== targetId);
-          renderThreadSelect();
+          syncVisibleThreadSelect();
+          if (_advisorCtrl && !_advisorCtrl.isStreaming()) {
+            await _advisorCtrl.loadThreads();
+          }
         } catch (err) {
           state.pendingDeletes.threads.delete(targetId);
-          renderThreadSelect();
-          showToast(err.message || "Failed to delete thread", { tone: "danger" });
+          syncVisibleThreadSelect();
+          showToast(/** @type {any} */ (err)?.message || "Failed to delete thread", { tone: "danger" });
         }
       },
     });
-  });
-
-  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-quick-prompt]"))) {
-    chip.addEventListener("click", () => sendAdvisorMessage(chip.dataset.quickPrompt));
-  }
-
-  $("chat-cancel-btn").addEventListener("click", async () => {
-    if (!state.advisorStreaming || state.advisorCancelRequested) return;
-    state.advisorCancelRequested = true;
-    $("chat-cancel-btn").disabled = true;
-    $("advisor-status").textContent = "Stopping...";
-    await apiJson("/api/advisor/cancel", { method: "POST" }).catch(() => {});
-    window.setTimeout(() => {
-      if (state.advisorStreaming && state.advisorCancelRequested) {
-        refs.activeStreamAbort?.abort();
-      }
-    }, 1500);
   });
 }

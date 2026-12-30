@@ -773,7 +773,8 @@
   .flashcard-front .katex,
   .flashcard-back .katex,
   .deck-card-row .katex,
-  .chat-md .katex {
+  .chat-md .katex,
+  .chat-body .katex {
     font-size: 1.04em;
   }
 

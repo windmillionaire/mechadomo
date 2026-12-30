@@ -809,7 +809,7 @@ export function renderShelfList() {
         titleEl.className = "rec-card-title";
         titleEl.style.marginLeft = "0.45rem";
         titleEl.textContent = item.title;
-        if (href) {
+        if (href && titleEl instanceof HTMLAnchorElement) {
           titleEl.href = href;
           titleEl.target = "_blank";
           titleEl.rel = "noopener noreferrer";

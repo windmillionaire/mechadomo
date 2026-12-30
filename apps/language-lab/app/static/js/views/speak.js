@@ -28,7 +28,7 @@ export async function loadSpeakData() {
 }
 
 export function renderSpeakTab() {
-  const scroller = document.querySelector(".workspace-main");
+  const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const panel = $("panel-speak");
   preserveViewportState(
     scroller,

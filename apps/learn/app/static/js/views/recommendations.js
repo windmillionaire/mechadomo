@@ -155,7 +155,7 @@ export function renderRecommendationsInto(
       const titleEl = href ? document.createElement("a") : document.createElement("div");
       titleEl.className = "rec-card-title";
       titleEl.textContent = item.title;
-      if (href) {
+      if (href && titleEl instanceof HTMLAnchorElement) {
         titleEl.href = href;
         titleEl.target = "_blank";
         titleEl.rel = "noopener noreferrer";
@@ -288,7 +288,7 @@ export async function toggleOrLoadLessonRecs({ forceRefresh = false } = {}) {
 export async function generateRecommendationsFor(
   targetContainer,
   {
-    scopeType,
+    scopeType = "lesson",
     scopeKey = "",
     lessonId = null,
     lessonTitle = "",

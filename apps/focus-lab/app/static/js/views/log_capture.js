@@ -288,7 +288,7 @@ function hasPulseInput() {
 }
 
 export function syncPulseFormUi() {
-  for (const row of document.querySelectorAll("#pulse-form [data-pfield]")) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#pulse-form [data-pfield]"))) {
     const field = row.dataset.pfield;
     if (field === "med_event") continue;
     const cur = state.pulseDraft[field];
@@ -296,7 +296,7 @@ export function syncPulseFormUi() {
       btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
     }
   }
-  for (const btn of document.querySelectorAll("#pulse-tags-row .chip-btn[data-value]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#pulse-tags-row .chip-btn[data-value]"))) {
     btn.setAttribute("aria-pressed", String(state.pulseDraft.tags.includes(btn.dataset.value)));
   }
   renderPulseMedControls();
@@ -656,7 +656,7 @@ export function wireLogCaptureEvents() {
   renderQuickPresetsBar();
   $("took-all-meds-btn").addEventListener("click", handleTookAllMeds);
 
-  for (const row of document.querySelectorAll("#pulse-form [data-pfield]")) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#pulse-form [data-pfield]"))) {
     const field = row.dataset.pfield;
     for (const btn of row.querySelectorAll("button")) {
       btn.addEventListener("click", () => {

@@ -168,7 +168,7 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     assert "<!-- TOOLBOX_UI_HEAD -->" in html
     assert "?v=" not in html and "?v=" not in js
     assert 'from "toolbox-ui"' in js
-    assert "readSSEStream" in advisor_js
+    assert "createAdvisorController" in advisor_js
     assert not (STATIC_DIR / "sw.js").exists()
     assert not (STATIC_DIR / "markdown.js").exists()
     assert not (STATIC_DIR / "offline_queue.js").exists()

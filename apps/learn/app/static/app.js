@@ -108,7 +108,7 @@ function wireEvents() {
   els.topbarNewBtn.addEventListener("click", goNewTopic);
 
   // Tabs (Desktop + Mobile Bottom Nav)
-  document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn, .bottom-nav-btn"))) {
     btn.addEventListener("click", () => {
       const targetTab = btn.dataset.tab;
       if (!targetTab) return;
@@ -118,7 +118,7 @@ function wireEvents() {
       }
       switchTab(targetTab);
     });
-  });
+  }
 
   wireExploreEvents();
   wireReviewEvents();
@@ -134,7 +134,7 @@ function wireEvents() {
     if (els.appShell.hidden) return;
     const active = document.activeElement;
     const inEditable =
-      active &&
+      active instanceof HTMLElement &&
       (active.tagName === "INPUT" ||
         active.tagName === "TEXTAREA" ||
         active.tagName === "SELECT" ||

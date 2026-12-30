@@ -3,25 +3,26 @@ import { formatMoney } from "../dates.js";
 import { makeUiIcon } from "../travel_utils.js";
 import { apiJson } from "./api.js";
 import { consumeSsePost } from "./chat.js";
-import { modelSelect, showToast } from "./dom.js";
+import { $, modelSelect, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { setMobilePanel } from "./layout.js";
 import { BOOT, setCurrencySelectValue, state } from "./state.js";
 import { loadTrips, renderUploads } from "./workspace.js";
 
-const tripDialog = document.getElementById("trip-dialog");
-const tripForm = document.getElementById("trip-form");
-const artifactDialog = document.getElementById("artifact-dialog");
-const artTemplateSelect = document.getElementById("art-template-select");
-const artTemplateDesc = document.getElementById("art-template-desc");
-const artLegSelect = document.getElementById("art-leg-select");
-const optionDialog = document.getElementById("option-dialog");
+const tripDialog = $("trip-dialog");
+const tripForm = $("trip-form");
+const artifactDialog = $("artifact-dialog");
+const artTemplateSelect = $("art-template-select");
+const artTemplateDesc = $("art-template-desc");
+const artLegSelect = $("art-leg-select");
+const optionDialog = $("option-dialog");
 
 let editingTripId = "";
 let refiningArtifact = null;
 let optionDialogCtx = { artifact: null, option: null, groupId: "", item: null };
 let optExtractor = null;
 
+/** @type {Record<string, (...args: any[]) => any>} */
 const dialogHandlers = {
   renderBoardPane: () => {},
   createStarterChecklist: () => {},
@@ -35,14 +36,14 @@ export function configureTripBoardDialogs(handlers = {}) {
 
 export async function openTripDialog(existingTrip = null) {
   editingTripId = existingTrip?.id || "";
-  document.getElementById("trip-dialog-title").textContent = existingTrip ? "Trip Settings & Access" : "New Trip";
-  document.getElementById("trip-title-input").value = existingTrip?.title || "";
-  document.getElementById("trip-origin-input").value = existingTrip?.home_origin || "";
-  document.getElementById("trip-stage-select").value = existingTrip?.current_stage || "destinations";
-  document.getElementById("trip-budget-input").value = existingTrip?.budget_notes || "";
-  document.getElementById("trip-desc-input").value = existingTrip?.description || "";
+  $("trip-dialog-title").textContent = existingTrip ? "Trip Settings & Access" : "New Trip";
+  $("trip-title-input").value = existingTrip?.title || "";
+  $("trip-origin-input").value = existingTrip?.home_origin || "";
+  $("trip-stage-select").value = existingTrip?.current_stage || "destinations";
+  $("trip-budget-input").value = existingTrip?.budget_notes || "";
+  $("trip-desc-input").value = existingTrip?.description || "";
 
-  const checklist = document.getElementById("trip-members-checklist");
+  const checklist = $("trip-members-checklist");
   checklist.replaceChildren("Loading allowlist…");
   openDialog(tripDialog, { initialFocus: "#trip-title-input" });
 
@@ -98,8 +99,8 @@ function updateArtTemplateMeta() {
   const templates = state.me?.templates || [];
   const meta = templates.find((t) => t.id === artTemplateSelect.value);
   artTemplateDesc.textContent = meta?.description || "";
-  document.getElementById("art-count-wrap").hidden = ["day_plan_proposal", "prep_checklist"].includes(artTemplateSelect.value);
-  const starterBox = document.getElementById("art-starter-checklist-box");
+  $("art-count-wrap").hidden = ["day_plan_proposal", "prep_checklist"].includes(artTemplateSelect.value);
+  const starterBox = $("art-starter-checklist-box");
   if (starterBox) {
     starterBox.hidden = Boolean(refiningArtifact) || artTemplateSelect.value !== "prep_checklist";
   }
@@ -124,13 +125,13 @@ export function openArtifactDialog({ stage = state.activeStage, templateType = "
   }
   artLegSelect.value = artifact?.leg_id || "";
 
-  document.getElementById("artifact-dialog-title").textContent = artifact ? `Refine "${artifact.title}"` : "Generate Travel Board";
-  document.getElementById("artifact-dialog-subtitle").textContent = artifact
+  $("artifact-dialog-title").textContent = artifact ? `Refine "${artifact.title}"` : "Generate Travel Board";
+  $("artifact-dialog-subtitle").textContent = artifact
     ? "Updates this board in place while preserving participant comments & approvals on unchanged options."
     : "Choose a structured template and constraints. The AI will research and populate the board.";
-  const artSubmitLabel = document.getElementById("art-submit-label");
+  const artSubmitLabel = $("art-submit-label");
   if (artSubmitLabel) artSubmitLabel.textContent = artifact ? "Refine with AI" : "Generate with AI";
-  document.getElementById("art-focus-input").value = "";
+  $("art-focus-input").value = "";
   openDialog(artifactDialog, { initialFocus: "#art-template-select" });
 }
 
@@ -142,10 +143,10 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
   const isChecklist = tpl === "prep_checklist";
   const isEdit = Boolean(option || item);
 
-  document.getElementById("option-dialog-title").textContent = isChecklist
+  $("option-dialog-title").textContent = isChecklist
     ? (isEdit ? "Edit Checklist Item" : `Add Item to "${artifact.title}"`)
     : (isEdit ? `Edit Option in "${artifact.title}"` : `Add Option to "${artifact.title}"`);
-  document.getElementById("opt-submit-btn").textContent = isEdit
+  $("opt-submit-btn").textContent = isEdit
     ? "Save Changes"
     : (isChecklist ? "Add Item" : "Add to Board");
 
@@ -156,10 +157,10 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
     flight_transit_matrix: "Carrier / airline / transit",
     stay_comparison: "Neighborhood / area",
   };
-  document.getElementById("opt-sub-label").textContent = subLabels[tpl] || "Subtitle / location / carrier";
+  $("opt-sub-label").textContent = subLabels[tpl] || "Subtitle / location / carrier";
 
-  const groupWrap = document.getElementById("opt-group-wrap");
-  const groupSel = document.getElementById("opt-group-select");
+  const groupWrap = $("opt-group-wrap");
+  const groupSel = $("opt-group-select");
   groupWrap.hidden = !isChecklist;
   if (isChecklist) {
     const groups = artifact.data?.groups || [];
@@ -172,18 +173,18 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
     groupSel.value = groupId || groups[0]?.id || "grp-custom";
   }
 
-  const priceWrap = document.getElementById("opt-price-wrap");
+  const priceWrap = $("opt-price-wrap");
   priceWrap.hidden = isChecklist || tpl === "route_options";
 
   if (isChecklist) {
-    document.getElementById("opt-name-input").value = item?.text || "";
-    document.getElementById("opt-sub-input").value = item?.due_timing || "";
-    document.getElementById("opt-price-input").value = "";
-    document.getElementById("opt-url-input").value = item?.link || "";
-    document.getElementById("opt-notes-input").value = item?.notes || "";
+    $("opt-name-input").value = item?.text || "";
+    $("opt-sub-input").value = item?.due_timing || "";
+    $("opt-price-input").value = "";
+    $("opt-url-input").value = item?.link || "";
+    $("opt-notes-input").value = item?.notes || "";
   } else {
-    document.getElementById("opt-name-input").value = option?.name || option?.title || option?.route_label || "";
-    document.getElementById("opt-sub-input").value =
+    $("opt-name-input").value = option?.name || option?.title || option?.route_label || "";
+    $("opt-sub-input").value =
       option?.country || option?.pacing || option?.carrier || option?.neighborhood || "";
     let initPrice = "";
     if (tpl === "destination_comparison") {
@@ -196,10 +197,10 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
     } else {
       initPrice = option?.estimated_cost ?? "";
     }
-    document.getElementById("opt-price-input").value = initPrice;
-    setCurrencySelectValue(document.getElementById("opt-currency-select"), option?.currency || "USD");
-    document.getElementById("opt-url-input").value = option?.booking_url || option?.links?.[0]?.url || "";
-    document.getElementById("opt-notes-input").value =
+    $("opt-price-input").value = initPrice;
+    setCurrencySelectValue($("opt-currency-select"), option?.currency || "USD");
+    $("opt-url-input").value = option?.booking_url || option?.links?.[0]?.url || "";
+    $("opt-notes-input").value =
       option?.tagline || option?.summary || option?.why_go || option?.notes || "";
   }
   optExtractor?.reset();
@@ -215,24 +216,24 @@ export function initTripAndBoardDialogs() {
   optExtractor = createScreenshotExtractor({
     dialog: optionDialog,
     prefix: "opt",
-    primaryInputEl: document.getElementById("opt-name-input"),
-    snippetInputEl: document.getElementById("opt-snippet-input"),
-    snippetBtnEl: document.getElementById("opt-extract-text-btn"),
-    saveBtnEl: document.getElementById("opt-submit-btn"),
+    primaryInputEl: $("opt-name-input"),
+    snippetInputEl: $("opt-snippet-input"),
+    snippetBtnEl: $("opt-extract-text-btn"),
+    saveBtnEl: $("opt-submit-btn"),
     target: "option",
     getStage: () => optionDialogCtx.artifact?.stage || state.activeStage,
     getTemplateType: () => optionDialogCtx.artifact?.template_type || "",
-    getExistingTitle: () => document.getElementById("opt-name-input").value.trim(),
+    getExistingTitle: () => $("opt-name-input").value.trim(),
     onUploadsUpdated: renderUploads,
     onExtracted(ext) {
       const filled = [];
-      const nameEl = document.getElementById("opt-name-input");
-      const subEl = document.getElementById("opt-sub-input");
-      const priceWrap = document.getElementById("opt-price-wrap");
-      const priceEl = document.getElementById("opt-price-input");
-      const curEl = document.getElementById("opt-currency-select");
-      const urlEl = document.getElementById("opt-url-input");
-      const notesEl = document.getElementById("opt-notes-input");
+      const nameEl = $("opt-name-input");
+      const subEl = $("opt-sub-input");
+      const priceWrap = $("opt-price-wrap");
+      const priceEl = $("opt-price-input");
+      const curEl = $("opt-currency-select");
+      const urlEl = $("opt-url-input");
+      const notesEl = $("opt-notes-input");
 
       if (ext.title && !nameEl.value.trim()) {
         nameEl.value = ext.title;
@@ -279,13 +280,15 @@ export function initTripAndBoardDialogs() {
     const rv = tripDialog.returnValue;
     tripDialog.returnValue = "";
     if (rv !== "save") return;
-    const memberEmails = Array.from(tripForm.querySelectorAll('input[name="member_email"]:checked')).map((el) => el.value);
+    const memberEmails = Array.from(
+      /** @type {NodeListOf<HTMLInputElement>} */ (tripForm.querySelectorAll('input[name="member_email"]:checked')),
+    ).map((el) => el.value);
     const payload = {
-      title: document.getElementById("trip-title-input").value.trim(),
-      home_origin: document.getElementById("trip-origin-input").value.trim(),
-      current_stage: document.getElementById("trip-stage-select").value,
-      budget_notes: document.getElementById("trip-budget-input").value.trim(),
-      description: document.getElementById("trip-desc-input").value.trim(),
+      title: $("trip-title-input").value.trim(),
+      home_origin: $("trip-origin-input").value.trim(),
+      current_stage: $("trip-stage-select").value,
+      budget_notes: $("trip-budget-input").value.trim(),
+      description: $("trip-desc-input").value.trim(),
       member_emails: memberEmails,
     };
     if (!payload.title) return;
@@ -312,7 +315,7 @@ export function initTripAndBoardDialogs() {
 
   artTemplateSelect.addEventListener("change", updateArtTemplateMeta);
 
-  for (const presetBtn of document.querySelectorAll("[data-checklist-preset]")) {
+  for (const presetBtn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-checklist-preset]"))) {
     presetBtn.addEventListener("click", () => {
       const presetKey = presetBtn.dataset.checklistPreset;
       if (!presetKey) return;
@@ -330,8 +333,8 @@ export function initTripAndBoardDialogs() {
       stage: refiningArtifact ? refiningArtifact.stage : state.activeStage,
       leg_id: artLegSelect.value,
       artifact_id: refiningArtifact ? refiningArtifact.id : "",
-      option_count: Number(document.getElementById("art-count-select").value || 4),
-      focus: document.getElementById("art-focus-input").value.trim(),
+      option_count: Number($("art-count-select").value || 4),
+      focus: $("art-focus-input").value.trim(),
       model: modelSelect.value || null,
     };
     setMobilePanel("chat");
@@ -348,14 +351,14 @@ export function initTripAndBoardDialogs() {
     optExtractor?.reset();
     const { artifact: art, option: existingOpt, groupId: origGroupId, item: existingItem } = optionDialogCtx;
     if (rv !== "save" || !art || !state.activeTripId) return;
-    const name = document.getElementById("opt-name-input").value.trim();
+    const name = $("opt-name-input").value.trim();
     if (!name) return;
-    const sub = document.getElementById("opt-sub-input").value.trim();
-    const priceRaw = document.getElementById("opt-price-input").value;
+    const sub = $("opt-sub-input").value.trim();
+    const priceRaw = $("opt-price-input").value;
     const price = priceRaw !== "" ? Number(priceRaw) : null;
-    const currency = document.getElementById("opt-currency-select").value || "USD";
-    const url = document.getElementById("opt-url-input").value.trim();
-    const notes = document.getElementById("opt-notes-input").value.trim();
+    const currency = $("opt-currency-select").value || "USD";
+    const url = $("opt-url-input").value.trim();
+    const notes = $("opt-notes-input").value.trim();
 
     const nextData = structuredClone(art.data || {});
     const tpl = art.template_type;
@@ -363,7 +366,7 @@ export function initTripAndBoardDialogs() {
 
     if (tpl === "prep_checklist") {
       nextData.groups = nextData.groups || [];
-      const targetGroupId = document.getElementById("opt-group-select").value || "grp-custom";
+      const targetGroupId = $("opt-group-select").value || "grp-custom";
       let targetGroup = nextData.groups.find((g) => g.id === targetGroupId);
       if (!targetGroup) {
         targetGroup = { id: targetGroupId, name: "Added Items", items: [] };

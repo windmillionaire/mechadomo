@@ -234,12 +234,14 @@ export function renderCommitStep(container, dec, analysis) {
   const rvDate = makeInput("date");
   rvDate.value = state.commitDraft.revisit_date || "";
 
-  for (const [label, days] of [
+  /** @type {Array<[string, number]>} */
+  const revisitChoices = [
     ["1 week", 7],
     ["1 month", 30],
     ["3 months", 90],
     ["No revisit", 0],
-  ]) {
+  ];
+  for (const [label, days] of revisitChoices) {
     const qb = document.createElement("button");
     qb.type = "button";
     const targetIso = days ? addDaysIso(state.today, days) : "";

@@ -19,6 +19,7 @@ export async function apiJson(url, options = {}) {
   return data;
 }
 
+/** @returns {RequestInit} */
 export function buildTzMultipart({ text, file, signal, extra = null }) {
   const fd = new FormData();
   if (text) fd.append("text", text);

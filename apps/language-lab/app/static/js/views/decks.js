@@ -133,10 +133,10 @@ export function renderCardsTable() {
   };
 
   preserveViewportState(
-    scroller,
+    /** @type {HTMLElement | null} */ (scroller),
     () => {
       if (tableWrap) {
-        preserveViewportState(tableWrap, renderBody, { focusContainer: panel });
+        preserveViewportState(/** @type {HTMLElement} */ (tableWrap), renderBody, { focusContainer: panel });
       } else {
         renderBody();
       }

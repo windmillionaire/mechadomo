@@ -9,6 +9,9 @@ import {
 import { copyText } from "../travel_utils.js";
 import { ARTIFACT_LINK_SENTINEL, state } from "./state.js";
 
+/** @param {string} id @returns {any} */
+export const $ = (id) => document.getElementById(id);
+
 // Cached shell DOM references
 export const authView = document.getElementById("auth-view");
 export const appShell = document.getElementById("app-shell");
@@ -19,7 +22,8 @@ export const topbarEl = document.querySelector(".topbar");
 export const activeTripTitleEl = document.getElementById("active-trip-title");
 export const stageBar = document.getElementById("stage-bar");
 export const mobileStageBar = document.getElementById("mobile-stage-bar");
-export const offlinePlanLink = document.getElementById("offline-plan-link");
+/** @type {HTMLAnchorElement | null} */
+export const offlinePlanLink = /** @type {HTMLAnchorElement | null} */ (document.getElementById("offline-plan-link"));
 /** @type {any} */
 export const suiteMenu = document.getElementById("suite-menu");
 export const studioSplitEl = document.getElementById("studio-split");
@@ -74,9 +78,11 @@ export const boardCostChip = document.getElementById("board-cost-chip");
 export const boardExpandBtn = document.getElementById("board-expand-btn");
 export const boardEmpty = document.getElementById("board-empty");
 export const pendingUpdatesHost = document.getElementById("pending-updates-host");
-export const boardPaneScroll = document.querySelector(".board-pane-scroll");
+/** @type {HTMLElement | null} */
+export const boardPaneScroll = /** @type {HTMLElement | null} */ (document.querySelector(".board-pane-scroll"));
 export const boardContent = document.getElementById("board-content");
-export const workspaceEl = document.querySelector(".workspace");
+/** @type {HTMLElement | null} */
+export const workspaceEl = /** @type {HTMLElement | null} */ (document.querySelector(".workspace"));
 
 export function resetBoardScroll() {
   if (boardPaneScroll) boardPaneScroll.scrollTop = 0;

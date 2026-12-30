@@ -148,7 +148,7 @@ fileInput.addEventListener("change", () => {
 });
 
 // Stage Bar navigation
-for (const btn of document.querySelectorAll(".stage-pill")) {
+for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".stage-pill"))) {
   btn.addEventListener("click", () => {
     const st = btn.dataset.stage;
     if (!st || !state.tripDetail) return;
@@ -166,7 +166,10 @@ for (const btn of document.querySelectorAll(".stage-pill")) {
 
 // Clickable [Open Board](artifact://slug) buttons inside chat Markdown
 turnListEl.addEventListener("click", (ev) => {
-  const btn = ev.target.closest(".inline-artifact-link");
+  const btn =
+    ev.target instanceof Element
+      ? /** @type {HTMLElement | null} */ (ev.target.closest(".inline-artifact-link"))
+      : null;
   if (!btn || !state.tripDetail) return;
   const slug = btn.dataset.artifactSlug;
   const art = (state.tripDetail.artifacts || []).find((a) => a.slug === slug);
@@ -184,7 +187,7 @@ turnListEl.addEventListener("click", (ev) => {
 });
 
 // Starter cards
-for (const card of document.querySelectorAll(".starter-card")) {
+for (const card of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".starter-card"))) {
   card.addEventListener("click", () => {
     const kind = card.dataset.starter;
     if (kind === "destinations") openArtifactDialog({ stage: "destinations", templateType: "destination_comparison" });
@@ -215,7 +218,7 @@ modelSelect.addEventListener("change", () => {
 });
 
 document.getElementById("drawer-close").addEventListener("click", closeDrawer);
-for (const btn of document.querySelectorAll(".mobile-tabs .tab-btn")) {
+for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-tabs .tab-btn"))) {
   btn.addEventListener("click", () => setMobilePanel(btn.dataset.mobilePanel));
 }
 

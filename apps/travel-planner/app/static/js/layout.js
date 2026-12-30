@@ -11,6 +11,7 @@ import {
 } from "./dom.js";
 import { EXPANDED_STORAGE_KEY } from "./state.js";
 
+/** @type {{ setSidebarOpen: (open: boolean, opts?: { persist?: boolean }) => void, closeDrawer: () => void, applyPct: (v: number) => void }} */
 let studioSplit = {
   setSidebarOpen() {},
   closeDrawer() {},
@@ -145,7 +146,13 @@ export function initStudioSplit(appPrefix = "travel", defaultChatPct = 42) {
     invalidateMapSize();
   }, { passive: true });
 
-  studioSplit = { setSidebarOpen, closeDrawer: closeDrawerImpl, applyPct: (v) => resizerCtrl.setValue(v) };
+  studioSplit = {
+    setSidebarOpen,
+    closeDrawer: closeDrawerImpl,
+    applyPct: (v) => {
+      resizerCtrl.setValue(v);
+    },
+  };
   return studioSplit;
 }
 
@@ -158,7 +165,7 @@ export function setMobilePanel(panel) {
   const changed = workspaceEl.dataset.mobileView !== panel;
   const apply = () => {
     workspaceEl.dataset.mobileView = panel;
-    for (const btn of document.querySelectorAll(".mobile-tabs .tab-btn")) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-tabs .tab-btn"))) {
       const active = btn.dataset.mobilePanel === panel;
       btn.classList.toggle("active", active);
       if (active) btn.setAttribute("aria-current", "page");

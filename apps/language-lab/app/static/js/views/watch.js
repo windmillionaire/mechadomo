@@ -7,13 +7,14 @@ import { actions, state } from "../state.js";
 // ── TAB 2: WATCH (Curated YouTube Immersion & A-B Loop Shadowing) ────────────
 
 function loadYouTubeIframeApi() {
-  if (window.YT?.Player) return Promise.resolve(window.YT);
+  const win = /** @type {any} */ (window);
+  if (win.YT?.Player) return Promise.resolve(win.YT);
   if (state.ytApiPromise) return state.ytApiPromise;
   state.ytApiPromise = new Promise((resolve) => {
-    const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
+    const prev = win.onYouTubeIframeAPIReady;
+    win.onYouTubeIframeAPIReady = () => {
       prev?.();
-      resolve(window.YT);
+      resolve(win.YT);
     };
     const tag = document.createElement("script");
     tag.src = "https://www.youtube.com/iframe_api";
@@ -47,9 +48,9 @@ export function startVideoLoop(phrase) {
   state.ytPlayer.playVideo();
   $("loop-status-text").textContent = `Looping ${phrase.timestamp || formatDuration(start)}–${formatDuration(end)}: “${phrase.phrase}”`;
   $("loop-status-bar").hidden = false;
-  document.querySelectorAll(".phrase-item").forEach((el) => {
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".phrase-item"))) {
     el.classList.toggle("looping", el.dataset.phraseId === state.activeLoopPhraseId);
-  });
+  }
   state.loopTimer = window.setInterval(() => {
     if (!state.ytPlayer?.getCurrentTime) return;
     const t = state.ytPlayer.getCurrentTime();
@@ -530,15 +531,15 @@ export function wireWatchEvents() {
     runCurateVideos(q, "Custom Search", $("video-curate-btn"));
   });
 
-  document.querySelectorAll("#video-status-filters .tb-chip").forEach((ch) => {
+  for (const ch of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#video-status-filters .tb-chip"))) {
     ch.addEventListener("click", () => {
-      state.videoStatusFilter = ch.dataset.videoStatus;
+      state.videoStatusFilter = ch.dataset.videoStatus || "all";
       document.querySelectorAll("#video-status-filters .tb-chip").forEach((x) => {
         x.setAttribute("aria-pressed", String(x === ch));
       });
       loadVideos();
     });
-  });
+  }
 
   $("theater-close-btn").addEventListener("click", () => {
     cancelRecording();

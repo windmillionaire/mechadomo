@@ -1,29 +1,12 @@
 /* Decisions — Global Event Wiring, Shell Controls & Keyboard Shortcuts */
 
-import {
-  closeDialog,
-  confirmDialog,
-  disableAutofill,
-  focusIfFinePointer,
-  initAdvisorDrawer,
-  initChatAutoScroll,
-  initChatComposer,
-  initPaneResizer,
-  initShortcutsDialog,
-  showToast,
-} from "toolbox-ui";
-import {
-  ensureAdvisorThreadsLoaded,
-  loadAdvisorThread,
-  renderAdvisorQuickChips,
-  renderAdvisorThreadSelect,
-  sendAdvisorMessage,
-} from "./advisor.js";
+import { closeDialog, initShortcutsDialog, showToast } from "toolbox-ui";
+import { initAdvisorControllers, renderAdvisorQuickChips } from "./advisor.js";
 import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
 import { $, getClientTz } from "./dom.js";
 import { initNewDecisionDialog, openNewDecisionDialog, renderPairwiseStep } from "./modals/dialogs.js";
-import { runtime, state, STORAGE_PREFIX } from "./state.js";
+import { state } from "./state.js";
 import { renderCalibrationTab, renderDecisionsList } from "./views/list_calibration.js";
 import {
   applyUrlHash,
@@ -66,49 +49,7 @@ export function bindEvents() {
     suiteMenu.addEventListener("tb-logout", () => signOut());
   }
 
-  initPaneResizer({
-    resizer: $("advisor-resizer"),
-    container: $("workspace-layout"),
-    cssVar: "--advisor-width",
-    storageKey: `${STORAGE_PREFIX}advisorWidthPx`,
-    minPx: 340,
-    maxRatio: 0.72,
-    minMainPx: 360,
-  });
-
-  runtime.advisorDrawer = initAdvisorDrawer({
-    layout: $("workspace-layout"),
-    pane: $("advisor-pane"),
-    scrim: $("advisor-scrim"),
-    toggleBtn: $("toggle-advisor-btn"),
-    closeBtn: $("chat-close-btn"),
-    appShell: $("app-shell"),
-    storageKeyOpen: `${STORAGE_PREFIX}advisorOpen`,
-    breakpointPx: 960,
-    onOpen: () => {
-      state.advisorOpen = true;
-      ensureAdvisorThreadsLoaded();
-    },
-    onClose: () => {
-      state.advisorOpen = false;
-    },
-  });
-
-  runtime.chatAutoScroll = initChatAutoScroll($("advisor-messages"));
-
-  initChatComposer({
-    textarea: $("advisor-input"),
-    form: $("advisor-form"),
-    onSubmit: (val) => {
-      const msg = String(val || "").trim();
-      if (!msg) return;
-      const input = $("advisor-input");
-      input.value = "";
-      if (!CSS.supports("field-sizing", "content")) input.style.height = "";
-      sendAdvisorMessage(msg);
-    },
-  });
-  disableAutofill($("advisor-input"));
+  initAdvisorControllers();
 
   // Dev login
   $("dev-login-btn").addEventListener("click", async () => {
@@ -128,21 +69,21 @@ export function bindEvents() {
   $("start-autofill-btn")?.addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
 
   // Tabs
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
-  });
+  }
   $("resume-see-all-btn").addEventListener("click", () => setActiveTab("list"));
 
   // Start form mode selector
-  document.querySelectorAll("[data-start-mode]").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
     btn.addEventListener("click", () => {
-      state.startMode = btn.dataset.startMode;
-      document.querySelectorAll("[data-start-mode]").forEach((b) => {
+      state.startMode = btn.dataset.startMode || "guided";
+      for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
         b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
-      });
+      }
       renderTemplatesGrid();
     });
-  });
+  }
 
   // Start manual guided flow
   $("new-decision-form").addEventListener("submit", async (e) => {
@@ -209,17 +150,18 @@ export function bindEvents() {
   });
 
   // Decisions list filters & search
-  document.querySelectorAll("[data-list-filter]").forEach((btn) => {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-list-filter]"))) {
     btn.addEventListener("click", () => {
-      state.listFilter = btn.dataset.listFilter;
-      document.querySelectorAll("[data-list-filter]").forEach((b) => {
+      state.listFilter = btn.dataset.listFilter || "all";
+      for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-list-filter]"))) {
         b.setAttribute("aria-pressed", String(b.dataset.listFilter === state.listFilter));
-      });
+      }
       renderDecisionsList();
     });
-  });
+  }
   $("list-search-input").addEventListener("input", (e) => {
-    state.listSearch = e.target.value;
+    const target = /** @type {HTMLInputElement | null} */ (e.target);
+    state.listSearch = target?.value || "";
     renderDecisionsList();
   });
 
@@ -276,8 +218,12 @@ export function bindEvents() {
   $("outcome-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const decId = $("outcome-decision-id").value;
-    const ratingBtn = document.querySelector('[data-outcome-rating][aria-pressed="true"]');
-    const worryBtn = document.querySelector('[data-worry-happened][aria-pressed="true"]');
+    const ratingBtn = /** @type {HTMLElement | null} */ (
+      document.querySelector('[data-outcome-rating][aria-pressed="true"]')
+    );
+    const worryBtn = /** @type {HTMLElement | null} */ (
+      document.querySelector('[data-worry-happened][aria-pressed="true"]')
+    );
     try {
       const data = await api(`/api/decisions/${encodeURIComponent(decId)}/outcomes`, {
         method: "POST",
@@ -317,9 +263,9 @@ export function bindEvents() {
       });
       state.profile = data.profile;
       state.startMode = data.profile.default_mode || "guided";
-      document.querySelectorAll("[data-start-mode]").forEach((b) => {
+      for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
         b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
-      });
+      }
       renderTemplatesGrid();
       $("settings-saved-msg").textContent = "Saved.";
       window.setTimeout(() => {
@@ -330,57 +276,14 @@ export function bindEvents() {
     }
   });
 
-  // Advisor thread controls & cancel
-  $("chat-reset-btn").addEventListener("click", async () => {
-    if (state.advisorMessages.length === 0) {
-      focusIfFinePointer($("advisor-input"));
-      showToast("Already in a fresh chat.");
-      return;
-    }
-    const created = await api("/api/advisor/threads", {
-      method: "POST",
-      body: { title: "New chat", decision_id: state.currentDecision?.id || "" },
-    });
-    state.advisorThreads.unshift(created.thread);
-    state.activeThreadId = created.thread.id;
-    renderAdvisorThreadSelect();
-    await loadAdvisorThread(created.thread.id);
-    focusIfFinePointer($("advisor-input"));
-  });
-  $("chat-thread-select").addEventListener("change", (e) => loadAdvisorThread(e.target.value));
-  $("chat-delete-thread-btn").addEventListener("click", async () => {
-    if (!state.activeThreadId || state.advisorThreads.length <= 1) return;
-    const ok = await confirmDialog({
-      title: "Delete Thread",
-      message: "Delete this AI Adviser conversation?",
-      confirmLabel: "Delete",
-      danger: true,
-    });
-    if (!ok) return;
-    await api(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}`, { method: "DELETE" });
-    state.advisorThreads = state.advisorThreads.filter((t) => t.id !== state.activeThreadId);
-    state.activeThreadId = state.advisorThreads[0]?.id || "";
-    renderAdvisorThreadSelect();
-    if (state.activeThreadId) await loadAdvisorThread(state.activeThreadId);
-  });
-  $("advisor-cancel-btn").addEventListener("click", async () => {
-    state.advisorAbortController?.abort();
-    try {
-      const url = state.activeThreadId
-        ? `/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}/cancel`
-        : "/api/advisor/cancel";
-      await api(url, { method: "POST" });
-    } catch {
-      // ignore
-    }
-  });
-
   // Global keyboard shortcuts (guarded — advisor a / Cmd+. and ? handled by shared controllers)
   document.addEventListener("keydown", (e) => {
     const appShell = $("app-shell");
     if (appShell?.hidden) return;
-    const tag = (e.target?.tagName || "").toLowerCase();
-    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    const targetEl = e.target instanceof HTMLElement ? e.target : null;
+    const tag = (targetEl?.tagName || "").toLowerCase();
+    const inEditable =
+      tag === "input" || tag === "textarea" || tag === "select" || Boolean(targetEl?.isContentEditable);
     if (document.querySelector("dialog:modal")) return;
     if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
