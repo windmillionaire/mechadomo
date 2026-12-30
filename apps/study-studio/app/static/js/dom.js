@@ -131,6 +131,12 @@ export function setBtnLabel(btn, text) {
   else btn.textContent = text;
 }
 
+/**
+ * @param {string} relPath
+ * @param {string | number} [cacheBust=""]
+ * @param {{ embed?: boolean }} [opts]
+ * @returns {string}
+ */
 export function previewUrl(relPath, cacheBust = "", { embed = false } = {}) {
   if (!state.artifactToken || !relPath) return "";
   const base = `${state.artifactOrigin}/p/${encodeURIComponent(state.artifactToken)}/${relPath}`;

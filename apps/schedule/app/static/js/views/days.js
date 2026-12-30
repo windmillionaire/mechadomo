@@ -35,7 +35,7 @@ export function syncMobileSelectedDayUi() {
 }
 
 export function renderDaysView() {
-  for (const btn of document.querySelectorAll("[data-board-span]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-board-span]"))) {
     const active = Number(btn.dataset.boardSpan) === state.boardSpan;
     btn.setAttribute("aria-pressed", String(active));
   }

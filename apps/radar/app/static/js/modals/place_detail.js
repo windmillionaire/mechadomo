@@ -96,7 +96,7 @@ function renderPlaceDetail(place, linkedEvents) {
     links.append(a);
   }
 
-  document.querySelectorAll("#place-detail-status-row button").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#place-detail-status-row button")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.detailStatus === place.status));
   });
 
@@ -224,7 +224,7 @@ export async function openPlaceDetailDialog(placeId) {
 }
 
 export function initPlaceDetailDialog() {
-  document.querySelectorAll("#place-detail-status-row button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#place-detail-status-row button")).forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state.activeDetailPlaceId) return;
       const nextStatus = btn.dataset.detailStatus;

@@ -111,7 +111,7 @@ export function effectivePlanDayUsableMins(dateIso) {
 
 export function renderPlanView() {
   const step = state.plan.step;
-  for (const pill of document.querySelectorAll("[data-plan-step]")) {
+  for (const pill of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-plan-step]"))) {
     const s = Number(pill.dataset.planStep);
     pill.classList.toggle("active", s === step);
     pill.classList.toggle("done", s < step);
@@ -128,7 +128,7 @@ export function renderPlanView() {
 }
 
 export function renderPlanStep1() {
-  for (const btn of document.querySelectorAll("[data-horizon-days]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-horizon-days]"))) {
     btn.setAttribute("aria-pressed", String(Number(btn.dataset.horizonDays) === Number(state.plan.horizonDays)));
   }
   $("plan-start-date").value = state.plan.horizonStart || state.today;

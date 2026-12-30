@@ -94,10 +94,13 @@ Object.assign(appHooks, {
 function wireEvents() {
   // Dialog Safari backdrop fallbacks & close-button helpers
   document.querySelectorAll("dialog.modal-dialog").forEach((dlg) => {
-    attachBackdropDismiss(dlg);
+    if (dlg instanceof HTMLDialogElement) attachBackdropDismiss(dlg);
   });
   document.querySelectorAll(".modal-close-x").forEach((btn) => {
-    btn.addEventListener("click", () => closeDialog(btn.closest("dialog")));
+    btn.addEventListener("click", () => {
+      const dlg = btn.closest("dialog");
+      if (dlg instanceof HTMLDialogElement) closeDialog(dlg);
+    });
   });
 
   // Shared D7 keyboard shortcuts dialog
@@ -126,7 +129,7 @@ function wireEvents() {
   wireThesisEvents();
 
   // Topbar filters
-  document.querySelectorAll("#channel-segmented button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#channel-segmented button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.channel = btn.dataset.channel;
       updateChannelButtons();
@@ -154,10 +157,10 @@ function wireEvents() {
   $("custom-to-input").addEventListener("change", onCustomDateChange);
 
   // Tabs & Ledger subviews
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
-  document.querySelectorAll("#ledger-subview-segmented button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-subview-segmented button")).forEach((btn) => {
     btn.addEventListener("click", () => switchLedgerSubview(btn.dataset.subview));
   });
   $("ledger-search-input").addEventListener("input", (e) => {
@@ -203,8 +206,9 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     const shell = $("app-shell");
     if (!shell || shell.hidden) return;
-    const tag = (e.target?.tagName || "").toLowerCase();
-    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    const target = /** @type {HTMLElement | null} */ (e.target);
+    const tag = (target?.tagName || "").toLowerCase();
+    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
     const activeModal = document.querySelector("dialog:modal");
     if (activeModal) {
       if (
@@ -213,7 +217,8 @@ function wireEvents() {
         !e.ctrlKey &&
         !e.altKey &&
         !inEditable &&
-        activeModal.id === "shortcuts-dialog"
+        activeModal.id === "shortcuts-dialog" &&
+        activeModal instanceof HTMLDialogElement
       ) {
         e.preventDefault();
         closeDialog(activeModal);

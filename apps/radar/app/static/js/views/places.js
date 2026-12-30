@@ -317,7 +317,7 @@ export function renderPlacesMap() {
 }
 
 export function wirePlacesViewEvents() {
-  document.querySelectorAll("#places-view-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#places-view-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.placesView = btn.dataset.placesView;
       document.querySelectorAll("#places-view-toggle button").forEach((b) => {

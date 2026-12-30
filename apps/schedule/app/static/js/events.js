@@ -4,22 +4,14 @@ import {
   closeDialog,
   confirmDialog,
   focusIfFinePointer,
-  initAdvisorDrawer,
-  initChatAutoScroll,
-  initChatComposer,
-  initPaneResizer,
   initShortcutsDialog,
   scrollIntoViewSafe,
   showToast,
   swapPanel,
 } from "toolbox-ui";
 import {
-  ensureAdvisorThreadsLoaded,
-  loadAdvisorThread,
+  initAdvisor,
   openAdvisorWithPrompt,
-  renderAdvisorThread,
-  renderAdvisorThreadSelector,
-  sendAdvisorMessage,
 } from "./advisor.js";
 import { apiFetch, flushOfflineQueue } from "./api.js";
 import { bootstrapSession, handleSignOut, showAuthGate } from "./auth.js";
@@ -39,7 +31,7 @@ import {
   saveDayDialog,
   saveTaskDialog,
 } from "./modals/dialogs.js";
-import { STORAGE_PREFIX, runtime, state } from "./state.js";
+import { runtime, state } from "./state.js";
 import {
   createQuickTask,
   moveTaskToDate,
@@ -99,7 +91,7 @@ export function readHash({ resetDefaults = false } = {}) {
 export function switchTab(tabName, { updateHash = true } = {}) {
   if (!["today", "days", "plan", "routine"].includes(tabName)) tabName = "today";
   state.activeTab = tabName;
-  for (const btn of document.querySelectorAll(".tab-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
     const isActive = btn.dataset.tab === tabName;
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
@@ -182,36 +174,7 @@ export async function loadBoardImpl({ silent = false } = {}) {
 
 export function wireEvents() {
   initTaskAutofillController();
-
-  runtime.advisorDrawer = initAdvisorDrawer({
-    layout: $("workspace-layout"),
-    pane: $("advisor-pane"),
-    scrim: $("advisor-scrim"),
-    toggleBtn: $("toggle-advisor-btn"),
-    closeBtn: $("chat-close-btn"),
-    appShell: $("app-shell"),
-    storageKeyOpen: `${STORAGE_PREFIX}advisorOpen`,
-    onOpen: () => ensureAdvisorThreadsLoaded(),
-  });
-
-  initPaneResizer({
-    resizer: $("advisor-resizer"),
-    container: $("workspace-layout"),
-    storageKey: `${STORAGE_PREFIX}advisorWidthPx`,
-  });
-
-  runtime.chatAutoScroll = initChatAutoScroll($("advisor-messages"));
-  runtime.chatComposer = initChatComposer({
-    textarea: $("advisor-input"),
-    form: $("advisor-form"),
-    onSubmit: (val) => {
-      const msg = String(val || "").trim();
-      if (!msg) return;
-      $("advisor-input").value = "";
-      runtime.chatComposer.resize();
-      sendAdvisorMessage(msg);
-    },
-  });
+  initAdvisor();
 
   runtime.shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
@@ -241,7 +204,7 @@ export function wireEvents() {
   });
 
   // Tabs
-  for (const btn of document.querySelectorAll(".tab-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   }
   window.addEventListener("hashchange", () => {
@@ -282,7 +245,7 @@ export function wireEvents() {
 
   // Quick-Add
   $("today-quick-add-form").addEventListener("submit", createQuickTask);
-  for (const chip of document.querySelectorAll("[data-qa-mins]")) {
+  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-qa-mins]"))) {
     chip.addEventListener("click", () => {
       state.quickAddMins = Number(chip.dataset.qaMins);
       for (const c of document.querySelectorAll("[data-qa-mins]")) {
@@ -290,7 +253,7 @@ export function wireEvents() {
       }
     });
   }
-  for (const chip of document.querySelectorAll("[data-qa-tier]")) {
+  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-qa-tier]"))) {
     chip.addEventListener("click", () => {
       state.quickAddTier = chip.dataset.qaTier;
       for (const c of document.querySelectorAll("[data-qa-tier]")) {
@@ -300,7 +263,7 @@ export function wireEvents() {
   }
 
   // Days Board Controls
-  for (const btn of document.querySelectorAll("[data-board-span]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-board-span]"))) {
     btn.addEventListener("click", () => {
       state.boardSpan = Number(btn.dataset.boardSpan);
       syncHash();
@@ -329,7 +292,7 @@ export function wireEvents() {
 
   // Guided Plan Controls
   $("plan-reset-btn").addEventListener("click", () => initOrResumePlan({ forceNew: true }));
-  for (const pill of document.querySelectorAll("[data-plan-step]")) {
+  for (const pill of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-plan-step]"))) {
     pill.addEventListener("click", () => {
       const target = Number(pill.dataset.planStep);
       if (target <= state.plan.step || (target === 2 && state.plan.sessionId)) {
@@ -338,7 +301,7 @@ export function wireEvents() {
       }
     });
   }
-  for (const btn of document.querySelectorAll("[data-horizon-days]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-horizon-days]"))) {
     btn.addEventListener("click", () => {
       state.plan.horizonDays = Number(btn.dataset.horizonDays);
       renderPlanStep1();
@@ -355,7 +318,7 @@ export function wireEvents() {
     state.plan.step = 1;
     renderPlanView();
   });
-  for (const chip of document.querySelectorAll("[data-dump-prompt]")) {
+  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-dump-prompt]"))) {
     chip.addEventListener("click", () => {
       const ta = $("plan-brain-dump");
       const prefix = ta.value.trim() ? `${ta.value.trim()}\n` : "";
@@ -463,7 +426,7 @@ export function wireEvents() {
 
   // Day Adjust Modal
   $("day-dialog-form").addEventListener("submit", saveDayDialog);
-  for (const chip of document.querySelectorAll("[data-dd-mins]")) {
+  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-dd-mins]"))) {
     chip.addEventListener("click", () => {
       const m = Number(chip.dataset.ddMins);
       $("dd-mins-input").value = String(m);
@@ -507,46 +470,6 @@ export function wireEvents() {
     }
   });
 
-  // Advisor Controls
-  $("advisor-cancel-btn").addEventListener("click", async () => {
-    if (state.advisorAbortController) state.advisorAbortController.abort();
-    if (state.activeThreadId) {
-      apiFetch(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}/cancel`, { method: "POST" }).catch(
-        () => {},
-      );
-    }
-  });
-  $("chat-reset-btn").addEventListener("click", async () => {
-    try {
-      const created = await apiFetch("/api/advisor/threads", {
-        method: "POST",
-        body: { title: "New planning chat" },
-      });
-      state.advisorThreads.unshift(created.thread);
-      state.activeThreadId = created.thread.id;
-      renderAdvisorThread(created.thread);
-      renderAdvisorThreadSelector();
-    } catch (err) {
-      showToast(err.message || "Could not start new chat.", { tone: "danger" });
-    }
-  });
-  $("chat-thread-select").addEventListener("change", (e) => {
-    if (e.target.value) loadAdvisorThread(e.target.value);
-  });
-  $("chat-delete-thread-btn").addEventListener("click", async () => {
-    if (!state.activeThreadId) return;
-    const ok = await confirmDialog({
-      title: "Delete chat thread?",
-      message: "This removes the conversation history (your schedule tasks are untouched).",
-      confirmLabel: "Delete",
-      danger: true,
-    });
-    if (!ok) return;
-    await apiFetch(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}`, { method: "DELETE" });
-    state.activeThreadId = "";
-    await ensureAdvisorThreadsLoaded();
-  });
-
   // Clipboard image/PDF paste for Guided Plan Step 2 (Task Modal paste is handled by attachAutofillPane)
   document.addEventListener("paste", (e) => {
     if ($("app-shell")?.hidden) return;
@@ -563,9 +486,10 @@ export function wireEvents() {
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
     if (document.querySelector("dialog:modal")) return;
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    const activeEl = /** @type {HTMLElement | null} */ (document.activeElement);
+    const tag = (activeEl?.tagName || "").toLowerCase();
     const inEditable =
-      tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable;
+      tag === "input" || tag === "textarea" || tag === "select" || activeEl?.isContentEditable;
     if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (e.key === "1") {

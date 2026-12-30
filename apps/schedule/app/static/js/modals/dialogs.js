@@ -206,7 +206,7 @@ export function openMoveDialog(task) {
 }
 
 export function highlightDayMinsChip(mins) {
-  for (const chip of document.querySelectorAll("[data-dd-mins]")) {
+  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-dd-mins]"))) {
     chip.setAttribute("aria-pressed", String(Number(chip.dataset.ddMins) === Number(mins)));
   }
 }

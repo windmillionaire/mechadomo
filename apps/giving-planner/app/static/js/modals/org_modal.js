@@ -40,7 +40,7 @@ export function setOrgModalEditChromeVisible(isEdit) {
 
 export function switchOrgModalTab(tabKey) {
   state.orgModalTab = tabKey;
-  document.querySelectorAll("#org-modal-tabs .modal-tab-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#org-modal-tabs .modal-tab-btn")).forEach((btn) => {
     const active = btn.dataset.modalTab === tabKey;
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
@@ -226,7 +226,7 @@ export function renderProPublicaPicker(candidates, orgId) {
 }
 
 export function wireOrgModalEvents() {
-  document.querySelectorAll("#org-modal-tabs .modal-tab-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#org-modal-tabs .modal-tab-btn")).forEach((btn) => {
     btn.addEventListener("click", () => switchOrgModalTab(btn.dataset.modalTab));
   });
   $("org-modal-open-page-link").addEventListener("click", (e) => {

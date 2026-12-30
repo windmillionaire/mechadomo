@@ -225,10 +225,11 @@ assert.equal(activeIntervals.size, 0, "renderLiveActivity interval must be clean
 const msgs = byId.get("advisor-messages");
 assert.equal(msgs.children.length, 2);
 const liveBubble = msgs.children[1];
-const activityEl = liveBubble.children[0];
-const liveBody = liveBubble.children[2];
-const proposalSlot = liveBubble.children[3];
-assert.equal(activityEl.hidden, true);
+const liveBody = liveBubble.querySelector(".chat-body");
+const proposalSlot = liveBubble.querySelector(".chat-proposals");
+assert.equal(liveBubble.querySelector(".chat-live-activity"), null, "inline live activity must be removed after finalize");
+assert.ok(liveBody, "assistant bubble must render .chat-body");
+assert.ok(proposalSlot, "assistant bubble must render .chat-proposals");
 assert.match(liveBody.allText(), /Try these spots!/);
 assert.doesNotMatch(liveBody.allText(), /radar-proposal/);
 assert.match(proposalSlot.allText(), /Save Cafe/);
@@ -242,9 +243,12 @@ assert.equal(byId.get("advisor-send-btn").disabled, false);
 assert.equal(byId.get("advisor-cancel-btn").hidden, true);
 assert.equal(activeIntervals.size, 0);
 const errBubble = msgs.children[3];
-const errPlaceholder = errBubble.children[3].querySelector(".tb-proposal-pending-slot");
+const errBody = errBubble.querySelector(".chat-body");
+const errProposals = errBubble.querySelector(".chat-proposals");
+assert.equal(errBubble.querySelector(".chat-live-activity"), null);
+const errPlaceholder = errProposals?.querySelector(".tb-proposal-pending-slot");
 assert.ok(!errPlaceholder || errPlaceholder.hidden === true, "Pending placeholder must be hidden on error");
-assert.match(errBubble.children[2].allText(), /Scout timed out/);
+assert.match(errBody.allText(), /Scout timed out/);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"Radar advisor.js runtime test failed:\n{res.stderr}\n{res.stdout}"

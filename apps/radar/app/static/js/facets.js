@@ -119,7 +119,7 @@ export function renderFacetSelects() {
 
 export function wireFacetEvents() {
   // Saved Places filters
-  document.querySelectorAll("#places-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#places-status-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.placeFilters.status = btn.dataset.placeStatus;
       document.querySelectorAll("#places-status-toggle button").forEach((b) => {
@@ -204,7 +204,7 @@ export function wireFacetEvents() {
     );
     $("events-filters-toggle-btn").setAttribute("aria-expanded", String(open));
   });
-  document.querySelectorAll("#events-window-chips button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#events-window-chips button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.eventFilters.window = btn.dataset.eventWindow;
       state.eventFilters.month = "";
@@ -265,7 +265,7 @@ export function wireFacetEvents() {
     $("events-search-input").value = "";
     $("events-month-input").value = "";
     $("events-status-select").value = "all";
-    document.querySelectorAll("#events-window-chips button").forEach((b) => {
+    /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#events-window-chips button")).forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.eventWindow === "active"));
     });
     renderFacetSelects();

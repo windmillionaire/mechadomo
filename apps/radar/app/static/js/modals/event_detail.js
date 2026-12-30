@@ -143,7 +143,7 @@ function renderEventDetail(ev) {
     links.append(svBtn);
   }
 
-  document.querySelectorAll("#event-detail-status-row button").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#event-detail-status-row button")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.eventDetailStatus === ev.status));
   });
 
@@ -205,7 +205,7 @@ export async function openEventDetailDialog(eventId) {
 }
 
 export function initEventDetailDialog() {
-  document.querySelectorAll("#event-detail-status-row button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#event-detail-status-row button")).forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state.activeDetailEventId) return;
       const nextStatus = btn.dataset.eventDetailStatus;

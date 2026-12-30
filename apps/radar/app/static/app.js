@@ -61,7 +61,7 @@ function updateSavedCountBadge() {
 
 function applyModeUi({ clearDiscover = true } = {}) {
   const isEvent = state.mode === "event";
-  document.querySelectorAll("#mode-switch .mode-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#mode-switch .mode-btn")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.mode === state.mode));
   });
 
@@ -103,12 +103,12 @@ function setActiveTab(nextTab) {
   const valid = ["now", "saved", "discover"].includes(nextTab) ? nextTab : "now";
   state.tab = valid;
 
-  document.querySelectorAll(".desktop-tabs .tab-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".desktop-tabs .tab-btn")).forEach((btn) => {
     const active = btn.dataset.tab === valid;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
   });
-  document.querySelectorAll(".mobile-nav-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-nav-btn")).forEach((btn) => {
     const active = btn.dataset.tab === valid;
     btn.classList.toggle("active", active);
     if (active) btn.setAttribute("aria-current", "page");
@@ -175,7 +175,7 @@ function wireGlobalEvents() {
   suiteMenu.addEventListener("tb-logout", () => signOut());
   suiteMenu.addEventListener("tb-shortcuts", () => _shortcutsCtrl?.open());
 
-  document.querySelectorAll("#mode-switch .mode-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#mode-switch .mode-btn")).forEach((btn) => {
     btn.addEventListener("click", () => setMode(btn.dataset.mode));
   });
 
@@ -183,15 +183,18 @@ function wireGlobalEvents() {
     openAddDialog({ source: "autofill", kindHint: "auto" });
   });
 
-  document.querySelectorAll(".desktop-tabs .tab-btn, .mobile-nav-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll(".desktop-tabs .tab-btn, .mobile-nav-btn")
+  ).forEach((btn) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
 
   // Pasting an image/PDF anywhere on the page opens the Add dialog with it attached
   document.addEventListener("paste", (e) => {
     if ($("app-shell").hidden || document.querySelector("dialog[open]")) return;
-    const tag = e.target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
+    const target = /** @type {HTMLElement | null} */ (e.target);
+    const tag = target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of items) {
@@ -207,8 +210,9 @@ function wireGlobalEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    const tag = e.target?.tagName;
-    const editable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+    const target = /** @type {HTMLElement | null} */ (e.target);
+    const tag = target?.tagName;
+    const editable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable;
     if (editable || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "n" && !$("app-shell").hidden) {
       e.preventDefault();
@@ -221,12 +225,15 @@ async function init() {
   captureShareQueryParams();
   initAdvisor();
 
-  _shortcutsCtrl = initShortcutsDialog([
-    { keys: ["A"], label: "Toggle AI Scout drawer" },
-    { keys: ["Ctrl/Cmd", "."], label: "Toggle AI Scout drawer" },
-    { keys: ["N"], label: "Add Place or Event" },
-    { keys: ["?"], label: "Show keyboard shortcuts" },
-  ]);
+  _shortcutsCtrl = initShortcutsDialog({
+    appShell: $("app-shell"),
+    shortcuts: [
+      { keys: ["A"], label: "Toggle AI Scout drawer" },
+      { keys: ["Ctrl/Cmd", "."], label: "Toggle AI Scout drawer" },
+      { keys: ["N"], label: "Add Place or Event" },
+      { keys: ["?"], label: "Show keyboard shortcuts" },
+    ],
+  });
 
   wireGlobalEvents();
   wireAuthEvents();

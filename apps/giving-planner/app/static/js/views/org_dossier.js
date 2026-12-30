@@ -79,14 +79,16 @@ function renderOrg990Table(container, filings) {
   const table = document.createElement("table");
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const [label, isNum] of [
+  /** @type {Array<[string, boolean]>} */
+  const filingCols = [
     ["Tax Year", false],
     ["Revenue", true],
     ["Expenses", true],
     ["Net Assets", true],
     ["Reserves", true],
     ["Filing", true],
-  ]) {
+  ];
+  for (const [label, isNum] of filingCols) {
     const thCol = document.createElement("th");
     thCol.scope = "col";
     if (isNum) thCol.className = "num";
@@ -194,12 +196,14 @@ function renderOrgGrantsTable(container, org) {
   const table = document.createElement("table");
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const [label, isNum] of [
+  /** @type {Array<[string, boolean]>} */
+  const grantCols = [
     ["Date", false],
     ["Channel & Notes", false],
     ["Amount", true],
     ["Edit", true],
-  ]) {
+  ];
+  for (const [label, isNum] of grantCols) {
     const thCol = document.createElement("th");
     thCol.scope = "col";
     if (isNum) thCol.className = "num";

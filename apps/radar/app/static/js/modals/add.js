@@ -94,13 +94,13 @@ function syncAddDialogUi() {
   const isEvent = effectiveKind === "event";
   const isLocation = source === "location";
 
-  document.querySelectorAll("#add-source-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-source-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.addSource === source));
   });
-  document.querySelectorAll("#add-kind-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-kind-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.addKind === kindHint));
   });
-  document.querySelectorAll("#add-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-status-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.addStatus === status));
   });
 
@@ -188,7 +188,7 @@ function renderNearbyChooserList() {
   const list = $("nearby-chooser-list");
   list.replaceChildren();
 
-  document.querySelectorAll("#nearby-chooser-filters button").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#nearby-chooser-filters button")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.nearbyFilter === nc.filter));
   });
   $("nearby-widen-label").textContent = nc.radiusM >= 150 ? "Narrow to 75 m" : "Widen to 150 m";
@@ -468,7 +468,7 @@ export function initAddDialog() {
     }
   });
 
-  document.querySelectorAll("#add-source-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-source-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.addSource === "location" ? "location" : "autofill";
       $("add-source-input").value = next;
@@ -485,7 +485,7 @@ export function initAddDialog() {
     });
   });
 
-  document.querySelectorAll("#add-kind-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-kind-toggle button")).forEach((btn) => {
     btn.addEventListener("mousedown", (e) => {
       if (document.activeElement === textInput) e.preventDefault();
     });
@@ -498,7 +498,7 @@ export function initAddDialog() {
     });
   });
 
-  document.querySelectorAll("#add-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-status-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.addStatus || "want";
       $("add-status-input").value = next;
@@ -507,7 +507,7 @@ export function initAddDialog() {
     });
   });
 
-  document.querySelectorAll("#nearby-chooser-filters button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#nearby-chooser-filters button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.nearbyChooser.filter = btn.dataset.nearbyFilter || "all";
       renderNearbyChooserList();

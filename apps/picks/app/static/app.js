@@ -5,6 +5,7 @@ import {
   ensureAdvisorLoaded,
   initAdvisor,
   isAdvisorOpen,
+  renderAdvisorPrompts,
   wireAdvisorEvents,
 } from "./js/advisor.js";
 import { apiJson, refreshAllData } from "./js/api.js";
@@ -79,7 +80,7 @@ function applyHashState({ resetDefaults = true } = {}) {
 
 function applyMediumUi() {
   const isBook = state.medium === "book";
-  document.querySelectorAll(".medium-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".medium-btn")).forEach((btn) => {
     const active = btn.dataset.medium === state.medium;
     btn.setAttribute("aria-pressed", String(active));
   });
@@ -97,12 +98,12 @@ function applyMediumUi() {
 
 function setActiveTab(tab, { updateHash = true } = {}) {
   state.tab = tab;
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
   });
-  document.querySelectorAll(".mobile-nav-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-nav-btn")).forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
     if (active) btn.setAttribute("aria-current", "page");
@@ -133,6 +134,7 @@ async function setMedium(medium) {
   state.shelfGenre = "";
   state.shelfGenres = null;
   applyMediumUi();
+  renderAdvisorPrompts();
   syncHash();
   await refreshAllData();
 }
@@ -201,10 +203,10 @@ function wireEvents() {
   wireSettingsEvents();
   wireAdvisorEvents();
 
-  document.querySelectorAll(".tab-btn, .mobile-nav-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn, .mobile-nav-btn")).forEach((btn) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
-  document.querySelectorAll(".medium-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".medium-btn")).forEach((btn) => {
     btn.addEventListener("click", () => setMedium(btn.dataset.medium));
   });
   $("topbar-add-btn").addEventListener("click", () => openAddItemDialog());
@@ -213,8 +215,9 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     if ($("app-shell").hidden) return;
     if (document.querySelector("dialog:modal")) return;
-    const tag = (e.target?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+    const target = /** @type {HTMLElement | null} */ (e.target);
+    const tag = (target?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "1") setActiveTab("explore");
     else if (e.key === "2") setActiveTab("shelf");

@@ -234,10 +234,12 @@ export function wireEntryModalEvents() {
     },
   });
 
-  [
+  /** @type {Array<[string, () => any]>} */
+  const autofillBindings = [
     ["grant-autofill-text", () => grantAutofillCtrl],
     ["contrib-autofill-text", () => contribAutofillCtrl],
-  ].forEach(([taId, getCtrl]) => {
+  ];
+  autofillBindings.forEach(([taId, getCtrl]) => {
     $(taId)?.addEventListener("keydown", (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {

@@ -76,10 +76,10 @@ function syncAddItemDialogUi() {
   $("add-status-want-label").textContent = isBook ? "To Read" : "To Watch";
   $("add-status-consumed-label").textContent = isBook ? "Read" : "Watched";
 
-  document.querySelectorAll("#add-medium-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-medium-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.addMedium === mediumHint));
   });
-  document.querySelectorAll("#add-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-status-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.addStatus === status));
   });
 
@@ -169,7 +169,7 @@ export function initAddItemDialog() {
     }
   });
 
-  document.querySelectorAll("#add-medium-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-medium-toggle button")).forEach((btn) => {
     btn.addEventListener("mousedown", (e) => {
       if (document.activeElement === textInput) e.preventDefault();
     });
@@ -182,7 +182,7 @@ export function initAddItemDialog() {
     });
   });
 
-  document.querySelectorAll("#add-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-status-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.addStatus;
       $("add-status-input").value = next;
@@ -276,10 +276,10 @@ export function syncItemDialogUi() {
   $("item-creator-label").textContent = isBook ? "Author" : "Director";
   $("item-extra-label").textContent = isBook ? "Translator" : "Trailer URL";
 
-  document.querySelectorAll("#item-medium-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-medium-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.itemMedium === manualMedium));
   });
-  document.querySelectorAll("#item-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-status-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.itemStatus === status));
   });
 
@@ -327,13 +327,13 @@ export function openItemDialog(item, { defaultStatus = "" } = {}) {
 }
 
 export function initEditItemDialog() {
-  document.querySelectorAll("#item-medium-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-medium-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       $("item-medium-input").value = btn.dataset.itemMedium;
       syncItemDialogUi();
     });
   });
-  document.querySelectorAll("#item-status-toggle button").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-status-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.itemStatus;
       $("item-status-input").value = next;

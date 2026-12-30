@@ -159,6 +159,13 @@ export function syncUploadPreviewActions() {
   }
 }
 
+/**
+ * @param {string} relPath
+ * @param {string} [label=""]
+ * @param {string | number} [cacheBust=""]
+ * @param {{ force?: boolean, skipHash?: boolean }} [opts]
+ * @returns {Promise<boolean>}
+ */
 export async function openPreview(relPath, label = "", cacheBust = "", { force = false, skipHash = false } = {}) {
   if (!force) {
     const ok = await confirmLeavePracticeTestIfNeeded(relPath);

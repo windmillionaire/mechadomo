@@ -127,7 +127,7 @@ export async function loadShelf() {
 }
 
 export function renderShelfList() {
-  const scroller = document.querySelector(".workspace-main");
+  const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const panel = $("panel-shelf");
   preserveViewportState(
     scroller,
@@ -301,7 +301,7 @@ export function renderShelfList() {
 }
 
 export function wireLibraryEvents() {
-  document.querySelectorAll(".filter-pill").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".filter-pill")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.shelfStatus = btn.dataset.shelfStatus;
       state.shelfGenres = null;

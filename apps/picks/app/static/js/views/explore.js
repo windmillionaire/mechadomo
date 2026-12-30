@@ -209,7 +209,7 @@ export function renderTrailView() {
   const step = getActiveStep();
   if (!trail || !step) return;
 
-  const scroller = document.querySelector(".workspace-main");
+  const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const panel = $("panel-explore");
   preserveViewportState(
     scroller,
@@ -576,7 +576,7 @@ export function wireExploreEvents() {
   });
   $("surprise-btn").addEventListener("click", () => startExploration({ surprise: true }));
 
-  document.querySelectorAll(".refiner-chip").forEach((chip) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".refiner-chip")).forEach((chip) => {
     chip.addEventListener("click", () => {
       const key = chip.dataset.refiner;
       const val = chip.dataset.value;

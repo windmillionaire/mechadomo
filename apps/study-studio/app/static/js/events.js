@@ -228,7 +228,7 @@ export function initEvents() {
     },
   });
 
-  for (const actionChip of document.querySelectorAll("[data-attach-action]")) {
+  for (const actionChip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-attach-action]"))) {
     actionChip.addEventListener("click", async () => {
       if (state.streaming || state.bgRunning || state.creatingTopic) {
         if (!state.creatingTopic) showToast("Wait for the current response to finish first.");
@@ -324,7 +324,7 @@ export function initEvents() {
   }
 
   // Starter cards
-  for (const card of document.querySelectorAll(".starter-card")) {
+  for (const card of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".starter-card"))) {
     card.addEventListener("click", () => {
       els.promptInput.value = card.dataset.prompt || "";
       focusIfFinePointer(els.promptInput);
@@ -367,7 +367,7 @@ export function initEvents() {
     }
   });
 
-  for (const chipBtn of document.querySelectorAll("[data-create-tool]")) {
+  for (const chipBtn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-create-tool]"))) {
     chipBtn.addEventListener("click", async () => {
       if (!state.activeTopicId) return;
       closePopover(els.newArtifactPopover);
@@ -554,7 +554,7 @@ export function initEvents() {
   });
 
   // Mobile panel tabs
-  for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-mobile-panel]"))) {
     btn.addEventListener("click", () => setMobileView(btn.dataset.mobilePanel));
   }
 
