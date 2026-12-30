@@ -24,6 +24,12 @@ def test_healthz_and_pwa_routes_and_runtime_guards(make_settings, fake_runner) -
     assert r.status_code == 200
     assert r.json() == {"ok": True, "app": "travel"}
     assert r.headers.get("access-control-allow-origin") == "https://wake.example.com"
+    assert r.headers.get("x-frame-options") == "DENY"
+    assert r.headers.get("x-content-type-options") == "nosniff"
+    assert r.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
 
     sw = client.get("/sw.js")
     assert sw.status_code == 200
@@ -88,8 +94,25 @@ def test_per_trip_participant_access_and_csrf(
     app = create_travel_app(cfg, runner=fake_runner)
     admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
 
-    # CSRF blocks missing header
-    assert admin.post("/api/trips", json={"title": "Blocked"}).status_code == 403
+    # Negative CSRF checks under install_origin_csrf_middleware
+    for bad_headers in (
+        {"Origin": "https://evil.example.com"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"CF-Connecting-IP": "203.0.113.10"},
+    ):
+        assert admin.post("/api/trips", json={"title": "Blocked"}, headers=bad_headers).status_code == 403
+    assert admin.post("/api/auth/logout", headers={"Origin": "https://evil.example.com"}).status_code == 403
+    assert (
+        admin.post("/api/auth/google", json={"credential": "x"}, headers={"Sec-Fetch-Site": "cross-site"}).status_code
+        == 403
+    )
+
+    # Under HTTPS travel_origin, localhost/127.0.0.1 HTTP origins are NOT unconditionally allowed
+    https_cfg = dataclasses.replace(cfg, origin="https://travel.example.com")
+    https_app = create_travel_app(https_cfg, runner=fake_runner)
+    https_admin = sign_in_client(https_app, https_cfg, "admin@example.com", "Chris", "admin")
+    assert https_admin.post("/api/trips", json={"title": "Blocked"}, headers={"Origin": "http://127.0.0.1:8090"}).status_code == 403
+    assert https_admin.post("/api/trips", json={"title": "Blocked"}, headers={"Origin": "http://localhost:8090"}).status_code == 403
 
     # Admin sees all allowlisted emails including ones who haven't signed in yet
     allow = admin.get("/api/allowlist").json()["entries"]

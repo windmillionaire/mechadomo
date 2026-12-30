@@ -98,6 +98,8 @@ def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
 
     for protected in ("/api/bootstrap", "/api/me", "/api/now", "/api/places", "/api/events"):
         assert client.get(protected).status_code == 401
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
 
     html = client.get("/")
     assert html.status_code == 200
@@ -1022,5 +1024,50 @@ def test_quick_add_multimodal_and_now_5mi_default(tmp_path: Path) -> None:
     assert "Peppa%27s+Jerk+Chicken" in expanded
     untouched = expand_google_maps_short_links("https://evil.example.com/maps", session=_MockRedirectSession())
     assert untouched == "https://evil.example.com/maps"
+
+
+def test_extract_usage_budget_recording_and_oversized_upload_413(tmp_path: Path) -> None:
+    settings = _make_settings(
+        tmp_path,
+        dev_bypass_email="admin@example.com",
+        app_monthly_token_limit=500,
+    )
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    fake_extract = (
+        {
+            "entity_type": "place",
+            "name": "Balthazar",
+            "category": "Restaurant",
+            "city": "New York",
+            "area": "Manhattan",
+            "neighborhood": "SoHo",
+        },
+        {"input_tokens": 300, "output_tokens": 250, "cached_tokens": 0, "total_tokens": 550},
+    )
+    with patch("toolbox_core.gemini_extract.extract_structured_json_with_usage", return_value=fake_extract) as mock_ext:
+        first = client.post("/api/extract", json={"text": "Balthazar in SoHo"})
+        assert first.status_code == 200
+        assert mock_ext.call_count == 1
+
+        # Usage was recorded; second call exceeds app_monthly_token_limit (550 >= 500) -> 429 before calling Gemini!
+        usage = app.state.db.get_monthly_usage("admin@example.com")
+        assert usage["total_tokens"] == 550
+
+        blocked = client.post("/api/extract", json={"text": "Another spot"})
+        assert blocked.status_code == 429
+        assert mock_ext.call_count == 1
+
+    # Oversized multipart upload to /api/quick-add returns 413 cleanly
+    oversized = client.post(
+        "/api/quick-add",
+        headers={
+            "Content-Type": "multipart/form-data; boundary=----tbcap",
+            "Content-Length": str(100 * 1024 * 1024),
+        },
+        content=b"",
+    )
+    assert oversized.status_code == 413
 
 

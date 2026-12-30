@@ -12,9 +12,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 
 from app.config import Settings
-from app.db import utc_now
+from app.db import Database, utc_now
 from app.prompts import DEFAULT_STUDY_LEVEL, STUDY_LEVELS, ensure_topic_workspace, normalize_study_level
 from app.routes.deps import (
+    check_member_budget,
     default_model_for,
     delete_topic_artifact,
     get_artifact_signer,
@@ -22,7 +23,6 @@ from app.routes.deps import (
     get_db,
     get_runner,
     get_settings,
-    require_csrf,
 )
 from app.routes.schemas import TopicCreateRequest, TopicUpdateRequest
 from app.uploads import discover_artifacts
@@ -166,13 +166,10 @@ def register_topic_extract_route(
     *,
     settings: Settings,
     current_user_fn: Callable[[Request, Response], dict[str, Any]],
+    db: Database | None = None,
 ) -> None:
-    """Register ``POST /api/topics/extract`` with CSRF protection and study-level normalization."""
-
-    def _extract_user(request: Request, response: Response) -> dict[str, Any]:
-        user = current_user_fn(request, response)
-        require_csrf(request)
-        return user
+    """Register ``POST /api/topics/extract`` with usage budget enforcement and study-level normalization."""
+    resolved_db: Database = db if db is not None else app.state.db
 
     def _postprocess_topic_extract(raw_fields: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
         user_default_level = normalize_study_level(user.get("default_level"))
@@ -185,14 +182,26 @@ def register_topic_extract_route(
             "description": description,
         }
 
+    def _record_extract_usage(user: dict[str, Any], model_used: str, usage: dict[str, int]) -> None:
+        resolved_db.record_api_usage(
+            user["id"],
+            workflow="topic_extract",
+            model=model_used,
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cached_tokens=int(usage.get("cached_tokens") or 0),
+        )
+
     register_extract_endpoint(
         app,
         "/api/topics/extract",
         schema=_TOPIC_EXTRACT_SCHEMA,
         system_prompt=_TOPIC_EXTRACT_PROMPT,
-        get_current_user=_extract_user,
+        get_current_user=current_user_fn,
         postprocess=_postprocess_topic_extract,
         api_key_getter=lambda: settings.gemini_api_key,
+        check_budget=lambda u: check_member_budget(settings, resolved_db, u, api_key_call=True),
+        record_usage=_record_extract_usage,
     )
 
 
@@ -216,7 +225,7 @@ def search_content(
     return db.search_user_content(user["id"], q, limit=limit)
 
 
-@router.post("/api/topics", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics")
 def create_topic(
     request: Request,
     body: TopicCreateRequest,
@@ -282,7 +291,7 @@ def get_topic_detail(
     }
 
 
-@router.patch("/api/topics/{topic_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/topics/{topic_id}")
 def patch_topic(
     request: Request,
     topic_id: str,
@@ -316,7 +325,7 @@ def patch_topic(
     return {"topic": topic}
 
 
-@router.delete("/api/topics/{topic_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/topics/{topic_id}")
 async def delete_topic(
     request: Request,
     topic_id: str,
@@ -337,7 +346,7 @@ async def delete_topic(
     return {"ok": True}
 
 
-@router.delete("/api/topics/{topic_id}/artifacts/{slug}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/topics/{topic_id}/artifacts/{slug}")
 def delete_artifact(
     request: Request,
     topic_id: str,

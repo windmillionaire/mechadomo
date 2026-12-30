@@ -11,7 +11,6 @@ from app.routes.deps import (
     get_current_user,
     get_db,
     get_event_hub,
-    require_csrf,
     require_trip,
     schedule_bundle,
 )
@@ -28,7 +27,7 @@ from app.templates import _clean_url
 router = APIRouter()
 
 
-@router.post("/api/trips/{trip_id}/schedule/items", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/schedule/items")
 def create_schedule_item(
     request: Request,
     trip_id: str,
@@ -76,7 +75,7 @@ def create_schedule_item(
     return {"item": item, **bundle}
 
 
-@router.patch("/api/trips/{trip_id}/schedule/items/{item_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/trips/{trip_id}/schedule/items/{item_id}")
 def update_schedule_item(
     request: Request,
     trip_id: str,
@@ -106,7 +105,7 @@ def update_schedule_item(
     return {"item": updated, **bundle}
 
 
-@router.delete("/api/trips/{trip_id}/schedule/items/{item_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/trips/{trip_id}/schedule/items/{item_id}")
 def delete_schedule_item(
     request: Request,
     trip_id: str,
@@ -127,7 +126,7 @@ def delete_schedule_item(
     return {"ok": True, **bundle}
 
 
-@router.post("/api/trips/{trip_id}/schedule/reorder", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/schedule/reorder")
 def reorder_schedule_items_route(
     request: Request,
     trip_id: str,
@@ -143,7 +142,7 @@ def reorder_schedule_items_route(
     return bundle
 
 
-@router.post("/api/trips/{trip_id}/schedule/items/{item_id}/comments", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/schedule/items/{item_id}/comments")
 def add_schedule_comment(
     request: Request,
     trip_id: str,
@@ -170,10 +169,7 @@ def add_schedule_comment(
     return {"comment": comment, **bundle}
 
 
-@router.delete(
-    "/api/trips/{trip_id}/schedule/items/{item_id}/comments/{comment_id}",
-    dependencies=[Depends(require_csrf)],
-)
+@router.delete("/api/trips/{trip_id}/schedule/items/{item_id}/comments/{comment_id}")
 def delete_schedule_comment(
     request: Request,
     trip_id: str,
@@ -199,7 +195,7 @@ def delete_schedule_comment(
     return {"ok": True, **bundle}
 
 
-@router.post("/api/trips/{trip_id}/schedule/items/{item_id}/approvals/toggle", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/schedule/items/{item_id}/approvals/toggle")
 def toggle_schedule_approval(
     request: Request,
     trip_id: str,
@@ -223,7 +219,7 @@ def toggle_schedule_approval(
     return {"approved": bool(active_vote), "vote": active_vote, "approvals": approvals, **bundle}
 
 
-@router.post("/api/trips/{trip_id}/schedule/apply-proposal", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/schedule/apply-proposal")
 def apply_day_plan_proposal(
     request: Request,
     trip_id: str,

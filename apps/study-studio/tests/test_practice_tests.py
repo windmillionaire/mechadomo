@@ -243,6 +243,16 @@ def test_st1_retake_missed_and_all_zero_token_and_ownership(tmp_path: Path) -> N
             f"/api/topics/{topic_id}/tests/practice-test-1/retake",
             json={"mode": "missed"},
             cookies=son_cookies,
+            headers={"Origin": "https://evil.example.com"},
+        ).status_code
+        == 403
+    )
+    assert (
+        studio_client.post(
+            f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+            json={"mode": "missed"},
+            cookies=son_cookies,
+            headers={"Sec-Fetch-Site": "cross-site"},
         ).status_code
         == 403
     )

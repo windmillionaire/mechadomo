@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import sentry_sdk
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException
 
 from app.agent_runner import DockerAgyRunner
 from app.artifact_auth import (
@@ -33,6 +33,7 @@ from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
 )
+from toolbox_core.auth import install_origin_csrf_middleware
 
 __all__ = [
     "ADMIN_MODELS",
@@ -55,7 +56,7 @@ def create_studio_app(
     artifact_signer = ArtifactTokenSigner(cfg.app_secret_key)
     agent_runner = runner or DockerAgyRunner(cfg)
 
-    app = FastAPI(title="Study Studio", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Study Studio", docs_url=None, redoc_url=None, openapi_url=None)
     static_dir = Path(__file__).resolve().parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
 
@@ -65,12 +66,13 @@ def create_studio_app(
     app.state.artifact_signer = artifact_signer
     app.state.runner = agent_runner
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next: Any) -> Response:
-        response: Response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        return response
+    install_origin_csrf_middleware(
+        app,
+        get_allowed_origins=lambda: (cfg.study_origin,),
+        exempt_prefixes=("/healthz",),
+        referrer_policy="strict-origin-when-cross-origin",
+        frame_options="DENY",
+    )
 
     def _on_authenticated(user: dict[str, Any]) -> dict[str, Any]:
         uid = str(user.get("uid") or "").strip()
@@ -170,7 +172,7 @@ def create_studio_app(
         also_auth_me=True,
         include_dev_login=False,
     )
-    register_topic_extract_route(app, settings=cfg, current_user_fn=current_user)
+    register_topic_extract_route(app, settings=cfg, db=db, current_user_fn=current_user)
 
     for router in (
         topics_router,

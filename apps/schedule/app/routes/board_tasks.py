@@ -16,7 +16,6 @@ from app.routes.deps import (
     check_usage_limits,
     get_current_user,
     get_runtime,
-    parse_form_or_multipart,
     user_today,
     validate_date,
 )
@@ -28,7 +27,8 @@ from app.routes.schemas import (
     TaskRolloverRequest,
     TaskSplitRequest,
 )
-from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES, ExtractionError
+from toolbox_core.uploads import parse_multipart_or_json
 
 router = APIRouter()
 
@@ -139,38 +139,27 @@ async def extract_task(
 ) -> dict[str, Any]:
     rt = get_runtime(request)
     check_usage_limits(rt.db, rt.cfg, user, api_key_call=True)
-    content_type = (request.headers.get("content-type") or "").lower()
-    text = ""
-    today = ""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=DEFAULT_MAX_MEDIA_BYTES,
+        max_files=4,
+        allow_json=True,
+        file_field_hints=("file", "image", "media"),
+        lowercase_field_names=True,
+    )
+    text = parsed.first_field("text")
+    today = parsed.first_field("today")
     media_bytes: bytes | None = None
     mime_type = ""
     filename = ""
 
-    if "application/json" in content_type or not content_type:
-        try:
-            raw_body = await request.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(raw_body, dict):
-            raise HTTPException(status_code=400, detail="Expected a JSON object.")
-        text = str(raw_body.get("text") or "")
-        today = str(raw_body.get("today") or "")
-    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        fields, uploaded = await parse_form_or_multipart(request)
-        text = (fields.get("text") or [""])[0]
-        today = (fields.get("today") or [""])[0]
-        if uploaded is not None:
-            raw, up_ct, up_name = uploaded
-            if not raw:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-            media_bytes = raw
-            mime_type = up_ct
-            filename = up_name
-    else:
-        raise HTTPException(
-            status_code=415,
-            detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
-        )
+    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
+    if upload is not None:
+        if not upload.data:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        media_bytes = upload.data
+        mime_type = upload.content_type
+        filename = upload.filename
 
     clean_text = (text or "").strip()
     if not clean_text and not media_bytes:

@@ -40,7 +40,10 @@ def admin_usage(
         "month": active_month,
         "available_months": db.list_usage_months(),
         "users": db.all_users_monthly_usage(active_month),
-        "app_api_usage": db.app_monthly_member_usage(active_month),
+        "app_api_usage": db.app_monthly_api_usage(
+            active_month,
+            include_admin_turns=(cfg.admin_auth_mode == "api_key"),
+        ),
         "limits": cfg.effective_limits(),
         "model_defaults": {
             k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")

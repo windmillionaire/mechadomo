@@ -61,6 +61,20 @@ def test_healthz_public_config_and_me_auth_boundary(tmp_path: Path) -> None:
     assert pub_json["dev_bypass_active"] is False
 
     assert client.get("/api/me").status_code == 401
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    # Oversized multipart upload returns 413 cleanly without buffering entire payload
+    authed = TestClient(create_app(settings=make_settings(tmp_path / "cap", dev_bypass_email="admin@example.com")))
+    oversized = authed.post(
+        "/api/library/research-preview",
+        headers={
+            "Content-Type": "multipart/form-data; boundary=----tbcap",
+            "Content-Length": str(100 * 1024 * 1024),
+        },
+        content=b"",
+    )
+    assert oversized.status_code == 413
 
 
 def test_shared_ui_chassis_and_immutable_static_assets(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.audio_coach import MIME_TO_EXT, AudioCoachError, normalize_audio_mime
+from app.audio_coach import MAX_AUDIO_BYTES, MIME_TO_EXT, AudioCoachError, normalize_audio_mime
 from app.extractor import extract_drill
 from app.routes.deps import (
     AppRuntime,
@@ -21,7 +21,7 @@ from app.routes.deps import (
     parse_form_or_json,
     prune_old_recordings,
 )
-from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES, ExtractionError
 
 router = APIRouter()
 
@@ -48,7 +48,7 @@ async def speak_evaluate(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     enforce_usage_caps(rt, user)
-    fields, files = await parse_form_or_json(request)
+    fields, files = await parse_form_or_json(request, max_file_bytes=MAX_AUDIO_BYTES)
     audio_tuple = files.get("audio") or files.get("file")
     if audio_tuple is None or not audio_tuple[0]:
         raise HTTPException(status_code=400, detail="Audio recording is required.")
@@ -185,7 +185,7 @@ async def extract_drill_route(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     enforce_usage_caps(rt, user)
-    fields, files = await parse_form_or_json(request)
+    fields, files = await parse_form_or_json(request, max_file_bytes=DEFAULT_MAX_MEDIA_BYTES)
     text = fields.get("text", "")
     pid = fields.get("profile_id", "").strip()
     prof = (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])

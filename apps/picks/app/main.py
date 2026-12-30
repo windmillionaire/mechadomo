@@ -64,7 +64,7 @@ def create_app(
     )
     current_user = make_current_user_dependency(cfg, signer)
 
-    app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None)
+    app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.sync_mgr = sync_mgr

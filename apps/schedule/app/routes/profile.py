@@ -7,17 +7,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.routes.deps import active_preset, get_current_user, get_runtime, public_config_payload
+from app.routes.deps import active_preset, get_current_user, get_runtime
 from app.routes.schemas import PresetCreateRequest, PresetPatchRequest, ProfilePatchRequest
 from toolbox_core.tz import validate_tz
 
 router = APIRouter()
-
-
-@router.get("/api/public-config")
-def public_config(request: Request) -> dict[str, Any]:
-    rt = get_runtime(request)
-    return public_config_payload(rt.cfg, request=request)
 
 
 @router.get("/api/profile")

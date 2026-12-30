@@ -106,9 +106,42 @@ CREATE TABLE IF NOT EXISTS uploads (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS api_usage (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    workflow TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_topics_user ON topics(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_turns_topic ON turns(topic_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_uploads_topic ON uploads(topic_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_api_usage_user_date ON api_usage(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_api_usage_date ON api_usage(created_at);
+"""
+
+
+_API_USAGE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS api_usage (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    workflow TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_usage_user_date ON api_usage(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_api_usage_date ON api_usage(created_at);
 """
 
 
@@ -125,8 +158,16 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v2_api_usage_table(conn: sqlite3.Connection) -> None:
+    for stmt in _API_USAGE_TABLE_SQL.strip().split(";"):
+        clean = stmt.strip()
+        if clean:
+            conn.execute(clean)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "add_api_usage_table", _migrate_v2_api_usage_table),
 )
 
 
@@ -432,6 +473,101 @@ class Database(SQLiteDatabase):
                 "cache_read_tokens": int(row["cache_read_tokens"]),
             }
 
+    def record_api_usage(
+        self,
+        user_id: str,
+        *,
+        workflow: str,
+        model: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_tokens: int = 0,
+        cost_usd: float | None = None,
+    ) -> None:
+        in_tok = max(0, int(input_tokens or 0))
+        out_tok = max(0, int(output_tokens or 0))
+        cache_tok = max(0, int(cached_tokens or 0))
+        total = in_tok + out_tok
+        cost = (
+            round(estimate_turn_cost_usd(model, in_tok, out_tok, cache_tok), 6)
+            if cost_usd is None
+            else round(float(cost_usd), 6)
+        )
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_usage (
+                    id, user_id, workflow, model,
+                    input_tokens, output_tokens, cached_tokens, total_tokens, cost_usd, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uuid.uuid4().hex[:12],
+                    user_id,
+                    (workflow or "").strip(),
+                    (model or "").strip(),
+                    in_tok,
+                    out_tok,
+                    cache_tok,
+                    total,
+                    cost,
+                    utc_now(),
+                ),
+            )
+
+    def get_monthly_api_usage(
+        self,
+        user_id: str | None = None,
+        month_prefix: str | None = None,
+    ) -> dict[str, Any]:
+        prefix = (month_prefix or current_month_prefix()) + "%"
+        with self.connect() as conn:
+            if user_id is not None:
+                row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(id) AS calls,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                    FROM api_usage
+                    WHERE user_id = ? AND created_at LIKE ?
+                    """,
+                    (user_id, prefix),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(id) AS calls,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                    FROM api_usage
+                    WHERE created_at LIKE ?
+                    """,
+                    (prefix,),
+                ).fetchone()
+        inp = int(row["input_tokens"] or 0) if row else 0
+        out_tok = int(row["output_tokens"] or 0) if row else 0
+        cache = int(row["cached_tokens"] or 0) if row else 0
+        total = int(row["total_tokens"] or 0) if row else 0
+        usd = round(float(row["cost_usd"] or 0.0), 4) if row else 0.0
+        return {
+            "calls": int(row["calls"] or 0) if row else 0,
+            "input_tokens": inp,
+            "output_tokens": out_tok,
+            "cache_read_tokens": cache,
+            "total_tokens": total or (inp + out_tok),
+            "estimated_cost_usd": usd,
+            "cost_usd": usd,
+        }
+
     def user_monthly_usage(self, user_id: str, month_prefix: str | None = None) -> dict[str, Any]:
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
@@ -451,6 +587,18 @@ class Database(SQLiteDatabase):
                 """,
                 (user_id, prefix),
             ).fetchall()
+            api_row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                FROM api_usage
+                WHERE user_id = ? AND created_at LIKE ?
+                """,
+                (user_id, prefix),
+            ).fetchone()
             out: dict[str, Any] = {
                 "turns": 0,
                 "input_tokens": 0,
@@ -470,50 +618,135 @@ class Database(SQLiteDatabase):
                 out["thinking_tokens"] += th
                 out["cache_read_tokens"] += cache
                 out["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out_tok, cache)
+            if api_row:
+                out["input_tokens"] += int(api_row["input_tokens"] or 0)
+                out["output_tokens"] += int(api_row["output_tokens"] or 0)
+                out["cache_read_tokens"] += int(api_row["cached_tokens"] or 0)
+                out["estimated_cost_usd"] += float(api_row["cost_usd"] or 0.0)
+            out["estimated_cost_usd"] = round(out["estimated_cost_usd"], 4)
+            return out
+
+    def app_monthly_api_usage(
+        self,
+        month_prefix: str | None = None,
+        *,
+        include_admin_turns: bool = False,
+    ) -> dict[str, Any]:
+        prefix = (month_prefix or current_month_prefix()) + "%"
+        with self.connect() as conn:
+            if include_admin_turns:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        tr.model,
+                        COUNT(tr.id) AS turns,
+                        COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
+                        COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
+                    FROM turns tr
+                    WHERE tr.created_at LIKE ?
+                    GROUP BY tr.model
+                    """,
+                    (prefix,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        tr.model,
+                        COUNT(tr.id) AS turns,
+                        COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
+                        COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
+                    FROM turns tr
+                    JOIN topics t ON t.id = tr.topic_id
+                    JOIN users u ON u.id = t.user_id
+                    WHERE u.role = 'member' AND tr.created_at LIKE ?
+                    GROUP BY tr.model
+                    """,
+                    (prefix,),
+                ).fetchall()
+            api_row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                FROM api_usage
+                WHERE created_at LIKE ?
+                """,
+                (prefix,),
+            ).fetchone()
+            out: dict[str, Any] = {
+                "turns": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "thinking_tokens": 0,
+                "cache_read_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+            for r in rows:
+                inp = int(r["input_tokens"])
+                out_tok = int(r["output_tokens"])
+                th = int(r["thinking_tokens"])
+                cache = int(r["cache_read_tokens"])
+                out["turns"] += int(r["turns"])
+                out["input_tokens"] += inp
+                out["output_tokens"] += out_tok
+                out["thinking_tokens"] += th
+                out["cache_read_tokens"] += cache
+                out["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out_tok, cache)
+            if api_row:
+                out["input_tokens"] += int(api_row["input_tokens"] or 0)
+                out["output_tokens"] += int(api_row["output_tokens"] or 0)
+                out["cache_read_tokens"] += int(api_row["cached_tokens"] or 0)
+                out["estimated_cost_usd"] += float(api_row["cost_usd"] or 0.0)
             out["estimated_cost_usd"] = round(out["estimated_cost_usd"], 4)
             return out
 
     def app_monthly_member_usage(self, month_prefix: str | None = None) -> dict[str, Any]:
-        prefix = (month_prefix or current_month_prefix()) + "%"
-        with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    tr.model,
-                    COUNT(tr.id) AS turns,
-                    COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
-                    COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
-                    COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
-                    COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
-                FROM turns tr
-                JOIN topics t ON t.id = tr.topic_id
-                JOIN users u ON u.id = t.user_id
-                WHERE u.role = 'member' AND tr.created_at LIKE ?
-                GROUP BY tr.model
-                """,
-                (prefix,),
-            ).fetchall()
-            out: dict[str, Any] = {
-                "turns": 0,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "thinking_tokens": 0,
-                "cache_read_tokens": 0,
-                "estimated_cost_usd": 0.0,
-            }
-            for r in rows:
-                inp = int(r["input_tokens"])
-                out_tok = int(r["output_tokens"])
-                th = int(r["thinking_tokens"])
-                cache = int(r["cache_read_tokens"])
-                out["turns"] += int(r["turns"])
-                out["input_tokens"] += inp
-                out["output_tokens"] += out_tok
-                out["thinking_tokens"] += th
-                out["cache_read_tokens"] += cache
-                out["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out_tok, cache)
-            out["estimated_cost_usd"] = round(out["estimated_cost_usd"], 4)
-            return out
+        return self.app_monthly_api_usage(month_prefix, include_admin_turns=False)
+
+    def get_monthly_usage(
+        self,
+        user_key: str | None = None,
+        month_prefix: str | None = None,
+        *,
+        include_admin_turns: bool = False,
+    ) -> dict[str, Any]:
+        if user_key is None:
+            usage = self.app_monthly_api_usage(month_prefix, include_admin_turns=include_admin_turns)
+        else:
+            uid = user_key
+            if "@" in user_key:
+                with self.connect() as conn:
+                    row = conn.execute(
+                        "SELECT id FROM users WHERE email = ?",
+                        (user_key.strip().lower(),),
+                    ).fetchone()
+                uid = str(row["id"]) if row else ""
+            usage = (
+                self.user_monthly_usage(uid, month_prefix)
+                if uid
+                else {
+                    "turns": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                }
+            )
+        total_tokens = int(usage["input_tokens"]) + int(usage["output_tokens"])
+        cost_usd = float(usage["estimated_cost_usd"])
+        return {
+            **usage,
+            "total_tokens": total_tokens,
+            "cost_usd": cost_usd,
+        }
 
     def all_users_monthly_usage(self, month_prefix: str | None = None) -> list[dict[str, Any]]:
         prefix = (month_prefix or current_month_prefix()) + "%"
@@ -553,6 +786,20 @@ class Database(SQLiteDatabase):
                 """,
                 (prefix,),
             ).fetchall()
+            api_rows = conn.execute(
+                """
+                SELECT
+                    user_id,
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                FROM api_usage
+                WHERE created_at LIKE ?
+                GROUP BY user_id
+                """,
+                (prefix,),
+            ).fetchall()
             for r in model_rows:
                 entry = by_user.get(r["user_id"])
                 if not entry:
@@ -567,6 +814,14 @@ class Database(SQLiteDatabase):
                 entry["thinking_tokens"] += th
                 entry["cache_read_tokens"] += cache
                 entry["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out, cache)
+            for r in api_rows:
+                entry = by_user.get(r["user_id"])
+                if not entry:
+                    continue
+                entry["input_tokens"] += int(r["input_tokens"] or 0)
+                entry["output_tokens"] += int(r["output_tokens"] or 0)
+                entry["cache_read_tokens"] += int(r["cached_tokens"] or 0)
+                entry["estimated_cost_usd"] += float(r["cost_usd"] or 0.0)
             result = list(by_user.values())
             for entry in result:
                 entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 2)
@@ -577,9 +832,11 @@ class Database(SQLiteDatabase):
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT DISTINCT substr(created_at, 1, 7) AS month
-                FROM turns
-                WHERE length(created_at) >= 7
+                SELECT DISTINCT month FROM (
+                    SELECT substr(created_at, 1, 7) AS month FROM turns WHERE length(created_at) >= 7
+                    UNION
+                    SELECT substr(created_at, 1, 7) AS month FROM api_usage WHERE length(created_at) >= 7
+                )
                 ORDER BY month DESC
                 """
             ).fetchall()

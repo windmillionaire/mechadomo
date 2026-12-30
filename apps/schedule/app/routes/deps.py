@@ -6,21 +6,19 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from typing import Any
-from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request, Response
-from starlette.datastructures import UploadFile
 
 from app.config import Settings, get_suite_apps_for_user
 from app.db import ScheduleDB
 from app.planner import compute_day_capacity, date_range_iso, summarize_day
 from toolbox_core.auth import TokenSigner, is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
+from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.tz import resolve_request_tz, today_iso_in_tz, validate_tz
+from toolbox_core.uploads import parse_multipart_or_json
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -81,55 +79,21 @@ def parse_backlog_ids_list(raw_items: list[str]) -> list[str]:
 
 async def parse_form_or_multipart(
     request: Request,
+    *,
+    max_file_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
 ) -> tuple[dict[str, list[str]], tuple[bytes, str, str] | None]:
-    """Parse multipart/form-data or application/x-www-form-urlencoded with stdlib fallback."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    fields: dict[str, list[str]] = {}
-    uploaded: tuple[bytes, str, str] | None = None
-
-    try:
-        form = await request.form()
-        for key, val in form.multi_items():
-            k = str(key or "").strip().lower()
-            if isinstance(val, UploadFile):
-                up_name = str(val.filename or "")
-                up_ct = str(val.content_type or "")
-                if (up_name or up_ct) and uploaded is None:
-                    raw = await val.read()
-                    uploaded = (raw, up_ct, up_name)
-            else:
-                fields.setdefault(k, []).append(str(val))
-        return fields, uploaded
-    except (RuntimeError, AssertionError) as exc:
-        if "python-multipart" not in str(exc):
-            raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-
-    raw_body = await request.body()
-    if "multipart/form-data" in content_type:
-        raw_ct = request.headers.get("content-type") or ""
-        header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-        msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-        if msg.is_multipart():
-            for part in msg.iter_parts():
-                raw_param = part.get_param("name", header="content-disposition")
-                if isinstance(raw_param, tuple):
-                    disp_name = str(raw_param[2] or "").strip().lower()
-                else:
-                    disp_name = str(raw_param or "").strip().lower()
-                part_filename = part.get_filename() or ""
-                raw_payload = part.get_payload(decode=True)
-                payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                if part_filename or disp_name in {"file", "image", "media"}:
-                    if uploaded is None:
-                        uploaded = (payload, part.get_content_type() or "", part_filename)
-                elif disp_name:
-                    fields.setdefault(disp_name, []).append(payload.decode("utf-8", errors="replace"))
-        return fields, uploaded
-
-    parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-    for k, vals in parsed.items():
-        fields[k.strip().lower()] = list(vals)
-    return fields, uploaded
+    """Parse multipart/form-data or application/x-www-form-urlencoded with streaming byte caps."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=max_file_bytes,
+        max_files=4,
+        allow_json=False,
+        file_field_hints=("file", "image", "media"),
+        lowercase_field_names=True,
+    )
+    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
+    uploaded = (upload.data, upload.content_type, upload.filename) if upload is not None else None
+    return parsed.fields, uploaded
 
 
 def user_today(request: Request, db: ScheduleDB, user_id: str) -> str:

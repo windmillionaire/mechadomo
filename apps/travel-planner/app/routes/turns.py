@@ -24,7 +24,6 @@ from app.routes.deps import (
     get_event_hub,
     get_runner,
     get_settings,
-    require_csrf,
     require_trip,
     resolve_model,
     schedule_bundle,
@@ -298,7 +297,7 @@ def _stream_trip_turn(
     )
 
 
-@router.post("/api/trips/{trip_id}/turns", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/turns")
 async def create_turn_stream(
     request: Request,
     trip_id: str,
@@ -362,7 +361,7 @@ async def create_turn_stream(
     )
 
 
-@router.post("/api/trips/{trip_id}/artifacts/generate", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/artifacts/generate")
 async def generate_artifact_stream(
     request: Request,
     trip_id: str,
@@ -456,7 +455,7 @@ async def generate_artifact_stream(
     )
 
 
-@router.post("/api/trips/{trip_id}/cancel", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/cancel")
 async def cancel_turn(
     request: Request,
     trip_id: str,

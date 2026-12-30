@@ -30,7 +30,6 @@ from app.routes.deps import (
     get_db,
     get_runner,
     get_settings,
-    require_csrf,
     resolve_model,
 )
 from app.routes.schemas import (
@@ -44,7 +43,7 @@ from app.uploads import discover_artifacts
 router = APIRouter()
 
 
-@router.delete("/api/topics/{topic_id}/practice-tests/{slug}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/topics/{topic_id}/practice-tests/{slug}")
 def delete_practice_test(
     request: Request,
     topic_id: str,
@@ -69,7 +68,7 @@ def delete_practice_test(
     return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
 
 
-@router.post("/api/topics/{topic_id}/tests/generate", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics/{topic_id}/tests/generate")
 async def generate_practice_test(
     request: Request,
     topic_id: str,
@@ -150,7 +149,7 @@ async def generate_practice_test(
     )
 
 
-@router.post("/api/topics/{topic_id}/tests/{slug}/retake", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics/{topic_id}/tests/{slug}/retake")
 def retake_practice_test(
     request: Request,
     topic_id: str,
@@ -197,7 +196,7 @@ def retake_practice_test(
     }
 
 
-@router.post("/api/topics/{topic_id}/tests/{slug}/submit", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics/{topic_id}/tests/{slug}/submit")
 async def submit_practice_test(
     request: Request,
     topic_id: str,

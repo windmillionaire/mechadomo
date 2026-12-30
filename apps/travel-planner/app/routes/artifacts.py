@@ -14,7 +14,6 @@ from app.routes.deps import (
     get_db,
     get_event_hub,
     get_settings,
-    require_csrf,
     require_trip,
 )
 from app.routes.schemas import (
@@ -29,7 +28,7 @@ from app.templates import next_artifact_slug, normalize_artifact_payload
 router = APIRouter()
 
 
-@router.post("/api/trips/{trip_id}/artifacts", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/artifacts")
 def create_manual_artifact(
     request: Request,
     trip_id: str,
@@ -70,7 +69,7 @@ def create_manual_artifact(
     return {"artifact": art}
 
 
-@router.patch("/api/trips/{trip_id}/artifacts/{artifact_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/trips/{trip_id}/artifacts/{artifact_id}")
 def patch_artifact(
     request: Request,
     trip_id: str,
@@ -123,10 +122,7 @@ def patch_artifact(
     return {"artifact": updated}
 
 
-@router.patch(
-    "/api/trips/{trip_id}/artifacts/{artifact_id}/checklist-item",
-    dependencies=[Depends(require_csrf)],
-)
+@router.patch("/api/trips/{trip_id}/artifacts/{artifact_id}/checklist-item")
 def toggle_checklist_item_atomic(
     request: Request,
     trip_id: str,
@@ -160,7 +156,7 @@ def toggle_checklist_item_atomic(
     return {"artifact": updated}
 
 
-@router.delete("/api/trips/{trip_id}/artifacts/{artifact_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/trips/{trip_id}/artifacts/{artifact_id}")
 def delete_artifact(
     request: Request,
     trip_id: str,
@@ -186,7 +182,7 @@ def delete_artifact(
     return {"ok": True}
 
 
-@router.post("/api/trips/{trip_id}/artifacts/{artifact_id}/comments", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/artifacts/{artifact_id}/comments")
 def add_artifact_comment(
     request: Request,
     trip_id: str,
@@ -213,10 +209,7 @@ def add_artifact_comment(
     return {"comment": comment}
 
 
-@router.delete(
-    "/api/trips/{trip_id}/artifacts/{artifact_id}/comments/{comment_id}",
-    dependencies=[Depends(require_csrf)],
-)
+@router.delete("/api/trips/{trip_id}/artifacts/{artifact_id}/comments/{comment_id}")
 def delete_artifact_comment(
     request: Request,
     trip_id: str,
@@ -241,7 +234,7 @@ def delete_artifact_comment(
     return {"ok": True}
 
 
-@router.post("/api/trips/{trip_id}/artifacts/{artifact_id}/approvals/toggle", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/artifacts/{artifact_id}/approvals/toggle")
 def toggle_artifact_approval(
     request: Request,
     trip_id: str,

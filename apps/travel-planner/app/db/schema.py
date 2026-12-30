@@ -269,6 +269,19 @@ CREATE TABLE IF NOT EXISTS pending_plan_updates (
     resolved_by_email TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS api_usage (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    workflow TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_trip_members_email ON trip_members(email);
 CREATE INDEX IF NOT EXISTS idx_trip_legs_trip ON trip_legs(trip_id, position ASC);
 CREATE INDEX IF NOT EXISTS idx_artifacts_trip ON artifacts(trip_id, stage, updated_at DESC);
@@ -280,6 +293,25 @@ CREATE INDEX IF NOT EXISTS idx_turns_trip ON turns(trip_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_turns_user_date ON turns(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_uploads_trip ON uploads(trip_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pending_updates_trip ON pending_plan_updates(trip_id, status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_api_usage_user_date ON api_usage(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_api_usage_date ON api_usage(created_at);
+"""
+
+API_USAGE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS api_usage (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    workflow TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_usage_user_date ON api_usage(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_api_usage_date ON api_usage(created_at);
 """
 
 

@@ -21,7 +21,6 @@ from app.routes.deps import (
     get_db,
     get_runner,
     get_settings,
-    require_csrf,
     resolve_model,
     sse_event,
     touch_app_activity,
@@ -209,7 +208,7 @@ def stream_topic_turn(
     )
 
 
-@router.patch("/api/topics/{topic_id}/turns/{turn_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/topics/{topic_id}/turns/{turn_id}")
 def patch_turn(
     request: Request,
     topic_id: str,
@@ -224,7 +223,7 @@ def patch_turn(
     return {"turn": turn}
 
 
-@router.post("/api/topics/{topic_id}/cancel", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics/{topic_id}/cancel")
 async def cancel_turn(
     request: Request,
     topic_id: str,
@@ -239,7 +238,7 @@ async def cancel_turn(
     return {"canceled": canceled}
 
 
-@router.post("/api/topics/{topic_id}/turns", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics/{topic_id}/turns")
 async def create_turn_stream(
     request: Request,
     topic_id: str,

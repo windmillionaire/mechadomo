@@ -20,7 +20,7 @@ from app.routes.deps import (
     get_runtime,
     parse_form_or_json,
 )
-from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES, ExtractionError
 from toolbox_core.tz import resolve_request_tz
 
 router = APIRouter()
@@ -220,7 +220,7 @@ async def extract_cards_route(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     enforce_usage_caps(rt, user)
-    fields, files = await parse_form_or_json(request)
+    fields, files = await parse_form_or_json(request, max_file_bytes=DEFAULT_MAX_MEDIA_BYTES)
     text = fields.get("text", "")
     pid = fields.get("profile_id", "").strip()
     prof = (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])

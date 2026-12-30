@@ -2,62 +2,42 @@
 
 from __future__ import annotations
 
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from starlette.datastructures import UploadFile
 
 from app.prompts import DEFAULT_STUDY_LEVEL, ensure_topic_workspace
-from app.routes.deps import get_current_user, get_db, get_settings, require_csrf
-from app.uploads import UploadError, save_upload
+from app.routes.deps import get_current_user, get_db, get_settings
+from app.uploads import MAX_UPLOAD_BYTES, UploadError, save_upload
+from toolbox_core.uploads import parse_multipart_or_json
 
 router = APIRouter()
 
 
 async def _extract_multipart_uploads(request: Request) -> list[tuple[str, bytes]]:
-    """Parse multipart file uploads with stdlib fallback when ``python-multipart`` is absent."""
+    """Parse multipart file uploads with streaming byte caps."""
     content_type = request.headers.get("content-type") or ""
     if "multipart/form-data" not in content_type.lower():
         raise HTTPException(status_code=400, detail="Expected multipart/form-data upload.")
 
-    items: list[tuple[str, bytes]] = []
-    try:
-        form = await request.form()
-        uploads = list(form.getlist("files")) or list(form.getlist("file"))
-        for up in uploads:
-            if isinstance(up, UploadFile):
-                raw = await up.read()
-                fname = str(up.filename or "upload")
-                items.append((fname, raw))
-    except (RuntimeError, AssertionError) as exc:
-        if "python-multipart" not in str(exc):
-            raise HTTPException(status_code=400, detail="Could not parse upload payload.") from exc
-        raw_body = await request.body()
-        header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-        msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-        if msg.is_multipart():
-            for part in msg.iter_parts():
-                raw_disp = part.get_param("name", header="content-disposition")
-                if isinstance(raw_disp, tuple):
-                    disp_name = str(raw_disp[2] or "").strip().lower()
-                else:
-                    disp_name = str(raw_disp or "").strip().lower()
-                part_filename = part.get_filename() or ""
-                if part_filename or disp_name in {"files", "file"}:
-                    raw_payload = part.get_payload(decode=True)
-                    payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                    items.append((part_filename or "upload", payload))
-
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=MAX_UPLOAD_BYTES,
+        max_files=20,
+        allow_json=False,
+        file_field_hints=("files", "file"),
+        lowercase_field_names=True,
+    )
+    uploads = parsed.files_for("files", "file") or parsed.files
+    items = [(up.filename or "upload", up.data) for up in uploads]
     if not items:
         raise HTTPException(status_code=400, detail="No files provided.")
     return items
 
 
-@router.post("/api/topics/{topic_id}/uploads", dependencies=[Depends(require_csrf)])
+@router.post("/api/topics/{topic_id}/uploads")
 async def upload_files(
     topic_id: str,
     request: Request,
@@ -129,7 +109,7 @@ def download_upload(
     )
 
 
-@router.delete("/api/topics/{topic_id}/uploads/{upload_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/topics/{topic_id}/uploads/{upload_id}")
 def delete_upload(
     request: Request,
     topic_id: str,

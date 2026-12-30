@@ -332,7 +332,7 @@ def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> N
         headers=CSRF_HEADERS,
     )
     assert blocked.status_code == 429
-    assert "budget" in blocked.json()["detail"].lower()
+    assert any(tok in blocked.json()["detail"].lower() for tok in ("spend", "budget", "limit"))
 
     # Raising USD limit in synced allowlist file immediately unblocks
     allow_file.write_text(
@@ -431,9 +431,17 @@ def test_topic_extract_endpoint_json_and_multipart(tmp_path: Path, monkeypatch) 
     son = db.upsert_user(email="son@example.com", name="Son", role="member")
     cookies = auth_cookie(settings, son)
 
-    # Unauthenticated -> 401; authenticated missing CSRF -> 403
+    # Unauthenticated -> 401; cross-origin CSRF -> 403
     assert client.post("/api/topics/extract", json={"text": "AP Calc BC syllabus"}).status_code == 401
-    assert client.post("/api/topics/extract", json={"text": "AP Calc BC syllabus"}, cookies=cookies).status_code == 403
+    assert (
+        client.post(
+            "/api/topics/extract",
+            json={"text": "AP Calc BC syllabus"},
+            cookies=cookies,
+            headers={"Origin": "https://evil.example.com"},
+        ).status_code
+        == 403
+    )
 
     captured: list[dict[str, Any]] = []
 
@@ -471,3 +479,62 @@ def test_topic_extract_endpoint_json_and_multipart(tmp_path: Path, monkeypatch) 
     assert res_mp.json()["ok"] is True
     assert captured[-1]["filename"] == "syllabus.jpg"
     assert captured[-1]["media_bytes"]
+
+
+def test_topic_extract_and_admin_api_key_usage_budget_parity(tmp_path: Path, monkeypatch) -> None:
+    settings = dataclasses.replace(
+        make_settings(tmp_path, admin_auth_mode="api_key"),
+        app_monthly_token_limit=600,
+        member_monthly_token_limit=300,
+    )
+    app = create_studio_app(settings, runner=FakeAgentRunner())
+    client = TestClient(app)
+    db = app.state.db
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    admin_cookies = auth_cookie(settings, admin)
+    son_cookies = auth_cookie(settings, son)
+
+    calls: list[dict[str, Any]] = []
+
+    def _fake_extract_with_usage(**kwargs: Any) -> tuple[dict[str, Any], dict[str, int]]:
+        calls.append(kwargs)
+        return (
+            {"title": "Linear Algebra", "level": "college", "description": "Eigenvalues"},
+            {"input_tokens": 250, "output_tokens": 100, "cached_tokens": 0, "total_tokens": 350},
+        )
+
+    monkeypatch.setattr(gextract, "extract_structured_json_with_usage", _fake_extract_with_usage)
+
+    # 1. Member extracts once (350 tokens recorded in api_usage) -> exceeds member_monthly_token_limit (300) on 2nd call
+    r1 = client.post("/api/topics/extract", json={"text": "Linear Algebra notes"}, cookies=son_cookies)
+    assert r1.status_code == 200
+    assert db.get_monthly_api_usage(son["id"])["total_tokens"] == 350
+    assert db.get_monthly_usage(son["id"])["total_tokens"] == 350
+
+    r2 = client.post("/api/topics/extract", json={"text": "More notes"}, cookies=son_cookies)
+    assert r2.status_code == 429
+    assert len(calls) == 1
+
+    # 2. Admin is NOT subject to member limit (350 < app_monthly_token_limit 600), so 1st admin extract succeeds
+    a1 = client.post("/api/topics/extract", json={"text": "Admin notes"}, cookies=admin_cookies)
+    assert a1.status_code == 200
+    assert len(calls) == 2
+    assert db.get_monthly_api_usage()["total_tokens"] == 700
+
+    # 3. Now total app usage (700 >= 600) blocks admin on BOTH /api/topics/extract AND api_key mode /turns!
+    a2 = client.post("/api/topics/extract", json={"text": "Admin blocked"}, cookies=admin_cookies)
+    assert a2.status_code == 429
+    assert len(calls) == 2
+
+    topic_id = client.post(
+        "/api/topics",
+        json={"title": "Admin Topic"},
+        cookies=admin_cookies,
+    ).json()["topic"]["id"]
+    a_turn = client.post(
+        f"/api/topics/{topic_id}/turns",
+        json={"prompt": "Blocked by app_monthly_token_limit"},
+        cookies=admin_cookies,
+    )
+    assert a_turn.status_code == 429

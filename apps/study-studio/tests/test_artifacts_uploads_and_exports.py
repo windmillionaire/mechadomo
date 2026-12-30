@@ -24,7 +24,9 @@ from app.db import Database, current_month_prefix
 from app.main import create_studio_app
 
 
-def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path) -> None:
+def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path, monkeypatch) -> None:
+    import app.routes.uploads as study_uploads_route
+
     settings = make_settings(tmp_path, member_limit=2000)
     runner = FakeAgentRunner()
     studio_client = TestClient(create_studio_app(settings, runner=runner))
@@ -48,6 +50,28 @@ def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path) 
         headers=CSRF_HEADERS,
     )
     assert bad.status_code == 400
+
+    # Oversized multipart upload returns 413 cleanly (both upfront Content-Length and streaming body cap)
+    oversized = studio_client.post(
+        f"/api/topics/{topic_id}/uploads",
+        headers={
+            **CSRF_HEADERS,
+            "Content-Type": "multipart/form-data; boundary=----tbcap",
+            "Content-Length": str(100 * 1024 * 1024),
+        },
+        content=b"",
+        cookies=cookies,
+    )
+    assert oversized.status_code == 413
+    with monkeypatch.context() as mp:
+        mp.setattr(study_uploads_route, "MAX_UPLOAD_BYTES", 64)
+        oversized_stream = studio_client.post(
+            f"/api/topics/{topic_id}/uploads",
+            files=[("files", ("too-big.txt", b"x" * 256, "text/plain"))],
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        )
+        assert oversized_stream.status_code == 413
 
     big_jpg = make_jpeg(3200, 1800)
     up = studio_client.post(
@@ -152,8 +176,23 @@ def test_delete_artifact_and_practice_test_ownership_and_path_safety(tmp_path: P
     (pt_dir / "index.html").write_text("<h1>Test 1</h1>", encoding="utf-8")
     (pt_dir / "meta.json").write_text(json.dumps({"title": "Practice Test 1", "kind": "practice-test"}), encoding="utf-8")
 
-    # Missing CSRF rejected
-    assert client.delete(f"/api/topics/{topic_id}/artifacts/eigen-guide", cookies=son_cookies).status_code == 403
+    # Cross-origin CSRF rejected
+    assert (
+        client.delete(
+            f"/api/topics/{topic_id}/artifacts/eigen-guide",
+            cookies=son_cookies,
+            headers={"Origin": "https://evil.example.com"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            f"/api/topics/{topic_id}/artifacts/eigen-guide",
+            cookies=son_cookies,
+            headers={"Sec-Fetch-Site": "cross-site"},
+        ).status_code
+        == 403
+    )
 
     # Other user cannot delete artifacts or practice tests
     assert (
@@ -376,6 +415,7 @@ def test_st5_pin_turns_export_pinned_and_isolation(tmp_path: Path) -> None:
             f"/api/topics/{topic_id}/turns/{t1_id}",
             json={"is_pinned": True},
             cookies=son_cookies,
+            headers={"Origin": "https://evil.example.com"},
         ).status_code
         == 403
     )

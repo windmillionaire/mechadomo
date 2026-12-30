@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app.db.schema import SCHEMA, _norm_email, utc_now
+from app.db.schema import API_USAGE_TABLE_SQL, SCHEMA, _norm_email, utc_now
 from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 
@@ -17,8 +17,16 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
     ensure_columns(conn, "trip_legs", (("timezone", "TEXT NOT NULL DEFAULT ''"),))
 
 
+def _migrate_v2_api_usage_table(conn: sqlite3.Connection) -> None:
+    for stmt in API_USAGE_TABLE_SQL.strip().split(";"):
+        clean = stmt.strip()
+        if clean:
+            conn.execute(clean)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "add_api_usage_table", _migrate_v2_api_usage_table),
 )
 
 

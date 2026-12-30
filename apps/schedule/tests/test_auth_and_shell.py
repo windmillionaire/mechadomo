@@ -64,10 +64,32 @@ def test_healthz_and_auth_boundary(tmp_path: Path) -> None:
     assert "user" not in pub_json
 
     assert client.get("/api/board").status_code == 401
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
 
     # CSRF origin mismatch rejected
     bad_csrf = client.post("/api/auth/dev", headers={"Origin": "https://evil.example"})
     assert bad_csrf.status_code == 403
+
+    # Proxied dev-login blocked on both /api/auth/dev and /api/auth/dev-login
+    for dev_path in ("/api/auth/dev", "/api/auth/dev-login"):
+        assert client.post(dev_path, headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
+        assert client.post(dev_path, headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 403
+
+    # Both /api/auth/dev and /api/auth/dev-login work locally
+    assert client.post("/api/auth/dev-login", headers={"Origin": "http://127.0.0.1:8180"}).status_code == 200
+
+    # Oversized multipart upload returns 413 cleanly
+    oversized = client.post(
+        "/api/tasks/extract",
+        headers={
+            "Origin": "http://127.0.0.1:8180",
+            "Content-Type": "multipart/form-data; boundary=----tbcap",
+            "Content-Length": str(100 * 1024 * 1024),
+        },
+        content=b"",
+    )
+    assert oversized.status_code == 413
 
 
 def test_shared_ui_chassis_hashed_assets_sw_and_bootstrap(tmp_path: Path) -> None:

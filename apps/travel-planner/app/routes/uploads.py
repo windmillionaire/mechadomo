@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from typing import Any
-from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from starlette.datastructures import UploadFile
 
 from app.exports import resolve_trip_days
-from app.extractor import SUPPORTED_EXTRACT_MIMES, ExtractionError
+from app.extractor import MAX_EXTRACT_BYTES, SUPPORTED_EXTRACT_MIMES, ExtractionError
 from app.prompts import ensure_trip_workspace
 from app.routes.deps import (
     check_member_budget,
@@ -23,94 +19,38 @@ from app.routes.deps import (
     get_event_hub,
     get_extractor,
     get_settings,
-    require_csrf,
     require_trip,
 )
 from app.routes.schemas import UploadOfflineToggleRequest
-from app.uploads import UploadError, save_upload
+from app.uploads import MAX_UPLOAD_BYTES, UploadError, save_upload
+from toolbox_core.uploads import parse_multipart_or_json
 
 router = APIRouter()
 
 
 async def _parse_request_form(
     request: Request,
+    *,
+    max_file_bytes: int = MAX_UPLOAD_BYTES,
+    max_files: int = 20,
 ) -> tuple[dict[str, str], list[tuple[str, str, str, bytes]]]:
-    """Parse multipart/urlencoded/JSON payloads even when ``python-multipart`` is unavailable."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    fields: dict[str, str] = {}
-    files: list[tuple[str, str, str, bytes]] = []
-
-    if "application/json" in content_type:
-        try:
-            body = await request.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if isinstance(body, dict):
-            for k, v in body.items():
-                if v is not None:
-                    fields[str(k)] = str(v)
-        return fields, files
-
-    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            for key, val in form.multi_items():
-                if isinstance(val, UploadFile):
-                    raw = await val.read()
-                    files.append(
-                        (
-                            str(key),
-                            str(val.filename or "upload"),
-                            str(val.content_type or ""),
-                            raw,
-                        )
-                    )
-                else:
-                    fields[str(key)] = str(val)
-            return fields, files
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" not in str(exc):
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-            if "application/x-www-form-urlencoded" in content_type:
-                raw_qs = (await request.body()).decode("utf-8", errors="replace")
-                for k, vals in parse_qs(raw_qs, keep_blank_values=True).items():
-                    if vals:
-                        fields[str(k)] = str(vals[0])
-                return fields, files
-
-            raw_body = await request.body()
-            ct_header = request.headers.get("content-type") or ""
-            header_bytes = f"Content-Type: {ct_header}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-            if msg.is_multipart():
-                for part in msg.iter_parts():
-                    raw_name = part.get_param("name", header="content-disposition")
-                    if isinstance(raw_name, tuple) and len(raw_name) >= 3:
-                        name = str(raw_name[2] or "").strip()
-                    elif isinstance(raw_name, str):
-                        name = raw_name.strip()
-                    else:
-                        name = ""
-                    filename = part.get_filename()
-                    raw_payload = part.get_payload(decode=True)
-                    payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                    if filename is not None:
-                        files.append(
-                            (
-                                name,
-                                filename or "upload",
-                                part.get_content_type() or "",
-                                payload,
-                            )
-                        )
-                    elif name:
-                        fields[name] = payload.decode("utf-8", errors="replace")
-            return fields, files
-
+    """Parse multipart/urlencoded/JSON payloads with streaming byte caps."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=max_file_bytes,
+        max_files=max_files,
+        allow_json=True,
+        file_field_hints=("files", "file", "image", "media"),
+    )
+    fields = {k: vals[-1] for k, vals in parsed.fields.items() if vals}
+    files = [
+        (up.field_name, up.filename or "upload", up.content_type, up.data)
+        for up in parsed.files
+    ]
     return fields, files
 
 
-@router.post("/api/trips/{trip_id}/uploads", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/uploads")
 async def upload_files(
     trip_id: str,
     request: Request,
@@ -174,7 +114,7 @@ def get_upload_file(
     )
 
 
-@router.patch("/api/trips/{trip_id}/uploads/{upload_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/trips/{trip_id}/uploads/{upload_id}")
 def toggle_upload_offline(
     request: Request,
     trip_id: str,
@@ -192,7 +132,7 @@ def toggle_upload_offline(
     return {"upload": updated}
 
 
-@router.delete("/api/trips/{trip_id}/uploads/{upload_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/trips/{trip_id}/uploads/{upload_id}")
 def delete_upload(
     request: Request,
     trip_id: str,
@@ -216,7 +156,7 @@ def delete_upload(
     return {"ok": True}
 
 
-@router.post("/api/trips/{trip_id}/extract-booking", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/extract-booking")
 async def extract_booking_from_screenshot(
     trip_id: str,
     request: Request,
@@ -227,10 +167,14 @@ async def extract_booking_from_screenshot(
     event_hub = get_event_hub(request)
     booking_extractor = get_extractor(request)
     trip = require_trip(request, trip_id, user)
-    check_member_budget(cfg, db, user)
+    check_member_budget(cfg, db, user, api_key_call=True)
     trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
 
-    form_fields, form_files = await _parse_request_form(request)
+    form_fields, form_files = await _parse_request_form(
+        request,
+        max_file_bytes=MAX_EXTRACT_BYTES,
+        max_files=4,
+    )
     existing_filename = form_fields.get("existing_filename", "")
     snippet_text = form_fields.get("snippet_text") or form_fields.get("text") or ""
     target = form_fields.get("target") or "schedule"
@@ -330,10 +274,22 @@ async def extract_booking_from_screenshot(
         status_code = 503 if "GEMINI_API_KEY" in str(exc) else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
+    usage = result.get("usage") or {}
+    model_used = str(result.get("model") or "gemini-helium")
+    if usage:
+        db.record_api_usage(
+            user["id"],
+            workflow="booking_extract",
+            model=model_used,
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cached_tokens=int(usage.get("cached_tokens") or usage.get("cache_read_tokens") or 0),
+        )
+
     return {
         "extracted": result["extracted"],
-        "model": result.get("model", "gemini-helium"),
-        "usage": result.get("usage", {}),
+        "model": model_used,
+        "usage": usage,
         "upload": upload_record,
         "uploads": all_uploads,
     }

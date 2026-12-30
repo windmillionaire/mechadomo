@@ -14,7 +14,7 @@ from app.artifact_auth import ArtifactTokenSigner
 from app.config import Settings
 from app.db import Database
 from app.practice_tests import is_valid_practice_test_slug
-from toolbox_core.config import touch_activity
+from toolbox_core.config import check_usage_budget, touch_activity
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("gemini-4-neon-low", "Gemini Neon (Low)"),
@@ -67,16 +67,6 @@ def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
     return user
 
 
-def require_csrf(request: Request) -> None:
-    if request.headers.get("X-Requested-With") == "StudyStudio":
-        return
-    cfg = get_settings(request)
-    origin = (request.headers.get("Origin") or "").rstrip("/")
-    if origin and origin in {cfg.study_origin, "http://127.0.0.1:8080", "http://localhost:8080"}:
-        return
-    raise HTTPException(status_code=403, detail="Missing required request origin header.")
-
-
 def touch_app_activity(settings: Settings) -> None:
     touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
@@ -109,44 +99,24 @@ def resolve_model(
     return cfg.resolve_auto_model(user["role"], workflow)
 
 
-def check_member_budget(cfg: Settings, db: Database, user: dict[str, Any]) -> None:
-    if user["role"] != "member":
+def check_member_budget(
+    cfg: Settings,
+    db: Database,
+    user: dict[str, Any],
+    *,
+    api_key_call: bool = False,
+) -> None:
+    if not api_key_call and user["role"] == "admin" and cfg.admin_auth_mode != "api_key":
         return
-    limits = cfg.effective_limits()
-    mem_tok_lim = int(limits["member_monthly_token_limit"])
-    mem_usd_lim = float(limits["member_monthly_usd_limit"])
-    app_tok_lim = int(limits["app_monthly_token_limit"])
-    app_usd_lim = float(limits["app_monthly_usd_limit"])
 
-    if mem_tok_lim > 0 or mem_usd_lim > 0:
-        usage = db.user_monthly_usage(user["id"])
-        used_tok = int(usage["input_tokens"]) + int(usage["output_tokens"])
-        used_usd = float(usage["estimated_cost_usd"])
-        if mem_tok_lim > 0 and used_tok >= mem_tok_lim:
-            raise HTTPException(
-                status_code=429,
-                detail="Monthly token limit reached for this account. Ask your Study Studio admin to raise the limit.",
-            )
-        if mem_usd_lim > 0 and used_usd >= mem_usd_lim:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Monthly API budget (${mem_usd_lim:.2f}) reached for this account. Ask your admin to raise the limit.",
-            )
+    include_admin_turns = cfg.admin_auth_mode == "api_key"
 
-    if app_tok_lim > 0 or app_usd_lim > 0:
-        app_usage = db.app_monthly_member_usage()
-        app_tok = int(app_usage["input_tokens"]) + int(app_usage["output_tokens"])
-        app_usd = float(app_usage["estimated_cost_usd"])
-        if app_tok_lim > 0 and app_tok >= app_tok_lim:
-            raise HTTPException(
-                status_code=429,
-                detail="App-wide monthly API token limit reached. Ask your admin to raise the limit in Wake Hub.",
-            )
-        if app_usd_lim > 0 and app_usd >= app_usd_lim:
-            raise HTTPException(
-                status_code=429,
-                detail=f"App-wide monthly API budget (${app_usd_lim:.2f}) reached. Ask your admin to raise the limit in Wake Hub.",
-            )
+    def _usage_for(email: str | None) -> dict[str, Any]:
+        if email is None:
+            return db.get_monthly_usage(None, include_admin_turns=include_admin_turns)
+        return db.get_monthly_usage(user["id"], include_admin_turns=include_admin_turns)
+
+    check_usage_budget(cfg, user, _usage_for)
 
 
 def delete_topic_artifact(

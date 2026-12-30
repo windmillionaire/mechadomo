@@ -21,7 +21,6 @@ from app.routes.deps import (
     get_runner,
     get_settings,
     require_admin,
-    require_csrf,
     require_trip,
     schedule_bundle,
     sse_event,
@@ -51,7 +50,7 @@ def list_trips(
     return {"trips": db.list_trips_for_user(email=user["email"], role=user["role"])}
 
 
-@router.post("/api/trips", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips")
 def create_trip(
     request: Request,
     body: TripCreateRequest,
@@ -119,7 +118,7 @@ def get_trip_detail(
     }
 
 
-@router.patch("/api/trips/{trip_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/trips/{trip_id}")
 def patch_trip(
     request: Request,
     trip_id: str,
@@ -154,7 +153,7 @@ def patch_trip(
     return {"trip": updated}
 
 
-@router.delete("/api/trips/{trip_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/trips/{trip_id}")
 async def delete_trip(
     request: Request,
     trip_id: str,
@@ -222,7 +221,7 @@ async def trip_events_stream(
 # ── Legs (Multi-City Stops) ──────────────────────────────────────────────
 
 
-@router.post("/api/trips/{trip_id}/legs", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/legs")
 def create_leg(
     request: Request,
     trip_id: str,
@@ -240,7 +239,7 @@ def create_leg(
     return {"leg": leg, **bundle}
 
 
-@router.patch("/api/trips/{trip_id}/legs/{leg_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/trips/{trip_id}/legs/{leg_id}")
 def update_leg(
     request: Request,
     trip_id: str,
@@ -261,7 +260,7 @@ def update_leg(
     return {"leg": leg, **bundle}
 
 
-@router.delete("/api/trips/{trip_id}/legs/{leg_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/trips/{trip_id}/legs/{leg_id}")
 def delete_leg(
     request: Request,
     trip_id: str,
@@ -278,7 +277,7 @@ def delete_leg(
     return {"ok": True, **bundle}
 
 
-@router.post("/api/trips/{trip_id}/legs/reorder", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/legs/reorder")
 def reorder_legs(
     request: Request,
     trip_id: str,
@@ -294,7 +293,7 @@ def reorder_legs(
     return bundle
 
 
-@router.post("/api/trips/{trip_id}/legs/shift-dates", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/legs/shift-dates")
 def shift_leg_dates(
     request: Request,
     trip_id: str,

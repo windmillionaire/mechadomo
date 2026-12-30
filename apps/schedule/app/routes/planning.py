@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -31,6 +32,7 @@ from app.routes.schemas import (
 )
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.proposals import ProposalError
+from toolbox_core.uploads import MAX_UPLOAD_BYTES, read_request_body_capped
 
 router = APIRouter()
 
@@ -127,9 +129,10 @@ async def parse_plan_dump(
             mime_type = up_ct
             filename = up_name
     else:
+        raw_json_bytes = await read_request_body_capped(request, MAX_UPLOAD_BYTES)
         try:
-            raw_body = await request.json()
-        except Exception as exc:
+            raw_body = json.loads(raw_json_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
         if not isinstance(raw_body, dict):
             raise HTTPException(status_code=400, detail="Expected a JSON object.")

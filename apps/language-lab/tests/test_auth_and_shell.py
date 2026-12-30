@@ -117,9 +117,32 @@ def test_public_config_endpoint_dev_login_alias_and_custom_profile_video_queries
         assert field in pub_data
     assert client.get("/api/config").status_code == 404
 
+    # OpenAPI / Swagger / ReDoc endpoints are locked down
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    # Proxied non-loopback requests cannot see or invoke dev-login
+    proxied_pub = client.get("/api/public-config", headers={"CF-Connecting-IP": "203.0.113.10"}).json()
+    assert proxied_pub["dev_bypass_active"] is False
+    assert proxied_pub["dev_bypass_enabled"] is False
+    for dev_path in ("/api/auth/dev", "/api/auth/dev-login"):
+        assert client.post(dev_path, headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
+        assert client.post(dev_path, headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 403
+
     # Both /api/auth/dev-login and compatibility alias /api/auth/dev work locally
     assert client.post("/api/auth/dev").status_code == 200
     assert client.post("/api/auth/dev-login").status_code == 200
+
+    # Oversized multipart upload returns 413 cleanly without buffering entire payload
+    oversized = client.post(
+        "/api/speak/evaluate",
+        headers={
+            "Content-Type": "multipart/form-data; boundary=----tbcap",
+            "Content-Length": str(50 * 1024 * 1024),
+        },
+        content=b"",
+    )
+    assert oversized.status_code == 413
 
     # Create a custom German profile (preset_key == "custom")
     created = client.post(

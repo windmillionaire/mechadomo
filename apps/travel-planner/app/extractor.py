@@ -12,7 +12,7 @@ from toolbox_core.gemini_extract import (
     DEFAULT_MAX_MEDIA_BYTES,
     SUPPORTED_MEDIA_MIMES,
     ExtractionError,
-    extract_structured_json,
+    extract_structured_json_with_usage,
 )
 
 logger = logging.getLogger("travel_planner.extractor")
@@ -665,7 +665,7 @@ class GeminiBookingExtractor:
             schema = SCHEDULE_RESPONSE_SCHEMA
         prompt = _build_extraction_prompt(clean_target, trip_context)
 
-        parsed = extract_structured_json(
+        parsed, usage = extract_structured_json_with_usage(
             api_key=self.settings.gemini_api_key,
             system_prompt=prompt,
             response_schema=schema,
@@ -686,7 +686,7 @@ class GeminiBookingExtractor:
         return {
             "extracted": normalized,
             "model": self.model,
-            "usage": {},
+            "usage": usage,
         }
 
     def prefill_decision(
@@ -708,7 +708,7 @@ class GeminiBookingExtractor:
             title_hint=title_hint,
             summary_hint=summary_hint,
         )
-        parsed = extract_structured_json(
+        parsed, usage = extract_structured_json_with_usage(
             api_key=self.settings.gemini_api_key,
             system_prompt=(
                 "Pre-fill the Save Trip Decision form using ONLY already-decided facts from the "
@@ -732,5 +732,5 @@ class GeminiBookingExtractor:
         return {
             "prefill": normalized,
             "model": self.model,
-            "usage": {},
+            "usage": usage,
         }

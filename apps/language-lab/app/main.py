@@ -5,8 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.routing import APIRoute
+from fastapi import FastAPI, HTTPException, Request
 
 from app.agent_runner import DockerAgyRunner, LanguageAgentRunner
 from app.audio_coach import GeminiAudioCoach, GeminiTTSClient
@@ -15,7 +14,6 @@ from app.config import (
     get_suite_apps_for_user,
     load_settings,
     make_session_signer,
-    touch_activity,
 )
 from app.db import Database
 from app.proposals import build_proposal_registry
@@ -29,7 +27,6 @@ from toolbox_core.app_routes import (
     register_shell_routes,
 )
 from toolbox_core.auth import (
-    check_queue_owner,
     install_origin_csrf_middleware,
     is_dev_bypass_allowed,
 )
@@ -37,30 +34,6 @@ from toolbox_core.auth import (
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 __all__ = ["STATIC_DIR", "create_language_app"]
-
-
-class _CookieOnlyAuthSettings:
-    """Delegate settings to ``make_current_user_dependency`` without implicit loopback auto-login."""
-
-    dev_bypass_email: str = ""
-
-    def __init__(self, cfg: Settings) -> None:
-        self._cfg = cfg
-
-    def role_for_email(self, email: str) -> str | None:
-        live = self._cfg.role_for_email(email)
-        if live:
-            return live
-        if (
-            not self._cfg.secure_cookies
-            and self._cfg.dev_bypass_email
-            and email == self._cfg.dev_bypass_email
-        ):
-            return "admin"
-        return None
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._cfg, name)
 
 
 def create_language_app(
@@ -81,7 +54,7 @@ def create_language_app(
     proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
     agy_runner: Any = runner or LanguageAgentRunner(cfg, proposal_registry=proposal_registry)
 
-    app = FastAPI(title="Language Lab", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Language Lab", docs_url=None, redoc_url=None, openapi_url=None)
     install_origin_csrf_middleware(app, get_allowed_origins=lambda: (cfg.language_origin,))
 
     register_shell_routes(
@@ -94,14 +67,15 @@ def create_language_app(
         auto_precache_static=True,
     )
 
-    def _hydrate_db_user(user: dict[str, Any]) -> dict[str, Any]:
+    def _hydrate_db_user(user: dict[str, Any], request: Request) -> dict[str, Any]:
         uid = str(user.get("uid") or "")
         db_user = db.get_user(uid) if uid else None
         if not db_user:
             raise HTTPException(status_code=401, detail="Session expired.")
         live_role = cfg.role_for_email(db_user["email"])
         if not live_role and not (
-            not cfg.secure_cookies and cfg.dev_bypass_email and db_user["email"] == cfg.dev_bypass_email
+            is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
+            and db_user["email"] == cfg.dev_bypass_email
         ):
             raise HTTPException(status_code=403, detail="Account is no longer on the allowlist.")
         if live_role and live_role != db_user["role"]:
@@ -113,16 +87,14 @@ def create_language_app(
             )
         return db_user
 
-    _base_current_user = make_current_user_dependency(
-        _CookieOnlyAuthSettings(cfg),
+    _current_user = make_current_user_dependency(
+        cfg,
         signer,
         on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        enforce_queue_owner=True,
     )
-
-    def _current_user(request: Request, response: Response) -> dict[str, Any]:
-        user = _base_current_user(request, response)
-        check_queue_owner(request, user["id"])
-        return user
 
     def _on_login(user: dict[str, Any]) -> dict[str, Any]:
         return db.upsert_user(
@@ -161,10 +133,6 @@ def create_language_app(
             user_role=str(user.get("role") or ""),
         )
 
-    @app.get("/api/public-config")
-    def public_config(request: Request) -> dict[str, Any]:
-        return public_boot_config(cfg, request=request)
-
     register_auth_routes(
         app,
         settings=cfg,
@@ -176,34 +144,9 @@ def create_language_app(
         on_login=_on_login,
         also_auth_me=True,
         include_dev_login=True,
+        public_config_extra=lambda req: public_boot_config(cfg, request=req),
+        dev_login_aliases=("/api/auth/dev-login",),
     )
-
-    # Deduplicate /api/public-config so Language Lab's full public_boot_config payload is the single handler.
-    seen_pub = False
-    deduped_routes = []
-    for route in app.router.routes:
-        if isinstance(route, APIRoute) and route.path == "/api/public-config" and "GET" in (route.methods or set()):
-            if seen_pub:
-                continue
-            seen_pub = True
-        deduped_routes.append(route)
-    app.router.routes[:] = deduped_routes
-
-    @app.post("/api/auth/dev-login")
-    def auth_dev_login(request: Request, response: Response) -> dict[str, Any]:
-        if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
-            raise HTTPException(status_code=403, detail="Local dev bypass is disabled.")
-        role = cfg.role_for_email(cfg.dev_bypass_email) or "admin"
-        user = db.upsert_user(
-            email=cfg.dev_bypass_email,
-            name="Local Learner",
-            picture="",
-            role=role,
-        )
-        token = signer.sign_session(user["id"], user["email"], user["role"], name=user["name"])
-        signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
-        touch_activity(cfg.activity_file, data_dir=cfg.data_dir)
-        return {"ok": True, "user": user}
 
     app.state.current_user = _current_user
     app.state.runtime = AppRuntime(

@@ -29,7 +29,9 @@ def test_travel_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert "api_usage" in tables
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -128,12 +130,24 @@ def test_travel_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path)
     assert "vote" in _table_cols(db, "artifact_approvals")
     assert "vote" in _table_cols(db, "schedule_item_approvals")
     assert "timezone" in _table_cols(db, "trip_legs")
+    assert {"id", "user_id", "workflow", "model", "total_tokens", "cost_usd"} <= _table_cols(db, "api_usage")
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
     db2 = Database(db_path)
     legs = db2.list_legs("trp_old")
     assert len(legs) == 1 and legs[0]["name"] == "Kyoto" and legs[0]["timezone"] == ""
+
+    # Simulated v1 DB (already migrated to user_version=1, without api_usage) upgrades cleanly to v2
+    v1_path = tmp_path / "v1_travel.db"
+    db_v1 = Database(v1_path)
+    with db_v1.connect() as conn:
+        conn.execute("DROP TABLE api_usage;")
+        conn.execute("PRAGMA user_version = 1;")
+    db_upgraded = Database(v1_path)
+    assert {"id", "user_id", "workflow", "total_tokens", "cost_usd"} <= _table_cols(db_upgraded, "api_usage")
+    with db_upgraded.connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
 
 def test_travel_concurrent_create_turn_seq_and_rmw_atomicity(tmp_path: Path) -> None:

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from typing import Any
-from urllib.parse import parse_qs
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from pydantic import BaseModel, Field
-from starlette.datastructures import UploadFile
+from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES
+from toolbox_core.uploads import parse_multipart_or_json
 
 
 class UpsertLibraryPayload(BaseModel):
@@ -118,107 +116,33 @@ def parse_bool_flag(raw: Any, default: bool = True) -> bool:
 
 
 async def parse_media_research_request(request: Request) -> dict[str, Any]:
-    """Parse JSON, form-urlencoded, or multipart research/quick-add payloads (stdlib fallback if no multipart)."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    medium = ""
-    title = ""
-    query = ""
-    text = ""
-    status = "want"
-    rating = ""
-    verify_external = True
+    """Parse JSON, form-urlencoded, or multipart research/quick-add payloads with streaming byte caps."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=DEFAULT_MAX_MEDIA_BYTES,
+        max_files=4,
+        allow_json=True,
+        file_field_hints=("file", "image", "media"),
+        lowercase_field_names=True,
+    )
+
+    medium = parsed.first_field("medium")
+    title = parsed.first_field("title")
+    query = parsed.first_field("query")
+    text = parsed.first_field("text")
+    status = parsed.first_field("status", default="want")
+    rating = parsed.first_field("rating")
+    raw_verify = parsed.first_field("verify_external", default="")
+    verify_external = parse_bool_flag(raw_verify, default=True) if raw_verify != "" else True
+
+    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
     media_bytes: bytes | None = None
     mime_type = ""
     filename = ""
-
-    if "application/json" in content_type or not content_type:
-        try:
-            body = await request.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-        medium = str(body.get("medium") or "")
-        title = str(body.get("title") or "")
-        query = str(body.get("query") or "")
-        text = str(body.get("text") or "")
-        status = str(body.get("status") or "want")
-        rating = str(body.get("rating") or "")
-        verify_external = parse_bool_flag(body.get("verify_external"), default=True)
-    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            medium = str(form.get("medium") or "")
-            title = str(form.get("title") or "")
-            query = str(form.get("query") or "")
-            text = str(form.get("text") or "")
-            status = str(form.get("status") or "want")
-            rating = str(form.get("rating") or "")
-            verify_external = parse_bool_flag(form.get("verify_external"), default=True)
-            upload = form.get("file") or form.get("image") or form.get("media")
-            if isinstance(upload, UploadFile):
-                raw_filename = str(upload.filename or "")
-                raw_mime = str(upload.content_type or "")
-                if raw_filename or raw_mime:
-                    media_bytes = await upload.read()
-                    mime_type = raw_mime
-                    filename = raw_filename
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" not in str(exc):
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-            raw_body = await request.body()
-            if "multipart/form-data" in content_type:
-                raw_ct = request.headers.get("content-type") or ""
-                header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-                if msg.is_multipart():
-                    for part in msg.iter_parts():
-                        raw_disp = part.get_param("name", header="content-disposition")
-                        if isinstance(raw_disp, tuple):
-                            disp_name = (raw_disp[2] or "").strip().lower()
-                        elif isinstance(raw_disp, str):
-                            disp_name = raw_disp.strip().lower()
-                        else:
-                            disp_name = ""
-                        part_filename = part.get_filename() or ""
-                        raw_payload = part.get_payload(decode=True)
-                        payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                        if part_filename or disp_name in {"file", "image", "media"}:
-                            if media_bytes is None:
-                                media_bytes = payload
-                                mime_type = part.get_content_type() or ""
-                                filename = part_filename
-                        elif disp_name == "medium":
-                            medium = payload.decode("utf-8", errors="replace")
-                        elif disp_name == "title":
-                            title = payload.decode("utf-8", errors="replace")
-                        elif disp_name == "query":
-                            query = payload.decode("utf-8", errors="replace")
-                        elif disp_name == "text":
-                            text = payload.decode("utf-8", errors="replace")
-                        elif disp_name == "status":
-                            status = payload.decode("utf-8", errors="replace")
-                        elif disp_name == "rating":
-                            rating = payload.decode("utf-8", errors="replace")
-                        elif disp_name == "verify_external":
-                            verify_external = parse_bool_flag(
-                                payload.decode("utf-8", errors="replace"), default=True
-                            )
-            else:
-                parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-                medium = (parsed.get("medium") or [""])[0]
-                title = (parsed.get("title") or [""])[0]
-                query = (parsed.get("query") or [""])[0]
-                text = (parsed.get("text") or [""])[0]
-                status = (parsed.get("status") or ["want"])[0]
-                rating = (parsed.get("rating") or [""])[0]
-                if "verify_external" in parsed:
-                    verify_external = parse_bool_flag(parsed["verify_external"][0], default=True)
-    else:
-        raise HTTPException(
-            status_code=415,
-            detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
-        )
+    if upload is not None:
+        media_bytes = upload.data
+        mime_type = upload.content_type
+        filename = upload.filename
 
     combined_query = " ".join((query or title or text or "").split())[:2000]
     return {

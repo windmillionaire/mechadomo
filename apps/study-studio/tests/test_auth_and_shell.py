@@ -12,6 +12,7 @@ import pytest
 from conftest import CSRF_HEADERS, FakeAgentRunner, auth_cookie, make_settings
 from fastapi.testclient import TestClient
 
+from app.artifact_server import create_artifact_app
 from app.config import derive_suite_app_url, get_suite_apps_for_user
 from app.db import Database
 from app.main import MEMBER_MODELS, create_studio_app
@@ -22,7 +23,18 @@ def test_auth_allowlist_and_csrf(tmp_path: Path) -> None:
     app = create_studio_app(settings, runner=FakeAgentRunner())
     client = TestClient(app)
 
-    assert client.get("/healthz").json() == {"ok": True, "app": "study"}
+    hz = client.get("/healthz")
+    assert hz.json() == {"ok": True, "app": "study"}
+    assert hz.headers.get("x-frame-options") == "DENY"
+    assert hz.headers.get("x-content-type-options") == "nosniff"
+    assert hz.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+    # OpenAPI / Swagger / ReDoc locked down on both Studio app and Artifact server
+    artifact_client = TestClient(create_artifact_app(settings))
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+        assert artifact_client.get(doc_path).status_code == 404
+
     pub = client.get("/api/public-config")
     assert pub.status_code == 200
     pub_json = pub.json()
@@ -41,12 +53,38 @@ def test_auth_allowlist_and_csrf(tmp_path: Path) -> None:
     cookies = auth_cookie(settings, son)
 
     assert client.get("/api/me", cookies=cookies).status_code == 200
-    assert client.post("/api/topics", json={"title": "Calc"}, cookies=cookies).status_code == 403
+
+    # Negative CSRF checks under install_origin_csrf_middleware (HTTPS origin)
+    for bad_headers in (
+        {"Origin": "https://evil.example.com"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Origin": "http://127.0.0.1:8080"},
+        {"Origin": "http://localhost:8080"},
+        {"CF-Connecting-IP": "203.0.113.10"},
+    ):
+        assert (
+            client.post("/api/topics", json={"title": "Calc"}, cookies=cookies, headers=bad_headers).status_code
+            == 403
+        )
+    # /api/auth/* routes are also CSRF-protected
+    assert (
+        client.post("/api/auth/logout", cookies=cookies, headers={"Origin": "https://evil.example.com"}).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "x"},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        ).status_code
+        == 403
+    )
+
     res = client.post(
         "/api/topics",
         json={"title": "Calc"},
         cookies=cookies,
-        headers=CSRF_HEADERS,
+        headers={"Origin": settings.study_origin},
     )
     assert res.status_code == 200
     assert res.json()["topic"]["title"] == "Calc"

@@ -4,14 +4,10 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
 
-from fastapi import HTTPException, Request, Response
-from starlette.datastructures import UploadFile as StarletteUploadFile
+from fastapi import Request, Response
 
 from app.audio_coach import GeminiAudioCoach, GeminiTTSClient
 from app.config import Settings
@@ -20,6 +16,7 @@ from app.youtube import YouTubeCurator
 from toolbox_core.auth import TokenSigner, is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.uploads import MAX_UPLOAD_BYTES, parse_multipart_or_json
 
 RECORDING_RETENTION_SECONDS = 30 * 24 * 3600
 
@@ -47,19 +44,14 @@ def get_current_user(request: Request, response: Response) -> dict[str, Any]:
 
 
 def public_boot_config(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
-    dev_enabled = bool(not cfg.secure_cookies and cfg.dev_bypass_email)
-    dev_active = (
-        is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
-        if request is not None
-        else dev_enabled
-    )
+    dev_active = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
     return {
         "app": "language-lab",
         "app_key": cfg.app_key,
         "app_name": cfg.app_name,
         "tagline": cfg.tagline,
         "google_oauth_client_id": cfg.google_oauth_client_id,
-        "dev_bypass_enabled": dev_enabled,
+        "dev_bypass_enabled": dev_active,
         "dev_bypass_active": dev_active,
         "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
         "sentry_environment": cfg.sentry_environment,
@@ -90,67 +82,21 @@ def prune_old_recordings(rec_dir: Path) -> None:
 
 async def parse_form_or_json(
     request: Request,
+    *,
+    max_file_bytes: int = MAX_UPLOAD_BYTES,
+    max_files: int = 4,
 ) -> tuple[dict[str, str], dict[str, tuple[bytes, str, str]]]:
-    """Parse JSON, form-urlencoded, or multipart requests with stdlib fallback when python-multipart is absent."""
-    raw_ct = request.headers.get("content-type") or ""
-    content_type = raw_ct.lower()
-    fields: dict[str, str] = {}
-    files: dict[str, tuple[bytes, str, str]] = {}
-
-    if "application/json" in content_type:
-        try:
-            body = await request.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-        for k, v in body.items():
-            if v is not None:
-                fields[str(k)] = str(v)
-        return fields, files
-
-    if not content_type:
-        return fields, files
-
-    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            for key, val in form.multi_items():
-                if isinstance(val, StarletteUploadFile):
-                    raw_bytes = await val.read()
-                    mime = str(val.content_type or "")
-                    fname = str(val.filename or "")
-                    files[str(key)] = (raw_bytes, mime, fname)
-                else:
-                    fields[str(key)] = str(val)
-            return fields, files
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" not in str(exc):
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-
-        raw_body = await request.body()
-        if "multipart/form-data" in content_type:
-            header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-            if msg.is_multipart():
-                for part in msg.iter_parts():
-                    disp_name = str(part.get_param("name", header="content-disposition") or "").strip()
-                    part_filename = part.get_filename() or ""
-                    raw_payload = part.get_payload(decode=True)
-                    payload: bytes = raw_payload if isinstance(raw_payload, bytes) else b""
-                    if part_filename or disp_name.lower() in {"file", "audio", "image", "media"}:
-                        if disp_name:
-                            files[disp_name] = (payload, part.get_content_type() or "", part_filename)
-                    elif disp_name:
-                        fields[disp_name] = payload.decode("utf-8", errors="replace")
-        else:
-            parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-            for k, vals in parsed.items():
-                if vals:
-                    fields[k] = vals[0]
-        return fields, files
-
-    raise HTTPException(
-        status_code=415,
-        detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+    """Parse JSON, form-urlencoded, or multipart requests with streaming byte caps."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=max_file_bytes,
+        max_files=max_files,
+        allow_json=True,
+        file_field_hints=("file", "audio", "image", "media"),
     )
+    fields = {k: vals[-1] for k, vals in parsed.fields.items() if vals}
+    files: dict[str, tuple[bytes, str, str]] = {}
+    for up in parsed.files:
+        if up.field_name:
+            files[up.field_name] = (up.data, up.content_type, up.filename)
+    return fields, files

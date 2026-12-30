@@ -11,13 +11,13 @@ from app.db import STAGES
 from app.extractor import ExtractionError
 from app.prompts import ensure_trip_workspace
 from app.routes.deps import (
+    check_member_budget,
     compute_dated_legs,
     get_db,
     get_event_hub,
     get_extractor,
     get_settings,
     require_admin,
-    require_csrf,
     require_trip,
     schedule_bundle,
 )
@@ -31,16 +31,18 @@ from app.templates import _clean_url, apply_plan_updates_to_db
 router = APIRouter()
 
 
-@router.post("/api/trips/{trip_id}/decisions/prefill", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/decisions/prefill")
 async def prefill_decision_with_helium(
     request: Request,
     trip_id: str,
     body: DecisionPrefillRequest,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
+    cfg = get_settings(request)
     db = get_db(request)
     booking_extractor = get_extractor(request)
     trip = require_trip(request, trip_id, admin)
+    check_member_budget(cfg, db, admin, api_key_call=True)
     stage = body.stage.strip().lower()
     if stage not in STAGES:
         stage = "destinations"
@@ -102,14 +104,26 @@ async def prefill_decision_with_helium(
         status_code = 503 if "GEMINI_API_KEY" in str(exc) else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
+    usage = result.get("usage") or {}
+    model_used = str(result.get("model") or "gemini-helium")
+    if usage:
+        db.record_api_usage(
+            admin["id"],
+            workflow="decision_prefill",
+            model=model_used,
+            input_tokens=int(usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cached_tokens=int(usage.get("cached_tokens") or usage.get("cache_read_tokens") or 0),
+        )
+
     return {
         "prefill": result["prefill"],
-        "model": result.get("model", "gemini-helium"),
-        "usage": result.get("usage", {}),
+        "model": model_used,
+        "usage": usage,
     }
 
 
-@router.post("/api/trips/{trip_id}/decisions", dependencies=[Depends(require_csrf)])
+@router.post("/api/trips/{trip_id}/decisions")
 def create_decision(
     request: Request,
     trip_id: str,
@@ -208,7 +222,7 @@ def create_decision(
     return {"decision": dec, **bundle}
 
 
-@router.patch("/api/trips/{trip_id}/decisions/{decision_id}", dependencies=[Depends(require_csrf)])
+@router.patch("/api/trips/{trip_id}/decisions/{decision_id}")
 def patch_decision(
     request: Request,
     trip_id: str,
@@ -230,7 +244,7 @@ def patch_decision(
     return {"decision": updated, **bundle}
 
 
-@router.delete("/api/trips/{trip_id}/decisions/{decision_id}", dependencies=[Depends(require_csrf)])
+@router.delete("/api/trips/{trip_id}/decisions/{decision_id}")
 def delete_decision(
     request: Request,
     trip_id: str,
@@ -247,10 +261,7 @@ def delete_decision(
     return {"ok": True, **bundle}
 
 
-@router.post(
-    "/api/trips/{trip_id}/pending-updates/{update_id}/approve",
-    dependencies=[Depends(require_csrf)],
-)
+@router.post("/api/trips/{trip_id}/pending-updates/{update_id}/approve")
 def approve_pending_plan_update(
     request: Request,
     trip_id: str,
@@ -294,10 +305,7 @@ def approve_pending_plan_update(
     }
 
 
-@router.post(
-    "/api/trips/{trip_id}/pending-updates/{update_id}/dismiss",
-    dependencies=[Depends(require_csrf)],
-)
+@router.post("/api/trips/{trip_id}/pending-updates/{update_id}/dismiss")
 def dismiss_pending_plan_update(
     request: Request,
     trip_id: str,

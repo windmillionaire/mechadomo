@@ -505,7 +505,7 @@ def test_auto_workflow_models_and_live_wake_hub_usd_limits(
     # Alice's turn cost 5k*1.5/1M + 3k*7.5/1M = $0.03 >= $0.02 member_monthly_usd_limit -> blocked 429!
     blocked = alice.post(f"/api/trips/{tid}/turns", headers=csrf_headers, json={"prompt": "Over budget"})
     assert blocked.status_code == 429
-    assert "budget" in blocked.json()["detail"].lower()
+    assert any(tok in blocked.json()["detail"].lower() for tok in ("spend", "budget", "limit"))
 
     # Raising limit in synced allowlist file immediately unblocks Alice with zero restart!
     allow_file.write_text(

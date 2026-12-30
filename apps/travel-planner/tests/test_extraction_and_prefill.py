@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 
 from app.main import create_travel_app
 
@@ -440,3 +441,94 @@ def test_helium_decision_prefill_endpoint_and_normalization(
     assert last_call["option"]["id"] == "stay-mimosa"
     assert last_call["artifact_id"] == stay_art["id"]
     assert len(last_call["trip_context"]["legs"]) == 2
+
+
+def test_extraction_prefill_usage_budget_parity_and_oversized_upload_413(
+    make_settings, sign_in_client, fake_runner, fake_extractor, csrf_headers, monkeypatch
+) -> None:
+    import app.routes.uploads as travel_uploads_route
+
+    cfg = dataclasses.replace(
+        make_settings(),
+        app_monthly_token_limit=2200,
+        member_monthly_token_limit=1000,
+    )
+    app = create_travel_app(cfg, runner=fake_runner, extractor=fake_extractor)
+    db = app.state.db
+    admin = sign_in_client(app, cfg, "admin@example.com", "Alex", "admin")
+    alice = sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=csrf_headers,
+        json={"title": "Budget Trip", "member_emails": ["alice@example.com"]},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # 0. Oversized multipart uploads return 413 cleanly before hitting Gemini or buffering payload
+    for upload_path in (f"/api/trips/{tid}/uploads", f"/api/trips/{tid}/extract-booking"):
+        oversized = admin.post(
+            upload_path,
+            headers={
+                **csrf_headers,
+                "Content-Type": "multipart/form-data; boundary=----tbcap",
+                "Content-Length": str(100 * 1024 * 1024),
+            },
+            content=b"",
+        )
+        assert oversized.status_code == 413
+    with monkeypatch.context() as mp:
+        mp.setattr(travel_uploads_route, "MAX_EXTRACT_BYTES", 64)
+        oversized_stream = admin.post(
+            f"/api/trips/{tid}/extract-booking",
+            headers=csrf_headers,
+            files={"file": ("big.png", b"x" * 256, "image/png")},
+            data={"target": "schedule"},
+        )
+        assert oversized_stream.status_code == 413
+    assert len(fake_extractor.calls) == 0
+
+    # 1. Member booking extract records usage (1200 + 180 = 1380 tokens) -> 2nd member call blocked by member limit (1000)
+    fake_extractor.next_result = {"title": "Hotel X", "booking_status": "booked", "confirmation_code": "HX1"}
+    r1 = alice.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=csrf_headers,
+        data={"target": "schedule", "snippet_text": "Hotel X confirmation HX1"},
+    )
+    assert r1.status_code == 200
+    assert db.get_monthly_api_usage()["total_tokens"] == 1380
+    assert db.get_monthly_usage(None)["total_tokens"] == 1380
+
+    r2 = alice.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=csrf_headers,
+        data={"target": "schedule", "snippet_text": "Second booking"},
+    )
+    assert r2.status_code == 429
+    assert len(fake_extractor.calls) == 1
+
+    # 2. Admin decision prefill succeeds once (adds 900 + 140 = 1040 -> app total 2420 >= 2200)
+    fake_extractor.next_result = {"title": "Flight Y", "summary": "Nonstop"}
+    p1 = admin.post(
+        f"/api/trips/{tid}/decisions/prefill",
+        headers=csrf_headers,
+        json={"stage": "flights", "title_hint": "Flight Y"},
+    )
+    assert p1.status_code == 200
+    assert db.get_monthly_api_usage()["total_tokens"] == 2420
+    assert len(fake_extractor.calls) == 2
+
+    # 3. Admin is now blocked by app_monthly_token_limit on BOTH prefill AND extract-booking!
+    p2 = admin.post(
+        f"/api/trips/{tid}/decisions/prefill",
+        headers=csrf_headers,
+        json={"stage": "flights", "title_hint": "Flight Z"},
+    )
+    assert p2.status_code == 429
+    e_admin = admin.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=csrf_headers,
+        data={"target": "schedule", "snippet_text": "Blocked extract"},
+    )
+    assert e_admin.status_code == 429
+    assert len(fake_extractor.calls) == 2

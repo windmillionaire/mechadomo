@@ -57,7 +57,7 @@ def _inject_print_bridge(html: str) -> str:
 
 
 def create_artifact_app(settings: Settings) -> FastAPI:
-    app = FastAPI(title="Study Studio Artifact Preview", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Study Studio Artifact Preview", docs_url=None, redoc_url=None, openapi_url=None)
     signer = ArtifactTokenSigner(settings.app_secret_key)
     ancestors = [settings.study_origin]
     if not settings.study_origin.lower().startswith("https://"):
