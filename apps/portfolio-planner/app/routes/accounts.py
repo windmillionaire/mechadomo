@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.extractor import ExtractionError, normalize_screenshot_bytes
+from app.extractor import MAX_EXTRACT_BYTES, ExtractionError, normalize_screenshot_bytes
 from app.privacy import infer_account_classification, mask_account_number, suggest_classification
 from app.routes.deps import (
     HoldingPayload,
@@ -247,7 +247,11 @@ async def extract_holding_screenshot(
     db = request.app.state.db
     check_usage_limits(cfg, db, user, auth_mode="api_key")
 
-    fields, uploaded_file = await parse_upload_request(request, allow_json=True)
+    fields, uploaded_file = await parse_upload_request(
+        request,
+        allow_json=True,
+        max_file_bytes=MAX_EXTRACT_BYTES,
+    )
     clean_text = (fields.get("text") or "").strip()
     stage = parse_bool_flag(fields.get("stage"), default=False)
     mode = (fields.get("mode") or "table").strip().lower()

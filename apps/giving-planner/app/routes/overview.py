@@ -19,6 +19,7 @@ from app.routes.deps import (
 )
 from app.routes.schemas import CauseCreateRequest, CauseUpdateRequest, SettingsUpdateRequest
 from toolbox_core.csv_safe import sanitize_csv_row
+from toolbox_core.uploads import read_request_body_capped
 
 router = APIRouter()
 
@@ -83,7 +84,7 @@ async def api_clear_sample(
     if not eff_force:
         ctype = (request.headers.get("content-type") or "").lower()
         if "application/json" in ctype:
-            raw_body = await request.body()
+            raw_body = await read_request_body_capped(request, 64 * 1024)
             if raw_body:
                 try:
                     parsed = json.loads(raw_body.decode("utf-8"))

@@ -11,25 +11,22 @@ import time
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request, Response
-from starlette.datastructures import UploadFile
 
 from app.analytics import build_daily_series, build_evening_push_rundown, compute_dashboard
 from app.config import Settings
 from app.db import Database
 from app.extractor import GeminiMedExtractor
 from app.parsers import now_in_tz
-from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner
-from toolbox_core.config import touch_activity
+from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner, is_dev_bypass_allowed
+from toolbox_core.config import check_usage_budget, touch_activity
 from toolbox_core.gemini_extract import resolve_media_mime
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.tz import resolve_request_tz
+from toolbox_core.uploads import parse_multipart_or_json
 
 logger = logging.getLogger("health_tracker.routes")
 
@@ -82,14 +79,16 @@ def get_proposal_registry(request: Request) -> ProposalRegistry:
     return request.app.state.proposal_registry
 
 
-def get_current_user(request: Request) -> dict[str, Any]:
-    return request.app.state.current_user(request)
+def get_current_user(request: Request, response: Response) -> dict[str, Any]:
+    return request.app.state.current_user(request, response)
 
 
-def public_config_payload(cfg: Settings) -> dict[str, Any]:
+def public_config_payload(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
+    dev_bypass = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
     return {
         "google_oauth_client_id": cfg.google_oauth_client_id,
-        "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
+        "dev_bypass_enabled": dev_bypass,
+        "dev_bypass_active": dev_bypass,
         "wake_origin": cfg.wake_origin,
         "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
         "sentry_environment": cfg.sentry_environment,
@@ -99,18 +98,6 @@ def public_config_payload(cfg: Settings) -> dict[str, Any]:
 
 def touch_app_activity(settings: Settings) -> None:
     touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
-
-
-def set_session_cookie(response: Response, token: str, settings: Settings) -> None:
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        max_age=SESSION_MAX_AGE,
-        httponly=True,
-        secure=settings.secure_cookies,
-        samesite="lax",
-        path="/",
-    )
 
 
 def user_tz(request: Request, db: Database, uid: str, profile: dict[str, Any] | None = None) -> str:
@@ -132,88 +119,20 @@ def parse_bool_flag(raw: Any, default: bool = False) -> bool:
 
 
 async def parse_form_or_json_request(request: Request) -> tuple[dict[str, str], bytes, str, str]:
-    """Parse JSON, form-urlencoded, or multipart requests with stdlib fallback when python-multipart is absent."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    fields: dict[str, str] = {}
-    file_bytes = b""
-    mime_type = ""
-    filename = ""
-
-    if not content_type:
-        raw_body = await request.body()
-        if raw_body.strip():
-            try:
-                body = json.loads(raw_body.decode("utf-8", errors="replace"))
-                if isinstance(body, dict):
-                    for k, v in body.items():
-                        if v is not None:
-                            fields[str(k)] = str(v)
-            except ValueError:
-                pass
-        return fields, file_bytes, mime_type, filename
-
-    if "application/json" in content_type:
-        try:
-            body = await request.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-        for k, v in body.items():
-            if v is not None:
-                fields[str(k)] = str(v)
-        return fields, file_bytes, mime_type, filename
-
-    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            for key, value in form.multi_items():
-                if isinstance(value, UploadFile):
-                    if not file_bytes:
-                        raw_filename = str(value.filename or "")
-                        raw_mime = str(value.content_type or "")
-                        if raw_filename or raw_mime:
-                            file_bytes = await value.read()
-                            filename = raw_filename
-                            mime_type = raw_mime
-                else:
-                    fields[str(key)] = str(value)
-            return fields, file_bytes, mime_type, filename
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" not in str(exc):
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-            raw_body = await request.body()
-            if "multipart/form-data" in content_type:
-                raw_ct = request.headers.get("content-type") or ""
-                header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-                if msg.is_multipart():
-                    for part in msg.iter_parts():
-                        raw_disp = part.get_param("name", header="content-disposition")
-                        if isinstance(raw_disp, tuple):
-                            disp_name = str(raw_disp[2] or "").strip()
-                        else:
-                            disp_name = str(raw_disp or "").strip()
-                        part_filename = part.get_filename() or ""
-                        raw_payload = part.get_payload(decode=True)
-                        payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                        if part_filename or disp_name.lower() in {"file", "image", "media"}:
-                            if not file_bytes:
-                                file_bytes = payload
-                                mime_type = part.get_content_type() or ""
-                                filename = part_filename
-                        elif disp_name:
-                            fields[disp_name] = payload.decode("utf-8", errors="replace")
-            else:
-                parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-                for k, vals in parsed.items():
-                    fields[str(k)] = str(vals[0] if vals else "")
-            return fields, file_bytes, mime_type, filename
-
-    raise HTTPException(
-        status_code=415,
-        detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+    """Parse JSON, form-urlencoded, or multipart requests via capped streaming parser."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=MAX_UPLOAD_BYTES,
+        max_total_bytes=MAX_UPLOAD_BYTES + 512 * 1024,
+        max_files=4,
+        allow_json=True,
+        file_field_hints=("file", "image", "media"),
     )
+    fields = {k: vals[-1] for k, vals in parsed.fields.items() if vals}
+    upload = parsed.first_file()
+    if upload is None:
+        return fields, b"", "", ""
+    return fields, upload.data, upload.content_type, upload.filename
 
 
 async def read_extract_request(
@@ -245,17 +164,15 @@ def get_extractor_method(request: Request, method_name: str) -> Any:
 def check_usage_limits(db: Database, settings: Settings, user: dict[str, Any], auth_mode: str) -> None:
     if auth_mode != "api_key":
         return
-    limits = settings.effective_limits()
-    user_usage = db.monthly_usage(user["id"])
-    app_usage = db.monthly_usage(None)
-    if limits["member_monthly_token_limit"] > 0 and user_usage["total_tokens"] >= limits["member_monthly_token_limit"]:
-        raise HTTPException(status_code=429, detail="Monthly member AI token limit reached.")
-    if limits["member_monthly_usd_limit"] > 0 and user_usage["total_usd"] >= limits["member_monthly_usd_limit"]:
-        raise HTTPException(status_code=429, detail="Monthly member AI spend limit reached.")
-    if limits["app_monthly_token_limit"] > 0 and app_usage["total_tokens"] >= limits["app_monthly_token_limit"]:
-        raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
-    if limits["app_monthly_usd_limit"] > 0 and app_usage["total_usd"] >= limits["app_monthly_usd_limit"]:
-        raise HTTPException(status_code=429, detail="Monthly app AI spend limit reached.")
+
+    def _usage_for(email_or_none: str | None) -> dict[str, Any]:
+        usage = db.monthly_usage(None if email_or_none is None else user["id"])
+        return {
+            "total_tokens": usage["total_tokens"],
+            "cost_usd": usage["total_usd"],
+        }
+
+    check_usage_budget(settings, user, _usage_for)
 
 
 def commit_parsed_items(

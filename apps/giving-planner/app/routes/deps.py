@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import re
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from typing import Any
-from urllib.parse import parse_qs
 
-from fastapi import HTTPException, Request, Response
-from starlette.datastructures import UploadFile
+from fastapi import Request, Response
 
 from app.analytics import compute_overview
 from app.config import Settings, get_suite_apps_for_user
@@ -22,6 +17,7 @@ from toolbox_core.bootstrap import build_bootstrap_payload
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.config import touch_activity
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.uploads import parse_multipart_or_json
 
 SESSION_COOKIE = "giving_planner_session"
 SESSION_SALT = "giving-planner-session-v1"
@@ -61,8 +57,8 @@ def get_applied_proposals_cache(request: Request) -> dict[tuple[str, str], dict[
     return request.app.state.applied_proposals_cache
 
 
-def get_current_user(request: Request) -> dict[str, Any]:
-    return request.app.state.current_user(request)
+def get_current_user(request: Request, response: Response) -> dict[str, Any]:
+    return request.app.state.current_user(request, response)
 
 
 def touch_app_activity(cfg: Settings) -> None:
@@ -208,71 +204,20 @@ def parse_bool_flag(raw: Any, default: bool = True) -> bool:
 
 async def parse_form_and_files(
     request: Request,
+    *,
+    max_file_bytes: int = 20 * 1024 * 1024,
+    max_total_bytes: int | None = None,
+    max_files: int = 20,
 ) -> tuple[dict[str, str], list[tuple[str, str, bytes, str]]]:
-    """Parse multipart/form-data, x-www-form-urlencoded, or JSON without requiring python-multipart."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    fields: dict[str, str] = {}
-    files: list[tuple[str, str, bytes, str]] = []
-
-    if "application/json" in content_type or not content_type:
-        raw_body = await request.body()
-        if not raw_body.strip():
-            return fields, files
-        try:
-            obj = json.loads(raw_body.decode("utf-8"))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(obj, dict):
-            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-        for k, v in obj.items():
-            if v is not None:
-                fields[str(k)] = v if isinstance(v, str) else json.dumps(v)
-        return fields, files
-
-    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            for key, val in form.multi_items():
-                if isinstance(val, UploadFile):
-                    raw_bytes = await val.read()
-                    fname = str(val.filename or "")
-                    ctype = str(val.content_type or "")
-                    files.append((str(key), fname, raw_bytes, ctype))
-                else:
-                    fields[str(key)] = str(val)
-            return fields, files
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" not in str(exc):
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-
-        raw_body = await request.body()
-        if "multipart/form-data" in content_type:
-            raw_ct = request.headers.get("content-type") or ""
-            header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-            if msg.is_multipart():
-                for part in msg.iter_parts():
-                    raw_disp = part.get_param("name", header="content-disposition")
-                    if isinstance(raw_disp, tuple):
-                        disp_name = str(raw_disp[2] or "").strip()
-                    else:
-                        disp_name = str(raw_disp or "").strip()
-                    part_filename = part.get_filename() or ""
-                    raw_payload = part.get_payload(decode=True)
-                    payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                    if part_filename or disp_name in {"file", "files", "image", "media"}:
-                        ctype = part.get_content_type() or ""
-                        files.append((disp_name or "file", part_filename, payload, ctype))
-                    elif disp_name:
-                        fields[disp_name] = payload.decode("utf-8", errors="replace")
-            return fields, files
-
-        parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-        for k, vals in parsed.items():
-            fields[str(k)] = vals[0] if vals else ""
-        return fields, files
-
-    raise HTTPException(
-        status_code=415,
-        detail="Unsupported Content-Type. Send multipart/form-data, form-urlencoded, or application/json.",
+    """Parse multipart/form-data, x-www-form-urlencoded, or JSON via capped streaming parser."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=max_file_bytes,
+        max_total_bytes=max_total_bytes,
+        max_files=max_files,
+        allow_json=True,
+        file_field_hints=("file", "files", "image", "media"),
     )
+    fields = {k: vals[-1] for k, vals in parsed.fields.items() if vals}
+    files = [(f.field_name or "file", f.filename, f.data, f.content_type) for f in parsed.files]
+    return fields, files

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import os
 from pathlib import Path
@@ -33,6 +32,7 @@ from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transc
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
 from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
+from toolbox_core.uploads import UploadError, process_image_bytes
 
 router = APIRouter()
 
@@ -151,17 +151,15 @@ async def upload_chat_attachment(
     out_name = f"{att_id}_{orig_name}"
     out_path = att_dir / out_name
 
-    # Convert HEIC/HEIF images to PNG so agy/vision reads them reliably
+    # Convert HEIC/HEIF images off the event loop via shared capped image processor
     if ext in {".heic", ".heif"}:
-        import pillow_heif
-        from PIL import Image, ImageOps
-
-        pillow_heif.register_heif_opener()
-        with Image.open(io.BytesIO(raw_bytes)) as img:
-            img = ImageOps.exif_transpose(img).convert("RGB")
-            out_name = f"{att_id}_{Path(orig_name).stem}.png"
-            out_path = att_dir / out_name
-            img.save(out_path, format="PNG")
+        try:
+            payload, out_ext, _mime = await asyncio.to_thread(process_image_bytes, raw_bytes, ext)
+        except UploadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        out_name = f"{att_id}_{Path(orig_name).stem}{out_ext}"
+        out_path = att_dir / out_name
+        out_path.write_bytes(payload)
     else:
         out_path.write_bytes(raw_bytes)
     os.chmod(out_path, 0o600)

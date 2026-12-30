@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 from app.agent_runner import DecisionsAgentRunner
@@ -22,15 +22,19 @@ from app.routes.deps import (
     capabilities_for_user,
     check_usage_limits,
     extra_bootstrap_for_user,
+    public_config_payload,
     suite_for_user,
-    touch_app_activity,
 )
 from app.routes.schemas import (
     DECISION_EXTRACT_SCHEMA,
     DECISION_EXTRACT_SYSTEM_PROMPT,
     postprocess_extracted_decision,
 )
-from toolbox_core.app_routes import register_auth_routes, register_shell_routes
+from toolbox_core.app_routes import (
+    make_current_user_dependency,
+    register_auth_routes,
+    register_shell_routes,
+)
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.gemini_extract import register_extract_endpoint
 
@@ -65,7 +69,7 @@ def create_decisions_app(
     prio_gen = priorities_generator or GeminiPriorityGenerator(cfg)
     guide = guided_advisor or GuidedAdvisor(cfg)
 
-    app = FastAPI(title="Decisions", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Decisions", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.signer = signer
@@ -95,20 +99,24 @@ def create_decisions_app(
             headers={"Cache-Control": "no-cache"},
         )
 
-    def _current_user(request: Request) -> dict[str, Any]:
-        payload = signer.read_session_from_request(request)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Sign in required.")
-        user = db.get_user(str(payload.get("uid") or ""))
+    def _hydrate_db_user(claims_user: dict[str, Any]) -> dict[str, Any]:
+        uid = str(claims_user.get("uid") or "")
+        user = db.get_user(uid) if uid else None
         if not user:
             raise HTTPException(status_code=401, detail="Sign in required.")
-        role = cfg.role_for_email(user["email"])
-        if not role:
-            raise HTTPException(status_code=401, detail="Sign in required.")
+        role = str(claims_user.get("role") or user["role"])
         if role != user["role"]:
             user = db.upsert_user(user["email"], user["name"], user["picture"], role)
-        touch_app_activity(cfg)
         return user
+
+    _current_user = make_current_user_dependency(
+        cfg,
+        signer,
+        on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=False,
+        revoked_status_code=401,
+    )
 
     app.state.current_user = _current_user
 
@@ -131,25 +139,24 @@ def create_decisions_app(
         on_login=_on_login,
         also_auth_me=True,
         include_dev_login=True,
+        public_config_extra=lambda request: public_config_payload(cfg, request=request),
+        dev_login_aliases=("/api/auth/dev-login",),
     )
-    # Deduplicate minimal core /api/public-config so auth_router serves Decisions' full public config payload.
-    app.router.routes[:] = [
-        route
-        for route in app.router.routes
-        if not (getattr(route, "path", None) == "/api/public-config" and "GET" in (getattr(route, "methods", None) or ()))
-    ]
-
-    def _current_user_for_extract(request: Request) -> dict[str, Any]:
-        user = _current_user(request)
-        check_usage_limits(db, cfg, user, "api_key")
-        return user
 
     register_extract_endpoint(
         app,
         "/api/decisions/extract",
         schema=DECISION_EXTRACT_SCHEMA,
         system_prompt=DECISION_EXTRACT_SYSTEM_PROMPT,
-        get_current_user=_current_user_for_extract,
+        get_current_user=_current_user,
+        check_budget=lambda user: check_usage_limits(db, cfg, user, "api_key"),
+        record_usage=lambda user, model, usage: db.record_usage(
+            user["id"],
+            workflow="decision_extract",
+            model=model,
+            auth_mode="api_key",
+            usage=usage,
+        ),
         postprocess=postprocess_extracted_decision,
         api_key_getter=lambda: cfg.gemini_api_key,
     )

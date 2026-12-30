@@ -5,13 +5,10 @@ from __future__ import annotations
 import json
 import re
 from datetime import date
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
 
-from fastapi import HTTPException, Request, Response
+from fastapi import Request, Response
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_suite_apps_for_user
@@ -21,6 +18,7 @@ from app.portfolio_engine import compute_portfolio_overview
 from app.reminders import compute_review_status
 from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
+from toolbox_core.uploads import parse_multipart_or_json
 
 SESSION_COOKIE = "portfolio_planner_session"
 SESSION_SALT = "portfolio-planner-session-v1"
@@ -90,70 +88,23 @@ async def parse_upload_request(
     request: Request,
     *,
     allow_json: bool = False,
+    max_file_bytes: int | None = None,
 ) -> tuple[dict[str, str], tuple[bytes, str, str] | None]:
-    """Parse multipart/form-data, x-www-form-urlencoded, or optional JSON without requiring python-multipart."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    fields: dict[str, str] = {}
-    uploaded_file: tuple[bytes, str, str] | None = None
-
-    if allow_json and ("application/json" in content_type or not content_type):
-        raw_body = await request.body()
-        if raw_body:
-            try:
-                body = json.loads(raw_body.decode("utf-8"))
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-            if not isinstance(body, dict):
-                raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-            for k, v in body.items():
-                if v is not None:
-                    fields[str(k)] = str(v) if not isinstance(v, bool) else ("true" if v else "false")
-        return fields, None
-
-    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            for key, val in form.multi_items():
-                if not isinstance(val, str):
-                    raw_filename = str(getattr(val, "filename", "") or "")
-                    raw_mime = str(getattr(val, "content_type", "") or "")
-                    if uploaded_file is None and (raw_filename or raw_mime or key in {"file", "image", "media"}):
-                        raw_bytes = await val.read()
-                        uploaded_file = (bytes(raw_bytes), raw_filename, raw_mime)
-                else:
-                    fields[str(key)] = val
-            return fields, uploaded_file
-        except (RuntimeError, AssertionError) as exc:
-            if "python-multipart" not in str(exc):
-                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
-            raw_body = await request.body()
-            if "multipart/form-data" in content_type:
-                raw_ct = request.headers.get("content-type") or ""
-                header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-                if msg.is_multipart():
-                    for part in msg.iter_parts():
-                        raw_disp = part.get_param("name", header="content-disposition")
-                        disp_str = raw_disp[2] if isinstance(raw_disp, tuple) else (raw_disp or "")
-                        disp_name = disp_str.strip()
-                        part_filename = part.get_filename() or ""
-                        raw_payload = part.get_payload(decode=True)
-                        payload_bytes = raw_payload if isinstance(raw_payload, bytes) else b""
-                        if part_filename or disp_name.lower() in {"file", "image", "media"}:
-                            if uploaded_file is None:
-                                uploaded_file = (payload_bytes, part_filename, part.get_content_type() or "")
-                        elif disp_name:
-                            fields[disp_name] = payload_bytes.decode("utf-8", errors="replace")
-            else:
-                parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-                for k, vals in parsed.items():
-                    fields[k] = vals[0] if vals else ""
-            return fields, uploaded_file
-
-    raise HTTPException(
-        status_code=415,
-        detail="Unsupported Content-Type. Send multipart/form-data or application/json.",
+    """Parse multipart/form-data, x-www-form-urlencoded, or optional JSON via capped streaming parser."""
+    limit = MAX_UPLOAD_BYTES if max_file_bytes is None else max_file_bytes
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=limit,
+        max_total_bytes=limit + 512 * 1024,
+        max_files=4,
+        allow_json=allow_json,
+        file_field_hints=("file", "image", "media"),
     )
+    fields = {k: vals[-1] for k, vals in parsed.fields.items() if vals}
+    upload = parsed.first_file()
+    if upload is None:
+        return fields, None
+    return fields, (upload.data, upload.filename, upload.content_type)
 
 
 def safe_filename(name: str) -> str:

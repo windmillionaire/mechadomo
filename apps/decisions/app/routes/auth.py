@@ -1,50 +1,21 @@
-"""Auth alias, user profile, and decision templates routes."""
+"""User profile and decision templates routes."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
 
 from app.routes.deps import (
-    build_authed_payload,
     get_current_user,
     get_db,
-    get_settings,
-    get_signer,
-    public_config_payload,
-    touch_app_activity,
     user_tz,
 )
 from app.routes.schemas import ProfilePatchRequest
 from app.templates_catalog import DECISION_TEMPLATES
-from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.tz import validate_tz
 
 router = APIRouter()
-
-
-@router.get("/api/public-config")
-def public_config(request: Request) -> dict[str, Any]:
-    return public_config_payload(get_settings(request), request=request)
-
-
-@router.post("/api/auth/dev-login")
-def auth_dev_login(request: Request) -> JSONResponse:
-    cfg = get_settings(request)
-    db = get_db(request)
-    signer = get_signer(request)
-    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
-        raise HTTPException(status_code=403, detail="Local dev sign-in is disabled.")
-    email = cfg.dev_bypass_email
-    role = cfg.role_for_email(email) or "admin"
-    user = db.upsert_user(email, "Local Dev", "", role)
-    touch_app_activity(cfg)
-    resp = JSONResponse(build_authed_payload(cfg, db, request, user))
-    token = signer.sign_session(user["id"], user["email"], user["role"], name=user["name"])
-    signer.set_session_cookie(resp, token, secure=cfg.secure_cookies)
-    return resp
 
 
 @router.patch("/api/profile")

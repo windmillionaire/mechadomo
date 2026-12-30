@@ -69,7 +69,11 @@ async def api_extract_org(
     cfg = get_settings(request)
     db = get_db(request)
     check_usage_limits(cfg, db, user, auth_mode="api_key")
-    fields, uploaded_files = await parse_form_and_files(request)
+    fields, uploaded_files = await parse_form_and_files(
+        request,
+        max_file_bytes=MAX_EXTRACT_BYTES,
+        max_files=4,
+    )
     clean_text = (fields.get("text") or "").strip()[:16000]
     lookup_propublica = parse_bool_flag(fields.get("lookup_propublica"), default=True)
     raw: bytes | None = None
@@ -352,7 +356,11 @@ async def api_upload_org_doc(
     org = db.get_org(user["id"], org_id)
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found.")
-    fields, uploaded_files = await parse_form_and_files(request)
+    fields, uploaded_files = await parse_form_and_files(
+        request,
+        max_file_bytes=20 * 1024 * 1024,
+        max_files=4,
+    )
     doc_kind = fields.get("doc_kind") or "impact_report"
     if not uploaded_files:
         raise HTTPException(status_code=400, detail="Uploaded document is required.")

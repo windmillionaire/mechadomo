@@ -1,4 +1,4 @@
-"""System, sibling context bridge, dev-login, demo seeding, and clear routes."""
+"""System, sibling context bridge, demo seeding, and clear routes."""
 
 from __future__ import annotations
 
@@ -11,18 +11,10 @@ from app.routes.deps import (
     build_full_overview,
     delete_disk_file_safely,
     get_current_user,
-    public_boot_config,
-    suite_for_user,
 )
-from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.bridges import verify_internal_bridge_request
-from toolbox_core.config import touch_activity
 
 router = APIRouter()
-
-
-class DevLoginRequest(BaseModel):
-    email: str = ""
 
 
 class PortfolioClearRequest(BaseModel):
@@ -39,35 +31,6 @@ def favicon() -> Response:
         "</svg>"
     )
     return Response(content=svg, media_type="image/svg+xml")
-
-
-@router.get("/api/public-config")
-@router.get("/api/config")
-def public_config(request: Request) -> dict[str, Any]:
-    return public_boot_config(request.app.state.settings, request=request)
-
-
-@router.post("/api/auth/dev-login")
-def auth_dev_login(body: DevLoginRequest, request: Request, response: Response) -> dict[str, Any]:
-    cfg = request.app.state.settings
-    db = request.app.state.db
-    signer = request.app.state.signer
-    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
-        raise HTTPException(status_code=403, detail="Dev login is disabled.")
-    email = (body.email or cfg.dev_bypass_email).strip().lower()
-    role = cfg.role_for_email(email) or "admin"
-    user = db.upsert_user(email=email, name=email.split("@")[0].title(), picture="", role=role)
-    token = signer.sign_session(user["id"], user["email"], user["role"])
-    signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
-    touch_activity(cfg.activity_file, data_dir=cfg.data_dir)
-    suite = suite_for_user(cfg, user)
-    return {
-        "user": user,
-        "suite": suite,
-        "suite_apps": suite["suite_apps"],
-        "wake_origin": suite["wake_origin"],
-        "is_admin": suite["is_admin"],
-    }
 
 
 @router.get("/internal/context")

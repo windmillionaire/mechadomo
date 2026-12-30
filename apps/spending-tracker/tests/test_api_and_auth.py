@@ -49,7 +49,7 @@ def test_healthz_csrf_isolation_and_live_allowlist_revocation(tmp_path: Path) ->
     c_alice = TestClient(app)
     c_bob = TestClient(app)
 
-    assert c_alice.get("/healthz").json() == {"ok": True}
+    assert c_alice.get("/healthz").json() == {"ok": True, "app": "spending"}
     assert c_alice.get("/api/overview").status_code == 401
 
     _login(c_alice, "alice@example.com")
@@ -861,10 +861,10 @@ def test_healthz_wake_cors_csv_formula_neutralization_and_redos_rules(tmp_path: 
     app = create_spending_app(_make_settings(tmp_path))
     alice = TestClient(app)
 
-    # 1. /healthz returns exact {"ok": True} with Wake Portal CORS header
+    # 1. /healthz returns canonical {"ok": True, "app": "spending"} with Wake Portal CORS header
     hz = alice.get("/healthz")
     assert hz.status_code == 200
-    assert hz.json() == {"ok": True}
+    assert hz.json() == {"ok": True, "app": "spending"}
     assert hz.headers.get("access-control-allow-origin") == "https://wake.example.com"
     assert hz.headers.get("vary") == "Origin"
 
@@ -1223,3 +1223,20 @@ def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> Non
     token = signer.sign_session(user["id"], user["email"], user["role"])
     https_client.cookies.set(SESSION_COOKIE, token)
     assert https_client.get("/api/me").status_code == 403
+
+
+def test_openapi_lockdown_and_capped_upload_413(tmp_path: Path, monkeypatch) -> None:
+    app = create_spending_app(_make_settings(tmp_path))
+    client = TestClient(app)
+
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    _login(client, "alice@example.com")
+    monkeypatch.setattr("app.routes.transactions.MAX_EXTRACT_BYTES", 1024)
+    resp_413 = client.post(
+        "/api/transactions/extract-receipt",
+        files={"file": ("receipt.png", b"x" * 2048, "image/png")},
+    )
+    assert resp_413.status_code == 413

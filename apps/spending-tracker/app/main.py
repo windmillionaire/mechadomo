@@ -8,9 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
 
 from app.agent_runner import SpendingAgentRunner
 from app.config import Settings, get_suite_apps_for_user, load_settings
@@ -28,13 +27,10 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import (
     TokenSigner,
-    check_queue_owner,
-    healthz_response,
     install_origin_csrf_middleware,
     is_dev_bypass_allowed,
 )
 from toolbox_core.bridges import BridgeHub
-from toolbox_core.config import touch_activity
 from toolbox_core.proposals import DEFAULT_UNDO_WINDOW_SECONDS
 
 logger = logging.getLogger("spending_tracker.main")
@@ -53,32 +49,6 @@ _CACHEABLE_API_PATHS: tuple[str, ...] = (
     "/api/accounts",
     "/api/categories",
 )
-
-
-class DevLoginRequest(BaseModel):
-    email: str = ""
-
-
-class _CookieOnlyAuthSettings:
-    """Adapter for ``make_current_user_dependency`` enforcing strict cookie auth (no silent dev bypass)."""
-
-    def __init__(self, base: Settings) -> None:
-        self._base = base
-        self.dev_bypass_email = ""
-        self.secure_cookies = base.secure_cookies
-        self.activity_file = base.activity_file
-        self.data_dir = base.data_dir
-
-    def role_for_email(self, email: str, *, request: Request | None = None) -> str | None:
-        live = self._base.role_for_email(email)
-        if live:
-            return live
-        if (
-            is_dev_bypass_allowed(self._base.dev_bypass_email, self._base.secure_cookies, request=request)
-            and email == self._base.dev_bypass_email.strip().lower()
-        ):
-            return "admin"
-        return None
 
 
 def create_spending_app(
@@ -113,7 +83,7 @@ def create_spending_app(
         enabled=dup_review_enabled,
     )
 
-    app = FastAPI(title="Spending Tracker", version="0.1.0")
+    app = FastAPI(title="Spending Tracker", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = runner
@@ -169,13 +139,6 @@ def create_spending_app(
         html_transform=_transform_index_html,
     )
 
-    # Preserve Spending's exact {"ok": True} /healthz payload + Wake Portal CORS header
-    app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != "/healthz"]
-
-    @app.get("/healthz")
-    def healthz() -> Response:
-        return healthz_response(wake_origin=cfg.wake_origin)
-
     @app.get("/favicon.ico")
     def favicon() -> FileResponse:
         return FileResponse(
@@ -185,8 +148,6 @@ def create_spending_app(
         )
 
     # ── Authentication & Bootstrap ────────────────────────────────────────────
-    auth_settings = _CookieOnlyAuthSettings(cfg)
-
     def _hydrate_db_user(session_user: dict[str, Any]) -> dict[str, Any]:
         uid = str(session_user.get("uid") or "")
         user = db.get_user(uid) if uid else None
@@ -198,27 +159,21 @@ def create_spending_app(
             user["role"] = role
         return user
 
-    core_current_user = make_current_user_dependency(
-        auth_settings,
+    get_current_user = make_current_user_dependency(
+        cfg,
         signer,
         on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        revoked_status_code=403,
+        enforce_queue_owner=True,
     )
 
-    def get_current_user(request: Request, response: Response) -> dict[str, Any]:
-        claims = signer.read_session_from_request(request)
-        if claims:
-            email = str(claims.get("email") or "").strip().lower()
-            if not auth_settings.role_for_email(email, request=request):
-                signer.clear_session_cookie(response, secure=cfg.secure_cookies)
-                raise HTTPException(status_code=403, detail="Access removed from allowlist.")
-        user = core_current_user(request, response)
-        check_queue_owner(request, user["id"])
-        return user
-
     def _upsert_login_user(profile: dict[str, Any]) -> dict[str, Any]:
+        email = str(profile["email"])
         return db.upsert_user(
-            email=str(profile["email"]),
-            name=str(profile.get("name") or ""),
+            email=email,
+            name=str(profile.get("name") or email.split("@")[0].title()),
             picture=str(profile.get("picture") or ""),
             role=str(profile["role"]),
         )
@@ -231,6 +186,9 @@ def create_spending_app(
         on_login=_upsert_login_user,
         also_auth_me=True,
         include_dev_login=True,
+        public_config_extra=lambda request: _public_boot_config(request=request),
+        public_config_aliases=("/api/config",),
+        dev_login_aliases=("/api/auth/dev-login",),
         suite_builder=lambda user: get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
@@ -248,26 +206,6 @@ def create_spending_app(
             "offline_queue": True,
         },
     )
-
-    # Preserve Spending's rich /api/public-config + /api/config payload & /api/auth/dev-login route
-    app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != "/api/public-config"]
-
-    @app.get("/api/public-config")
-    @app.get("/api/config")
-    def public_config(request: Request) -> dict[str, Any]:
-        return _public_boot_config(request=request)
-
-    @app.post("/api/auth/dev-login")
-    def auth_dev_login(body: DevLoginRequest, request: Request, response: Response) -> dict[str, Any]:
-        if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
-            raise HTTPException(status_code=403, detail="Dev login is disabled.")
-        email = (body.email or cfg.dev_bypass_email).strip().lower()
-        role = cfg.role_for_email(email) or "admin"
-        user = db.upsert_user(email=email, name=email.split("@")[0].title(), picture="", role=role)
-        token = signer.sign_session(user["id"], user["email"], user["role"])
-        signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
-        touch_activity(cfg.activity_file, data_dir=cfg.data_dir)
-        return {"user": user}
 
     # ── Domain Routers ────────────────────────────────────────────────────────
     deps = AppDeps(

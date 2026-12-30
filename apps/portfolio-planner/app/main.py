@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException
 
 from app.agent_runner import PortfolioAgentRunner
 from app.config import Settings, load_settings
@@ -36,7 +36,6 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.bridges import BridgeHub
-from toolbox_core.config import touch_activity
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -66,33 +65,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             user["role"] = live_role
         return user
 
-    base_current_user = make_current_user_dependency(
+    current_user = make_current_user_dependency(
         cfg,
         signer,
         on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        revoked_status_code=403,
     )
 
-    def current_user(request: Request, response: Response) -> dict[str, Any]:
-        token = request.cookies.get(SESSION_COOKIE)
-        if not token:
-            raise HTTPException(status_code=401, detail="Authentication required.")
-        claims = signer.verify_session(token)
-        if not claims:
-            raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
-        email = str(claims.get("email") or "").strip().lower()
-        live_role = cfg.role_for_email(email)
-        if not live_role:
-            if cfg.dev_bypass_email and not cfg.secure_cookies and email == cfg.dev_bypass_email:
-                user = _hydrate_db_user(
-                    {"uid": claims.get("uid"), "email": email, "role": claims.get("role") or "admin"}
-                )
-                touch_activity(cfg.activity_file, data_dir=cfg.data_dir)
-                return user
-            signer.clear_session_cookie(response, secure=cfg.secure_cookies)
-            raise HTTPException(status_code=403, detail="Access removed from allowlist.")
-        return base_current_user(request, response)
-
-    app = FastAPI(title="Portfolio Planner", version="0.1.0")
+    app = FastAPI(title="Portfolio Planner", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.signer = signer
@@ -164,10 +146,10 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         on_login=_on_login,
         also_auth_me=True,
         include_dev_login=True,
+        public_config_extra=lambda request: public_boot_config(cfg, request=request),
+        public_config_aliases=("/api/config",),
+        dev_login_aliases=("/api/auth/dev-login",),
     )
-
-    # Deduplicate /api/public-config so system_router serves Portfolio's full public_boot_config payload.
-    app.router.routes = [r for r in app.router.routes if getattr(r, "path", None) != "/api/public-config"]
 
     app.include_router(system_router)
     app.include_router(portfolio_router)

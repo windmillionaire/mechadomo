@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.routing import APIRoute
 
@@ -23,13 +23,15 @@ from app.routes.deps import (
     SESSION_SALT,
     public_boot_config,
     suite_for_user,
-    touch_app_activity,
     user_bootstrap_extra,
     user_capabilities,
 )
-from toolbox_core.app_routes import register_shell_routes
+from toolbox_core.app_routes import (
+    make_current_user_dependency,
+    register_auth_routes,
+    register_shell_routes,
+)
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
-from toolbox_core.bootstrap import register_bootstrap_routes
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -48,7 +50,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     runner = GivingAgentRunner(cfg, proposal_registry=proposal_registry, bridge_hub=bridge_hub)
     applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
-    app = FastAPI(title="Giving Planner", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Giving Planner", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.signer = signer
@@ -96,22 +98,12 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache"},
         )
 
-    def _current_user(request: Request) -> dict[str, Any]:
-        token = request.cookies.get(SESSION_COOKIE, "")
-        if not token:
-            raise HTTPException(status_code=401, detail="Not authenticated.")
-        data = signer.verify_session(token)
-        if not data:
-            raise HTTPException(status_code=401, detail="Session expired or invalid.")
-        user = db.get_user(str(data["uid"]))
+    def _hydrate_db_user(claims_user: dict[str, Any]) -> dict[str, Any]:
+        uid = str(claims_user.get("uid") or "")
+        user = db.get_user(uid) if uid else None
         if not user:
             raise HTTPException(status_code=401, detail="User not found.")
-        if not cfg.secure_cookies and cfg.dev_bypass_email and user["email"] == cfg.dev_bypass_email:
-            role = "admin"
-        else:
-            role = cfg.role_for_email(user["email"])
-            if not role:
-                raise HTTPException(status_code=403, detail="Account is no longer on the allowlist.")
+        role = str(claims_user.get("role") or user.get("role") or "member")
         if role != user.get("role"):
             user = db.upsert_user(
                 email=user["email"],
@@ -119,22 +111,41 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 picture=user.get("picture", ""),
                 role=role,
             )
-        touch_app_activity(cfg)
         return user
+
+    _current_user = make_current_user_dependency(
+        cfg,
+        signer,
+        on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        revoked_status_code=403,
+    )
 
     app.state.current_user = _current_user
 
-    register_bootstrap_routes(
+    def _on_login(user: dict[str, Any]) -> dict[str, Any]:
+        return db.upsert_user(
+            email=str(user["email"]),
+            name=str(user.get("name") or "Local Developer"),
+            picture=str(user.get("picture") or ""),
+            role=str(user["role"]),
+        )
+
+    register_auth_routes(
         app,
-        app_key="giving",
+        settings=cfg,
+        signer=signer,
         get_current_user=_current_user,
         capabilities=lambda user: user_capabilities(cfg, user),
         extra_builder=lambda user: user_bootstrap_extra(cfg, db, user),
         suite_builder=lambda user: suite_for_user(cfg, user),
+        on_login=_on_login,
         also_auth_me=True,
-        allowlist_file=cfg.allowlist_file,
-        wake_origin=cfg.wake_origin,
-        base_domain=cfg.base_domain,
+        include_dev_login=True,
+        public_config_extra=lambda request: public_boot_config(cfg, request=request),
+        public_config_aliases=("/api/config",),
+        dev_login_aliases=("/api/auth/dev-login",),
     )
 
     for router in ALL_ROUTERS:

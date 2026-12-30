@@ -4,14 +4,10 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request, Response
-from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.analytics import build_analytics_bundle, suggest_tags_from_history
 from app.catalog import EXPERIMENT_CATALOG
@@ -23,6 +19,7 @@ from toolbox_core.config import check_usage_budget
 from toolbox_core.gemini_extract import resolve_media_mime
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.tz import resolve_request_tz
+from toolbox_core.uploads import parse_multipart_or_json
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -87,70 +84,26 @@ async def parse_extract_request(
     *,
     empty_detail: str,
 ) -> tuple[bytes, str, str, str, str]:
-    """Parse JSON, form-urlencoded, or multipart extract requests (stdlib fallback if python-multipart absent)."""
-    content_type = (request.headers.get("content-type") or "").lower()
-    text = ""
-    mode = "experiment"
+    """Parse JSON, form-urlencoded, or multipart extract requests via capped streaming parser."""
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=MAX_EXTRACT_BYTES,
+        max_total_bytes=MAX_EXTRACT_BYTES + 512 * 1024,
+        max_files=4,
+        allow_json=True,
+        file_field_hints=("file", "image", "media"),
+        lowercase_field_names=True,
+    )
+    text = parsed.first_field("text", default="")
+    mode = parsed.first_field("mode", default="experiment")
     file_bytes = b""
     mime_type = ""
     filename = ""
-
-    if "application/json" in content_type or not content_type:
-        try:
-            body = await request.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
-        text = str(body.get("text") or "")
-        mode = str(body.get("mode") or "experiment")
-    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        try:
-            form = await request.form()
-            text = str(form.get("text") or "")
-            mode = str(form.get("mode") or "experiment")
-            upload = form.get("file") or form.get("image") or form.get("media")
-            if isinstance(upload, StarletteUploadFile):
-                filename = str(upload.filename or "")
-                raw_ct = str(upload.content_type or "")
-                raw_data = await upload.read()
-                if raw_data:
-                    if len(raw_data) > MAX_EXTRACT_BYTES:
-                        raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
-                    file_bytes = bytes(raw_data)
-                    mime_type = resolve_media_mime(raw_ct, filename)
-        except (RuntimeError, AssertionError):
-            raw_body = await request.body()
-            if "application/x-www-form-urlencoded" in content_type:
-                parsed_qs = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
-                text = (parsed_qs.get("text") or [""])[0]
-                mode = (parsed_qs.get("mode") or ["experiment"])[0]
-            else:
-                raw_ct_hdr = request.headers.get("content-type") or ""
-                msg = BytesParser(policy=email_default_policy).parsebytes(
-                    f"Content-Type: {raw_ct_hdr}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-                    + raw_body
-                )
-                for part in msg.iter_parts():
-                    field_name = part.get_param("name", header="content-disposition")
-                    if not field_name:
-                        continue
-                    part_filename = part.get_filename()
-                    raw_payload = part.get_payload(decode=True)
-                    part_bytes = raw_payload if isinstance(raw_payload, bytes) else b""
-                    if part_filename or field_name in {"file", "image", "media"}:
-                        if part_bytes:
-                            if len(part_bytes) > MAX_EXTRACT_BYTES:
-                                raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.") from None
-                            file_bytes = part_bytes
-                            filename = str(part_filename or "")
-                            mime_type = resolve_media_mime(part.get_content_type() or "", filename)
-                    elif field_name == "text":
-                        text = part_bytes.decode("utf-8", errors="replace")
-                    elif field_name == "mode":
-                        mode = part_bytes.decode("utf-8", errors="replace")
-    else:
-        raise HTTPException(status_code=415, detail="Unsupported content type for extraction.")
+    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
+    if upload is not None and upload.data:
+        file_bytes = upload.data
+        filename = upload.filename
+        mime_type = resolve_media_mime(upload.content_type, filename)
 
     if not file_bytes and not text.strip():
         raise HTTPException(status_code=400, detail=empty_detail)

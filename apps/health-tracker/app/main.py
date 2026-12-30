@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Response
 
 from app.agent_runner import DockerAgyRunner, HealthAgentRunner
 from app.config import Settings, get_suite_apps_for_user, load_settings
@@ -23,11 +23,13 @@ from app.routes.deps import (
     PushBackgroundDispatcher,
     bind_push_dispatcher,
     public_config_payload,
-    touch_app_activity,
 )
-from toolbox_core.app_routes import register_shell_routes
-from toolbox_core.auth import TokenSigner, check_queue_owner, install_origin_csrf_middleware
-from toolbox_core.bootstrap import register_bootstrap_routes
+from toolbox_core.app_routes import (
+    make_current_user_dependency,
+    register_auth_routes,
+    register_shell_routes,
+)
+from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -63,7 +65,7 @@ def create_health_app(
         finally:
             await asyncio.to_thread(push_dispatcher.shutdown, wait=True)
 
-    app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None, lifespan=_lifespan)
+    app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = agy
@@ -113,20 +115,12 @@ def create_health_app(
             "admin_subscription_active": user.get("role") == "admin" and cfg.admin_auth_mode != "api_key",
         }
 
-    def _current_user(request: Request) -> dict[str, Any]:
-        token = request.cookies.get(SESSION_COOKIE, "")
-        if not token:
-            raise HTTPException(status_code=401, detail="Not authenticated.")
-        data = signer.verify_session(token)
-        if not data:
-            raise HTTPException(status_code=401, detail="Session expired.")
-        user = db.get_user(str(data["uid"]))
+    def _hydrate_db_user(claims_user: dict[str, Any]) -> dict[str, Any]:
+        uid = str(claims_user.get("uid") or "")
+        user = db.get_user(uid) if uid else None
         if not user:
             raise HTTPException(status_code=401, detail="User not found.")
-        live_role = cfg.role_for_email(user["email"])
-        if not live_role and not (cfg.dev_bypass_email and user["email"] == cfg.dev_bypass_email):
-            raise HTTPException(status_code=403, detail="Account removed from allowlist.")
-        effective_role = live_role or "admin"
+        effective_role = str(claims_user.get("role") or user["role"])
         if effective_role != user["role"]:
             user = db.upsert_user(
                 email=user["email"],
@@ -134,18 +128,39 @@ def create_health_app(
                 picture=user["picture"],
                 role=effective_role,
             )
-        touch_app_activity(cfg)
-        check_queue_owner(request, user["id"])
         return user
+
+    _current_user = make_current_user_dependency(
+        cfg,
+        signer,
+        on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        revoked_status_code=403,
+        enforce_queue_owner=True,
+    )
 
     app.state.current_user = _current_user
 
-    register_bootstrap_routes(
+    def _on_login(user: dict[str, Any]) -> dict[str, Any]:
+        email = str(user["email"])
+        return db.upsert_user(
+            email=email,
+            name=str(user.get("name") or email.split("@")[0]),
+            picture=str(user.get("picture") or ""),
+            role=str(user["role"]),
+        )
+
+    register_auth_routes(
         app,
-        app_key="health",
+        settings=cfg,
+        signer=signer,
         get_current_user=_current_user,
         capabilities=_capabilities_for_user,
-        extra_builder=lambda _user: {"config": public_config_payload(cfg)},
+        extra_builder=lambda _user, request: {
+            "ok": True,
+            "config": public_config_payload(cfg, request=request),
+        },
         suite_builder=lambda user: get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
@@ -154,10 +169,11 @@ def create_health_app(
             base_domain=cfg.base_domain,
             user_role=str(user.get("role") or ""),
         ),
+        on_login=_on_login,
         also_auth_me=True,
-        allowlist_file=cfg.allowlist_file,
-        wake_origin=cfg.wake_origin,
-        base_domain=cfg.base_domain,
+        include_dev_login=True,
+        public_config_extra=lambda request: public_config_payload(cfg, request=request),
+        dev_login_aliases=("/api/auth/dev-login",),
     )
 
     for router in ALL_ROUTERS:

@@ -282,7 +282,11 @@ async def api_extract_receipt(
     cfg = get_settings(request)
     db = get_db(request)
     check_usage_limits(cfg, db, user, auth_mode="api_key")
-    fields, uploaded_files = await parse_form_and_files(request)
+    fields, uploaded_files = await parse_form_and_files(
+        request,
+        max_file_bytes=MAX_EXTRACT_BYTES,
+        max_files=4,
+    )
     clean_text = (fields.get("text") or "").strip()[:16000]
     entry_kind = (fields.get("entry_kind") or "").strip().lower()
     raw: bytes | None = None

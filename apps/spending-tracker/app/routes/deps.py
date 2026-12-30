@@ -5,13 +5,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from typing import Any, TypedDict
-from urllib.parse import parse_qs
 
 from fastapi import Request
-from starlette.datastructures import UploadFile
 
 from app.agent_runner import SpendingAgentRunner
 from app.analytics import find_cross_account_transfer_matches
@@ -22,6 +18,7 @@ from app.parsers import classify_transaction, scrub_text
 from toolbox_core.app_routes import check_usage_budget
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.uploads import parse_multipart_or_json
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
@@ -66,75 +63,26 @@ def check_spending_usage_budget(
 
 async def parse_form_or_json_request(
     request: Request,
+    *,
+    max_file_bytes: int | None = None,
+    max_total_bytes: int | None = None,
+    max_files: int = 20,
 ) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, str, bytes]]]]:
-    """Parse multipart/form-data, urlencoded form, or JSON without requiring python-multipart."""
-    fields: dict[str, list[str]] = {}
+    """Parse multipart/form-data, urlencoded form, or JSON via capped streaming parser."""
+    limit = MAX_UPLOAD_BYTES if max_file_bytes is None else max_file_bytes
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=limit,
+        max_total_bytes=max_total_bytes,
+        max_files=max_files,
+        allow_json=True,
+        file_field_hints=("file", "files", "image", "media"),
+    )
     files: dict[str, list[tuple[str, str, bytes]]] = {}
-    content_type = (request.headers.get("content-type") or "").strip()
-    ct_lower = content_type.lower()
-
-    if "application/json" in ct_lower:
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        if isinstance(body, dict):
-            for k, v in body.items():
-                if v is None:
-                    continue
-                if isinstance(v, bool):
-                    fields.setdefault(str(k), []).append("true" if v else "false")
-                elif isinstance(v, list):
-                    fields.setdefault(str(k), []).extend(str(item) for item in v)
-                else:
-                    fields.setdefault(str(k), []).append(str(v))
-        return fields, files
-
-    if "multipart/form-data" in ct_lower:
-        try:
-            form = await request.form()
-        except (RuntimeError, AssertionError):
-            raw_body = await request.body()
-            header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode(
-                "latin-1", errors="ignore"
-            )
-            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
-            if msg.is_multipart():
-                for part in msg.iter_parts():
-                    name = str(part.get_param("name", header="content-disposition") or "")
-                    if not name:
-                        continue
-                    fname = part.get_filename()
-                    raw_payload = part.get_payload(decode=True)
-                    payload_bytes = raw_payload if isinstance(raw_payload, bytes) else b""
-                    if fname is not None:
-                        mime = str(part.get_content_type() or "")
-                        files.setdefault(name, []).append((str(fname), mime, payload_bytes))
-                    else:
-                        fields.setdefault(name, []).append(payload_bytes.decode("utf-8", errors="replace"))
-            return fields, files
-
-        for key, value in form.multi_items():
-            if isinstance(value, UploadFile):
-                payload_bytes = await value.read()
-                files.setdefault(key, []).append(
-                    (
-                        str(value.filename or ""),
-                        str(value.content_type or ""),
-                        payload_bytes,
-                    )
-                )
-            else:
-                fields.setdefault(key, []).append(str(value))
-        return fields, files
-
-    if "application/x-www-form-urlencoded" in ct_lower:
-        raw_body = (await request.body()).decode("utf-8", errors="replace")
-        for key, vals in parse_qs(raw_body, keep_blank_values=True).items():
-            fields.setdefault(key, []).extend(vals)
-        return fields, files
-
-    return fields, files
+    for item in parsed.files:
+        key = item.field_name or "file"
+        files.setdefault(key, []).append((item.filename, item.content_type, item.data))
+    return parsed.fields, files
 
 
 def reconcile_user_transfers(db: Database, user_id: str) -> dict[str, int]:

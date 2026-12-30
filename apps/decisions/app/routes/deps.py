@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 
 from app.analytics import build_calibration_summary, evaluate_decision
 from app.config import Settings, get_suite_apps_for_user
@@ -53,8 +53,8 @@ def get_guided_advisor(request: Request) -> Any:
     return request.app.state.guide
 
 
-def get_current_user(request: Request) -> dict[str, Any]:
-    return request.app.state.current_user(request)
+def get_current_user(request: Request, response: Response) -> dict[str, Any]:
+    return request.app.state.current_user(request, response)
 
 
 def touch_app_activity(cfg: Settings) -> None:

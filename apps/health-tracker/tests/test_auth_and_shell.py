@@ -440,3 +440,63 @@ def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path
     assert "httponly" in cookie_https
     assert "samesite=lax" in cookie_https
     assert "secure" in cookie_https
+
+
+def test_openapi_lockdown_usage_budget_parity_and_upload_413(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import pytest
+    from fastapi import HTTPException
+
+    from app.routes.deps import check_usage_limits
+
+    cfg = replace(
+        make_settings(tmp_path),
+        member_monthly_token_limit=100,
+        app_monthly_token_limit=500,
+    )
+    app = create_health_app(cfg, runner=FakeRunner())
+    client = TestClient(app)
+
+    # OpenAPI & interactive docs disabled
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    # Usage-budget parity: admin api_key bounded by app_monthly_*, not member_monthly_*;
+    # member api_key bounded by member_monthly_*; admin subscription bypasses api_key limits.
+    db = app.state.db
+    admin = db.upsert_user(email="admin@example.com", name="Admin", picture="", role="admin")
+    member = db.upsert_user(email="member@example.com", name="Member", picture="", role="member")
+
+    db.record_usage(
+        admin["id"], workflow="extract", model="m", auth_mode="api_key", usage={"input_tokens": 150, "output_tokens": 50}
+    )
+    db.record_usage(
+        member["id"], workflow="extract", model="m", auth_mode="api_key", usage={"input_tokens": 150, "output_tokens": 50}
+    )
+
+    # Admin has 200 tokens (> member limit 100, < app limit 500) -> allowed!
+    check_usage_limits(db, cfg, admin, "api_key")
+    # Member has 200 tokens (>= member limit 100) -> blocked!
+    with pytest.raises(HTTPException) as exc_mem:
+        check_usage_limits(db, cfg, member, "api_key")
+    assert exc_mem.value.status_code == 429
+
+    # Push app total to 600 (>= app limit 500) -> admin api_key blocked, admin subscription still allowed!
+    db.record_usage(
+        admin["id"], workflow="extract", model="m", auth_mode="api_key", usage={"input_tokens": 150, "output_tokens": 50}
+    )
+    with pytest.raises(HTTPException) as exc_admin:
+        check_usage_limits(db, cfg, admin, "api_key")
+    assert exc_admin.value.status_code == 429
+    check_usage_limits(db, cfg, admin, "subscription")
+
+    # Capped streaming multipart upload rejects oversized file with HTTP 413
+    _login(client, "admin@example.com")
+    monkeypatch.setattr("app.routes.deps.MAX_UPLOAD_BYTES", 1024)
+    resp_413 = client.post(
+        "/api/omni-log",
+        files={"file": ("huge.png", b"x" * 2048, "image/png")},
+    )
+    assert resp_413.status_code == 413

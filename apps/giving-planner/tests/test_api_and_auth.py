@@ -1161,3 +1161,19 @@ def test_dev_bypass_blocked_on_proxied_requests(tmp_path: Path) -> None:
         assert resp.status_code == 403
         assert "disabled" in resp.json()["detail"].lower()
         assert "set-cookie" not in resp.headers
+
+
+def test_openapi_lockdown_and_capped_upload_413(tmp_path: Path, monkeypatch) -> None:
+    client = _make_app(tmp_path)
+    app = client.app
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    assert client.post("/api/auth/dev-login").status_code == 200
+    monkeypatch.setattr("app.routes.orgs.MAX_EXTRACT_BYTES", 1024)
+    resp = client.post(
+        "/api/orgs/extract",
+        files={"file": ("huge.pdf", b"x" * 2048, "application/pdf")},
+    )
+    assert resp.status_code == 413

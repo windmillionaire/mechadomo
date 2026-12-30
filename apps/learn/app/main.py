@@ -14,10 +14,12 @@ from app.db import Database
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, public_config_payload
-from toolbox_core.app_routes import register_shell_routes
-from toolbox_core.auth import check_queue_owner, install_origin_csrf_middleware
-from toolbox_core.bootstrap import register_bootstrap_routes
-from toolbox_core.config import touch_activity
+from toolbox_core.app_routes import (
+    make_current_user_dependency,
+    register_auth_routes,
+    register_shell_routes,
+)
+from toolbox_core.auth import install_origin_csrf_middleware
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -35,7 +37,7 @@ def create_learn_app(
     runner = agent_runner or LearnAgentRunner(cfg, proposal_registry=proposal_registry)
     applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
-    app = FastAPI(title="Learn", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Learn", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.signer = signer
@@ -61,33 +63,23 @@ def create_learn_app(
         ),
     )
 
-    def _current_user_optional(request: Request) -> dict[str, Any] | None:
-        raw_cookie = request.cookies.get(signer.cookie_name)
-        if not raw_cookie:
-            return None
-        payload = signer.verify(raw_cookie)
-        if not isinstance(payload, dict):
-            return None
-        uid = str(payload.get("uid") or "")
-        email = str(payload.get("email") or "").strip().lower()
-        if not uid or not email:
-            return None
-        role = cfg.role_for_email(email)
-        if not role:
-            return None
-        user = db.get_user(uid)
-        if not user:
-            return None
-        user["role"] = role
-        touch_activity(cfg.activity_touch_path, data_dir=cfg.data_dir)
-        check_queue_owner(request, user["id"])
-        return user
-
-    def _require_user(request: Request) -> dict[str, Any]:
-        user = _current_user_optional(request)
+    def _hydrate_db_user(claims_user: dict[str, Any]) -> dict[str, Any]:
+        uid = str(claims_user.get("uid") or "")
+        user = db.get_user(uid) if uid else None
         if not user:
             raise HTTPException(status_code=401, detail="Sign in required.")
+        user["role"] = str(claims_user.get("role") or user.get("role") or "member")
         return user
+
+    _require_user = make_current_user_dependency(
+        cfg,
+        signer,
+        on_authenticated=_hydrate_db_user,
+        allow_implicit_dev_bypass=False,
+        allow_dev_bypass_session_email=True,
+        revoked_status_code=401,
+        enforce_queue_owner=True,
+    )
 
     app.state.require_user = _require_user
 
@@ -110,12 +102,13 @@ def create_learn_app(
             user_role=user["role"],
         )
 
-    def _bootstrap_extra_for_user(user: dict[str, Any]) -> dict[str, Any]:
+    def _bootstrap_extra_for_user(user: dict[str, Any], request: Request | None = None) -> dict[str, Any]:
         prefs = db.get_preferences(user["id"])
         due = db.get_due_queue(user["id"], limit=1)
         models = ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS
         return {
-            **public_config_payload(cfg),
+            "ok": True,
+            **public_config_payload(cfg, request=request),
             "preferences": prefs,
             "continue_lesson": db.get_continue_lesson(user["id"]),
             "due_count": due["due_count"],
@@ -123,17 +116,28 @@ def create_learn_app(
             "models": [{"id": m[0], "label": m[1]} for m in models],
         }
 
-    register_bootstrap_routes(
+    def _on_login(user: dict[str, Any]) -> dict[str, Any]:
+        email = str(user["email"])
+        return db.upsert_user(
+            email=email,
+            name=str(user.get("name") or email.split("@")[0].title()),
+            picture=str(user.get("picture") or ""),
+            role=str(user["role"]),
+        )
+
+    register_auth_routes(
         app,
-        app_key="learn",
+        settings=cfg,
+        signer=signer,
         get_current_user=_require_user,
         capabilities=_capabilities_for_user,
         extra_builder=_bootstrap_extra_for_user,
         suite_builder=_suite_for_user,
+        on_login=_on_login,
         also_auth_me=True,
-        allowlist_file=cfg.allowlist_file,
-        wake_origin=cfg.wake_origin,
-        base_domain=cfg.base_domain,
+        include_dev_login=True,
+        public_config_extra=lambda request: public_config_payload(cfg, request=request),
+        dev_login_aliases=("/api/auth/dev-login",),
     )
 
     for router in ALL_ROUTERS:

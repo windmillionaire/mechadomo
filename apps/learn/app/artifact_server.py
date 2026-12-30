@@ -29,7 +29,7 @@ def _inject_print_bridge(raw_html: str) -> str:
 
 
 def create_artifact_app(settings: Settings) -> FastAPI:
-    app = FastAPI(title="Learn Artifact Preview", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Learn Artifact Preview", docs_url=None, redoc_url=None, openapi_url=None)
     signer = LearnTokenSigner(settings.app_secret_key)
     ancestors = [settings.app_origin]
     if not settings.app_origin.lower().startswith("https://"):

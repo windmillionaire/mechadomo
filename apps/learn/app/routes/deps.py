@@ -7,11 +7,8 @@ import os
 import re
 import shutil
 import uuid
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request, Response
 
@@ -26,7 +23,9 @@ from app.proposals import LearnProposalContext
 from app.wikimedia import fetch_and_cache_wikimedia_media
 from toolbox_core.app_routes import check_usage_budget
 from toolbox_core.auth import is_dev_bypass_allowed
+from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.uploads import parse_multipart_or_json
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -70,8 +69,8 @@ def get_applied_proposals_cache(request: Request) -> dict[tuple[str, str], dict[
     return request.app.state.applied_proposals_cache
 
 
-def require_user(request: Request) -> dict[str, Any]:
-    return request.app.state.require_user(request)
+def require_user(request: Request, response: Response) -> dict[str, Any]:
+    return request.app.state.require_user(request, response)
 
 
 def public_config_payload(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
@@ -86,11 +85,6 @@ def public_config_payload(cfg: Settings, *, request: Request | None = None) -> d
         "sentry_environment": cfg.sentry_environment,
         "sentry_release": cfg.sentry_release,
     }
-
-
-def set_session_cookie(response: Response, signer: LearnTokenSigner, cfg: Settings, user: dict[str, Any]) -> None:
-    token = signer.sign({"uid": user["id"], "email": user["email"]})
-    signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
 
 
 def check_usage_caps(cfg: Settings, db: Database, user: dict[str, Any]) -> None:
@@ -439,77 +433,30 @@ def make_proposal_ctx(
 
 async def parse_card_draft_form(
     request: Request,
-    content_type: str,
+    content_type: str = "",
 ) -> tuple[str, str, bytes | None, str, str]:
-    """Parse multipart or urlencoded card autofill payloads with stdlib fallback."""
-    raw_text = ""
-    raw_lesson_id = ""
+    """Parse multipart or urlencoded card autofill payloads via capped streaming parser."""
+    _ = content_type
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=DEFAULT_MAX_MEDIA_BYTES,
+        max_total_bytes=DEFAULT_MAX_MEDIA_BYTES + 512 * 1024,
+        max_files=4,
+        allow_json=False,
+        file_field_hints=("file", "image", "media"),
+    )
+    raw_text = parsed.first_field("text", "source_text", default="")
+    raw_lesson_id = parsed.first_field("lesson_id", default="")
     media_bytes: bytes | None = None
     mime_type = ""
     filename = ""
-
-    if "multipart/form-data" in content_type:
-        try:
-            form = await request.form()
-            cand = form.get("text")
-            if not isinstance(cand, str) or not cand.strip():
-                alt = form.get("source_text")
-                cand = alt if isinstance(alt, str) else ""
-            raw_text = cand
-            lid = form.get("lesson_id")
-            raw_lesson_id = lid if isinstance(lid, str) else ""
-            upload = form.get("file")
-            if upload is not None and not isinstance(upload, str):
-                filename = str(getattr(upload, "filename", "") or "").strip()
-                mime_type = str(getattr(upload, "content_type", "") or "").strip()
-                raw_bytes = await upload.read()
-                if raw_bytes:
-                    media_bytes = raw_bytes
-                elif filename:
-                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        except (RuntimeError, AssertionError):
-            body_bytes = await request.body()
-            header_ct = request.headers.get("content-type") or "multipart/form-data"
-            msg = BytesParser(policy=email_default_policy).parsebytes(
-                f"Content-Type: {header_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode() + body_bytes
-            )
-            if msg.is_multipart():
-                for part in msg.iter_parts():
-                    raw_name = part.get_param("name", header="content-disposition")
-                    if isinstance(raw_name, tuple):
-                        name = str(raw_name[2] or "").strip()
-                    else:
-                        name = str(raw_name or "").strip()
-                    part_filename = part.get_filename()
-                    raw_payload = part.get_payload(decode=True)
-                    payload = raw_payload if isinstance(raw_payload, bytes) else b""
-                    if name == "file" or part_filename:
-                        filename = str(part_filename or "").strip()
-                        mime_type = str(part.get_content_type() or "").strip()
-                        if payload:
-                            media_bytes = payload
-                        elif filename:
-                            raise HTTPException(status_code=400, detail="Uploaded file is empty.") from None
-                    elif name in {"text", "source_text"}:
-                        val = payload.decode("utf-8", errors="replace")
-                        if val.strip() and not raw_text.strip():
-                            raw_text = val
-                    elif name == "lesson_id":
-                        raw_lesson_id = payload.decode("utf-8", errors="replace")
-    else:
-        try:
-            form = await request.form()
-            cand = form.get("text")
-            if not isinstance(cand, str) or not cand.strip():
-                alt = form.get("source_text")
-                cand = alt if isinstance(alt, str) else ""
-            raw_text = cand
-            lid = form.get("lesson_id")
-            raw_lesson_id = lid if isinstance(lid, str) else ""
-        except (RuntimeError, AssertionError):
-            body_str = (await request.body()).decode("utf-8", errors="replace")
-            parsed = parse_qs(body_str, keep_blank_values=True)
-            raw_text = (parsed.get("text") or parsed.get("source_text") or [""])[0]
-            raw_lesson_id = (parsed.get("lesson_id") or [""])[0]
+    upload = parsed.first_file("file") or parsed.first_file()
+    if upload is not None:
+        filename = upload.filename.strip()
+        mime_type = upload.content_type.strip()
+        if upload.data:
+            media_bytes = upload.data
+        elif filename:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     return raw_text.strip(), raw_lesson_id.strip(), media_bytes, mime_type, filename

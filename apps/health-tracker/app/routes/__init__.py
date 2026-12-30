@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from app.routes.advisor import router as advisor_router
-from app.routes.auth import router as auth_router
 from app.routes.entries import router as entries_router
 from app.routes.interventions import router as interventions_router
 from app.routes.labs import router as labs_router
@@ -14,7 +13,6 @@ from app.routes.push import router as push_router
 from app.routes.vitals import router as vitals_router
 
 ALL_ROUTERS = (
-    auth_router,
     profile_router,
     omni_router,
     entries_router,
@@ -29,7 +27,6 @@ ALL_ROUTERS = (
 __all__ = [
     "ALL_ROUTERS",
     "advisor_router",
-    "auth_router",
     "entries_router",
     "interventions_router",
     "labs_router",

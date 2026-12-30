@@ -157,3 +157,54 @@ def test_decisions_agent_runner_inherits_shared_kernel(tmp_path: Path) -> None:
     assert runner.enable_feedback is True
     assert runner.write_manifest is True
     assert runner.proposal_fence_tag == "decisions-proposal"
+
+
+def test_openapi_lockdown_proxy_dev_bypass_and_extract_usage_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = replace(make_settings(tmp_path), gemini_api_key="test-gemini-key")
+    app = create_decisions_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+
+    # OpenAPI & interactive docs locked down
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    # Proxied requests cannot use dev bypass or dev-login
+    for proxy_headers in ({"CF-Connecting-IP": "203.0.113.10"}, {"X-Forwarded-For": "203.0.113.10"}):
+        pub = client.get("/api/public-config", headers=proxy_headers).json()
+        assert pub["dev_bypass_active"] is False
+        assert pub["dev_bypass"] is False
+        for endpoint in ("/api/auth/dev", "/api/auth/dev-login"):
+            resp = client.post(
+                endpoint,
+                headers={"Origin": "http://127.0.0.1:8170", **proxy_headers},
+            )
+            assert resp.status_code == 403
+            assert "set-cookie" not in resp.headers
+
+    # Extract route records token usage via register_extract_endpoint(record_usage=...)
+    assert client.post("/api/auth/dev-login").status_code == 200
+    uid = client.get("/api/auth/me").json()["user"]["id"]
+    assert app.state.db.monthly_usage(uid)["total_tokens"] == 0
+
+    def fake_extract_with_usage(**_kwargs: Any) -> tuple[dict[str, Any], dict[str, int]]:
+        return (
+            {
+                "title": "Pick Laptop",
+                "mode": "quick",
+                "reversibility": "reversible",
+                "core_question": "Which laptop?",
+                "options": [{"title": "Model X"}, {"title": "Model Y"}],
+            },
+            {"input_tokens": 120, "output_tokens": 45, "total_tokens": 165},
+        )
+
+    monkeypatch.setattr(
+        "toolbox_core.gemini_extract.extract_structured_json_with_usage",
+        fake_extract_with_usage,
+    )
+    res = client.post("/api/decisions/extract", json={"text": "Model X vs Model Y"})
+    assert res.status_code == 200
+    assert app.state.db.monthly_usage(uid)["total_tokens"] == 165

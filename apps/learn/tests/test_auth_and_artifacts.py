@@ -197,3 +197,27 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
         assert banned not in combined_ui, f"Unexpected UI copy {banned!r} found in static HTML/JS"
     for glyph in ("✓", "→", "←", "↳", "↗"):
         assert glyph not in js and glyph not in html, f"Found unaligned Unicode glyph {glyph!r} in static UI"
+
+
+def test_openapi_lockdown_and_capped_upload_413(tmp_path: Path, monkeypatch) -> None:
+    settings = make_settings(tmp_path)
+    app = create_learn_app(settings)
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    art_app = create_artifact_app(settings)
+    art_client = TestClient(art_app)
+    assert art_app.openapi_url is None and art_app.docs_url is None and art_app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert art_client.get(doc_path).status_code == 404
+
+    assert client.post("/api/auth/dev-login").status_code == 200
+    monkeypatch.setattr("app.routes.deps.DEFAULT_MAX_MEDIA_BYTES", 1024)
+    resp_413 = client.post(
+        "/api/cards/draft",
+        files={"file": ("huge.png", b"x" * 2048, "image/png")},
+    )
+    assert resp_413.status_code == 413

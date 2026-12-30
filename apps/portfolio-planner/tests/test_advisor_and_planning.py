@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from conftest import login, make_settings
 from fastapi.testclient import TestClient
@@ -759,3 +760,51 @@ def test_quota_enforced_for_usd_limits_and_parse_with_ai(tmp_path: Path) -> None
     )
     r_admin_ext = alice.post("/api/holdings/extract-screenshot", data={"text": "AAPL 10 shares"})
     assert r_admin_ext.status_code == 429
+
+
+def test_openapi_lockdown_capped_upload_413_and_heic_offload(tmp_path: Path, monkeypatch) -> None:
+    from toolbox_core.uploads import UploadError
+
+    app = create_portfolio_app(make_settings(tmp_path))
+    client = TestClient(app)
+
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    login(client, "alice@example.com")
+
+    # HEIC attachment delegates to shared process_image_bytes off-loop
+    called: list[tuple[bytes, str]] = []
+
+    def fake_process(raw: bytes, ext: str, **_kwargs: Any) -> tuple[bytes, str, str]:
+        called.append((raw, ext))
+        return b"\xff\xd8\xff\xe0converted", ".jpg", "image/jpeg"
+
+    monkeypatch.setattr("app.routes.advisor.process_image_bytes", fake_process)
+    ok_heic = client.post(
+        "/api/chat/attachments",
+        files={"file": ("statement.heic", b"fake-heic-bytes", "image/heic")},
+    )
+    assert ok_heic.status_code == 200
+    assert called == [(b"fake-heic-bytes", ".heic")]
+    assert ok_heic.json()["attachment"]["relpath"].endswith(".jpg")
+
+    # UploadError from process_image_bytes (e.g., pixel bomb) returns clean 400
+    def fail_process(_raw: bytes, _ext: str, **_kwargs: Any) -> tuple[bytes, str, str]:
+        raise UploadError("Image dimensions exceed limit.")
+
+    monkeypatch.setattr("app.routes.advisor.process_image_bytes", fail_process)
+    bad_heic = client.post(
+        "/api/chat/attachments",
+        files={"file": ("bomb.heic", b"fake-heic", "image/heic")},
+    )
+    assert bad_heic.status_code == 400
+
+    # Oversized upload rejected cleanly with HTTP 413 by capped streaming parser
+    monkeypatch.setattr("app.routes.deps.MAX_UPLOAD_BYTES", 1024)
+    resp_413 = client.post(
+        "/api/chat/attachments",
+        files={"file": ("huge.png", b"x" * 2048, "image/png")},
+    )
+    assert resp_413.status_code == 413

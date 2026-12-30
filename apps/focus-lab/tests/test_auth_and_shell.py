@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -285,3 +286,36 @@ def test_shared_ui_chassis_versioned_static_and_etag_caching(tmp_path: Path) -> 
     assert etag
     not_mod = client.get(app_js_match.group(1), headers={"If-None-Match": etag})
     assert not_mod.status_code == 304
+
+
+def test_openapi_lockdown_proxy_dev_bypass_and_upload_413(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    cfg = make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+    for doc_path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(doc_path).status_code == 404
+
+    for proxy_headers in ({"CF-Connecting-IP": "203.0.113.10"}, {"X-Forwarded-For": "203.0.113.10"}):
+        pub = client.get("/api/public-config", headers=proxy_headers).json()
+        assert pub["dev_bypass_enabled"] is False
+        assert pub["dev_bypass_active"] is False
+        for endpoint in ("/api/auth/dev", "/api/auth/dev-login"):
+            resp = client.post(
+                endpoint,
+                headers={"Origin": "http://127.0.0.1:8130", **proxy_headers},
+            )
+            assert resp.status_code == 403
+            assert "set-cookie" not in resp.headers
+
+    # Oversized multipart upload rejected with HTTP 413 by capped streaming parser
+    login_as(client, cfg, "admin@example.com")
+    monkeypatch.setattr("app.routes.deps.MAX_EXTRACT_BYTES", 1024)
+    resp_413 = client.post(
+        "/api/experiments/extract",
+        files={"file": ("oversized.png", b"x" * 2048, "image/png")},
+    )
+    assert resp_413.status_code == 413

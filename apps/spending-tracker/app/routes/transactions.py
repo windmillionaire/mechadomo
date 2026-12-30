@@ -181,7 +181,11 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
     ) -> dict[str, Any]:
         check_spending_usage_budget(db, cfg, user, auth_mode="api_key")
 
-        fields, uploaded = await parse_form_or_json_request(request)
+        fields, uploaded = await parse_form_or_json_request(
+            request,
+            max_file_bytes=MAX_EXTRACT_BYTES,
+            max_files=4,
+        )
         text = (fields.get("text") or [""])[0]
         scope = (fields.get("scope") or [""])[0]
         clean_text = (text or "").strip()[:16000]
