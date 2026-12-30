@@ -11,6 +11,7 @@ from toolbox_core.gemini_extract import ExtractionError
 
 from app.csv_io import export_csv_text, import_csv_text
 from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, sanitize_http_url
+from app.media_verify import verify_candidate
 from app.picks_ai import research_library_item_preview
 from app.routes.deps import (
     check_picks_usage_budget,
@@ -288,6 +289,77 @@ async def research_preview_library(
             "auth_mode": researched.get("auth_mode", ""),
         },
     }
+
+
+@router.post("/api/library/{item_id}/enrich")
+async def enrich_library_item(
+    request: Request,
+    item_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Fill missing cover/description/runtime/trailer metadata from free catalogs without AI."""
+    cfg = get_settings(request)
+    db = get_db(request)
+    existing = db.get_item(user["email"], item_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Item not found.")
+
+    is_movie = existing["medium"] == "movie"
+    needs_enrich = (
+        not str(existing.get("cover_url") or "").strip()
+        or not str(existing.get("description") or "").strip()
+        or not str(existing.get("runtime_or_pages") or "").strip()
+        or not str(existing.get("creator") or "").strip()
+        or not existing.get("release_year")
+        or (is_movie and not str(existing.get("trailer_url") or "").strip())
+    )
+    if not needs_enrich:
+        return {"item": existing, "enriched": False}
+
+    enriched = await asyncio.to_thread(
+        verify_candidate,
+        cfg,
+        existing["medium"],
+        dict(existing),
+        verify_external=True,
+        include_overview=True,
+    )
+
+    updates: dict[str, Any] = {}
+    if not str(existing.get("cover_url") or "").strip():
+        clean_cover = sanitize_http_url(str(enriched.get("cover_url") or ""))
+        if clean_cover:
+            updates["cover_url"] = clean_cover
+    if not str(existing.get("description") or "").strip():
+        desc = str(enriched.get("description") or "").strip()
+        if desc:
+            updates["description"] = desc
+    if not str(existing.get("runtime_or_pages") or "").strip():
+        rt = str(enriched.get("runtime_or_pages") or "").strip()
+        if rt:
+            updates["runtime_or_pages"] = rt
+    if not str(existing.get("creator") or "").strip():
+        cr = str(enriched.get("creator") or "").strip()
+        if cr:
+            updates["creator"] = cr
+    if not existing.get("release_year") and enriched.get("release_year"):
+        updates["release_year"] = enriched["release_year"]
+    if is_movie and not str(existing.get("trailer_url") or "").strip():
+        clean_trailer = sanitize_http_url(str(enriched.get("trailer_url") or ""))
+        if clean_trailer:
+            updates["trailer_url"] = clean_trailer
+
+    if not updates:
+        return {"item": existing, "enriched": False}
+
+    updated = db.patch_item(
+        user["email"],
+        item_id,
+        updates,
+        mark_consumed_sync_pending=False,
+        touch_updated_at=False,
+    )
+    return {"item": updated or existing, "enriched": True}
 
 
 @router.patch("/api/library/{item_id}")

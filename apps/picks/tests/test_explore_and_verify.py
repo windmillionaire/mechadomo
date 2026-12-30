@@ -75,6 +75,10 @@ def test_explore_trail_dedupe_and_shelf_toggle(tmp_path: Path) -> None:
 
     # Branch / refine trail creates child step with breadcrumb lineage
     trail_id = res.json()["trail"]["id"]
+    trails_before = client.get("/api/trails?medium=book").json()["trails"]
+    matched_before = next(t for t in trails_before if t["id"] == trail_id)
+    assert matched_before["pick_titles"] == titles
+
     ref = client.post(
         "/api/explore/refine",
         json={
@@ -89,6 +93,33 @@ def test_explore_trail_dedupe_and_shelf_toggle(tmp_path: Path) -> None:
     assert ref.status_code == 200
     assert len(ref.json()["trail"]["steps"]) == 2
     assert ref.json()["active_step"]["parent_step_id"] == step["id"]
+
+    refined_picks = ref.json()["active_step"]["picks"]
+    refined_titles = [p["title"] for p in refined_picks]
+    trails_after = client.get("/api/trails?medium=book").json()["trails"]
+    matched_after = next(t for t in trails_after if t["id"] == trail_id)
+    assert matched_after["pick_titles"] == refined_titles
+    assert matched_after["total_pick_count"] == len(refined_titles)
+
+    # Adding, consuming, or passing picks removes them from the trail summary's remaining titles
+    statuses = ["want", "consumed", "passed"]
+    handled_titles: set[str] = set()
+    for pick, st in zip(refined_picks, statuses, strict=False):
+        client.post(
+            "/api/library",
+            json={
+                "medium": "book",
+                "title": pick["title"],
+                "creator": pick.get("creator") or "",
+                "status": st,
+                "rating": "Great" if st == "consumed" else "",
+            },
+        )
+        handled_titles.add(pick["title"])
+    trails_filtered = client.get("/api/trails?medium=book").json()["trails"]
+    matched_filtered = next(t for t in trails_filtered if t["id"] == trail_id)
+    assert matched_filtered["pick_titles"] == [t for t in refined_titles if t not in handled_titles]
+    assert matched_filtered["total_pick_count"] == len(refined_titles)
 
     # Deep look endpoint
     dl = client.post(
@@ -286,3 +317,35 @@ def test_full_exclusions_include_want_and_topup_fills_four_picks(tmp_path: Path)
         )
     assert res2.status_code == 200
     assert "Italian Gothic & Giallo" in seen_prompts[0]
+
+
+def test_explore_step_label_uses_explicit_label_and_clean_truncation(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # Explicit label (e.g. creator chip) is preserved without chopping the query text
+    res = client.post(
+        "/api/explore/start",
+        json={
+            "medium": "movie",
+            "query": "Works with the voice or craft of John Carpenter",
+            "label": "John Carpenter",
+            "verify_external": False,
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["active_step"]["label"] == "John Carpenter"
+    assert res.json()["trail"]["seed_query"] == "Works with the voice or craft of John Carpenter"
+
+    # Long freeform query truncates on a word boundary with an ellipsis, never mid-word
+    long_q = "Atmospheric 1970s paranoid thrillers with crisp dialogue and bleak wintry cinematography"
+    res2 = client.post(
+        "/api/explore/start",
+        json={"medium": "movie", "query": long_q, "verify_external": False},
+    )
+    assert res2.status_code == 200
+    lbl = res2.json()["active_step"]["label"]
+    assert lbl.endswith("…")
+    assert len(lbl) <= 56
+    assert long_q.startswith(lbl[:-1])
+    assert long_q[len(lbl[:-1]) : len(lbl[:-1]) + 1] in ("", " ", ",", ".", ";", ":", "-")

@@ -429,8 +429,17 @@ export function initEvents() {
     if (opened) setMobileView("artifact");
   });
 
-  // Hash navigation
-  window.addEventListener("hashchange", async () => {
+  // Hash / history navigation
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = async () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
     if (!state.user) return;
     const hash = readHashState();
     if (hash.topic && hash.topic !== state.activeTopicId && state.topics.some((t) => t.id === hash.topic)) {
@@ -465,7 +474,9 @@ export function initEvents() {
         setArtifactPaneCollapsed(true);
       }
     }
-  });
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
 
   // Unsubmitted photo guard
   window.addEventListener("beforeunload", (event) => {

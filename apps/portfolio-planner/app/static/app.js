@@ -126,7 +126,20 @@ async function bootstrap() {
   wireAdvisorSidebar();
 
   applyStateFromHash({ triggerRefresh: false });
-  window.addEventListener("hashchange", () => applyStateFromHash({ triggerRefresh: true }));
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
+    applyStateFromHash({ triggerRefresh: true });
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
   wireSharedShortcuts({
     onTabIndex: (idx) => {
       const target = VALID_TABS[idx];

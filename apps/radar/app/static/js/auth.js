@@ -76,6 +76,7 @@ export async function onSignedIn(payload) {
 
   appHooks.initDiscoverLocation();
   appHooks.applyModeUi({ clearDiscover: false });
+  appHooks.applyHashState?.({ resetDefaults: false });
 
   if (appHooks.isAdvisorOpen()) {
     appHooks.ensureAdvisorLoaded();

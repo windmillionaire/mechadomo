@@ -31,6 +31,22 @@ export function setLabelWithRobotIcon(btn, label) {
   btn.replaceChildren(tbIcon("robot"), span);
 }
 
+export function googleSearchUrl(item) {
+  const title = String(item?.title || "").trim();
+  if (!title) return "";
+  const isBook = item?.medium === "book";
+  const parts = [title];
+  if (isBook) {
+    if (item?.creator) parts.push(String(item.creator).trim());
+    parts.push("book");
+  } else {
+    if (item?.release_year) parts.push(String(item.release_year));
+    else if (item?.creator) parts.push(String(item.creator).trim());
+    parts.push("movie");
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(parts.filter(Boolean).join(" "))}`;
+}
+
 export function formatShortTime(iso) {
   if (!iso) return "";
   try {

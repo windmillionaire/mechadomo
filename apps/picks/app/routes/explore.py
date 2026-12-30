@@ -26,6 +26,16 @@ from app.routes.schemas import (
 router = APIRouter()
 
 
+def _truncate_label(text: str, max_len: int = 56) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= max_len:
+        return clean
+    clipped = clean[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,.;:-")
+    if len(clipped) < max_len // 2:
+        clipped = clean[: max_len - 1].rstrip(" ,.;:-")
+    return f"{clipped}…"
+
+
 @router.get("/api/taste")
 def get_taste(
     request: Request,
@@ -149,7 +159,11 @@ def explore_start(
         seed_genre=genre,
         refiners=body.refiners,
     )
-    label = genre or ("Surprise Me" if body.surprise else (query[:42] or deal["trail_title"]))
+    label = (
+        _truncate_label(body.label, 56)
+        or genre
+        or ("Surprise Me" if body.surprise else (_truncate_label(query, 56) or deal["trail_title"]))
+    )
     step = db.add_trail_step(
         user["email"],
         trail["id"],
@@ -242,11 +256,11 @@ def explore_refine(
         parent_id = parent["id"] if parent else ""
         depth = (int(parent.get("depth") or 0) + 1) if parent else 0
         if body.label.strip():
-            step_label = body.label.strip()
+            step_label = _truncate_label(body.label, 56)
         elif body.anchor_title.strip():
             step_label = f"Like {body.anchor_title.strip()}"
         else:
-            step_label = steer_text[:44] or "Refined"
+            step_label = _truncate_label(steer_text, 56) or "Refined"
 
     step = db.add_trail_step(
         user["email"],

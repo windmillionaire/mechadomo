@@ -41,7 +41,7 @@ let _saveFrameTimer = null;
 
 // ── URL Hash State ───────────────────────────────────────────────────────────
 
-export function syncUrlHash() {
+export function syncUrlHash({ push = true } = {}) {
   const params = new URLSearchParams();
   if (state.activeTab && state.activeTab !== "work") params.set("tab", state.activeTab);
   if (state.currentDecision) {
@@ -52,8 +52,11 @@ export function syncUrlHash() {
   }
   const qs = params.toString();
   const nextHash = qs ? `#${qs}` : "";
-  if (window.location.hash !== nextHash) {
-    window.history.replaceState(null, "", nextHash || window.location.pathname);
+  const nextUrl = `${window.location.pathname}${nextHash}`;
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (currentUrl !== nextUrl) {
+    if (push) window.history.pushState(null, "", nextUrl);
+    else window.history.replaceState(null, "", nextUrl);
   }
 }
 

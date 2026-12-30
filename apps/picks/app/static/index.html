@@ -159,7 +159,6 @@
             <div class="card hero-card">
               <div class="hero-head">
                 <h1 id="explore-hero-title">Suggestions</h1>
-                <p id="explore-hero-sub" class="muted">Start with a genre, a mood, or a title you liked.</p>
               </div>
 
               <form id="seed-form" class="seed-form" autocomplete="off">
@@ -168,7 +167,7 @@
                   id="seed-input"
                   class="tb-input"
                   type="search"
-                  placeholder="Something like The Hot Rock meets Pachinko, or tight 1970s crime..."
+                  placeholder="Genre, mood, or a title you liked..."
                   enterkeyhint="go"
                   autocomplete="off"
                   data-1p-ignore="true"
@@ -193,7 +192,6 @@
                   <button type="button" class="tb-chip refiner-chip" data-refiner="length" data-value="Short & tight" aria-pressed="false"><span>Short</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Classic (pre-1990)" aria-pressed="false"><span>Classic</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Recent (2015+)" aria-pressed="false"><span>Recent</span></button>
-                  <button type="button" class="tb-chip refiner-chip" data-refiner="familiarity" data-value="Under-the-radar hidden gem" aria-pressed="false"><span>Hidden gem</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Dark, tense & atmospheric" aria-pressed="false"><span>Tense</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Witty & dryly funny" aria-pressed="false"><span>Witty</span></button>
                 </div>
@@ -227,14 +225,6 @@
                 <h2>Genres</h2>
               </div>
               <div id="genres-grid" class="genres-grid"></div>
-            </section>
-
-            <!-- Seed From Your Favorites -->
-            <section id="favorites-seed-section" class="favorites-seed-section" hidden aria-label="Branch from a favorite">
-              <div class="section-bar">
-                <h2>Branch from a Great favorite</h2>
-              </div>
-              <div id="favorites-seed-chips" class="tb-chip-bar favorites-seed-chips"></div>
             </section>
           </div>
 
@@ -291,7 +281,7 @@
                   id="custom-steer-input"
                   class="tb-input"
                   type="text"
-                  placeholder="Steer further — e.g. darker, under 250 pages, set in Japan, 1970s..."
+                  placeholder="Steer..."
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -550,6 +540,20 @@
     </form>
   </dialog>
 
+  <!-- Library Item Detail Dialog -->
+  <dialog id="item-detail-dialog" class="tb-dialog item-detail-dialog" closedby="any" aria-labelledby="item-detail-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <span id="item-detail-kicker" class="muted tiny">Library Item</span>
+        <button type="button" id="item-detail-close" class="btn-icon" commandfor="item-detail-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div id="item-detail-content" class="tb-dialog-body"></div>
+      <div id="item-detail-foot" class="tb-dialog-foot item-detail-foot"></div>
+    </div>
+  </dialog>
+
   <!-- Edit Existing Library Item Dialog -->
   <dialog id="item-dialog" class="tb-dialog" closedby="any" aria-labelledby="item-dialog-title">
     <form id="item-form" class="tb-dialog-shell" autocomplete="off">
@@ -573,11 +577,6 @@
         </div>
 
         <div id="item-rating-picker" class="item-rating-picker" role="group" aria-label="Rating" hidden></div>
-
-        <div id="item-medium-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Choose book or movie">
-          <button type="button" data-item-medium="book" aria-pressed="true"><span>Book</span></button>
-          <button type="button" data-item-medium="movie" aria-pressed="false"><span>Movie</span></button>
-        </div>
 
         <label class="tb-field" for="item-title-input">
           <span>Title</span>

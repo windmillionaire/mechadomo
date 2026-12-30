@@ -703,6 +703,7 @@
   .chat-scroll {
     flex: 1;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     padding: 0.9rem;
     display: flex;
     flex-direction: column;
@@ -985,6 +986,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     padding: 1rem max(1.15rem, env(safe-area-inset-right, 0px)) calc(2.5rem + env(safe-area-inset-bottom, 0px)) max(1.15rem, env(safe-area-inset-left, 0px));
   }
 

@@ -157,9 +157,12 @@ export function renderShelfList() {
         const head = document.createElement("div");
         head.className = "shelf-item-head";
 
-        const title = document.createElement("span");
-        title.className = "shelf-item-title";
+        const title = document.createElement("button");
+        title.type = "button";
+        title.className = "shelf-item-title-btn";
+        title.dataset.focusKey = `shelf-open:${item.id}`;
         title.textContent = item.title;
+        title.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
         head.append(title);
 
         if (item.rating) {
@@ -245,6 +248,7 @@ export function renderShelfList() {
           appHooks.setActiveTab?.("explore");
           appHooks.startExploration?.({
             query: `Recommendations inspired by ${item.title} (${item.creator || ""})`,
+            label: `Like ${item.title}`,
             genre: (item.genres && item.genres[0]) || "",
           });
         });

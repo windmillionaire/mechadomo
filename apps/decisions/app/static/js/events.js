@@ -301,5 +301,18 @@ export function bindEvents() {
     }
   });
 
-  window.addEventListener("hashchange", () => applyUrlHash({ resetDefaults: true }));
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
+    applyUrlHash({ resetDefaults: true });
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
 }

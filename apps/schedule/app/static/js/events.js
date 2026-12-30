@@ -61,13 +61,16 @@ import { renderTodayView } from "./views/today.js";
 
 // ── Tab & URL Hash Routing ───────────────────────────────────────────────────
 
-export function syncHash() {
+export function syncHash({ push = true } = {}) {
   const params = new URLSearchParams();
   if (state.activeTab && state.activeTab !== "today") params.set("tab", state.activeTab);
   if (state.boardSpan !== 3) params.set("span", String(state.boardSpan));
-  const next = params.toString() ? `#${params.toString()}` : "";
-  if (window.location.hash !== next) {
-    window.history.replaceState(null, "", next || window.location.pathname);
+  const nextHash = params.toString() ? `#${params.toString()}` : "";
+  const nextUrl = `${window.location.pathname}${nextHash}`;
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (currentUrl !== nextUrl) {
+    if (push) window.history.pushState(null, "", nextUrl);
+    else window.history.replaceState(null, "", nextUrl);
   }
 }
 
@@ -207,11 +210,22 @@ export function wireEvents() {
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   }
-  window.addEventListener("hashchange", () => {
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
     readHash({ resetDefaults: true });
     switchTab(state.activeTab, { updateHash: false });
     renderDaysView();
-  });
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
 
   // Offline Sync
   $("offline-sync-btn").addEventListener("click", () => flushOfflineQueue());

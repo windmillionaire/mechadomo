@@ -56,6 +56,7 @@ class ExploreStartPayload(BaseModel):
     medium: str = "book"
     genre: str = ""
     query: str = ""
+    label: str = ""
     surprise: bool = False
     refiners: dict[str, Any] = Field(default_factory=dict)
     verify_external: bool = True

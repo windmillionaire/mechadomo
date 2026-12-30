@@ -36,7 +36,9 @@
   .workspace-main,
   .main-pane {
     container: main-pane / inline-size;
+    overflow-x: hidden;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     overscroll-behavior: contain;
     scroll-padding-block: 12px;
     min-inline-size: 0;

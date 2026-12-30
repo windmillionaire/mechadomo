@@ -391,7 +391,20 @@ function wireEvents() {
     },
   });
 
-  window.addEventListener("hashchange", applyFromHash);
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
+    applyFromHash();
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
   window.addEventListener("pagehide", () => {
     stopDoseRefreshTimer();
     flushPendingUndoCommits({ keepalive: true });

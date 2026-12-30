@@ -85,12 +85,51 @@ function applyModeUi({ clearDiscover = true } = {}) {
   }
 }
 
-function setMode(nextMode, { clearDiscover = true } = {}) {
+function syncHash({ push = true } = {}) {
+  const params = new URLSearchParams();
+  if (state.tab !== "now") params.set("tab", state.tab);
+  if (state.mode !== "place") params.set("m", state.mode);
+  const nextHash = params.toString() ? `#${params.toString()}` : "";
+  const nextUrl = `${window.location.pathname}${nextHash}`;
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (currentUrl !== nextUrl) {
+    if (push) history.pushState(null, "", nextUrl);
+    else history.replaceState(null, "", nextUrl);
+  }
+}
+
+function applyHashState({ resetDefaults = true } = {}) {
+  const raw = window.location.hash.replace(/^#/, "");
+  const params = new URLSearchParams(raw);
+  const rawMode = params.get("m");
+  const nextMode =
+    rawMode === "place" || rawMode === "event"
+      ? rawMode
+      : resetDefaults
+        ? "place"
+        : state.mode;
+  const rawTab = params.get("tab");
+  const nextTab =
+    rawTab && ["now", "saved", "discover"].includes(rawTab)
+      ? rawTab
+      : resetDefaults
+        ? "now"
+        : state.tab;
+
+  if (nextMode !== state.mode) {
+    setMode(nextMode, { clearDiscover: true, updateHash: false });
+  }
+  setActiveTab(nextTab, { updateHash: false });
+  if (!resetDefaults) syncHash({ push: false });
+}
+
+function setMode(nextMode, { clearDiscover = true, updateHash = true } = {}) {
   const valid = nextMode === "event" ? "event" : "place";
   if (state.mode === valid && clearDiscover) return;
   state.mode = valid;
   saveMode(valid);
   applyModeUi({ clearDiscover });
+  if (updateHash) syncHash({ push: true });
   if (state.tab === "discover") {
     loadDiscoverHistory();
   }
@@ -99,7 +138,7 @@ function setMode(nextMode, { clearDiscover = true } = {}) {
   }
 }
 
-function setActiveTab(nextTab) {
+function setActiveTab(nextTab, { updateHash = true } = {}) {
   const valid = ["now", "saved", "discover"].includes(nextTab) ? nextTab : "now";
   state.tab = valid;
 
@@ -121,6 +160,8 @@ function setActiveTab(nextTab) {
     });
   });
 
+  if (updateHash) syncHash({ push: true });
+
   if (valid === "saved" && state.mode === "place" && state.placesView === "map") {
     renderPlacesMap();
   }
@@ -138,6 +179,8 @@ function setActiveTab(nextTab) {
 Object.assign(appHooks, {
   showAuthGate,
   applyModeUi,
+  applyHashState,
+  syncHash,
   setMode,
   setActiveTab,
   updateSavedCountBadge,
@@ -219,6 +262,21 @@ function wireGlobalEvents() {
       openAddDialog({ source: "autofill", kindHint: "auto" });
     }
   });
+
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
+    applyHashState({ resetDefaults: true });
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
 }
 
 async function init() {

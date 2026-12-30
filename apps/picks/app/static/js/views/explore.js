@@ -2,8 +2,8 @@
 
 import { confirmDialog, preserveViewportState, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
-import { $, formatShortTime, setLabelWithRobotIcon } from "../dom.js";
-import { RATING_TIERS, appHooks, state } from "../state.js";
+import { $, formatShortTime, googleSearchUrl, setLabelWithRobotIcon } from "../dom.js";
+import { RATING_TIERS, appHooks, saveMedium, state } from "../state.js";
 
 export function renderExploreView() {
   const hasTrail = Boolean(state.activeTrail);
@@ -56,52 +56,53 @@ export function renderExploreHome() {
       card.className = "trail-resume-card";
       const title = document.createElement("strong");
       title.textContent = t.title;
+      card.append(title);
+      const pickTitles = Array.isArray(t.pick_titles) ? t.pick_titles.filter(Boolean) : [];
+      if (pickTitles.length > 0) {
+        const picks = document.createElement("div");
+        picks.className = "trail-resume-picks";
+        picks.textContent = pickTitles.join(", ");
+        card.append(picks);
+      } else if (Number(t.total_pick_count || 0) > 0) {
+        const picks = document.createElement("div");
+        picks.className = "trail-resume-picks trail-resume-picks-done";
+        picks.textContent = "All picks handled";
+        card.append(picks);
+      }
       const meta = document.createElement("span");
-      meta.className = "muted tiny";
-      meta.textContent = `${t.step_count || 1} step${(t.step_count || 1) === 1 ? "" : "s"} · ${formatShortTime(t.updated_at)}`;
-      card.append(title, meta);
+      meta.className = "muted tiny trail-resume-time";
+      meta.textContent = formatShortTime(t.updated_at);
+      card.append(meta);
       card.addEventListener("click", () => openTrail(t.id));
       recentList.append(card);
     }
   } else {
     recentSec.hidden = true;
   }
-
-  const favSec = $("favorites-seed-section");
-  const favWrap = $("favorites-seed-chips");
-  favWrap.replaceChildren();
-  const greats = state.taste?.sample_greats || [];
-  if (greats.length > 0) {
-    favSec.hidden = false;
-    for (const item of greats.slice(0, 10)) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "tb-chip";
-      const lbl = document.createElement("span");
-      lbl.textContent = item.title;
-      btn.append(lbl);
-      btn.addEventListener("click", () => {
-        startExploration({
-          query: `Books/movies with the craft and appeal of ${item.title} (${item.creator || "favorite"})`,
-          genre: (item.genres && item.genres[0]) || "",
-        });
-      });
-      favWrap.append(btn);
-    }
-  } else {
-    favSec.hidden = true;
-  }
 }
 
-export async function openTrail(trailId, stepId = "") {
+export async function openTrail(trailId, stepId = "", { updateHash = true } = {}) {
   try {
+    const isSwitchingTrail = !state.activeTrail || state.activeTrail.id !== trailId;
     const data = await apiJson(`/api/trails/${encodeURIComponent(trailId)}`);
     state.activeTrail = data.trail;
+    if (
+      (data.trail?.medium === "book" || data.trail?.medium === "movie") &&
+      data.trail.medium !== state.medium
+    ) {
+      state.medium = data.trail.medium;
+      saveMedium(data.trail.medium);
+      appHooks.applyMediumUi?.();
+    }
     const steps = data.trail.steps || [];
     state.activeStepId =
       (stepId && steps.some((s) => s.id === stepId) ? stepId : steps[steps.length - 1]?.id) || "";
+    if (isSwitchingTrail) {
+      const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
+      if (scroller) scroller.scrollTop = 0;
+    }
     renderExploreView();
-    appHooks.syncHash?.();
+    if (updateHash) appHooks.syncHash?.({ push: true });
   } catch (err) {
     showToast(err.message || "Could not load trail.", { tone: "danger" });
   }
@@ -117,11 +118,12 @@ function setExploreLoading(loading, title = "Curating 4 picks...", sub = "") {
   }
 }
 
-export async function startExploration({ genre = "", query = "", surprise = false } = {}) {
-  const label = genre || (surprise ? "a surprise direction" : query.slice(0, 40) || state.medium);
+export async function startExploration({ genre = "", query = "", label = "", surprise = false } = {}) {
+  const cleanLabel = label.trim();
+  const displayLabel = cleanLabel || genre || (surprise ? "a surprise direction" : query.trim() || state.medium);
   setExploreLoading(
     true,
-    `Curating 4 ${state.medium === "book" ? "books" : "movies"} for ${label}...`,
+    `Curating 4 ${state.medium === "book" ? "books" : "movies"} for ${displayLabel}...`,
     "Checking your ratings, filtering out what you've already seen, and verifying metadata.",
   );
   try {
@@ -131,6 +133,7 @@ export async function startExploration({ genre = "", query = "", surprise = fals
         medium: state.medium,
         genre,
         query,
+        label: cleanLabel,
         surprise,
         refiners: { ...state.refiners },
       }),
@@ -177,6 +180,8 @@ export async function refineExploration({
     });
     state.activeTrail = data.trail;
     state.activeStepId = data.active_step?.id || "";
+    const listData = await apiJson(`/api/trails?medium=${encodeURIComponent(state.medium)}`);
+    state.trails = listData.trails || state.trails;
     renderExploreView();
     appHooks.syncHash?.();
   } catch (err) {
@@ -380,17 +385,30 @@ export function buildPickCard(pick) {
   }
 
   const trailerUrl = !isBook ? safeHttpUrl(pick.trailer_url) : "";
-  if (trailerUrl) {
+  const googleUrl = googleSearchUrl(pick);
+  if (trailerUrl || googleUrl) {
     const links = document.createElement("div");
     links.className = "pick-links";
-    const a = document.createElement("a");
-    a.href = trailerUrl;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    const lbl = document.createElement("span");
-    lbl.textContent = "Trailer";
-    a.append(lbl, tbIcon("external", "sm"));
-    links.append(a);
+    if (trailerUrl) {
+      const a = document.createElement("a");
+      a.href = trailerUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Trailer";
+      a.append(lbl, tbIcon("external", "sm"));
+      links.append(a);
+    }
+    if (googleUrl) {
+      const g = document.createElement("a");
+      g.href = googleUrl;
+      g.target = "_blank";
+      g.rel = "noopener noreferrer";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Google";
+      g.append(lbl, tbIcon("external", "sm"));
+      links.append(g);
+    }
     card.append(links);
   }
 
@@ -553,6 +571,7 @@ async function savePickAction(pick, status, rating = "", passReason = "") {
     }
     const tasteData = await apiJson(`/api/taste?medium=${encodeURIComponent(state.medium)}`);
     state.taste = tasteData.taste;
+    state.trails = tasteData.trails || state.trails;
     state.sync = tasteData.sync;
     appHooks.updateCountsUi?.();
     appHooks.renderSyncBadges?.();
@@ -617,7 +636,7 @@ export function wireExploreEvents() {
     state.activeTrail = null;
     state.activeStepId = "";
     await refreshAllData();
-    appHooks.syncHash?.();
+    appHooks.syncHash?.({ push: false });
     showToast("Deleted trail.", { tone: "accent" });
   });
   $("custom-steer-form").addEventListener("submit", (e) => {
@@ -625,6 +644,6 @@ export function wireExploreEvents() {
     const steer = $("custom-steer-input").value.trim();
     if (!steer) return;
     $("custom-steer-input").value = "";
-    refineExploration({ steerPrompt: steer, label: steer.slice(0, 34) });
+    refineExploration({ steerPrompt: steer });
   });
 }

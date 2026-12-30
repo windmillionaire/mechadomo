@@ -464,3 +464,49 @@ def test_csv_roundtrip_keeps_status_notes_and_description(tmp_path: Path) -> Non
         actual = {row["title"]: row for row in db.export_items("example", medium)}
         for expected in items:
             assert {key: actual[expected["title"]][key] for key in expected} == expected
+
+
+def test_enrich_library_item_fills_missing_fields_without_overwriting(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    created = client.post(
+        "/api/library",
+        json={
+            "medium": "movie",
+            "title": "Possessor",
+            "status": "want",
+            "notes": "Keep my personal note",
+        },
+    ).json()["item"]
+    orig_updated_at = created["updated_at"]
+
+    mocked = {
+        "cover_url": "https://image.tmdb.org/t/p/w342/possessor.jpg",
+        "description": "An agent works for a secretive organization using brain-implant technology.",
+        "trailer_url": "https://www.youtube.com/watch?v=abc123",
+        "runtime_or_pages": "1h 43m",
+        "creator": "Brandon Cronenberg",
+        "release_year": 2020,
+    }
+    with patch("app.routes.library.verify_candidate", return_value=mocked) as mock_verify:
+        res = client.post(f"/api/library/{created['id']}/enrich")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["enriched"] is True
+        item = body["item"]
+        assert item["cover_url"] == mocked["cover_url"]
+        assert item["description"] == mocked["description"]
+        assert item["trailer_url"] == mocked["trailer_url"]
+        assert item["runtime_or_pages"] == "1h 43m"
+        assert item["creator"] == "Brandon Cronenberg"
+        assert item["release_year"] == 2020
+        assert item["notes"] == "Keep my personal note"
+        assert item["updated_at"] == orig_updated_at
+        assert mock_verify.call_count == 1
+
+        # Second call sees all fields populated and skips external lookup
+        res2 = client.post(f"/api/library/{created['id']}/enrich")
+        assert res2.status_code == 200
+        assert res2.json()["enriched"] is False
+        assert mock_verify.call_count == 1

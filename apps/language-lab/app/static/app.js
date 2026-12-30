@@ -59,8 +59,14 @@ function switchTab(tabKey, { updateHash = true } = {}) {
   });
   if (updateHash) {
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    params.set("tab", next);
-    history.replaceState(null, "", `#${params.toString()}`);
+    if (next === "review") params.delete("tab");
+    else params.set("tab", next);
+    const nextHash = params.toString() ? `#${params.toString()}` : "";
+    const nextUrl = `${window.location.pathname}${nextHash}`;
+    const currentUrl = `${window.location.pathname}${window.location.hash}`;
+    if (currentUrl !== nextUrl) {
+      history.pushState(null, "", nextUrl);
+    }
   }
   if (next === "watch") loadVideos();
   if (next === "speak") loadSpeakData();
@@ -144,7 +150,20 @@ function wireEvents() {
     }
   });
 
-  window.addEventListener("hashchange", () => applyHashState({ resetDefaults: true }));
+  let lastNavUrl = "";
+  let navDedupeTimer = 0;
+  const onHistoryNav = () => {
+    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cur === lastNavUrl) return;
+    lastNavUrl = cur;
+    clearTimeout(navDedupeTimer);
+    navDedupeTimer = window.setTimeout(() => {
+      lastNavUrl = "";
+    }, 0);
+    applyHashState({ resetDefaults: true });
+  };
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
   window.addEventListener("online", syncPendingReviews);
 }
 

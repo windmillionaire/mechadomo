@@ -32,11 +32,22 @@ def youtube_trailer_search_url(title: str, year: int | None = None) -> str:
     return f"https://www.youtube.com/results?search_query={quote_plus(q)}"
 
 
+def _extract_openlibrary_description(raw: Any) -> str:
+    if isinstance(raw, str):
+        return " ".join(raw.split())[:600]
+    if isinstance(raw, dict):
+        val = raw.get("value")
+        if isinstance(val, str):
+            return " ".join(val.split())[:600]
+    return ""
+
+
 def verify_book_open_library(
     title: str,
     author: str = "",
     *,
     timeout: int = 8,
+    include_overview: bool = False,
 ) -> dict[str, Any]:
     """Verify book metadata (cover, publish year, page count) via Open Library."""
     fallback_url = google_search_url("book", title, author)
@@ -85,6 +96,19 @@ def verify_book_open_library(
         matched_author = ", ".join(best.get("author_name") or [])[:140] or author
         year = best.get("first_publish_year")
         pages = best.get("number_of_pages_median")
+        overview = ""
+        work_key = str(best.get("key") or "").strip()
+        if include_overview and work_key.startswith("/works/"):
+            try:
+                work_resp = requests.get(
+                    f"https://openlibrary.org{work_key}.json",
+                    headers={"User-Agent": USER_AGENT},
+                    timeout=min(timeout, 5),
+                )
+                if work_resp.status_code == 200:
+                    overview = _extract_openlibrary_description((work_resp.json() or {}).get("description"))
+            except (requests.RequestException, ValueError):
+                pass
         return {
             "verified": True,
             "source": "openlibrary",
@@ -93,6 +117,7 @@ def verify_book_open_library(
             "release_year": int(year) if isinstance(year, int) else None,
             "cover_url": f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else "",
             "runtime_or_pages": f"~{int(pages)} pp." if isinstance(pages, int) and pages > 0 else "",
+            "overview": overview,
             "lookup_url": google_search_url("book", matched_title, matched_author),
         }
     except (requests.RequestException, ValueError) as exc:
@@ -237,6 +262,7 @@ def verify_movie_fallback(
     lookup_url = google_search_url("movie", title, director)
     trailer_url = youtube_trailer_search_url(title, year)
     cover_url = ""
+    overview = ""
     verified = False
 
     try:
@@ -248,9 +274,12 @@ def verify_movie_fallback(
                 "generator": "search",
                 "gsrsearch": q,
                 "gsrlimit": 2,
-                "prop": "pageimages|info",
+                "prop": "pageimages|info|extracts",
                 "inprop": "url",
                 "pithumbsize": 340,
+                "exintro": 1,
+                "explaintext": 1,
+                "exsentences": 3,
                 "format": "json",
             },
             headers={"User-Agent": USER_AGENT},
@@ -266,6 +295,9 @@ def verify_movie_fallback(
                 thumb = (best.get("thumbnail") or {}).get("source")
                 if thumb:
                     cover_url = str(thumb)
+                extract = str(best.get("extract") or "").strip()
+                if extract:
+                    overview = " ".join(extract.split())[:600]
     except (requests.RequestException, ValueError):
         pass
 
@@ -296,6 +328,7 @@ def verify_movie_fallback(
         "source": "wikipedia" if verified else "fallback",
         "cover_url": cover_url,
         "trailer_url": trailer_url,
+        "overview": overview,
         "lookup_url": lookup_url,
     }
 
@@ -306,6 +339,7 @@ def verify_candidate(
     candidate: dict[str, Any],
     *,
     verify_external: bool = True,
+    include_overview: bool = False,
 ) -> dict[str, Any]:
     title = str(candidate.get("title") or "").strip()
     creator = str(candidate.get("creator") or "").strip()
@@ -325,7 +359,7 @@ def verify_candidate(
         return enriched
 
     if medium == "book":
-        info = verify_book_open_library(title, creator)
+        info = verify_book_open_library(title, creator, include_overview=include_overview)
     elif settings.tmdb_api_key.strip():
         info = verify_movie_tmdb(title, creator, year_int, tmdb_key=settings.tmdb_api_key)
     else:
@@ -339,6 +373,8 @@ def verify_candidate(
         enriched["lookup_url"] = info["lookup_url"]
     if info.get("trailer_url"):
         enriched["trailer_url"] = info["trailer_url"]
+    if info.get("overview") and not str(enriched.get("description") or "").strip():
+        enriched["description"] = str(info["overview"]).strip()
     if info.get("runtime_or_pages") and not enriched.get("runtime_or_pages"):
         enriched["runtime_or_pages"] = info["runtime_or_pages"]
     if info.get("release_year") and not enriched.get("release_year"):

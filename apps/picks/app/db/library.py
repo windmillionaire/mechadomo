@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import Counter
 from typing import Any
 
@@ -26,6 +27,62 @@ from app.db.schema import (
 class LibraryMixin(BasePicksDB):
     """Library item storage, filtering, dedupe index, and external sync state."""
 
+    def _match_item_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        user_email: str,
+        medium: str,
+        *,
+        title: str = "",
+        creator: str = "",
+        external_id: str = "",
+    ) -> dict[str, Any] | None:
+        if external_id.strip():
+            row = conn.execute(
+                "SELECT * FROM library_items WHERE user_email = ? AND external_id = ? LIMIT 1",
+                (user_email, external_id.strip()),
+            ).fetchone()
+            if row:
+                return _row_to_item(row)
+
+        t_norm = normalize_key(title, strip_article=True)
+        if not t_norm:
+            return None
+        c_norm = normalize_key(creator)
+        if c_norm:
+            row = conn.execute(
+                """
+                SELECT * FROM library_items
+                WHERE user_email = ? AND medium = ? AND title_norm = ? AND creator_norm = ?
+                LIMIT 1
+                """,
+                (user_email, medium, t_norm, c_norm),
+            ).fetchone()
+            if row:
+                return _row_to_item(row)
+
+        rows = conn.execute(
+            """
+            SELECT * FROM library_items
+            WHERE user_email = ? AND medium = ? AND title_norm = ?
+            """,
+            (user_email, medium, t_norm),
+        ).fetchall()
+        if not rows:
+            return None
+        if not c_norm:
+            return _row_to_item(rows[0])
+        # Partial creator match (e.g. "Min Jin Lee" vs "Lee, Min Jin" or first/last token overlap)
+        c_tokens = {tok for tok in c_norm.split() if len(tok) > 1}
+        for row in rows:
+            rc = str(row["creator_norm"] or "")
+            if not rc:
+                return _row_to_item(row)
+            r_tokens = {tok for tok in rc.split() if len(tok) > 1}
+            if c_tokens and r_tokens and (c_tokens & r_tokens):
+                return _row_to_item(row)
+        return None
+
     def find_matching_item(
         self,
         user_email: str,
@@ -36,51 +93,14 @@ class LibraryMixin(BasePicksDB):
         external_id: str = "",
     ) -> dict[str, Any] | None:
         with self.connect() as conn:
-            if external_id.strip():
-                row = conn.execute(
-                    "SELECT * FROM library_items WHERE user_email = ? AND external_id = ? LIMIT 1",
-                    (user_email, external_id.strip()),
-                ).fetchone()
-                if row:
-                    return _row_to_item(row)
-
-            t_norm = normalize_key(title, strip_article=True)
-            if not t_norm:
-                return None
-            c_norm = normalize_key(creator)
-            if c_norm:
-                row = conn.execute(
-                    """
-                    SELECT * FROM library_items
-                    WHERE user_email = ? AND medium = ? AND title_norm = ? AND creator_norm = ?
-                    LIMIT 1
-                    """,
-                    (user_email, medium, t_norm, c_norm),
-                ).fetchone()
-                if row:
-                    return _row_to_item(row)
-
-            rows = conn.execute(
-                """
-                SELECT * FROM library_items
-                WHERE user_email = ? AND medium = ? AND title_norm = ?
-                """,
-                (user_email, medium, t_norm),
-            ).fetchall()
-            if not rows:
-                return None
-            if not c_norm:
-                return _row_to_item(rows[0])
-            # Partial creator match (e.g. "Min Jin Lee" vs "Lee, Min Jin" or first/last token overlap)
-            c_tokens = {tok for tok in c_norm.split() if len(tok) > 1}
-            for row in rows:
-                rc = str(row["creator_norm"] or "")
-                if not rc:
-                    return _row_to_item(row)
-                r_tokens = {tok for tok in rc.split() if len(tok) > 1}
-                if c_tokens and r_tokens and (c_tokens & r_tokens):
-                    return _row_to_item(row)
-            return None
+            return self._match_item_in_conn(
+                conn,
+                user_email,
+                medium,
+                title=title,
+                creator=creator,
+                external_id=external_id,
+            )
 
     def get_item(self, user_email: str, item_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
@@ -287,6 +307,7 @@ class LibraryMixin(BasePicksDB):
         updates: dict[str, Any],
         *,
         mark_consumed_sync_pending: bool = False,
+        touch_updated_at: bool = True,
     ) -> dict[str, Any] | None:
         with self.transaction() as conn:
             existing = self.get_item(user_email, item_id)
@@ -370,7 +391,7 @@ class LibraryMixin(BasePicksDB):
                     sync_status,
                     sync_error,
                     consumed_at,
-                    now,
+                    now if touch_updated_at else existing["updated_at"],
                     item_id,
                     user_email,
                 ),

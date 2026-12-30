@@ -1,12 +1,14 @@
 /* Picks — Add to Library (AI Research & Add), Edit Item & CSV Import Modals */
 
-import { closeDialog, focusIfFinePointer, openDialog, showToast, tbIcon } from "toolbox-ui";
+import { closeDialog, focusIfFinePointer, openDialog, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
-import { $, isAcceptedAttachment, renderRatingButtons, setBtnLoading } from "../dom.js";
+import { $, googleSearchUrl, isAcceptedAttachment, renderRatingButtons, setBtnLoading } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 let _addItemFile = null;
 let _addItemAbort = null;
+let _detailEnrichAbort = null;
+let _detailItemId = "";
 
 function setAddItemStatus(message, { tone = "ok" } = {}) {
   const el = $("add-item-status");
@@ -276,9 +278,6 @@ export function syncItemDialogUi() {
   $("item-creator-label").textContent = isBook ? "Author" : "Director";
   $("item-extra-label").textContent = isBook ? "Translator" : "Trailer URL";
 
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-medium-toggle button")).forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.itemMedium === manualMedium));
-  });
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-status-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.itemStatus === status));
   });
@@ -327,12 +326,6 @@ export function openItemDialog(item, { defaultStatus = "" } = {}) {
 }
 
 export function initEditItemDialog() {
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-medium-toggle button")).forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $("item-medium-input").value = btn.dataset.itemMedium;
-      syncItemDialogUi();
-    });
-  });
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#item-status-toggle button")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.itemStatus;
@@ -389,6 +382,328 @@ export function initEditItemDialog() {
     } finally {
       setBtnLoading(submitBtn, false);
     }
+  });
+}
+
+function makeDetailCoverPlaceholder(isBook) {
+  const ph = document.createElement("div");
+  ph.className = "pick-cover-placeholder";
+  ph.textContent = isBook ? "Book" : "Film";
+  return ph;
+}
+
+function detailStatusLabel(item) {
+  const isBook = item.medium === "book";
+  if (item.status === "consumed") return isBook ? "Read" : "Watched";
+  if (item.status === "passed") return "Passed";
+  return isBook ? "To Read" : "To Watch";
+}
+
+function itemNeedsEnrich(item) {
+  if (!item?.id) return false;
+  const isMovie = item.medium === "movie";
+  return (
+    !String(item.cover_url || "").trim() ||
+    !String(item.description || "").trim() ||
+    !String(item.runtime_or_pages || "").trim() ||
+    !String(item.creator || "").trim() ||
+    !item.release_year ||
+    (isMovie && !String(item.trailer_url || "").trim())
+  );
+}
+
+function renderItemDetailDialog(item, { enriching = false } = {}) {
+  const isBook = item.medium === "book";
+  const kicker = $("item-detail-kicker");
+  if (kicker) {
+    kicker.textContent = `${isBook ? "Book" : "Movie"} · ${detailStatusLabel(item)}`;
+  }
+
+  const content = $("item-detail-content");
+  content.replaceChildren();
+
+  const card = document.createElement("div");
+  card.className = "item-detail-card";
+
+  const top = document.createElement("div");
+  top.className = "pick-top";
+
+  const coverUrl = safeHttpUrl(item.cover_url);
+  if (coverUrl) {
+    const img = document.createElement("img");
+    img.className = "pick-cover";
+    img.src = coverUrl;
+    img.alt = `${item.title} cover`;
+    img.onerror = () => img.replaceWith(makeDetailCoverPlaceholder(isBook));
+    top.append(img);
+  } else {
+    top.append(makeDetailCoverPlaceholder(isBook));
+  }
+
+  const head = document.createElement("header");
+  head.className = "pick-header";
+
+  const badges = document.createElement("div");
+  badges.className = "pick-badges";
+  if (item.rating) {
+    const rb = document.createElement("span");
+    rb.className =
+      item.rating === "Great" ? "badge pill-ok" : item.rating === "Bad" ? "badge pill-danger" : "badge";
+    rb.textContent = item.rating;
+    badges.append(rb);
+  }
+  for (const g of (item.genres || []).slice(0, 3)) {
+    const b = document.createElement("span");
+    b.className = "badge";
+    b.textContent = g;
+    badges.append(b);
+  }
+  if (item.external_sync_status === "synced") {
+    const sb = document.createElement("span");
+    sb.className = "badge pill-ok";
+    sb.textContent = "Synced";
+    badges.append(sb);
+  } else if (item.external_sync_status === "pending") {
+    const pb = document.createElement("span");
+    pb.className = "badge pill-warn";
+    pb.textContent = "Sync pending";
+    badges.append(pb);
+  } else if (item.external_sync_status === "error") {
+    const eb = document.createElement("span");
+    eb.className = "badge pill-danger";
+    eb.title = item.external_sync_error || "Sync failed";
+    eb.textContent = "Sync error";
+    badges.append(eb);
+  }
+  if (badges.childElementCount > 0) head.append(badges);
+
+  const titleEl = document.createElement("h2");
+  titleEl.id = "item-detail-title";
+  titleEl.className = "pick-title";
+  titleEl.textContent = item.title;
+  head.append(titleEl);
+
+  const bylineParts = [
+    item.creator,
+    item.release_year ? String(item.release_year) : "",
+    item.runtime_or_pages || "",
+  ].filter(Boolean);
+  if (bylineParts.length > 0) {
+    const byline = document.createElement("div");
+    byline.className = "pick-byline";
+    byline.textContent = bylineParts.join(" · ");
+    head.append(byline);
+  }
+
+  if (isBook && item.translator) {
+    const tr = document.createElement("div");
+    tr.className = "muted tiny";
+    tr.textContent = `Translated by ${item.translator}`;
+    head.append(tr);
+  }
+
+  if (item.subgenre) {
+    const subg = document.createElement("div");
+    subg.className = "muted tiny";
+    subg.textContent = item.subgenre;
+    head.append(subg);
+  }
+
+  top.append(head);
+  card.append(top);
+
+  if (item.description) {
+    const desc = document.createElement("p");
+    desc.className = "pick-desc";
+    desc.textContent = item.description;
+    card.append(desc);
+  }
+
+  if (item.notes) {
+    const notes = document.createElement("p");
+    notes.className = "item-detail-notes";
+    const lbl = document.createElement("span");
+    lbl.className = "item-detail-notes-label";
+    lbl.textContent = "Notes:";
+    notes.append(lbl, document.createTextNode(item.notes));
+    card.append(notes);
+  }
+
+  if (item.status === "passed" && item.pass_reason) {
+    const pr = document.createElement("p");
+    pr.className = "item-detail-notes";
+    const lbl = document.createElement("span");
+    lbl.className = "item-detail-notes-label";
+    lbl.textContent = "Passed:";
+    pr.append(lbl, document.createTextNode(item.pass_reason));
+    card.append(pr);
+  }
+
+  if (enriching) {
+    const status = document.createElement("p");
+    status.className = "muted tiny";
+    status.setAttribute("role", "status");
+    status.textContent = "Fetching cover & details...";
+    card.append(status);
+  }
+
+  const trailerUrl = !isBook ? safeHttpUrl(item.trailer_url) : "";
+  const googleUrl = googleSearchUrl(item);
+  const externalUrl = safeHttpUrl(item.external_url);
+  if (trailerUrl || googleUrl || externalUrl) {
+    const links = document.createElement("div");
+    links.className = "pick-links";
+    if (trailerUrl) {
+      const a = document.createElement("a");
+      a.href = trailerUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Trailer";
+      a.append(lbl, tbIcon("external", "sm"));
+      links.append(a);
+    }
+    if (googleUrl) {
+      const g = document.createElement("a");
+      g.href = googleUrl;
+      g.target = "_blank";
+      g.rel = "noopener noreferrer";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Google";
+      g.append(lbl, tbIcon("external", "sm"));
+      links.append(g);
+    }
+    if (externalUrl) {
+      const ext = document.createElement("a");
+      ext.href = externalUrl;
+      ext.target = "_blank";
+      ext.rel = "noopener noreferrer";
+      const lbl = document.createElement("span");
+      lbl.textContent = state.sync?.name || "Synced entry";
+      ext.append(lbl, tbIcon("external", "sm"));
+      links.append(ext);
+    }
+    card.append(links);
+  }
+
+  content.append(card);
+
+  const foot = $("item-detail-foot");
+  foot.replaceChildren();
+
+  const actions = document.createElement("div");
+  actions.className = "item-detail-foot-actions";
+
+  const dlg = $("item-detail-dialog");
+  if (item.status !== "consumed") {
+    const markBtn = document.createElement("button");
+    markBtn.type = "button";
+    markBtn.className = "btn btn-primary btn-sm";
+    const ms = document.createElement("span");
+    ms.textContent = isBook ? "Mark Read" : "Mark Watched";
+    markBtn.append(ms);
+    markBtn.addEventListener("click", () => {
+      closeDialog(dlg);
+      openItemDialog(item, { defaultStatus: "consumed" });
+    });
+    actions.append(markBtn);
+  }
+
+  const simBtn = document.createElement("button");
+  simBtn.type = "button";
+  simBtn.className = "btn btn-ai btn-sm";
+  const simLbl = document.createElement("span");
+  simLbl.textContent = "Similar";
+  simBtn.append(tbIcon("robot"), simLbl);
+  simBtn.addEventListener("click", () => {
+    closeDialog(dlg);
+    appHooks.setActiveTab?.("explore");
+    appHooks.startExploration?.({
+      query: `Recommendations inspired by ${item.title} (${item.creator || ""})`,
+      label: `Like ${item.title}`,
+      genre: (item.genres && item.genres[0]) || "",
+    });
+  });
+  actions.append(simBtn);
+
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "btn btn-secondary btn-sm";
+  const edLbl = document.createElement("span");
+  edLbl.textContent = "Edit";
+  editBtn.append(edLbl);
+  editBtn.addEventListener("click", () => {
+    closeDialog(dlg);
+    openItemDialog(item);
+  });
+  actions.append(editBtn);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn btn-ghost btn-sm";
+  closeBtn.setAttribute("commandfor", "item-detail-dialog");
+  closeBtn.setAttribute("command", "close");
+  const clLbl = document.createElement("span");
+  clLbl.textContent = "Close";
+  closeBtn.append(clLbl);
+
+  foot.append(actions, closeBtn);
+}
+
+export function openItemDetailDialog(item) {
+  if (!item?.id) return;
+  if (_detailEnrichAbort) {
+    _detailEnrichAbort.abort();
+    _detailEnrichAbort = null;
+  }
+  _detailItemId = item.id;
+  const shouldEnrich = itemNeedsEnrich(item);
+  renderItemDetailDialog(item, { enriching: shouldEnrich });
+  const dlg = $("item-detail-dialog");
+  openDialog(dlg);
+
+  if (!shouldEnrich) return;
+  const ctrl = new AbortController();
+  _detailEnrichAbort = ctrl;
+  const targetId = item.id;
+  apiJson(`/api/library/${encodeURIComponent(targetId)}/enrich`, {
+    method: "POST",
+    signal: ctrl.signal,
+  })
+    .then((data) => {
+      if (ctrl.signal.aborted || _detailItemId !== targetId) return;
+      const updated = data?.item || item;
+      const idx = state.shelfItems.findIndex((x) => x.id === targetId);
+      if (idx >= 0) {
+        state.shelfItems[idx] = updated;
+      }
+      if (dlg.open) {
+        renderItemDetailDialog(updated, { enriching: false });
+      }
+      if (data?.enriched) {
+        appHooks.renderShelfList?.();
+      }
+    })
+    .catch((err) => {
+      if (err?.name === "AbortError" || _detailItemId !== targetId) return;
+      if (dlg.open) {
+        renderItemDetailDialog(item, { enriching: false });
+      }
+    })
+    .finally(() => {
+      if (_detailEnrichAbort === ctrl) _detailEnrichAbort = null;
+    });
+}
+
+export function initItemDetailDialog() {
+  const dlg = $("item-detail-dialog");
+  if (!dlg) return;
+  dlg.addEventListener("close", () => {
+    if (_detailEnrichAbort) {
+      _detailEnrichAbort.abort();
+      _detailEnrichAbort = null;
+    }
+    _detailItemId = "";
   });
 }
 

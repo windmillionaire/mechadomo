@@ -210,7 +210,10 @@ export function renderTasteTab() {
       btn.append(lbl);
       btn.addEventListener("click", () => {
         appHooks.setActiveTab?.("explore");
-        appHooks.startExploration?.({ query: `Works with the voice or craft of ${c.name}` });
+        appHooks.startExploration?.({
+          query: `Works with the voice or craft of ${c.name}`,
+          label: c.name,
+        });
       });
       cWrap.append(btn);
     }

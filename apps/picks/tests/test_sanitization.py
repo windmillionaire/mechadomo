@@ -195,7 +195,9 @@ const badCard = buildPickCard({{
 }});
 assert.equal(badCard.findAllByTag("img").length, 0, "Unsafe cover_url must fall back to placeholder");
 assert.equal(badCard.findByClass("pick-cover-placeholder").length, 1);
-assert.equal(badCard.findAllByTag("a").length, 0, "Unsafe trailer_url must not render anchor");
+const badLinks = badCard.findAllByTag("a");
+assert.equal(badLinks.length, 1, "Unsafe trailer_url must not render anchor (only safe Google link)");
+assert.ok(badLinks[0].href.startsWith("https://www.google.com/search?q="));
 
 const protoRelCard = buildPickCard({{
   medium: "movie",
@@ -204,9 +206,11 @@ const protoRelCard = buildPickCard({{
   trailer_url: "vbscript:evil()",
 }});
 assert.equal(protoRelCard.findAllByTag("img").length, 0);
-assert.equal(protoRelCard.findAllByTag("a").length, 0);
+const protoRelLinks = protoRelCard.findAllByTag("a");
+assert.equal(protoRelLinks.length, 1);
+assert.ok(protoRelLinks[0].href.startsWith("https://www.google.com/search?q="));
 
-// 2. explore.js preserves valid https cover_url and trailer_url
+// 2. explore.js preserves valid https cover_url and trailer_url alongside Google search link
 const goodCard = buildPickCard({{
   medium: "movie",
   title: "Past Lives",
@@ -218,8 +222,9 @@ const imgs = goodCard.findAllByTag("img");
 assert.equal(imgs.length, 1);
 assert.equal(imgs[0].src, "https://image.tmdb.org/t/p/w342/poster.jpg");
 const links = goodCard.findAllByTag("a");
-assert.equal(links.length, 1);
+assert.equal(links.length, 2);
 assert.equal(links[0].href, "https://www.youtube.com/watch?v=kA244xewjcI");
+assert.ok(links[1].href.startsWith("https://www.google.com/search?q="));
 
 // 3. library.js validates external_url before rendering Synced anchor
 state.shelfStatus = "consumed";

@@ -285,11 +285,19 @@ class TasteTrailsMixin(LibraryMixin):
         if medium in VALID_MEDIA:
             where.append("t.medium = ?")
             params.append(medium)
+        out = []
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT t.*,
-                       (SELECT COUNT(*) FROM trail_steps s WHERE s.trail_id = t.id) AS step_count
+                       (SELECT COUNT(*) FROM trail_steps s WHERE s.trail_id = t.id) AS step_count,
+                       (
+                           SELECT s.picks_json
+                           FROM trail_steps s
+                           WHERE s.trail_id = t.id
+                           ORDER BY s.created_at DESC, s.rowid DESC
+                           LIMIT 1
+                       ) AS latest_picks_json
                 FROM trails t
                 WHERE {' AND '.join(where)}
                 ORDER BY t.updated_at DESC
@@ -297,11 +305,37 @@ class TasteTrailsMixin(LibraryMixin):
                 """,
                 [*params, max(1, min(limit, 50))],
             ).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["refiners"] = _json_loads(d.pop("refiners_json", "{}"), {})
-            out.append(d)
+            for r in rows:
+                d = dict(r)
+                d["refiners"] = _json_loads(d.pop("refiners_json", "{}"), {})
+                latest_picks = _json_loads(d.pop("latest_picks_json", "[]") or "[]", [])
+                pick_titles: list[str] = []
+                total_pick_count = 0
+                seen: set[str] = set()
+                trail_medium = str(d.get("medium") or "")
+                if isinstance(latest_picks, list):
+                    for p in latest_picks:
+                        if not isinstance(p, dict):
+                            continue
+                        title = str(p.get("title") or "").strip()
+                        key = title.casefold()
+                        if not title or key in seen:
+                            continue
+                        seen.add(key)
+                        total_pick_count += 1
+                        match = self._match_item_in_conn(
+                            conn,
+                            user_email,
+                            str(p.get("medium") or trail_medium),
+                            title=title,
+                            creator=str(p.get("creator") or ""),
+                        )
+                        if match:
+                            continue
+                        pick_titles.append(title)
+                d["pick_titles"] = pick_titles
+                d["total_pick_count"] = total_pick_count
+                out.append(d)
         return out
 
     def delete_trail(self, user_email: str, trail_id: str) -> bool:

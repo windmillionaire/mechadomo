@@ -15,7 +15,9 @@ import {
   initAddItemDialog,
   initCsvDialog,
   initEditItemDialog,
+  initItemDetailDialog,
   openAddItemDialog,
+  openItemDetailDialog,
   openItemDialog,
 } from "./js/modals/items.js";
 import { appHooks, saveMedium, state } from "./js/state.js";
@@ -28,6 +30,7 @@ import {
 import {
   loadShelf,
   renderShelfFilterControls,
+  renderShelfList,
   updateCountsUi,
   wireLibraryEvents,
 } from "./js/views/library.js";
@@ -39,10 +42,11 @@ import {
 } from "./js/views/settings.js";
 
 let _shortcutsCtrl = null;
+let _lastAppliedUrl = "";
 
 // ── URL Hash State ───────────────────────────────────────────────────────────
 
-function syncHash() {
+function buildHashUrl() {
   const params = new URLSearchParams();
   if (state.tab !== "explore") params.set("tab", state.tab);
   if (state.medium !== "book") params.set("m", state.medium);
@@ -50,29 +54,57 @@ function syncHash() {
     params.set("trail", state.activeTrail.id);
     if (state.activeStepId) params.set("step", state.activeStepId);
   }
-  const next = params.toString() ? `#${params.toString()}` : "";
-  if (window.location.hash !== next) {
-    history.replaceState(null, "", next || window.location.pathname);
+  const nextHash = params.toString() ? `#${params.toString()}` : "";
+  return `${window.location.pathname}${nextHash}`;
+}
+
+function syncHash({ push = true } = {}) {
+  const nextUrl = buildHashUrl();
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  _lastAppliedUrl = nextUrl;
+  if (currentUrl !== nextUrl) {
+    if (push) history.pushState({ url: nextUrl }, "", nextUrl);
+    else history.replaceState({ url: nextUrl }, "", nextUrl);
   }
 }
 
-function applyHashState({ resetDefaults = true } = {}) {
+function applyHashState({ resetDefaults = true, force = false } = {}) {
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (!force && resetDefaults && currentUrl === _lastAppliedUrl) return;
+  _lastAppliedUrl = currentUrl;
+
   const raw = window.location.hash.replace(/^#/, "");
   const params = new URLSearchParams(raw);
   const tab = params.get("tab") || (resetDefaults ? "explore" : state.tab);
-  const medium = params.get("m") || state.medium;
-  if (medium === "book" || medium === "movie") {
-    state.medium = medium;
-    saveMedium(medium);
+  const rawMedium = params.get("m");
+  const nextMedium =
+    rawMedium === "book" || rawMedium === "movie"
+      ? rawMedium
+      : resetDefaults
+        ? "book"
+        : state.medium;
+  const mediumChanged = nextMedium !== state.medium;
+  if (mediumChanged) {
+    state.medium = nextMedium;
+    saveMedium(nextMedium);
+    state.shelfGenre = "";
+    state.shelfGenres = null;
+    applyMediumUi();
+    renderAdvisorPrompts();
   }
   setActiveTab(["explore", "shelf", "taste"].includes(tab) ? tab : "explore", { updateHash: false });
   const trailId = params.get("trail");
   if (trailId && state.tab === "explore") {
-    openTrail(trailId, params.get("step") || "");
+    openTrail(trailId, params.get("step") || "", { updateHash: false });
   } else if (resetDefaults) {
     state.activeTrail = null;
     state.activeStepId = "";
     renderExploreView();
+  }
+  if (!resetDefaults) {
+    syncHash({ push: false });
+  } else if (mediumChanged) {
+    refreshAllData();
   }
 }
 
@@ -85,9 +117,7 @@ function applyMediumUi() {
     btn.setAttribute("aria-pressed", String(active));
   });
   $("explore-hero-title").textContent = "Suggestions";
-  $("seed-input").placeholder = isBook
-    ? "Something like The Hot Rock meets Pachinko, or tight 1970s crime..."
-    : "Tight 95-minute Korean thriller, neon 80s noir, or dry comedy...";
+  $("seed-input").placeholder = "Genre, mood, or a title you liked...";
   $("shelf-heading").textContent = "Library";
   $("pill-consumed-label").textContent = isBook ? "Read" : "Watched";
   $("taste-heading").textContent = "Settings";
@@ -97,6 +127,14 @@ function applyMediumUi() {
 }
 
 function setActiveTab(tab, { updateHash = true } = {}) {
+  const sameTab = state.tab === tab;
+  if (sameTab && tab === "explore" && state.activeTrail && updateHash) {
+    state.activeTrail = null;
+    state.activeStepId = "";
+    renderExploreView();
+    syncHash({ push: true });
+    return;
+  }
   state.tab = tab;
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -119,7 +157,7 @@ function setActiveTab(tab, { updateHash = true } = {}) {
     },
     { revealSelector: ".tab-panel" },
   );
-  if (updateHash) syncHash();
+  if (updateHash) syncHash({ push: true });
   if (tab === "shelf") loadShelf();
   if (tab === "taste") renderTasteTab();
 }
@@ -152,11 +190,13 @@ Object.assign(appHooks, {
   startExploration,
   updateCountsUi,
   renderShelfFilterControls,
+  renderShelfList,
   loadShelf,
   renderSyncBadges,
   renderTasteTab,
   startSyncPolling,
   openItemDialog,
+  openItemDetailDialog,
   isAdvisorOpen,
   ensureAdvisorLoaded,
 });
@@ -166,6 +206,7 @@ Object.assign(appHooks, {
 function wireEvents() {
   initAddItemDialog();
   initEditItemDialog();
+  initItemDetailDialog();
   initCsvDialog();
 
   _shortcutsCtrl = initShortcutsDialog({
@@ -230,6 +271,7 @@ function wireEvents() {
     }
   });
 
+  window.addEventListener("popstate", () => applyHashState({ resetDefaults: true }));
   window.addEventListener("hashchange", () => applyHashState({ resetDefaults: true }));
 }
 

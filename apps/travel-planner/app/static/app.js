@@ -271,5 +271,18 @@ syncTimezoneCookie();
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") syncTimezoneCookie();
 });
-window.addEventListener("hashchange", applyHashState);
+let _lastNavUrl = "";
+let _navDedupeTimer = 0;
+const onHistoryNav = () => {
+  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (cur === _lastNavUrl) return;
+  _lastNavUrl = cur;
+  clearTimeout(_navDedupeTimer);
+  _navDedupeTimer = window.setTimeout(() => {
+    _lastNavUrl = "";
+  }, 0);
+  applyHashState();
+};
+window.addEventListener("popstate", onHistoryNav);
+window.addEventListener("hashchange", onHistoryNav);
 bootstrapApp();
