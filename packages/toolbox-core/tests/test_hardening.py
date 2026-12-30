@@ -152,6 +152,24 @@ def test_sandbox_restricted_egress_and_hardening_args(tmp_path: Path) -> None:
 
 
 def test_egress_proxy_blocks_auth_non_allowlist_and_private_ips() -> None:
+    from toolbox_core.egress_proxy import DEFAULT_EGRESS_ALLOW_HOSTS
+
+    # agy subscription/OAuth eligibility + inference + Gemini API-key endpoints must all be allowlisted.
+    for required_host in (
+        "generativelanguage.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "aicode.googleapis.com",
+        "aicode-webchannel.googleapis.com",
+        "businessaicode.googleapis.com",
+        "www.googleapis.com",
+        "oauth2.googleapis.com",
+        "accounts.google.com",
+        "antigravity.google",
+    ):
+        assert required_host in DEFAULT_EGRESS_ALLOW_HOSTS
+    assert "play.googleapis.com" not in DEFAULT_EGRESS_ALLOW_HOSTS
+
     assert is_host_allowed("generativelanguage.googleapis.com", ["generativelanguage.googleapis.com"])
     assert is_host_allowed("sub.example.com", ["*.example.com"])
     assert not is_host_allowed("evil.com", ["generativelanguage.googleapis.com"])

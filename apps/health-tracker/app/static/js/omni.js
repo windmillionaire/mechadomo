@@ -426,6 +426,13 @@ export async function submitOmniPayload({
             tone: "warm",
           };
           if (fromShare) showToast(res.summary || "No structured items found in shared screenshot.", { tone: "warm" });
+        } else if (res.ai_fallback_reason) {
+          const reason = String(res.ai_fallback_reason).trim().slice(0, 140);
+          finalStatus = {
+            text: `Saved ${total} raw item${total === 1 ? "" : "s"} without AI parsing (${reason}).`,
+            tone: "warm",
+          };
+          showToast(`Saved without AI parsing: ${reason}`, { tone: "warm", durationMs: 6000 });
         } else if (res.summary) {
           finalStatus = {
             text: `${res.summary} (${total} saved${purgeNote}${shareNote})`,
