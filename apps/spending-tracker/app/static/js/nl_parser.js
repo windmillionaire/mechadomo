@@ -286,7 +286,7 @@ export function parseNaturalLanguageTx(rawInput, categories = [], llcLbl = "LLC"
     }
     if (!matchedCat) {
       for (const [slugHint, reHint] of NL_CATEGORY_HINTS) {
-        if (reHint.test(bodyText)) {
+        if (/** @type {RegExp} */ (reHint).test(bodyText)) {
           const cat = categories.find((c) => {
             if (parsed.entity_scope && c.entity_scope !== parsed.entity_scope) return false;
             return c.slug === slugHint || c.slug === `llc_${slugHint}` || c.slug.includes(slugHint);

@@ -83,7 +83,7 @@ export async function bootstrapAuthenticated() {
   startDoseRefreshTimer();
   const advisorEnabled = state.config.advisor_enabled !== false;
   $("toggle-advisor-btn").hidden = !advisorEnabled;
-  for (const el of document.querySelectorAll(".advisor-only")) {
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".advisor-only"))) {
     el.hidden = !advisorEnabled;
   }
   syncSuiteMenu(state.suite, state.user);

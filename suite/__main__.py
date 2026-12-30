@@ -811,11 +811,11 @@ def _build_parser() -> _JSONArgumentParser:
         help="Do not register the scaffolded app in catalog.local.json.",
     )
 
-    # test [--app ...] [--skip-root] [--skip-core]
+    # test [--app ...] [--skip-root] [--skip-core] [--strict]
     p_test = subparsers.add_parser(
         "test",
         parents=[json_parent, app_parent],
-        help="Run ruff, ty, node --check, oxlint, and pytest across root, toolbox-core, and selected/all apps.",
+        help="Run ruff, ty, node --check, oxlint, tsc, and pytest across root, toolbox-core, and selected/all apps.",
     )
     p_test.add_argument(
         "--skip-root",
@@ -828,6 +828,12 @@ def _build_parser() -> _JSONArgumentParser:
         action="store_true",
         default=False,
         help="Skip packages/toolbox-core checks.",
+    )
+    p_test.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Fail if required linters/typecheckers (ruff, ty, node, oxlint, tsc) are unavailable.",
     )
 
     # dev <app> [--port N] [--ephemeral|--no-ephemeral] [--email ...] [--dry-run]
@@ -1908,6 +1914,7 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             app_keys=_normalize_app_list(args.apps),
             include_root=not args.skip_root,
             include_core=not args.skip_core,
+            strict=args.strict,
         )
         return _status_to_exit_code(payload), payload, False
 

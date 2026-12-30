@@ -77,7 +77,7 @@ export function finalizeParsedHolding(rec) {
 
   const ticker = rawTicker
     .toUpperCase()
-    .replace(/[^A-Z0-9.\-]/g, "")
+    .replace(/[^A-Z0-9.-]/g, "")
     .slice(0, 16);
   let name = rawName.slice(0, 160);
   const shares = rec.shares != null && Number.isFinite(Number(rec.shares)) ? Number(rec.shares) : null;
@@ -164,7 +164,7 @@ export function parseTableMatrix(matrix) {
     // Positional fallback for headerless TSV/CSV tables
     if (row.length >= 2) {
       const first = row[0];
-      const maybeTicker = /^[A-Za-z][A-Za-z0-9.\-]{0,11}$/.test(first) ? first : "";
+      const maybeTicker = /^[A-Za-z][A-Za-z0-9.-]{0,11}$/.test(first) ? first : "";
       const nums = [];
       let textName = "";
       for (let i = maybeTicker ? 1 : 0; i < row.length; i += 1) {
@@ -254,7 +254,7 @@ export function parseNaturalHoldingLine(rawLine) {
   // Extract ticker in parentheses like "Vanguard Total Bond (BND)" or leading ticker token
   let ticker = "";
   let name = "";
-  const parenTicker = working.match(/\(([A-Za-z][A-Za-z0-9.\-]{0,11})\)/);
+  const parenTicker = working.match(/\(([A-Za-z][A-Za-z0-9.-]{0,11})\)/);
   if (parenTicker) {
     ticker = parenTicker[1].toUpperCase();
     working = working.replace(parenTicker[0], " ");
@@ -266,7 +266,7 @@ export function parseNaturalHoldingLine(rawLine) {
   const words = [];
 
   for (const tok of tokens) {
-    if (!ticker && /^[A-Za-z][A-Za-z0-9.\-]{0,10}$/.test(tok) && !/^(cash|shares?|cost|basis|value|val)$/i.test(tok)) {
+    if (!ticker && /^[A-Za-z][A-Za-z0-9.-]{0,10}$/.test(tok) && !/^(cash|shares?|cost|basis|value|val)$/i.test(tok)) {
       ticker = tok.toUpperCase();
       continue;
     }

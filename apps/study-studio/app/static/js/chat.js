@@ -248,7 +248,7 @@ export function renderTurnElement(turn) {
   liveStatus.append(spinner, liveLabel, liveElapsed);
   card.append(liveStatus);
 
-  const setLiveStatus = ({ active, label, elapsed }) => {
+  const setLiveStatus = ({ active, label = undefined, elapsed = undefined }) => {
     liveStatus.hidden = !active;
     if (label !== undefined) liveLabel.textContent = label;
     if (elapsed !== undefined) liveElapsed.textContent = elapsed;
@@ -306,7 +306,7 @@ export function renderTurnElement(turn) {
   syncPinBtn(turn.is_pinned);
   pinBtn.addEventListener("click", async () => {
     if (!state.activeTopicId || !turn.id || turn.id === "live") return;
-    const nextPinned = !Boolean(turn.is_pinned);
+    const nextPinned = !turn.is_pinned;
     pinBtn.disabled = true;
     try {
       const res = await api(`/api/topics/${state.activeTopicId}/turns/${encodeURIComponent(turn.id)}`, {
@@ -521,7 +521,7 @@ export async function streamTurnRequest({
   fromArtifact = false,
   badgeLabel = "",
   doneToast = "",
-  onStarted,
+  onStarted = undefined,
 }) {
   if (!state.activeTopicId) return false;
   if (state.streaming || state.bgRunning) {

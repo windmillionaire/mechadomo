@@ -3,6 +3,7 @@
 import { tbIcon } from "toolbox-ui";
 import { state } from "./state.js";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;

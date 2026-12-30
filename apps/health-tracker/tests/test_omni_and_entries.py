@@ -180,8 +180,8 @@ def test_edit_entry_preserves_unlisted_metrics(tmp_path: Path) -> None:
 
     # Guard against regression in app.js: Edit Entry submit must merge into state.editingEntryMetrics
     app_js = read_all_static_js()
-    assert "state.editingEntryMetrics = { ...(entry.metrics || {}) };" in app_js
-    assert "const metrics = { ...(state.editingEntryMetrics || {}) };" in app_js
+    assert "state.editingEntryMetrics = { ...entry.metrics };" in app_js
+    assert "const metrics = { ...state.editingEntryMetrics };" in app_js
 
 
 def test_stage2_patch_edits_filters_and_dom_id_integrity(tmp_path: Path) -> None:

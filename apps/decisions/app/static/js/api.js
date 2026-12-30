@@ -7,7 +7,7 @@ import { appHooks, currentGuidedStepKey, runtime, state, stepsForMode } from "./
 export async function api(path, opts = {}) {
   const headers = {
     "X-Timezone": getClientTz(),
-    ...(opts.headers || {}),
+    ...opts.headers,
   };
   let body = opts.body;
   if (body && typeof body === "object" && !(body instanceof FormData)) {

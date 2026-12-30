@@ -107,7 +107,7 @@ export async function flushGuidedStep1Saves(dec) {
     }
   }
   if (runtime.pendingStep1Saves.size > 0) {
-    await Promise.allSettled([...runtime.pendingStep1Saves]);
+    await Promise.allSettled(runtime.pendingStep1Saves);
   }
 }
 

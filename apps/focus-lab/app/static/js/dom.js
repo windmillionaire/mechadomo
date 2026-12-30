@@ -6,6 +6,7 @@ import {
   tbIcon,
 } from "toolbox-ui";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export function setCountPill(el, count) {
@@ -31,7 +32,7 @@ export function isTypingTarget(el) {
   return Boolean(el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
 }
 
-export function showToast(message, opts = {}) {
+export function showToast(message, /** @type {any} */ opts = {}) {
   const mapped = { ...opts };
   if (mapped.tone === "info") mapped.tone = "accent";
   if (typeof mapped.onUndo === "function" && !mapped.undoLabel) {
@@ -41,7 +42,7 @@ export function showToast(message, opts = {}) {
 }
 
 export function wireDialogs() {
-  for (const dialog of document.querySelectorAll("dialog.tb-dialog")) {
+  for (const dialog of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll("dialog.tb-dialog"))) {
     attachBackdropDismiss(dialog);
   }
 }

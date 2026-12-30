@@ -429,42 +429,56 @@ export function parseScheduleQuickAdd(rawText, days = []) {
   };
 
   // 1. Confirmation code (#ABC123 or conf:ABC123 / ref:ABC123)
-  take(/(?:^|\s)(?:conf|ref|confirmation)\s*[:#]\s*([A-Za-z0-9_-]{2,24})\b/i, (m) => {
-    confirmation_code = m[1].toUpperCase();
-  }) || take(/(?:^|\s)#([A-Za-z0-9][A-Za-z0-9_-]{1,20})\b/, (m) => {
-    confirmation_code = m[1].toUpperCase();
-  });
+  if (
+    !take(/(?:^|\s)(?:conf|ref|confirmation)\s*[:#]\s*([A-Za-z0-9_-]{2,24})\b/i, (m) => {
+      confirmation_code = m[1].toUpperCase();
+    })
+  ) {
+    take(/(?:^|\s)#([A-Za-z0-9][A-Za-z0-9_-]{1,20})\b/, (m) => {
+      confirmation_code = m[1].toUpperCase();
+    });
+  }
 
   // 2. Cost & currency ($120, €85.50, £60, ¥4500, 120 USD, CHF 50)
   const symMap = { "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY" };
-  take(/(?:^|\s)([$€£¥])\s*(\d[\d,]*(?:\.\d{1,2})?)\b/, (m) => {
-    const val = Number(m[2].replace(/,/g, ""));
-    if (!Number.isFinite(val)) return false;
-    estimated_cost = val;
-    currency = symMap[m[1]] || "USD";
-  }) || take(/(?:^|\s)(\d[\d,]*(?:\.\d{1,2})?)\s*(USD|EUR|GBP|JPY|CAD|AUD|CHF|MXN|THB|KRW|SGD|NZD)\b/i, (m) => {
-    const val = Number(m[1].replace(/,/g, ""));
-    if (!Number.isFinite(val)) return false;
-    estimated_cost = val;
-    currency = m[2].toUpperCase();
-  }) || take(/(?:^|\s)(USD|EUR|GBP|JPY|CAD|AUD|CHF|MXN|THB|KRW|SGD|NZD)\s*(\d[\d,]*(?:\.\d{1,2})?)\b/i, (m) => {
-    const val = Number(m[2].replace(/,/g, ""));
-    if (!Number.isFinite(val)) return false;
-    estimated_cost = val;
-    currency = m[1].toUpperCase();
-  });
+  if (
+    !take(/(?:^|\s)([$€£¥])\s*(\d[\d,]*(?:\.\d{1,2})?)\b/, (m) => {
+      const val = Number(m[2].replace(/,/g, ""));
+      if (!Number.isFinite(val)) return false;
+      estimated_cost = val;
+      currency = symMap[m[1]] || "USD";
+    }) &&
+    !take(/(?:^|\s)(\d[\d,]*(?:\.\d{1,2})?)\s*(USD|EUR|GBP|JPY|CAD|AUD|CHF|MXN|THB|KRW|SGD|NZD)\b/i, (m) => {
+      const val = Number(m[1].replace(/,/g, ""));
+      if (!Number.isFinite(val)) return false;
+      estimated_cost = val;
+      currency = m[2].toUpperCase();
+    })
+  ) {
+    take(/(?:^|\s)(USD|EUR|GBP|JPY|CAD|AUD|CHF|MXN|THB|KRW|SGD|NZD)\s*(\d[\d,]*(?:\.\d{1,2})?)\b/i, (m) => {
+      const val = Number(m[2].replace(/,/g, ""));
+      if (!Number.isFinite(val)) return false;
+      estimated_cost = val;
+      currency = m[1].toUpperCase();
+    });
+  }
 
   // 3. Booking status
-  take(/\b(booked|confirmed|reserved)\b/i, () => {
-    booking_status = "booked";
-    explicitStatus = true;
-  }) || take(/\b(need to book|to[- ]?book|unbooked)\b/i, () => {
-    booking_status = "to_book";
-    explicitStatus = true;
-  }) || take(/\b(idea|maybe)\b/i, () => {
-    booking_status = "idea";
-    explicitStatus = true;
-  });
+  if (
+    !take(/\b(booked|confirmed|reserved)\b/i, () => {
+      booking_status = "booked";
+      explicitStatus = true;
+    }) &&
+    !take(/\b(need to book|to[- ]?book|unbooked)\b/i, () => {
+      booking_status = "to_book";
+      explicitStatus = true;
+    })
+  ) {
+    take(/\b(idea|maybe)\b/i, () => {
+      booking_status = "idea";
+      explicitStatus = true;
+    });
+  }
   if (!explicitStatus && confirmation_code) booking_status = "booked";
 
   // 4. Day / Date / Weekday / Ideas Pool
@@ -516,27 +530,32 @@ export function parseScheduleQuickAdd(rawText, days = []) {
   }
 
   // 5. Time range or single time (7:30pm-9pm, 19:30-21:00, 7:30pm, 19:30)
-  take(
-    /(?:^|\s)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–]\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i,
-    (m) => {
-      if (!m[2] && !m[3] && !m[5] && !m[6]) return false;
-      const mer1 = m[3] || m[6] || "";
-      const mer2 = m[6] || m[3] || "";
-      const t1 = to24h(m[1], m[2] || "00", mer1);
-      const t2 = to24h(m[4], m[5] || "00", mer2);
-      if (!t1 || !t2) return false;
-      start_time = t1;
-      end_time = t2;
-    },
-  ) || take(/(?:^|\s)(\d{1,2}):(\d{2})\s*(am|pm)?\b/i, (m) => {
-    const t = to24h(m[1], m[2], m[3] || "");
-    if (!t) return false;
-    start_time = t;
-  }) || take(/(?:^|\s)(\d{1,2})\s*(am|pm)\b/i, (m) => {
-    const t = to24h(m[1], "00", m[2]);
-    if (!t) return false;
-    start_time = t;
-  });
+  if (
+    !take(
+      /(?:^|\s)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–]\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i,
+      (m) => {
+        if (!m[2] && !m[3] && !m[5] && !m[6]) return false;
+        const mer1 = m[3] || m[6] || "";
+        const mer2 = m[6] || m[3] || "";
+        const t1 = to24h(m[1], m[2] || "00", mer1);
+        const t2 = to24h(m[4], m[5] || "00", mer2);
+        if (!t1 || !t2) return false;
+        start_time = t1;
+        end_time = t2;
+      },
+    ) &&
+    !take(/(?:^|\s)(\d{1,2}):(\d{2})\s*(am|pm)?\b/i, (m) => {
+      const t = to24h(m[1], m[2], m[3] || "");
+      if (!t) return false;
+      start_time = t;
+    })
+  ) {
+    take(/(?:^|\s)(\d{1,2})\s*(am|pm)\b/i, (m) => {
+      const t = to24h(m[1], "00", m[2]);
+      if (!t) return false;
+      start_time = t;
+    });
+  }
 
   // 6. Infer category from remaining text (before stripping optional time-slot word)
   const lowerAll = input.toLowerCase();

@@ -14,7 +14,7 @@ export async function enqueuePendingReview(payload, owner) {
 export async function listPendingReviews() {
   const records = await offlineReviewQueue.list();
   return records.map((rec) => ({
-    ...(rec.payload || {}),
+    ...rec.payload,
     user_scope: rec.user_scope,
     client_review_id: rec.payload?.client_review_id || rec.client_id,
   }));

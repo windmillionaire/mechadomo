@@ -7,6 +7,7 @@ import {
   RATING_TIERS,
 } from "./state.js";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export function setCountBadge(el, count) {

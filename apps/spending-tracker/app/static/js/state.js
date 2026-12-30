@@ -78,6 +78,7 @@ export const controllers = {
 };
 
 // Late-bound cross-module action hooks wired in app.js to keep the ES module graph acyclic.
+/** @type {Record<string, (...args: any[]) => any>} */
 export const actions = {
   refreshAll: async () => {},
   refreshTransactions: async () => {},
@@ -202,14 +203,14 @@ export function applyHashToState({ resetDefaults = false } = {}) {
     state.customTo = "";
   }
 
-  document.querySelectorAll("[data-scope]").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-scope]")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.scope === state.scope));
   });
-  const tfSel = document.getElementById("timeframe-select");
+  const tfSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("timeframe-select"));
   if (tfSel) tfSel.value = state.timeframe;
-  const fromEl = document.getElementById("custom-from-input");
+  const fromEl = /** @type {HTMLInputElement | null} */ (document.getElementById("custom-from-input"));
   if (fromEl) fromEl.value = state.customFrom;
-  const toEl = document.getElementById("custom-to-input");
+  const toEl = /** @type {HTMLInputElement | null} */ (document.getElementById("custom-to-input"));
   if (toEl) toEl.value = state.customTo;
   actions.switchTab(state.activeTab, { updateHash: false });
 }

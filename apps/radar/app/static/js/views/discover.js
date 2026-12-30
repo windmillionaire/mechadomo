@@ -118,7 +118,7 @@ function rememberAreaLocally(area) {
 
 async function persistFavoriteAreas(nextList) {
   const cleanList = nextList.slice(0, 12);
-  state.preferences = { ...(state.preferences || {}), favorite_areas: cleanList };
+  state.preferences = { ...state.preferences, favorite_areas: cleanList };
   try {
     const res = await apiJson("/api/preferences", {
       method: "PATCH",

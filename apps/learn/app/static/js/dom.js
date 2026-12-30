@@ -10,6 +10,7 @@ import {
   tbIcon,
 } from "toolbox-ui";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 // ── DOM References ──────────────────────────────────────────────────────────

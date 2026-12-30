@@ -23,6 +23,7 @@ import {
   syncUrlHash,
 } from "./state.js";
 
+/** @type {Record<string, (...args: any[]) => any>} */
 const artifactsHandlers = {
   onOpenPracticeTestDialog: () => {},
 };

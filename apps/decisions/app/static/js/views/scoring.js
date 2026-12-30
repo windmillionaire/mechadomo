@@ -536,7 +536,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
   ssub.textContent = "Helpful for hard-to-reverse choices — skip if the answer is already clear.";
   stressCard.append(sh3, ssub);
 
-  const st = { ...(dec.stress_test || {}) };
+  const st = { ...dec.stress_test };
   const saveStress = () => {
     if (_saveStressTimer) clearTimeout(_saveStressTimer);
     _saveStressTimer = window.setTimeout(async () => {

@@ -173,7 +173,7 @@ export function renderPlanStep1() {
       sp.textContent = mins === 0 ? "Off" : `${mins / 60}h`;
       c.append(sp);
       c.addEventListener("click", () => {
-        state.plan.dayOverrides[dIso] = { ...(state.plan.dayOverrides[dIso] || {}), available_mins: mins };
+        state.plan.dayOverrides[dIso] = { ...state.plan.dayOverrides[dIso], available_mins: mins };
         renderPlanStep1();
       });
       chips.append(c);
@@ -190,7 +190,7 @@ export function renderPlanStep1() {
     }
     energySel.value = energy;
     energySel.addEventListener("change", () => {
-      state.plan.dayOverrides[dIso] = { ...(state.plan.dayOverrides[dIso] || {}), energy: energySel.value };
+      state.plan.dayOverrides[dIso] = { ...state.plan.dayOverrides[dIso], energy: energySel.value };
     });
 
     const noteInput = disableAutofill(document.createElement("input"));
@@ -200,7 +200,7 @@ export function renderPlanStep1() {
     noteInput.value = note;
     noteInput.setAttribute("aria-label", `Note for ${dIso}`);
     noteInput.addEventListener("input", () => {
-      state.plan.dayOverrides[dIso] = { ...(state.plan.dayOverrides[dIso] || {}), note: noteInput.value };
+      state.plan.dayOverrides[dIso] = { ...state.plan.dayOverrides[dIso], note: noteInput.value };
     });
 
     controls.append(chips, energySel, noteInput);

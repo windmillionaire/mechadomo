@@ -230,7 +230,7 @@ export async function runDecisionHeliumPrefill({ force = false, flipToManual = f
     }
 
     decisionCtx.extractedDetails = {
-      ...(decisionCtx.extractedDetails || {}),
+      ...decisionCtx.extractedDetails,
       ...(pf.date ? { date: pf.date } : {}),
       ...(pf.address ? { address: pf.address } : {}),
     };
@@ -443,7 +443,7 @@ export function initDecisionDialog() {
         bookingDet.open = true;
       }
       decisionCtx.extractedDetails = {
-        ...(decisionCtx.extractedDetails || {}),
+        ...decisionCtx.extractedDetails,
         ...(ext.date ? { date: ext.date } : {}),
         ...(ext.address ? { address: ext.address } : {}),
       };
@@ -494,7 +494,7 @@ export function initDecisionDialog() {
     const costVal = document.getElementById("dec-cost-input").value;
     const extraDetails = decisionCtx.extractedDetails || {};
     const mergedDetails = Object.keys(extraDetails).length
-      ? { ...(prev?.details || {}), ...extraDetails }
+      ? { ...prev?.details, ...extraDetails }
       : undefined;
     let base;
     if (isDestinationStage) {

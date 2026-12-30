@@ -541,7 +541,7 @@ export function wireAdvisorEvents() {
   $("chat-cancel-btn").addEventListener("click", () => {
     apiJson("/api/tutor/cancel", { method: "POST" }).catch(() => undefined);
   });
-  document.querySelectorAll("[data-quick-prompt]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-quick-prompt]")).forEach((btn) => {
     btn.addEventListener("click", () => sendTutorMessage(btn.dataset.quickPrompt));
   });
 }

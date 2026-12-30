@@ -28,11 +28,13 @@ export async function apiFetch(path, options = {}) {
     });
   } catch (err) {
     if (err.name === "AbortError") throw err;
+    /** @type {any} */
     const offline = new Error("Server unavailable.", { cause: err });
     offline.offline = true;
     throw offline;
   }
   if (resp.type === "opaqueredirect" || resp.status === 530) {
+    /** @type {any} */
     const e = new Error("Server is waking up or offline.");
     e.offline = true;
     throw e;
@@ -47,6 +49,7 @@ export async function apiFetch(path, options = {}) {
   }
   if (!resp.ok) {
     const msg = (data && (data.detail || data.error)) || `Request failed (${resp.status})`;
+    /** @type {any} */
     const e = new Error(msg);
     e.status = resp.status;
     e.offline = resp.status === 503 || Boolean(data && data.offline);

@@ -19,7 +19,7 @@ function safeUrl(raw) {
 
 /**
  * @param {string} text
- * @returns {void}
+ * @returns {boolean}
  */
 function fallbackCopy(text) {
   const ta = document.createElement("textarea");
@@ -30,23 +30,28 @@ function fallbackCopy(text) {
   ta.style.opacity = "0";
   document.body.append(ta);
   ta.select();
+  let ok = false;
   try {
-    document.execCommand("copy");
+    ok = Boolean(document.execCommand("copy"));
   } catch {
-    // ignore
+    ok = false;
   }
   ta.remove();
+  return ok;
 }
 
 /**
  * Copy plain text to the system clipboard with a textarea fallback.
  * @param {string} text
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>}
  */
 export function copyText(text) {
   const value = String(text || "");
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(value).catch(() => fallbackCopy(value));
+    return navigator.clipboard.writeText(value).then(
+      () => true,
+      () => fallbackCopy(value),
+    );
   }
   return Promise.resolve(fallbackCopy(value));
 }

@@ -10,6 +10,7 @@ import {
 } from "toolbox-ui";
 import { EXTERNAL_RATING_LABELS, LS_PREFIX, SCORE_AXES } from "./state.js";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 export const applyNoAutofill = disableAutofill;
 export const openModal = openDialog;
@@ -241,7 +242,7 @@ export function formatAuditMarkdown(source) {
     const firstLine = b.text.trimStart();
     if (
       /^#{1,6}\s+/.test(firstLine) ||
-      /^>/.test(firstLine) ||
+      firstLine.startsWith(">") ||
       /^\s*([-*]|\d+\.)\s+/.test(firstLine) ||
       firstLine.includes("|")
     ) {

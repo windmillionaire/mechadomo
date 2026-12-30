@@ -232,7 +232,7 @@ function appendProposalsCluster(container, proposals, malformedBlocks = []) {
             if (item?.ok && item.proposal) {
               const local = list.find((p) => p.id === item.proposal.id);
               if (local) Object.assign(local, item.proposal);
-              applyLearnProposalSideEffects({ ...item, ...(item.data || {}) });
+              applyLearnProposalSideEffects({ ...item, ...item.data });
               const cardEl = cardById.get(item.proposal.id);
               cardEl?.setProposalState?.("applied");
             } else if (item?.proposal) {

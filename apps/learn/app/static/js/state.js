@@ -77,6 +77,7 @@ export const state = {
  * Callback registry wired once in app.js so lower-layer modules can trigger
  * cross-view actions without introducing circular ES module imports.
  */
+/** @type {Record<string, (...args: any[]) => any>} */
 export const appHooks = {
   showAuthGate: () => {},
   renderHomeQuickBanners: () => {},

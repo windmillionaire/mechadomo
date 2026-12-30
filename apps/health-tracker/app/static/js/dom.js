@@ -3,6 +3,7 @@
 import { ariaNotify, confirmDialog, copyText, htmlTableToMarkdown, showToast } from "toolbox-ui";
 import { state } from "./state.js";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export function setText(id, txt) {
@@ -198,34 +199,38 @@ export function createSpinnerEl(extraClass = "") {
 
 export function setButtonBusy(btn, busy, busyLabel = "") {
   if (!btn || !(btn instanceof HTMLElement)) return;
+  /** @type {any} */
+  const el = btn;
   if (busy) {
-    if (!btn.dataset.busyActive) {
-      btn._busySavedNodes = Array.from(btn.childNodes);
-      btn.dataset.busyActive = "1";
+    if (!el.dataset.busyActive) {
+      el._busySavedNodes = Array.from(el.childNodes);
+      el.dataset.busyActive = "1";
     }
-    btn.disabled = true;
-    btn.classList.add("is-busy");
-    const labelText = busyLabel || (btn.textContent || "").trim() || "Working…";
+    el.disabled = true;
+    el.classList.add("is-busy");
+    const labelText = busyLabel || (el.textContent || "").trim() || "Working…";
     const sp = createSpinnerEl("btn-spinner");
     const span = document.createElement("span");
     span.textContent = labelText;
-    btn.replaceChildren(sp, span);
+    el.replaceChildren(sp, span);
     return;
   }
-  btn.classList.remove("is-busy");
-  btn.disabled = false;
-  if (btn.dataset.busyActive) {
-    delete btn.dataset.busyActive;
-    if (Array.isArray(btn._busySavedNodes)) {
-      btn.replaceChildren(...btn._busySavedNodes);
+  el.classList.remove("is-busy");
+  el.disabled = false;
+  if (el.dataset.busyActive) {
+    delete el.dataset.busyActive;
+    if (Array.isArray(el._busySavedNodes)) {
+      el.replaceChildren(...el._busySavedNodes);
     }
-    delete btn._busySavedNodes;
+    delete el._busySavedNodes;
   }
 }
 
 export function setChipBusy(chipEl, busy) {
   if (!chipEl || !(chipEl instanceof HTMLElement)) return;
-  const actBtn = chipEl.matches("button") ? chipEl : chipEl.querySelector(".nudge-chip-action");
+  const actBtn = /** @type {HTMLButtonElement | null} */ (
+    chipEl.matches("button") ? chipEl : chipEl.querySelector(".nudge-chip-action")
+  );
   if (busy) {
     chipEl.classList.add("is-busy");
     if (actBtn) {
@@ -262,6 +267,7 @@ export function setOmniStatus(text, { tone = "muted" } = {}) {
   syncOmniFeedbackSlot();
 }
 
+/** @param {Record<string, any>} [opts] */
 export function updateOmniBusy({
   phaseText,
   buttonLabel,

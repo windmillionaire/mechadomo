@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "strictFunctionTypes": true,
+    "skipLibCheck": true,
+    "paths": {
+      "toolbox-ui": ["./packages/toolbox-core/toolbox_core/ui/static/ui.js"],
+      "toolbox-ui/*": ["./packages/toolbox-core/toolbox_core/ui/static/*"]
+    }
+  },
+  "include": [
+    "types/toolbox-globals.d.ts",
+    "packages/toolbox-core/toolbox_core/ui/static/*.js",
+    "apps/*/app/static/js/advisor.js",
+    "apps/*/app/static/js/chat.js",
+    "apps/*/app/static/js/auth.js"
+  ],
+  "exclude": [
+    "worker/**",
+    "**/sw-runtime.js",
+    "**/sw-extra.js",
+    "**/node_modules/**"
+  ]
+}

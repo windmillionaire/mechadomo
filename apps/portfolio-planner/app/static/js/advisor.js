@@ -87,7 +87,7 @@ export function wireAdvisorSplitPane(appPrefix) {
 
 export function wireAdvisorSidebar() {
   wireAdvisorSplitPane("portfolio");
-  document.querySelectorAll("[data-quick-prompt]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-quick-prompt]")).forEach((btn) => {
     btn.addEventListener("click", () => {
       $("advisor-input").value = btn.dataset.quickPrompt;
       $("advisor-form").requestSubmit();

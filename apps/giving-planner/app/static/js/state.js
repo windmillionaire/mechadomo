@@ -66,6 +66,7 @@ export const state = {
   pendingImportColumnMap: null,
 };
 
+/** @type {Record<string, (...args: any[]) => any>} */
 export const appHooks = {
   showAuthGate: () => {},
   refreshAll: async () => {},

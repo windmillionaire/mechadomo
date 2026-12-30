@@ -42,7 +42,7 @@ export function wireModalForms() {
     e.preventDefault();
     const id = $("ef-id").value;
     const occ = toDatetimeLocalValue($("ef-occurred").value.trim());
-    const metrics = { ...(state.editingEntryMetrics || {}) };
+    const metrics = { ...state.editingEntryMetrics };
     const syncNumMetric = (inputId, key) => {
       const raw = $(inputId).value.trim();
       if (raw !== "") {

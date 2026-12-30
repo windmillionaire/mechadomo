@@ -80,6 +80,7 @@ export const runtime = {
   taskAutofill: null,
 };
 
+/** @type {Record<string, (...args: any[]) => any>} */
 export const appHooks = {
   loadBoard: async () => {},
   renderAllViews: () => {},

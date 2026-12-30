@@ -8,7 +8,7 @@ export async function apiJson(url, opts = {}) {
   const resp = await fetch(url, {
     credentials: "same-origin",
     ...opts,
-    headers: tzHeaders({ "Content-Type": "application/json", ...(opts.headers || {}) }),
+    headers: tzHeaders({ "Content-Type": "application/json", ...opts.headers }),
   });
   if (resp.status === 401) {
     appHooks.showAuthGate();

@@ -6,6 +6,7 @@ import {
 } from "toolbox-ui";
 import { state, truncateAtWord } from "./state.js";
 
+/** @param {string} id @returns {any} */
 const $ = (id) => document.getElementById(id);
 
 export const els = {
@@ -13,7 +14,7 @@ export const els = {
   authError: $("auth-error"),
   googleSlot: $("google-signin-slot"),
   appShell: $("app-shell"),
-  workspace: document.querySelector(".workspace"),
+  workspace: /** @type {HTMLElement | null} */ (document.querySelector(".workspace")),
   sidebar: $("sidebar"),
   sidebarToggleBtn: $("sidebar-toggle-btn"),
   drawerClose: $("drawer-close"),
@@ -62,7 +63,7 @@ export const els = {
   renameTopicBtn: $("rename-topic-btn"),
   deleteTopicBtn: $("delete-topic-btn"),
   emptyState: $("empty-state"),
-  chatPane: document.querySelector(".chat-pane"),
+  chatPane: /** @type {HTMLElement | null} */ (document.querySelector(".chat-pane")),
   chatScroll: $("chat-scroll"),
   starterCards: $("starter-cards"),
   turnList: $("turn-list"),
@@ -175,7 +176,7 @@ export function setMobileView(panel) {
   const apply = () => {
     els.workspace.dataset.mobileView = panel;
     els.appShell.classList.toggle("mobile-view-files", panel === "files");
-    for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-mobile-panel]"))) {
       const active = btn.dataset.mobilePanel === panel;
       btn.classList.toggle("active", active);
       if (active) {
@@ -219,7 +220,7 @@ export function updateComposerPlaceholder() {
 export function syncComposerBusyControls() {
   const busy = Boolean(state.streaming || state.bgRunning || state.creatingTopic);
   els.sendBtn.disabled = busy;
-  for (const chip of document.querySelectorAll("[data-attach-action]")) {
+  for (const chip of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-attach-action]"))) {
     chip.disabled = busy;
   }
 }
@@ -423,7 +424,7 @@ export function wireStudioSplitPane(appPrefix, defaultChatPct) {
     };
     initPaneResizer({
       resizer,
-      container: resizerContainer,
+      container: /** @type {any} */ (resizerContainer),
       cssVar: "--chat-pane-pct",
       storageKey: PCT_KEY,
       mode: "percent",

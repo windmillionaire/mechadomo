@@ -6,6 +6,7 @@ import {
 } from "toolbox-ui";
 import { state } from "./state.js";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export function isTypingTarget(el) {

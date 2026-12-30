@@ -260,7 +260,7 @@ export async function bootstrapApp() {
 // ── Admin Usage Dialog ──────────────────────────────────────────────────
 
 export async function openUsageDialog() {
-  const usageDialog = document.getElementById("usage-dialog");
+  const usageDialog = /** @type {HTMLDialogElement | null} */ (document.getElementById("usage-dialog"));
   const wrap = document.getElementById("usage-table-wrap");
   wrap.textContent = "Loading…";
   openDialog(usageDialog, { initialFocus: '#usage-dialog button[value="close"]' });

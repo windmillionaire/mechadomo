@@ -72,7 +72,7 @@ export function createEntryAutofillController({
       setStatus(msg, { tone: "ok" });
       return touched;
     },
-    onError: async (err) => {
+    onError: async (/** @type {any} */ err) => {
       const errMsg = String(err?.message || "");
       if (lastSubmittedFile && consentedFile !== lastSubmittedFile && errMsg.includes("allow_raw_image")) {
         const kindLabel = lastSubmittedFile.name?.toLowerCase().endsWith(".pdf")
@@ -364,7 +364,7 @@ export function applyProtocolFields(fields) {
 
 export function openEditEntryDialog(entry) {
   const dlg = $("entry-dialog");
-  state.editingEntryMetrics = { ...(entry.metrics || {}) };
+  state.editingEntryMetrics = { ...entry.metrics };
   $("ef-id").value = entry.id;
   $("ef-title").value = entry.title || "";
   $("ef-type").value = entry.entry_type || "meal";

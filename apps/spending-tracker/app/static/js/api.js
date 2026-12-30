@@ -28,9 +28,10 @@ export function tzHeaders(extra = {}) {
 }
 
 export async function api(path, options = {}) {
+  /** @type {any} */
   const opts = { credentials: "same-origin", redirect: "manual", ...options };
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body === "object") {
-    opts.headers = tzHeaders({ "Content-Type": "application/json", ...(opts.headers || {}) });
+    opts.headers = tzHeaders({ "Content-Type": "application/json", ...opts.headers });
     opts.body = JSON.stringify(opts.body);
   } else {
     opts.headers = tzHeaders(opts.headers || {});
@@ -41,6 +42,7 @@ export async function api(path, options = {}) {
   } catch (networkErr) {
     state.offlineMode = true;
     actions.updateOfflineUi();
+    /** @type {any} */
     const err = new Error("Offline or server asleep.");
     err.isOffline = true;
     err.cause = networkErr;
@@ -50,6 +52,7 @@ export async function api(path, options = {}) {
   if (resp.type === "opaqueredirect" || resp.status === 530 || resp.status === 502) {
     state.offlineMode = true;
     actions.updateOfflineUi();
+    /** @type {any} */
     const err = new Error("Server is asleep or temporarily unreachable.");
     err.isOffline = true;
     err.status = resp.status;
@@ -58,6 +61,7 @@ export async function api(path, options = {}) {
 
   if (resp.status === 401) {
     actions.showAuthGate();
+    /** @type {any} */
     const err = new Error("Please sign in again.");
     err.status = 401;
     throw err;
@@ -81,6 +85,7 @@ export async function api(path, options = {}) {
     data = { detail: text };
   }
   if (!resp.ok) {
+    /** @type {any} */
     const err = new Error(data.detail || `Request failed (${resp.status})`);
     err.status = resp.status;
     if (resp.status === 503 && (data.offline || offlineHdr === "miss")) {

@@ -22,7 +22,7 @@ export function tzHeaders(extra = {}) {
 }
 
 export async function api(path, options = {}) {
-  const headers = tzHeaders({ "X-Requested-With": "StudyStudio", ...(options.headers || {}) });
+  const headers = tzHeaders({ "X-Requested-With": "StudyStudio", ...options.headers });
   if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }

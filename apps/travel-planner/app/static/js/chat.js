@@ -37,6 +37,7 @@ import {
 const GUARDED_FENCE_TAGS = ["plan_updates", "travel-proposal", "artifact", "json"];
 const TRAVEL_JSON_KEY_RE = /"(?:template_type|schedule_items|booking_status|plan_updates|decisions|confirmed_plans|day_plan_proposal)"/i;
 
+/** @type {Record<string, (...args: any[]) => any>} */
 const chatHandlers = {
   renderTripList: () => {},
   renderTripHeaderAndSidebar: () => {},
@@ -482,7 +483,7 @@ export function renderTurnFooterAndActions(asstEl, turn, { isLatest = false } = 
 export function updateRunningState(activeTurn) {
   const running = Boolean(activeTurn);
   sendBtn.disabled = running;
-  for (const btn of turnListEl.querySelectorAll(".chat-retry-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ (turnListEl.querySelectorAll(".chat-retry-btn"))) {
     btn.disabled = running;
   }
   const isAdmin = state.me?.user?.role === "admin";

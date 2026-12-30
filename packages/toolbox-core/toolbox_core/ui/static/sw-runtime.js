@@ -1,6 +1,7 @@
 /* Personal Toolbox Shared UI Chassis — Wake-Portal-Aware Offline Service Worker Runtime */
 /* Classic Worker script (loaded via importScripts from generated /sw.js). */
 
+/** @param {ServiceWorkerGlobalScope} globalScope */
 (function initToolboxSwRuntime(globalScope) {
   "use strict";
 
@@ -69,7 +70,7 @@
     const cacheableSet = new Set(cfg.cacheableApiPaths || []);
     const keepSet = new Set([cfg.shellCache, cfg.dataCache].concat(cfg.extraKeepCaches || []));
 
-    globalScope.addEventListener("install", function onInstall(event) {
+    globalScope.addEventListener("install", function onInstall(/** @type {ExtendableEvent} */ event) {
       const uiAssets = Array.isArray(cfg.uiAssets) ? cfg.uiAssets : [];
       const extraAssets = Array.isArray(cfg.extraPrecache) ? cfg.extraPrecache : [];
       const allAssets = Array.from(new Set(uiAssets.concat(extraAssets)));
@@ -89,7 +90,7 @@
       );
     });
 
-    globalScope.addEventListener("activate", function onActivate(event) {
+    globalScope.addEventListener("activate", function onActivate(/** @type {ExtendableEvent} */ event) {
       event.waitUntil(
         caches
           .keys()
@@ -110,7 +111,7 @@
       );
     });
 
-    globalScope.addEventListener("message", function onMessage(event) {
+    globalScope.addEventListener("message", function onMessage(/** @type {ExtendableMessageEvent} */ event) {
       const msg = (event && event.data) || {};
       if (msg.type === "CLEAR_USER_CACHES") {
         event.waitUntil(clearUserCaches(cfg.dataCache, cfg.appKey));
@@ -119,7 +120,7 @@
       }
     });
 
-    globalScope.addEventListener("pushsubscriptionchange", function onPushSubChange(event) {
+    globalScope.addEventListener("pushsubscriptionchange", function onPushSubChange(/** @type {PushSubscriptionChangeEvent} */ event) {
       if (typeof cfg.onPushSubscriptionChange === "function") {
         event.waitUntil(Promise.resolve(cfg.onPushSubscriptionChange(event)));
         return;
@@ -139,7 +140,7 @@
       );
     });
 
-    globalScope.addEventListener("fetch", function onFetch(event) {
+    globalScope.addEventListener("fetch", function onFetch(/** @type {FetchEvent} */ event) {
       if (typeof cfg.extraFetchHandler === "function") {
         const handled = cfg.extraFetchHandler(event, {
           cfg: cfg,
@@ -265,4 +266,4 @@
     isOriginUnavailable: isOriginUnavailable,
     clearUserCaches: clearUserCaches,
   };
-})(typeof self !== "undefined" ? self : globalThis);
+})(/** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (typeof self !== "undefined" ? self : globalThis)));

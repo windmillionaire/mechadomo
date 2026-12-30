@@ -40,18 +40,20 @@ jobs:
           '
           uv pip install --python .venv/bin/python -e ".[dev]" -e packages/toolbox-core -r /tmp/app-deps.txt
 
-      - name: Typecheck, lint, and test Cloudflare Worker (also installs oxlint for suite JS lint)
+      - name: Typecheck, lint, and test Cloudflare Worker (also installs oxlint and tsc for suite JS checks)
         working-directory: worker
         run: |
           npm ci
           npm run check
           npm test
 
-      - name: Run ruff, ty, node --check, oxlint, and pytest across suite, core, and all bundled apps
+      - name: Run ruff, ty, node --check, oxlint, tsc, and pytest across suite, core, and all bundled apps
+        env:
+          TOOLBOX_CI_STRICT: "1"
         run: |
           .venv/bin/ty --version
           APPS=$(.venv/bin/python -c 'import json; print(" ".join(f"--app {k}" for k in json.load(open("catalog.json"))["apps"]))')
-          ./setup.sh test $APPS
+          ./setup.sh test --strict $APPS
 
       - name: Verify shell scripts
         run: |

@@ -161,6 +161,7 @@ export const state = {
 /**
  * Acyclic cross-module hook registry populated once at boot in ``app.js``.
  */
+/** @type {Record<string, (...args: any[]) => any>} */
 export const appHooks = {
   showAuthGate: () => {},
   applyModeUi: () => {},

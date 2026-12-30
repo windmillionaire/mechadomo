@@ -51,7 +51,7 @@ export function updateTimeframeInputsVisibility() {
 }
 
 export function updateChannelButtons() {
-  document.querySelectorAll("#channel-segmented button").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#channel-segmented button")).forEach((b) => {
     b.setAttribute("aria-pressed", b.dataset.channel === state.channel ? "true" : "false");
   });
 }
@@ -64,7 +64,7 @@ export function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHist
     document.title = "Giving Planner";
   }
   state.activeTab = tabKey;
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
     const active = btn.dataset.tab === tabKey;
     btn.setAttribute("aria-selected", active ? "true" : "false");
     if (active && mobileMedia.matches) {
@@ -87,7 +87,7 @@ export function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHist
 
 export function switchLedgerSubview(subKey) {
   state.ledgerSubview = subKey;
-  document.querySelectorAll("#ledger-subview-segmented button").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-subview-segmented button")).forEach((b) => {
     b.setAttribute("aria-pressed", b.dataset.subview === subKey ? "true" : "false");
   });
   ["grants", "contributions", "slates", "checkpoints"].forEach((k) => {

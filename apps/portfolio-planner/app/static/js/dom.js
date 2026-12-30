@@ -23,6 +23,7 @@ const SKIP_AUTOFILL_INPUT_TYPES = new Set([
   "color",
 ]);
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export function isTypingTarget(target) {
@@ -210,13 +211,13 @@ export function promptAction({
   confirmLabel = "Create",
   cancelLabel = "Cancel",
 } = {}) {
-  const dialog = document.getElementById("prompt-dialog");
+  const dialog = /** @type {HTMLDialogElement | null} */ (document.getElementById("prompt-dialog"));
   if (!dialog) return Promise.resolve(null);
   attachBackdropDismiss(dialog);
 
   document.getElementById("prompt-dialog-title").textContent = title;
   document.getElementById("prompt-dialog-label").textContent = label;
-  const input = document.getElementById("prompt-dialog-input");
+  const input = /** @type {HTMLInputElement | null} */ (document.getElementById("prompt-dialog-input"));
   input.value = defaultValue;
   input.placeholder = placeholder;
   document.getElementById("prompt-dialog-cancel").textContent = cancelLabel;
@@ -241,7 +242,7 @@ export function promptAction({
 }
 
 export function wireDialogFallbacks() {
-  document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-close-dialog]")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const dlg = $(btn.dataset.closeDialog);
       if (dlg && dlg.open) {

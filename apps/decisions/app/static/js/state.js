@@ -135,6 +135,7 @@ export const runtime = {
   pendingRankSave: null,
 };
 
+/** @type {Record<string, (...args: any[]) => any>} */
 export const appHooks = {
   showAuthGate: () => {},
   renderWorkbench: () => {},

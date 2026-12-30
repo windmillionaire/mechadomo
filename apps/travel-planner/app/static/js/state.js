@@ -188,6 +188,6 @@ export function escapeRegExp(str) {
 
 export function isTypingInField(target) {
   if (!target || !(target instanceof Element)) return false;
-  if (target.isContentEditable) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
   return Boolean(target.closest("input, textarea, select, [contenteditable]"));
 }

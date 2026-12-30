@@ -647,7 +647,7 @@ export function renderStageBoard(container, state, callbacks) {
   });
 }
 
-export function renderArtifactDetail(container, artifact, { user, trip, legs, decisions, scheduleItems = [], days = [], viewMode, checklistHideChecked = false, callbacks }) {
+export function renderArtifactDetail(container, artifact, { user, decisions, scheduleItems = [], days = [], viewMode, checklistHideChecked = false, callbacks }) {
   const isAdmin = user?.role === "admin";
   const tpl = artifact.template_type;
   const data = artifact.data || {};

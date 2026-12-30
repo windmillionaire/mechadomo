@@ -69,6 +69,7 @@ export function renderSuiteSwitcher() {
   els.suiteMenu?.setSuite({ suite: state.suite, user: state.user }, state.user);
 }
 
+/** @param {Record<string, any>} [opts] */
 export function wireAuthEvents({ onOpenDomains, onOpenShortcuts } = {}) {
   els.suiteMenu?.setUtilities([
     { id: "suite-domains-btn", label: "Manage Domains", icon: "settings", onClick: onOpenDomains },

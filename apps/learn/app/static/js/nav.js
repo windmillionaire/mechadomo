@@ -178,7 +178,7 @@ export async function switchTab(tab, { skipHash = false, pushHistory = true } = 
     { revealSelector: ".tab-panel" },
   );
 
-  document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn, .bottom-nav-btn")).forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
     if (btn.getAttribute("role") === "tab") {

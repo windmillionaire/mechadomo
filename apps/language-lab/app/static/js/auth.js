@@ -93,7 +93,7 @@ export function syncProfileChrome() {
   }
 
   const mode = state.user?.accent_mode === "fast" ? "fast" : "neon";
-  document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.accentMode === mode));
   });
 
@@ -199,7 +199,7 @@ export function wireAuthEvents() {
   suiteMenu?.addEventListener("tb-shortcuts", () => refs.shortcutsCtrl?.open());
   suiteMenu?.addEventListener("tb-logout", signOut);
 
-  document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]")).forEach((btn) => {
     btn.addEventListener("click", () => setAccentMode(btn.dataset.accentMode));
   });
 }

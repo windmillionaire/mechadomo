@@ -93,7 +93,7 @@ export async function onAuthenticated(payload) {
   state.today = payload?.today || raw.today || new Date().toISOString().slice(0, 10);
   state.startMode = state.profile.default_mode || "guided";
 
-  document.querySelectorAll("[data-start-mode]").forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
   });
 

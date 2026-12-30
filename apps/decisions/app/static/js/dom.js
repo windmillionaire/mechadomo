@@ -2,6 +2,7 @@
 
 import { disableAutofill, tbIcon } from "toolbox-ui";
 
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 export function makeUiIcon(kind, extraClass = "") {

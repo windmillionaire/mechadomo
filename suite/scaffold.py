@@ -862,7 +862,7 @@ def _render_dom_js() -> str:
 export async function apiJson(url, options = {}) {
   const opts = { credentials: "same-origin", cache: "no-store", ...options };
   if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
-    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.headers = { "Content-Type": "application/json", ...opts.headers };
     opts.body = JSON.stringify(opts.body);
   }
   const resp = await fetch(url, opts);

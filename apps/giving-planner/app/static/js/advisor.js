@@ -431,7 +431,7 @@ export async function sendAdvisorMessage(messageText, extraCtx = {}) {
     if (sanitized.text) {
       if (!traceCollapsed && liveSteps.length) {
         traceCollapsed = true;
-        const det = traceSlot.querySelector("details.tb-tool-trace");
+        const det = /** @type {HTMLDetailsElement | null} */ (traceSlot.querySelector("details.tb-tool-trace"));
         if (det) det.open = false;
       }
       renderMarkdown(bodyEl, sanitized.text);

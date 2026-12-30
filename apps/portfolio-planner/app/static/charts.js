@@ -170,7 +170,7 @@ function createChartTooltip(host) {
 
   let lastPointerType = "";
 
-  const bind = (target, getLines, { onActivate, onSelect } = {}) => {
+  const bind = (target, getLines, /** @type {any} */ { onActivate, onSelect } = {}) => {
     target.classList.add("chart-interactive");
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "0");
 
@@ -556,7 +556,7 @@ export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
     const clickable = Boolean(onSelectTaxBucket);
     const card = document.createElement(clickable ? "button" : "div");
     if (clickable) {
-      card.type = "button";
+      /** @type {HTMLButtonElement} */ (card).type = "button";
       card.className = "tax-legend-item tax-legend-btn";
       card.setAttribute("aria-label", `Filter Holdings to ${tb.label} (${fmtUsd(tb.value_usd)})`);
       card.addEventListener("click", () => onSelectTaxBucket(tb.key));

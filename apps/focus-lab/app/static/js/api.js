@@ -2,14 +2,16 @@ import { showToast } from "./dom.js";
 import { localDateIso, tzHeaders } from "./format.js";
 
 export async function apiJson(url, options = {}) {
+  /** @type {RequestInit} */
   const opts = {
     credentials: "same-origin",
     ...options,
-    headers: tzHeaders({ "Content-Type": "application/json", ...(options.headers || {}) }),
+    headers: tzHeaders({ "Content-Type": "application/json", ...options.headers }),
   };
   const resp = await fetch(url, opts);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    /** @type {any} */
     const err = new Error(data.detail || data.error || `Request failed (${resp.status})`);
     err.status = resp.status;
     throw err;

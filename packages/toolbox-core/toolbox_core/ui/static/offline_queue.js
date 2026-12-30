@@ -33,6 +33,7 @@ import { confirmDialog } from "./dialog.js";
  * @property {{ clear?: () => Promise<void> | void } | null} [queue]
  * @property {string} [dataCachePrefix]
  * @property {string} [clearCacheMessage]
+ * @property {readonly string[]} [localStorageKeys]
  */
 
 /**
@@ -291,9 +292,19 @@ export async function purgeOnSignOut({
   queue = null,
   dataCachePrefix = "",
   clearCacheMessage = "CLEAR_USER_CACHES",
+  localStorageKeys = [],
 } = {}) {
   if (queue && typeof queue.clear === "function") {
     await queue.clear();
+  }
+  if (Array.isArray(localStorageKeys) && localStorageKeys.length && typeof localStorage !== "undefined") {
+    for (const key of localStorageKeys) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore storage restrictions
+      }
+    }
   }
   try {
     if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {

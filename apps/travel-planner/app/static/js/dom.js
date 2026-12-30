@@ -20,6 +20,7 @@ export const activeTripTitleEl = document.getElementById("active-trip-title");
 export const stageBar = document.getElementById("stage-bar");
 export const mobileStageBar = document.getElementById("mobile-stage-bar");
 export const offlinePlanLink = document.getElementById("offline-plan-link");
+/** @type {any} */
 export const suiteMenu = document.getElementById("suite-menu");
 export const studioSplitEl = document.getElementById("studio-split");
 
@@ -44,7 +45,8 @@ export const memberQuotaFill = document.getElementById("member-quota-fill");
 export const memberQuotaDetail = document.getElementById("member-quota-detail");
 
 export const chatBar = document.getElementById("chat-bar");
-export const modelSelect = document.getElementById("model-select");
+/** @type {HTMLSelectElement | null} */
+export const modelSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById("model-select"));
 export const liveSyncPill = document.getElementById("live-sync-pill");
 export const chatEmptyState = document.getElementById("chat-empty-state");
 export const emptyStateCopy = document.getElementById("empty-state-copy");
@@ -52,13 +54,18 @@ export const activeSpeakerBanner = document.getElementById("active-speaker-banne
 export const chatScroll = document.getElementById("chat-scroll");
 export const starterCards = document.getElementById("starter-cards");
 export const turnListEl = document.getElementById("turn-list");
-export const composerForm = document.getElementById("composer");
-export const promptInput = document.getElementById("prompt-input");
+/** @type {HTMLFormElement | null} */
+export const composerForm = /** @type {HTMLFormElement | null} */ (document.getElementById("composer"));
+/** @type {HTMLTextAreaElement | null} */
+export const promptInput = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("prompt-input"));
 export const pendingAttachEl = document.getElementById("pending-attachments");
-export const fileInput = document.getElementById("file-input");
+/** @type {HTMLInputElement | null} */
+export const fileInput = /** @type {HTMLInputElement | null} */ (document.getElementById("file-input"));
 export const uploadStatus = document.getElementById("upload-status");
-export const sendBtn = document.getElementById("send-btn");
-export const stopBtn = document.getElementById("stop-btn");
+/** @type {HTMLButtonElement | null} */
+export const sendBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("send-btn"));
+/** @type {HTMLButtonElement | null} */
+export const stopBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("stop-btn"));
 export const mobileChatCount = document.getElementById("mobile-chat-count");
 
 export const boardPaneBar = document.getElementById("board-pane-bar");

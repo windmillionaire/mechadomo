@@ -854,7 +854,18 @@ def test_phase2_cli_commands_scaffold_test_dev_wake_push_and_customize_loop(
     assert rc_t == EXIT_OK
     t_out, _ = _parse_json_stdout(capsys)
     assert t_out["ok"] is True
-    assert seen_test_args == [{"app_keys": ["meals"], "include_root": False, "include_core": False}]
+    assert seen_test_args == [
+        {"app_keys": ["meals"], "include_root": False, "include_core": False, "strict": False}
+    ]
+
+    seen_test_args.clear()
+    rc_ts = suite_cli.main(["test", "--strict", "--app", "meals", "--skip-root", "--skip-core", "--json"], root_dir=root)
+    assert rc_ts == EXIT_OK
+    ts_out, _ = _parse_json_stdout(capsys)
+    assert ts_out["ok"] is True
+    assert seen_test_args == [
+        {"app_keys": ["meals"], "include_root": False, "include_core": False, "strict": True}
+    ]
 
     # 5. customize dry-run / scaffold / apply-config CLI dispatch
     csv_file = tmp_path / "sample.csv"

@@ -608,7 +608,7 @@ export function wireAdvisorEvents() {
     },
   });
 
-  document.querySelectorAll("[data-quick-prompt]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-quick-prompt]")).forEach((btn) => {
     btn.addEventListener("click", () => sendAdvisorMessage(btn.dataset.quickPrompt));
   });
 }

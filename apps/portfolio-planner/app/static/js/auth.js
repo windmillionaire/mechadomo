@@ -22,6 +22,7 @@ import {
 let googleSignInCtrl = null;
 let shortcutsCtrl = null;
 
+/** @returns {any} */
 export function getSuiteMenu() {
   return document.getElementById("suite-menu");
 }
@@ -124,7 +125,7 @@ export function persistPricingMode(mode) {
 export function setActiveTab(tabName, { syncHash = true, replace = false } = {}) {
   const valid = VALID_TABS.includes(tabName) ? tabName : "overview";
   state.activeTab = valid;
-  const tabs = Array.from(document.querySelectorAll('.tabs-bar [role="tab"]'));
+  const tabs = /** @type {HTMLElement[]} */ (Array.from(document.querySelectorAll('.tabs-bar [role="tab"]')));
   for (const t of tabs) {
     const selected = t.dataset.tab === valid;
     t.setAttribute("aria-selected", selected ? "true" : "false");
@@ -237,7 +238,7 @@ export function wireTopbarAndTabs() {
     shortcutsCtrl?.open?.();
   });
 
-  const tabs = Array.from(document.querySelectorAll('.tabs-bar [role="tab"]'));
+  const tabs = /** @type {HTMLElement[]} */ (Array.from(document.querySelectorAll('.tabs-bar [role="tab"]')));
   tabs.forEach((tab, idx) => {
     tab.addEventListener("click", () => setActiveTab(tab.dataset.tab));
     tab.addEventListener("keydown", (e) => {
@@ -253,7 +254,7 @@ export function wireTopbarAndTabs() {
     });
   });
 
-  document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-jump-tab]")).forEach((btn) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.jumpTab));
   });
 

@@ -694,3 +694,99 @@ def test_ty_check_discovery_command_layout_and_error_detection(
     fail_checks = {c["name"]: c for c in fail_res["targets"]["apps"]["broken"]["checks"]}
     assert fail_checks["ty"]["ok"] is False
     assert "invalid-assignment" in fail_checks["ty"]["output"]
+
+
+def test_strict_mode_fails_closed_for_missing_tools_and_mjs_discovery_and_tsc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import suite.dev_tools as dev_tools
+
+    # 1. _iter_js_files includes both *.js and *.mjs and skips hidden/node_modules dirs
+    js_root = tmp_path / "js_scan"
+    (js_root / "sub").mkdir(parents=True)
+    (js_root / "node_modules").mkdir()
+    (js_root / ".hidden").mkdir()
+    (js_root / "a.js").write_text("export const a = 1;\n", encoding="utf-8")
+    (js_root / "sub" / "b.mjs").write_text("export const b = 2;\n", encoding="utf-8")
+    (js_root / "node_modules" / "ignored.js").write_text("var x = 1;\n", encoding="utf-8")
+    (js_root / ".hidden" / "ignored.mjs").write_text("var y = 1;\n", encoding="utf-8")
+    found = [p.relative_to(js_root).as_posix() for p in dev_tools._iter_js_files(js_root)]
+    assert found == ["a.js", "sub/b.mjs"]
+
+    # 2. _find_tsc_cmd priority: root/node_modules > root/worker/node_modules > PATH
+    tsc_root = tmp_path / "tsc_repo"
+    tsc_root.mkdir()
+    monkeypatch.setattr(dev_tools.shutil, "which", lambda name: "/usr/bin/tsc" if name == "tsc" else None)
+    # Only verify explicit local overrides take precedence over fallback/PATH
+    worker_tsc = tsc_root / "worker" / "node_modules" / ".bin" / "tsc"
+    worker_tsc.parent.mkdir(parents=True)
+    worker_tsc.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert dev_tools._find_tsc_cmd(tsc_root) == [str(worker_tsc)]
+
+    root_tsc = tsc_root / "node_modules" / ".bin" / "tsc"
+    root_tsc.parent.mkdir(parents=True)
+    root_tsc.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert dev_tools._find_tsc_cmd(tsc_root) == [str(root_tsc)]
+
+    # 3. Missing ruff, ty, node, oxlint, tsc skip when strict=False and fail when strict=True or TOOLBOX_CI_STRICT=1
+    strict_base = tmp_path / "strict_case"
+    strict_base.mkdir()
+    strict_root = _make_scaffold_repo(strict_base)
+    (strict_root / "suite").mkdir()
+    (strict_root / "tests").mkdir()
+    (strict_root / "tests" / "sample.mjs").write_text("export const ok = true;\n", encoding="utf-8")
+    (strict_root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    (strict_root / "tsconfig.sw.json").write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.delenv("TOOLBOX_CI_STRICT", raising=False)
+    monkeypatch.setattr(dev_tools, "_find_ruff_cmd", lambda _r, _p: None)
+    monkeypatch.setattr(dev_tools, "_find_ty_cmd", lambda _r, _p: None)
+    monkeypatch.setattr(dev_tools, "_find_oxlint_cmd", lambda _r: None)
+    monkeypatch.setattr(dev_tools, "_find_tsc_cmd", lambda _r: None)
+    monkeypatch.setattr(dev_tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        dev_tools,
+        "_run_check",
+        lambda name, cmd, **kw: {"name": name, "ok": True, "returncode": 0, "output": ""},
+    )
+
+    non_strict = run_suite_tests(strict_root, app_keys=[], include_root=True, include_core=False, strict=False)
+    assert non_strict["ok"] is True
+    assert non_strict["strict"] is False
+    ns_checks = {c["name"]: c for c in non_strict["targets"]["root"]["checks"]}
+    for tool_name in ("ruff", "ty", "node --check", "oxlint", "tsc"):
+        assert ns_checks[tool_name]["ok"] is True
+        assert ns_checks[tool_name]["skipped"] is True
+
+    strict_res = run_suite_tests(strict_root, app_keys=[], include_root=True, include_core=False, strict=True)
+    assert strict_res["ok"] is False
+    assert strict_res["strict"] is True
+    st_checks = {c["name"]: c for c in strict_res["targets"]["root"]["checks"]}
+    for tool_name in ("ruff", "ty", "node --check", "oxlint", "tsc"):
+        assert st_checks[tool_name]["ok"] is False
+        assert st_checks[tool_name]["skipped"] is False
+        assert "--strict" in st_checks[tool_name]["output"]
+
+    # TOOLBOX_CI_STRICT=1 activates strict mode even when strict=False
+    monkeypatch.setenv("TOOLBOX_CI_STRICT", "1")
+    env_strict = run_suite_tests(strict_root, app_keys=[], include_root=True, include_core=False, strict=False)
+    assert env_strict["ok"] is False
+    assert env_strict["strict"] is True
+
+    # 4. _typecheck_js runs both tsconfig.json and tsconfig.sw.json when present
+    monkeypatch.delenv("TOOLBOX_CI_STRICT", raising=False)
+    seen_tsc_cmds: list[list[str]] = []
+
+    def _fake_tsc_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_tsc_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(dev_tools, "_find_tsc_cmd", lambda _r: ["/fake/tsc"])
+    monkeypatch.setattr(dev_tools.subprocess, "run", _fake_tsc_run)
+    tc = dev_tools._typecheck_js(strict_root, strict=True)
+    assert tc is not None and tc["ok"] is True
+    assert tc["configs_checked"] == ["tsconfig.json", "tsconfig.sw.json"]
+    assert seen_tsc_cmds == [
+        ["/fake/tsc", "-p", str(strict_root / "tsconfig.json")],
+        ["/fake/tsc", "-p", str(strict_root / "tsconfig.sw.json")],
+    ]

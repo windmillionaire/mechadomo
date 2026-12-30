@@ -115,6 +115,7 @@ export const refs = {
  * Late-bound cross-module action callbacks registered by `app.js` and view modules
  * so feature modules stay acyclic.
  */
+/** @type {Record<string, (...args: any[]) => any>} */
 export const actions = {
   syncUserScope: () => {},
   queueOwnerHeaders: (owner = state.user?.id || "") => ({ "X-Toolbox-Queue-Owner": owner }),
@@ -220,7 +221,7 @@ export function applyFacetConfigToDom() {
     if (legend) legend.textContent = spec.label;
     const row = document.querySelector(`#pulse-form [data-pfield="${slot}"]`);
     if (row) {
-      for (const btn of row.querySelectorAll(".seg-btn")) {
+      for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
         const val = btn.dataset.value;
         btn.textContent = spec.options?.[val] || val;
       }

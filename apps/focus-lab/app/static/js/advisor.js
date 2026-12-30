@@ -907,7 +907,7 @@ export function wireAdvisorEvents() {
     });
   });
 
-  for (const chip of document.querySelectorAll("[data-quick-prompt]")) {
+  for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-quick-prompt]"))) {
     chip.addEventListener("click", () => sendAdvisorMessage(chip.dataset.quickPrompt));
   }
 

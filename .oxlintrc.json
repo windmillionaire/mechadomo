@@ -2,8 +2,7 @@
   "$schema": "./worker/node_modules/oxlint/configuration_schema.json",
   "env": {
     "browser": true,
-    "es2024": true,
-    "serviceworker": true
+    "es2024": true
   },
   "globals": {
     "google": "readonly",
@@ -12,11 +11,10 @@
     "renderMathInElement": "readonly",
     "Chart": "readonly",
     "Temporal": "readonly",
-    "__TOOLBOX_SW__": "readonly",
-    "toolboxSw": "readonly"
+    "Sentry": "readonly"
   },
   "categories": {
-    "correctness": "off"
+    "correctness": "error"
   },
   "rules": {
     "no-undef": "error",
@@ -24,6 +22,37 @@
     "no-dupe-keys": "error",
     "no-const-assign": "error",
     "no-unreachable": "error",
-    "no-duplicate-case": "error"
-  }
+    "no-duplicate-case": "error",
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["**/sw-runtime.js", "**/sw-extra.js"],
+      "env": {
+        "browser": false,
+        "serviceworker": true
+      },
+      "globals": {
+        "__TOOLBOX_SW__": "readonly",
+        "toolboxSw": "readonly",
+        "SHELL_CACHE": "readonly",
+        "DATA_CACHE": "readonly"
+      }
+    },
+    {
+      "files": ["tests/**/*.mjs"],
+      "env": {
+        "browser": false,
+        "node": true,
+        "es2024": true
+      }
+    }
+  ]
 }

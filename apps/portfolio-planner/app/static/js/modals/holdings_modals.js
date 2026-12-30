@@ -143,7 +143,7 @@ export function wireHoldingsModals() {
     const tickerEl = $("hld-ticker");
     const statusEl = $("hld-lookup-status");
     const lookupBtn = $("hld-lookup-btn");
-    const raw = (tickerEl?.value || "").trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, "");
+    const raw = (tickerEl?.value || "").trim().toUpperCase().replace(/[^A-Z0-9.-]/g, "");
     if (!raw) {
       if (statusEl) statusEl.textContent = "";
       return;

@@ -64,6 +64,24 @@ def _find_ty_cmd(root: Path, python_exe: str) -> list[str] | None:
     return None
 
 
+def _env_ci_strict() -> bool:
+    return os.environ.get("TOOLBOX_CI_STRICT", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _missing_tool_check(name: str, *, strict: bool, detail: str = "") -> dict[str, Any]:
+    reason = detail or f"{name} not installed"
+    if strict:
+        return {
+            "name": name,
+            "ok": False,
+            "skipped": False,
+            "returncode": 1,
+            "reason": reason,
+            "output": f"{reason} (required under --strict)",
+        }
+    return {"name": name, "ok": True, "skipped": True, "reason": reason}
+
+
 def _run_ty_check(
     targets: Sequence[Path | str],
     *,
@@ -71,12 +89,13 @@ def _run_ty_check(
     python_exe: str,
     extra_search_paths: Sequence[Path],
     cwd: Path,
+    strict: bool = False,
 ) -> dict[str, Any] | None:
     if not targets:
         return None
     ty_cmd = _find_ty_cmd(root, python_exe)
     if not ty_cmd:
-        return {"name": "ty", "ok": True, "skipped": True, "reason": "ty not installed"}
+        return _missing_tool_check("ty", strict=strict)
     cmd = [*ty_cmd, "check", "--python", python_exe]
     for search_path in extra_search_paths:
         if search_path.is_dir():
@@ -122,12 +141,30 @@ def _run_check(
 def _find_oxlint_cmd(root: Path) -> list[str] | None:
     repo_fallback = Path(__file__).resolve().parents[1]
     for cand in (
+        root / "node_modules" / ".bin" / "oxlint",
         root / "worker" / "node_modules" / ".bin" / "oxlint",
+        repo_fallback / "node_modules" / ".bin" / "oxlint",
         repo_fallback / "worker" / "node_modules" / ".bin" / "oxlint",
     ):
         if cand.is_file():
             return [str(cand)]
     which = shutil.which("oxlint")
+    if which:
+        return [which]
+    return None
+
+
+def _find_tsc_cmd(root: Path) -> list[str] | None:
+    repo_fallback = Path(__file__).resolve().parents[1]
+    for cand in (
+        root / "node_modules" / ".bin" / "tsc",
+        root / "worker" / "node_modules" / ".bin" / "tsc",
+        repo_fallback / "node_modules" / ".bin" / "tsc",
+        repo_fallback / "worker" / "node_modules" / ".bin" / "tsc",
+    ):
+        if cand.is_file():
+            return [str(cand)]
+    which = shutil.which("tsc")
     if which:
         return [which]
     return None
@@ -145,29 +182,43 @@ def _iter_js_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
     skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv"}
-    files: list[Path] = []
-    for path in sorted(directory.rglob("*.js")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(directory).parts
-        if any(part in skip_dirs or part.startswith(".") for part in rel_parts[:-1]):
-            continue
-        files.append(path)
-    return files
+    seen: set[Path] = set()
+    for pattern in ("*.js", "*.mjs"):
+        for path in directory.rglob(pattern):
+            if not path.is_file():
+                continue
+            rel_parts = path.relative_to(directory).parts
+            if any(part in skip_dirs or part.startswith(".") for part in rel_parts[:-1]):
+                continue
+            seen.add(path)
+    return sorted(seen)
 
 
-def _lint_js_files(js_files: Sequence[Path], *, root: Path, cwd: Path) -> dict[str, Any] | None:
+def _lint_js_files(
+    js_files: Sequence[Path],
+    *,
+    root: Path,
+    cwd: Path,
+    strict: bool = False,
+) -> dict[str, Any] | None:
     if not js_files:
         return None
     oxlint_cmd = _find_oxlint_cmd(root)
     if not oxlint_cmd:
-        return {"name": "oxlint", "ok": True, "skipped": True, "reason": "oxlint not installed"}
+        return _missing_tool_check("oxlint", strict=strict)
     cmd = [*oxlint_cmd]
     cfg = _find_oxlint_config(root)
     if cfg is not None:
         cmd.extend(["-c", str(cfg)])
-    cmd.extend(str(p) for p in js_files)
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=False)
+    for p in js_files:
+        try:
+            cmd.append(p.relative_to(cwd).as_posix())
+        except ValueError:
+            cmd.append(str(p))
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=180, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"name": "oxlint", "ok": False, "returncode": 1, "files_checked": len(js_files), "output": str(exc)[:600]}
     combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
     tail = "\n".join(combined.strip().splitlines()[-30:])
     return {
@@ -178,12 +229,51 @@ def _lint_js_files(js_files: Sequence[Path], *, root: Path, cwd: Path) -> dict[s
     }
 
 
-def _check_js_files(js_files: Sequence[Path], *, cwd: Path) -> dict[str, Any] | None:
+def _typecheck_js(root: Path, *, strict: bool = False) -> dict[str, Any] | None:
+    configs = [p for p in (root / "tsconfig.json", root / "tsconfig.sw.json") if p.is_file()]
+    if not configs:
+        return None
+    tsc_cmd = _find_tsc_cmd(root)
+    if not tsc_cmd:
+        return _missing_tool_check("tsc", strict=strict)
+    failures: list[str] = []
+    for cfg in configs:
+        try:
+            proc = subprocess.run(
+                [*tsc_cmd, "-p", str(cfg)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            failures.append(f"[{cfg.name}] {str(exc)[:400]}")
+            continue
+        if proc.returncode != 0:
+            combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+            tail = "\n".join(combined.strip().splitlines()[-25:])
+            failures.append(f"[{cfg.name}]\n{tail}" if tail else f"[{cfg.name}] exit {proc.returncode}")
+    return {
+        "name": "tsc",
+        "ok": not failures,
+        "configs_checked": [c.name for c in configs],
+        "returncode": 0 if not failures else 1,
+        "output": "\n".join(failures)[:1600] if failures else "",
+    }
+
+
+def _check_js_files(
+    js_files: Sequence[Path],
+    *,
+    cwd: Path,
+    strict: bool = False,
+) -> dict[str, Any] | None:
     if not js_files:
         return None
     node = shutil.which("node")
     if not node:
-        return {"name": "node --check", "ok": True, "skipped": True, "reason": "node not installed"}
+        return _missing_tool_check("node --check", strict=strict, detail="node not installed")
     failures: list[str] = []
     for js_file in js_files:
         proc = subprocess.run([node, "--check", str(js_file)], cwd=str(cwd), capture_output=True, text=True, check=False)
@@ -201,13 +291,15 @@ def _check_js_files(js_files: Sequence[Path], *, cwd: Path) -> dict[str, Any] | 
     }
 
 
-def _env_with_pythonpath(paths: Sequence[Path]) -> dict[str, str]:
+def _env_with_pythonpath(paths: Sequence[Path], *, strict: bool = False) -> dict[str, str]:
     env = dict(os.environ)
     parts = [str(p) for p in paths if p.is_dir()]
     if env.get("PYTHONPATH"):
         parts.append(env["PYTHONPATH"])
     if parts:
         env["PYTHONPATH"] = os.pathsep.join(parts)
+    if strict:
+        env["TOOLBOX_CI_STRICT"] = "1"
     return env
 
 
@@ -218,10 +310,12 @@ def run_suite_tests(
     include_root: bool = True,
     include_core: bool = True,
     max_workers: int | None = None,
+    strict: bool = False,
 ) -> dict[str, Any]:
-    """Run ruff check, ty check, node --check, oxlint, and pytest in parallel across root, toolbox-core, and selected/all apps."""
+    """Run ruff check, ty check, node --check, oxlint, tsc, and pytest in parallel across root, toolbox-core, and selected/all apps."""
     root = root_dir.resolve()
     cat = load_catalog(root)
+    effective_strict = bool(strict or _env_ci_strict())
 
     root_python = str(root / ".venv" / "bin" / "python") if (root / ".venv" / "bin" / "python").is_file() else sys.executable
     core_dir = root / "packages" / "toolbox-core"
@@ -246,8 +340,11 @@ def run_suite_tests(
         root_checks: list[dict[str, Any]] = []
         ruff_cmd = _find_ruff_cmd(root, root_python)
         lint_dirs = [d for d in ("suite", "portal", "host", "tests") if (root / d).is_dir()]
-        if ruff_cmd and lint_dirs:
-            root_checks.append(_run_check("ruff", [*ruff_cmd, "check", *lint_dirs], cwd=root))
+        if lint_dirs:
+            if ruff_cmd:
+                root_checks.append(_run_check("ruff", [*ruff_cmd, "check", *lint_dirs], cwd=root))
+            else:
+                root_checks.append(_missing_tool_check("ruff", strict=effective_strict))
         ty_dirs = [d for d in ("suite", "portal", "host") if (root / d).is_dir()]
         ty_res = _run_ty_check(
             ty_dirs,
@@ -255,23 +352,30 @@ def run_suite_tests(
             python_exe=root_python,
             extra_search_paths=[root, core_dir],
             cwd=root,
+            strict=effective_strict,
         )
         if ty_res:
             root_checks.append(ty_res)
-        portal_js = _iter_js_files(root / "portal" / "static")
-        js_res = _check_js_files(portal_js, cwd=root)
+        root_js = [
+            *_iter_js_files(root / "portal" / "static"),
+            *_iter_js_files(root / "tests"),
+        ]
+        js_res = _check_js_files(root_js, cwd=root, strict=effective_strict)
         if js_res:
             root_checks.append(js_res)
-        lint_res = _lint_js_files(portal_js, root=root, cwd=root)
+        lint_res = _lint_js_files(root_js, root=root, cwd=root, strict=effective_strict)
         if lint_res:
             root_checks.append(lint_res)
+        tsc_res = _typecheck_js(root, strict=effective_strict)
+        if tsc_res:
+            root_checks.append(tsc_res)
         if (root / "tests").is_dir():
             root_checks.append(
                 _run_check(
                     "pytest",
                     [root_python, "-m", "pytest", "-q"],
                     cwd=root,
-                    env=_env_with_pythonpath([root, core_dir]),
+                    env=_env_with_pythonpath([root, core_dir], strict=effective_strict),
                 )
             )
         ok, p, f, s = _summarize_checks(root_checks)
@@ -286,6 +390,8 @@ def run_suite_tests(
                 ruff_args.extend(["--config", str(ruff_config)])
             ruff_args.append(str(core_dir))
             core_checks.append(_run_check("ruff", ruff_args, cwd=core_dir))
+        else:
+            core_checks.append(_missing_tool_check("ruff", strict=effective_strict))
         core_pkg = core_dir / "toolbox_core"
         if core_pkg.is_dir():
             ty_res = _run_ty_check(
@@ -294,15 +400,16 @@ def run_suite_tests(
                 python_exe=root_python,
                 extra_search_paths=[core_dir],
                 cwd=core_dir,
+                strict=effective_strict,
             )
             if ty_res:
                 core_checks.append(ty_res)
         core_ui_static = core_dir / "toolbox_core" / "ui" / "static"
         core_js = _iter_js_files(core_ui_static)
-        core_js_res = _check_js_files(core_js, cwd=core_dir)
+        core_js_res = _check_js_files(core_js, cwd=core_dir, strict=effective_strict)
         if core_js_res:
             core_checks.append(core_js_res)
-        core_lint_res = _lint_js_files(core_js, root=root, cwd=core_dir)
+        core_lint_res = _lint_js_files(core_js, root=root, cwd=core_dir, strict=effective_strict)
         if core_lint_res:
             core_checks.append(core_lint_res)
         if (core_dir / "tests").is_dir():
@@ -311,7 +418,7 @@ def run_suite_tests(
                     "pytest",
                     [root_python, "-m", "pytest", "-q", str(core_dir / "tests")],
                     cwd=core_dir,
-                    env=_env_with_pythonpath([core_dir]),
+                    env=_env_with_pythonpath([core_dir], strict=effective_strict),
                 )
             )
         ok, p, f, s = _summarize_checks(core_checks)
@@ -343,8 +450,11 @@ def run_suite_tests(
 
         ruff_cmd = _find_ruff_cmd(root, app_py)
         app_lint_dirs = [d for d in ("app", "tests") if (app_dir / d).is_dir()]
-        if ruff_cmd and app_lint_dirs:
-            app_checks.append(_run_check("ruff", [*ruff_cmd, "check", *app_lint_dirs], cwd=app_dir))
+        if app_lint_dirs:
+            if ruff_cmd:
+                app_checks.append(_run_check("ruff", [*ruff_cmd, "check", *app_lint_dirs], cwd=app_dir))
+            else:
+                app_checks.append(_missing_tool_check("ruff", strict=effective_strict))
 
         app_pkg = app_dir / "app"
         if app_pkg.is_dir():
@@ -355,6 +465,7 @@ def run_suite_tests(
                     python_exe=app_py,
                     extra_search_paths=[app_dir, core_dir],
                     cwd=app_dir,
+                    strict=effective_strict,
                 )
                 if ty_res:
                     app_checks.append(ty_res)
@@ -364,10 +475,10 @@ def run_suite_tests(
                 )
 
         static_js = _iter_js_files(app_dir / "app" / "static")
-        js_res = _check_js_files(static_js, cwd=app_dir)
+        js_res = _check_js_files(static_js, cwd=app_dir, strict=effective_strict)
         if js_res:
             app_checks.append(js_res)
-        lint_res = _lint_js_files(static_js, root=root, cwd=app_dir)
+        lint_res = _lint_js_files(static_js, root=root, cwd=app_dir, strict=effective_strict)
         if lint_res:
             app_checks.append(lint_res)
 
@@ -378,7 +489,7 @@ def run_suite_tests(
                         "pytest",
                         [app_py, "-m", "pytest", "-q"],
                         cwd=app_dir,
-                        env=_env_with_pythonpath([app_dir, core_dir]),
+                        env=_env_with_pythonpath([app_dir, core_dir], strict=effective_strict),
                     )
                 )
             else:
@@ -438,6 +549,7 @@ def run_suite_tests(
     return {
         "ok": overall_ok,
         "status": "ok" if overall_ok else "error",
+        "strict": effective_strict,
         "summary": {"passed": passed, "failed": failed, "skipped": skipped},
         "targets": targets,
     }

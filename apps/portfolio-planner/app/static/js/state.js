@@ -51,6 +51,7 @@ export const state = {
  * Late-bound cross-module action registry populated once at boot in app.js
  * so feature modules stay strictly acyclic with zero circular ES imports.
  */
+/** @type {Record<string, (...args: any[]) => any>} */
 export const actions = {
   showAuthView: () => {},
   enterApp: async () => {},

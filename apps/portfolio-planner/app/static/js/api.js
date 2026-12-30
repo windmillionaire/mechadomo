@@ -62,9 +62,10 @@ export function diffPlainDaysFromToday(isoDate) {
 }
 
 export async function api(path, options = {}) {
+  /** @type {any} */
   const opts = { credentials: "same-origin", ...options };
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== "string") {
-    opts.headers = tzHeaders({ "Content-Type": "application/json", ...(opts.headers || {}) });
+    opts.headers = tzHeaders({ "Content-Type": "application/json", ...opts.headers });
     opts.body = JSON.stringify(opts.body);
   } else {
     opts.headers = tzHeaders(opts.headers || {});

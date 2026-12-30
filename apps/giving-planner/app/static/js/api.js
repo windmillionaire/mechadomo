@@ -3,9 +3,10 @@
 import { appHooks } from "./state.js";
 
 export async function apiFetch(url, opts = {}) {
+  /** @type {any} */
   const fetchOpts = { credentials: "same-origin", ...opts };
   if (fetchOpts.body && !(fetchOpts.body instanceof FormData) && typeof fetchOpts.body === "object") {
-    fetchOpts.headers = { "Content-Type": "application/json", ...(fetchOpts.headers || {}) };
+    fetchOpts.headers = { "Content-Type": "application/json", ...fetchOpts.headers };
     fetchOpts.body = JSON.stringify(fetchOpts.body);
   }
   const resp = await fetch(url, fetchOpts);

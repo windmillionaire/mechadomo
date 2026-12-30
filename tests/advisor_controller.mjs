@@ -710,7 +710,7 @@ test("Hooks 1, 2, 3, 4, 5, 6: renderPreview, canUndo, tool traces, legacy SSE al
       { id: "direct-1", action: "run_discover", title: "Scout area", status: "ready" },
       {
         renderPreview: (p, st) => {
-          const d = document.createElement("div");
+          const d = globalThis.document.createElement("div");
           d.className = "custom-preview";
           d.textContent = `Preview:${p.title}:${st}`;
           return d;
@@ -749,7 +749,7 @@ test("Hooks 1, 2, 3, 4, 5, 6: renderPreview, canUndo, tool traces, legacy SSE al
         canUndo: p.action !== "run_discover",
       }),
       renderProposalPreview: (p) => {
-        const el = document.createElement("div");
+        const el = globalThis.document.createElement("div");
         el.className = "hook-preview";
         el.textContent = `P:${p.id}`;
         return el;
@@ -901,7 +901,7 @@ test("Hooks 7, 8, 9, 10, 11: deduplicated ensureLoaded, thread hooks, starter ch
         { label: "Break the tie", prompt: "Compare my top 2 options directly", extraCtx: { mode: "tie" } },
       ],
       renderEmptyState: () => {
-        const div = document.createElement("div");
+        const div = globalThis.document.createElement("div");
         div.className = "custom-empty";
         div.textContent = "Welcome empty state";
         return div;
@@ -910,14 +910,14 @@ test("Hooks 7, 8, 9, 10, 11: deduplicated ensureLoaded, thread hooks, starter ch
       quickPromptRoot: quickRoot,
       decorateTurnFooter: (footerEl, msg) => {
         decoratedFooters.push(msg.content);
-        const extra = document.createElement("button");
+        const extra = globalThis.document.createElement("button");
         extra.type = "button";
         extra.className = "custom-footer-btn";
         extra.textContent = "Protocol";
         footerEl.append(extra);
       },
       renderUserBubble: (msg) => {
-        const el = document.createElement("div");
+        const el = globalThis.document.createElement("div");
         el.className = "chat-msg chat-msg-user custom-user-bubble";
         el.textContent = `USER:${msg.content}`;
         return el;
