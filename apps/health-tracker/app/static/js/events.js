@@ -15,11 +15,15 @@ import {
 } from "toolbox-ui";
 import { clearPendingLogs, clearPendingShares, logQueue } from "../offline_queue.js";
 import {
+  completeDailyCheckin,
   createLiveTurnController,
   formatToolStepLabel,
   loadThreadDetail,
   loadThreads,
+  logCheckinEnergy,
   openAdvisorWithPrompt,
+  openCheckinFollowupComposer,
+  requestCheckinDayReview,
   setAdvisorOpen,
   startOrOpenDailyCheckin,
   streamSse,
@@ -72,7 +76,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
     shortcuts: [
       { keys: ["Ctrl/⌘", ".", "or", "A"], description: "Toggle AI Health Advisor" },
       { keys: ["/"], description: "Focus Quick Omni-Log" },
-      { keys: ["1", "–", "6"], description: "Switch section tabs" },
+      { keys: ["1", "–", "5"], description: "Switch section tabs" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
       { keys: ["?"], description: "Toggle shortcuts help" },
     ],
@@ -90,7 +94,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       focusSearch();
       return;
     }
-    if (/^[1-6]$/.test(e.key) && typeof onTabIndex === "function") {
+    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
       e.preventDefault();
       onTabIndex(Number(e.key) - 1);
     }
@@ -98,7 +102,9 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
 }
 
 export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
-  const safeTab = VALID_TABS.includes(tabName) ? tabName : "today";
+  const openDoctorDisclosure = tabName === "doctor";
+  const mappedTab = openDoctorDisclosure ? "meds" : tabName;
+  const safeTab = VALID_TABS.includes(mappedTab) ? mappedTab : "today";
   state.activeTab = safeTab;
   let activeBtn = null;
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs-bar [role="tab"]'))) {
@@ -115,7 +121,14 @@ export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}
   if (syncHash) {
     writeHashState({ tab: state.activeTab, days: state.days }, { replace: replaceHash });
   }
-  if (safeTab === "doctor" && state.user) {
+  if (openDoctorDisclosure) {
+    const det = /** @type {HTMLDetailsElement | null} */ ($("doctor-summary-disclosure"));
+    if (det) {
+      det.open = true;
+      scrollIntoViewSafe(det, { block: "start" });
+    }
+    if (state.user) loadDoctorSummary();
+  } else if (safeTab === "meds" && state.user && $("doctor-summary-disclosure")?.open) {
     loadDoctorSummary();
   } else if (safeTab === "settings" && state.user) {
     loadPushConfig();
@@ -138,7 +151,7 @@ export function applyHashStateOnLoadOrChange({ loadData = false } = {}) {
   const daysSel = $("days-select");
   if (daysSel) daysSel.value = String(state.days);
 
-  const nextTab = VALID_TABS.includes(h.tab) ? h.tab : "today";
+  const nextTab = h.tab === "doctor" ? "doctor" : VALID_TABS.includes(h.tab) ? h.tab : "today";
   switchTab(nextTab, { syncHash: false });
   if (h.checkin === "1") {
     writeHashState({ tab: "today", days: state.days }, { replace: true });
@@ -505,14 +518,29 @@ export function wireEvents() {
     }
   });
 
-  // Doctor summary actions
+  // Doctor summary disclosure & controls (inside Medical tab)
+  $("doctor-summary-disclosure")?.addEventListener("toggle", (e) => {
+    if (e.currentTarget.open && state.user) {
+      loadDoctorSummary();
+    }
+  });
+  $("doctor-days-select")?.addEventListener("change", (e) => {
+    state.doctorDays = Number(e.target.value) || 90;
+    if (state.user) loadDoctorSummary();
+  });
+  $("doctor-labs-select")?.addEventListener("change", (e) => {
+    state.doctorLabsMode = e.target.value || "none";
+    if (state.user) loadDoctorSummary();
+  });
   $("copy-doctor-md-btn").addEventListener("click", async () => {
     if (!state.doctorSummary?.markdown) return;
     const ok = await copyTextSafe(state.doctorSummary.markdown);
     if (ok) {
-      $("copy-doctor-md-btn").textContent = "Copied!";
+      const btn = $("copy-doctor-md-btn");
+      const span = btn.querySelector("span") || btn;
+      span.textContent = "Copied!";
       announceToast("Copied doctor summary markdown", false);
-      setTimeout(() => ($("copy-doctor-md-btn").textContent = "Copy Markdown"), 1500);
+      setTimeout(() => (span.textContent = "Copy Markdown"), 1500);
     }
   });
   $("print-doctor-btn").addEventListener("click", () => window.print());
@@ -655,6 +683,14 @@ export function wireEvents() {
   // Advisor composer, threads, proposals & [data-quick-prompt] are wired by createAdvisorController
   $("evening-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
   $("advisor-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
+  $("checkin-followup-btn")?.addEventListener("click", () => openCheckinFollowupComposer());
+  $("checkin-review-btn")?.addEventListener("click", () => requestCheckinDayReview());
+  $("checkin-done-btn")?.addEventListener("click", () => completeDailyCheckin());
+  $("checkin-energy-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-energy-val]");
+    if (!btn) return;
+    logCheckinEnergy(btn.dataset.energyVal);
+  });
   $("push-enable-btn")?.addEventListener("click", enablePushOnThisDevice);
   $("push-disable-btn")?.addEventListener("click", () => disablePushOnThisDevice());
   $("push-test-btn")?.addEventListener("click", () => appHooks.sendTestPushNotification());

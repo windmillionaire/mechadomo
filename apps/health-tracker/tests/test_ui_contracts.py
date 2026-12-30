@@ -444,18 +444,31 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     assert 'id="omni-nudges" class="omni-nudges h-scroll-fade" role="group" aria-label="Gentle daily reminders"' in html
     assert 'id="frequent-chips" class="frequent-chips h-scroll-fade" role="group" aria-label="Frequent quick-repeat entries"' in html
 
-    # Busy feedback markup: topbar activity bar, Omni-Log progress bar, busy pill + elapsed timer, submit button spinner
+    # Busy feedback markup: topbar activity bar + calm submit button spinner (no card-top progress bar or AI busy pill)
     for dom_id in (
         'id="app-busy-bar"',
         'id="omni-card"',
-        'id="omni-progress"',
         'id="omni-feedback-slot"',
-        'id="omni-busy-pill"',
-        'id="omni-busy-text"',
-        'id="omni-busy-elapsed"',
+        'id="omni-submit-btn"',
         'id="omni-submit-label"',
     ):
         assert dom_id in html, f"Missing {dom_id} in index.html"
+    for removed_id in ('id="omni-progress"', 'id="omni-busy-pill"', 'id="omni-busy-text"', 'id="omni-busy-elapsed"'):
+        assert removed_id not in html, f"{removed_id} should be removed from index.html"
+    assert ".omni-busy-pill" not in css
+    assert ".omni-progress" not in css
+
+    # Zero raw unicode checkmarks or warning symbols in Health JS (use canonical SVG sprite icons instead)
+    assert "✓" not in app_js
+    assert "⚠" not in app_js
+    for rel_js in (
+        "js/views/today.js",
+        "js/views/playbook.js",
+        "js/views/timeline.js",
+        "js/views/today_meds.js",
+    ):
+        src = (static_dir / rel_js).read_text(encoding="utf-8")
+        assert 'tbIcon("check"' in src, f"Expected canonical check sprite icon in {rel_js}"
 
     # Modern Web Guidance <progress> spinner + slim bar CSS contracts
     assert "progress.loading-spinner:indeterminate" in css
@@ -484,3 +497,33 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     # Offline queue sync feedback uses a calm auto-dismissing toast rather than persistent Omni-Log text
     assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
     assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js
+
+    # 5 concise tabs (Today, Habits, Trends, Medical, Settings) with Doctor Visit Summary disclosure in Medical
+    for tab_label in ("<span>Today</span>", "<span>Habits</span>", "<span>Trends</span>", "<span>Medical</span>", "<span>Settings</span>"):
+        assert tab_label in html, f"Missing concise tab label {tab_label}"
+    assert 'id="tab-doctor"' not in html
+    assert 'id="panel-doctor"' not in html
+    meds_html = html[html.index('id="panel-meds"') : html.index('id="panel-settings"')]
+    for dom_id in (
+        'id="doctor-summary-disclosure"',
+        'id="doctor-days-select"',
+        'id="doctor-labs-select"',
+        'id="doctor-summary-body"',
+    ):
+        assert dom_id in meds_html, f"Missing {dom_id} inside Medical tab"
+    assert "function renderDoctorSummary(" in app_js
+
+    # Instant Evening Check-In bar (1-tap Energy 1-5 + Follow Up / Review / Done) & Yes/No proposal card wiring
+    for dom_id in (
+        'id="checkin-bar"',
+        'id="checkin-energy-pills"',
+        'id="checkin-followup-btn"',
+        'id="checkin-review-btn"',
+        'id="checkin-done-btn"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+    assert ".chat-proposals" in css
+    assert ".tb-proposal-yesno" in css
+    assert ':root[data-kb-open="true"] .advisor-prompts' in css
+    assert "decorateHealthProposalCard" in app_js
+    assert "syncCheckinBar" in app_js

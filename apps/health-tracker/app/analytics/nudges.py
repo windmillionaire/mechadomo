@@ -74,6 +74,12 @@ def compute_routine_and_nudges(
         if iv.get("status") in {"playbook", "testing"}
         and iv.get("today_status") in {"pending", "none", None}
     ]
+    checkin_habits = [
+        iv
+        for iv in eval_interventions
+        if iv.get("status") in {"playbook", "testing"}
+        and iv.get("today_status") in {"pending", "none", "on_track", None}
+    ]
 
     evening_checkin_completed = bool(
         checkin_thread and str(checkin_thread.get("checkin_completed_at") or "").strip()
@@ -115,9 +121,11 @@ def compute_routine_and_nudges(
         "checkin_any": checkin_any,
         "entries_logged": [
             {
+                "id": e.get("id") or "",
                 "type": e.get("entry_type"),
                 "title": e.get("title"),
                 "meal_slot": e.get("meal_slot") or "",
+                "duration_min": (e.get("metrics") or {}).get("duration_min"),
                 "time": str(e.get("occurred_at") or "")[11:16],
             }
             for e in today_entries[:20]
@@ -149,6 +157,16 @@ def compute_routine_and_nudges(
         "pending_habits": [
             {"id": iv["id"], "title": iv["title"], "status": iv["status"], "rule_text": iv.get("rule_text") or ""}
             for iv in pending_habits[:10]
+        ],
+        "checkin_habits": [
+            {
+                "id": iv["id"],
+                "title": iv["title"],
+                "status": iv["status"],
+                "today_status": iv.get("today_status") or "pending",
+                "rule_text": iv.get("rule_text") or "",
+            }
+            for iv in checkin_habits[:10]
         ],
     }
 

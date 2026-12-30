@@ -1,6 +1,6 @@
 /* Health Tracker — Playbook Tab (Proven Habits, Experiments, Ideas & Protocols) */
 
-import { renderMarkdown, showToast } from "toolbox-ui";
+import { renderMarkdown, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
 import { $, addIsoDays, localIsoDate } from "../dom.js";
 import { formatHabitTimingLine, formatStatusLabel } from "../format.js";
@@ -58,7 +58,13 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = iv.today_status === "done" ? "btn btn-ok btn-sm" : "btn btn-sm";
-    doneBtn.textContent = iv.today_status === "done" ? "✓ Done Today" : "Mark Done";
+    const doneLbl = document.createElement("span");
+    doneLbl.textContent = iv.today_status === "done" ? "Done Today" : "Mark Done";
+    if (iv.today_status === "done") {
+      doneBtn.append(tbIcon("check", "sm"), doneLbl);
+    } else {
+      doneBtn.append(doneLbl);
+    }
     doneBtn.addEventListener("click", () =>
       toggleInterventionToday(iv.id, isManualDone ? "clear" : "done", doneBtn),
     );
@@ -105,9 +111,11 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
     card.append(top, stats);
     if (iv.regression_alert) {
       const warn = document.createElement("div");
-      warn.className = "text-warm strong";
+      warn.className = "text-warm strong regression-alert-line";
       warn.style.fontSize = "0.84rem";
-      warn.textContent = `⚠ Regression Watch: ${iv.regression_alert.message}`;
+      const warnText = document.createElement("span");
+      warnText.textContent = `Regression Watch: ${iv.regression_alert.message}`;
+      warn.append(tbIcon("alert", "sm"), warnText);
       card.append(warn);
     }
     activeEl.append(card);

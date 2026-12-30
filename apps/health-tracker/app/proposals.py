@@ -365,6 +365,60 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
     commit_fn = ctx.commit_parsed_items_fn or _default_commit_parsed_items
     committed = commit_fn(ctx.db, uid, sanitized, batch_id=new_id("chk"))
 
+    updated_entries: list[dict[str, Any]] = []
+    undo_entry_updates: list[dict[str, Any]] = []
+    raw_entry_updates = (
+        payload.get("entry_updates") if isinstance(payload.get("entry_updates"), list) else []
+    )
+    if raw_entry_updates:
+        day_entries = ctx.db.list_entries(uid, start_date=eff_date, end_date=eff_date, limit=100)
+        by_eid = {e["id"]: e for e in day_entries}
+        by_etitle = {str(e.get("title") or "").strip().lower(): e for e in day_entries}
+        for upd in raw_entry_updates:
+            if not isinstance(upd, dict):
+                continue
+            target_e = by_eid.get(str(upd.get("entry_id") or upd.get("id") or "").strip())
+            if not target_e and upd.get("title"):
+                key_t = str(upd["title"]).strip().lower()
+                target_e = by_etitle.get(key_t) or next(
+                    (e for e in day_entries if key_t in str(e.get("title") or "").strip().lower()),
+                    None,
+                )
+            if not target_e:
+                continue
+            patch_data: dict[str, Any] = {}
+            if isinstance(upd.get("metrics"), dict) and upd["metrics"]:
+                merged_m = dict(target_e.get("metrics") or {})
+                for mk, mv in upd["metrics"].items():
+                    if mv is not None and mv != "":
+                        merged_m[str(mk)] = mv
+                patch_data["metrics"] = merged_m
+            if isinstance(upd.get("tags"), list):
+                patch_data["tags"] = [str(t).strip().lower().replace(" ", "_") for t in upd["tags"] if str(t).strip()]
+            if upd.get("notes") is not None:
+                patch_data["notes"] = str(upd["notes"])[:500]
+            if upd.get("occurred_at"):
+                patch_data["occurred_at"] = str(upd["occurred_at"])[:16]
+            if upd.get("new_title"):
+                patch_data["title"] = str(upd["new_title"]).strip()[:200]
+            if not patch_data:
+                continue
+            undo_entry_updates.append(
+                {
+                    "entry_id": target_e["id"],
+                    "previous": {
+                        "title": target_e.get("title") or "",
+                        "metrics": dict(target_e.get("metrics") or {}),
+                        "tags": list(target_e.get("tags") or []),
+                        "notes": target_e.get("notes") or "",
+                        "occurred_at": target_e.get("occurred_at") or "",
+                    },
+                }
+            )
+            patched = ctx.db.update_entry(uid, target_e["id"], patch_data)
+            if patched:
+                updated_entries.append(patched)
+
     chk_obj = payload.get("checkin") if isinstance(payload.get("checkin"), dict) else None
     if not chk_obj and inline_checkins:
         chk_obj = inline_checkins[-1]
@@ -466,6 +520,7 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
 
     undo_payload = {
         "entry_ids": [e["id"] for e in committed.get("entries") or []],
+        "entry_updates": undo_entry_updates,
         "vital_ids": [v["id"] for v in committed.get("vitals") or []],
         "med_event_ids": [m["id"] for m in committed.get("med_events") or []]
         + [m["id"] for m in logged_stack_events],
@@ -487,6 +542,7 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
         data={
             "logged": {
                 **committed,
+                "updated_entries": updated_entries,
                 "checkin": saved_checkin,
                 "med_stack_events": logged_stack_events,
                 "intervention_checkins": logged_habit_checkins,
@@ -501,6 +557,13 @@ def _undo_log_checkin_items(undo_payload: dict[str, Any], ctx: HealthProposalCon
     removed = 0
     for eid in undo_payload.get("entry_ids") or []:
         if ctx.db.delete_entry(uid, str(eid)):
+            removed += 1
+    for esnap in undo_payload.get("entry_updates") or []:
+        if not isinstance(esnap, dict):
+            continue
+        eid = str(esnap.get("entry_id") or "")
+        prev_e = esnap.get("previous")
+        if eid and isinstance(prev_e, dict) and ctx.db.update_entry(uid, eid, prev_e):
             removed += 1
     for vid in undo_payload.get("vital_ids") or []:
         if ctx.db.delete_vital(uid, str(vid)):

@@ -137,9 +137,6 @@ export function formatTimelineShortTime(rawTs) {
 const _appBusyTasks = new Map();
 let _appBusySeq = 0;
 let _omniBusy = false;
-let _omniBusyTimer = null;
-let _omniBusyStartMs = 0;
-let _omniBusySlowText = "";
 
 export function isOmniBusy() {
   return _omniBusy;
@@ -252,7 +249,7 @@ export function syncOmniFeedbackSlot() {
   const slot = $("omni-feedback-slot");
   if (!slot) return;
   const hasStatus = Boolean($("omni-status")?.textContent?.trim());
-  slot.classList.toggle("has-feedback", _omniBusy || hasStatus);
+  slot.classList.toggle("has-feedback", !_omniBusy && hasStatus);
 }
 
 export function setOmniStatus(text, { tone = "muted" } = {}) {
@@ -268,47 +265,16 @@ export function setOmniStatus(text, { tone = "muted" } = {}) {
 }
 
 /** @param {Record<string, any>} [opts] */
-export function updateOmniBusy({
-  phaseText,
-  buttonLabel,
-  progressLabel,
-  progressValue,
-  progressMax,
-  slowPhaseText,
-} = {}) {
-  if (phaseText !== undefined) {
-    setText("omni-busy-text", phaseText);
-  }
-  if (slowPhaseText !== undefined) {
-    _omniBusySlowText = slowPhaseText || "";
-  }
+export function updateOmniBusy({ buttonLabel } = {}) {
   if (buttonLabel !== undefined) {
     setText("omni-submit-label", buttonLabel);
-  }
-  const prog = $("omni-progress");
-  if (prog) {
-    if (progressLabel) prog.setAttribute("aria-label", progressLabel);
-    if (typeof progressValue === "number" && typeof progressMax === "number" && progressMax > 0) {
-      prog.max = progressMax;
-      prog.value = Math.min(progressMax, Math.max(0, progressValue));
-    } else if (progressValue === null) {
-      prog.removeAttribute("value");
-      prog.removeAttribute("max");
-    }
   }
 }
 
 export function setOmniBusy(active, opts = {}) {
   _omniBusy = Boolean(active);
-  if (_omniBusyTimer) {
-    window.clearInterval(_omniBusyTimer);
-    _omniBusyTimer = null;
-  }
 
   const card = $("omni-card");
-  const prog = $("omni-progress");
-  const pill = $("omni-busy-pill");
-  const elapsedEl = $("omni-busy-elapsed");
   const statusEl = $("omni-status");
   const submitBtn = $("omni-submit-btn");
   const submitSpinner = submitBtn?.querySelector(".btn-spinner");
@@ -317,12 +283,11 @@ export function setOmniBusy(active, opts = {}) {
   const clearBtn = $("omni-clear-file-btn");
 
   card?.classList.toggle("is-busy", _omniBusy);
-  if (prog) prog.hidden = !_omniBusy;
-  if (pill) pill.hidden = !_omniBusy;
   if (statusEl) statusEl.classList.toggle("is-suppressed", _omniBusy);
   if (submitBtn) {
     submitBtn.disabled = _omniBusy;
     submitBtn.classList.toggle("is-busy", _omniBusy);
+    submitBtn.setAttribute("aria-busy", String(_omniBusy));
   }
   if (submitSpinner) submitSpinner.hidden = !_omniBusy;
   if (input) input.readOnly = _omniBusy;
@@ -330,43 +295,9 @@ export function setOmniBusy(active, opts = {}) {
   if (clearBtn) clearBtn.disabled = _omniBusy;
 
   if (_omniBusy) {
-    _omniBusyStartMs = Date.now();
-    _omniBusySlowText = opts.slowPhaseText || "";
-    if (elapsedEl) {
-      elapsedEl.hidden = true;
-      elapsedEl.textContent = "";
-    }
-    updateOmniBusy({
-      phaseText: opts.phaseText || "Parsing & saving…",
-      buttonLabel: opts.buttonLabel || "Logging…",
-      progressLabel: opts.progressLabel || "Logging health entry",
-      progressValue: opts.progressValue !== undefined ? opts.progressValue : null,
-      progressMax: opts.progressMax,
-      slowPhaseText: opts.slowPhaseText || "",
-    });
-    _omniBusyTimer = window.setInterval(() => {
-      if (!_omniBusy) return;
-      const secs = Math.floor((Date.now() - _omniBusyStartMs) / 1000);
-      if (elapsedEl && secs >= 1) {
-        elapsedEl.hidden = false;
-        elapsedEl.textContent = `${secs}s`;
-      }
-      if (secs >= 3 && _omniBusySlowText) {
-        setText("omni-busy-text", _omniBusySlowText);
-        _omniBusySlowText = "";
-      }
-    }, 500);
+    updateOmniBusy({ buttonLabel: opts.buttonLabel || "Logging…" });
   } else {
-    _omniBusySlowText = "";
     setText("omni-submit-label", "Log Entry");
-    if (prog) {
-      prog.removeAttribute("value");
-      prog.removeAttribute("max");
-    }
-    if (elapsedEl) {
-      elapsedEl.hidden = true;
-      elapsedEl.textContent = "";
-    }
   }
 
   syncOmniFeedbackSlot();

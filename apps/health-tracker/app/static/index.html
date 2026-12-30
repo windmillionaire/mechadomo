@@ -97,6 +97,36 @@
           <button type="button" class="tb-chip" data-quick-prompt="Review my active habits and experiments. What should graduate, adjust, or pause?"><span>Habits audit</span></button>
         </div>
 
+        <div id="checkin-bar" class="checkin-bar" hidden>
+          <div id="checkin-energy-row" class="checkin-energy-row">
+            <div class="checkin-energy-head">
+              <span class="checkin-energy-label">Energy today</span>
+              <span id="checkin-energy-state" class="muted tiny num">1–5</span>
+            </div>
+            <div id="checkin-energy-pills" class="rating-pills checkin-energy-pills" role="group" aria-label="Rate today's energy from 1 to 5">
+              <button type="button" data-energy-val="1" aria-pressed="false"><span>1</span></button>
+              <button type="button" data-energy-val="2" aria-pressed="false"><span>2</span></button>
+              <button type="button" data-energy-val="3" aria-pressed="false"><span>3</span></button>
+              <button type="button" data-energy-val="4" aria-pressed="false"><span>4</span></button>
+              <button type="button" data-energy-val="5" aria-pressed="false"><span>5</span></button>
+            </div>
+          </div>
+          <div class="checkin-actions-row">
+            <button type="button" id="checkin-followup-btn" class="btn btn-secondary btn-sm">
+              <tb-icon name="edit"></tb-icon>
+              <span>Follow Up</span>
+            </button>
+            <button type="button" id="checkin-review-btn" class="btn btn-ai btn-sm">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>Review</span>
+            </button>
+            <button type="button" id="checkin-done-btn" class="btn btn-primary btn-sm">
+              <tb-icon name="check"></tb-icon>
+              <span>Done</span>
+            </button>
+          </div>
+        </div>
+
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
           <label for="advisor-input" class="visually-hidden">Ask the AI Health Advisor</label>
           <textarea id="advisor-input" class="chat-input" name="message" rows="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask about trends, labs, or experiments..."></textarea>
@@ -153,21 +183,18 @@
         <div class="tabs-bar-wrap no-print">
           <nav class="tabs-bar no-print" role="tablist" aria-label="Health Tracker sections">
             <button type="button" class="tab-btn" role="tab" id="tab-today" data-tab="today" aria-selected="true">
-              <span>Today &amp; Log</span>
+              <span>Today</span>
               <span id="badge-review" class="tb-count tb-count-accent tab-badge" hidden><span>0</span></span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-playbook" data-tab="playbook" aria-selected="false">
-              <span>Habits &amp; Experiments</span>
+              <span>Habits</span>
               <span id="badge-regression" class="tb-count tab-badge tab-badge-warn" hidden><span>0</span></span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-trends" data-tab="trends" aria-selected="false">
-              <span>Trends &amp; Correlations</span>
+              <span>Trends</span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-meds" data-tab="meds" aria-selected="false">
-              <span>Meds &amp; Labs</span>
-            </button>
-            <button type="button" class="tab-btn" role="tab" id="tab-doctor" data-tab="doctor" aria-selected="false">
-              <span>Doctor Summary</span>
+              <span>Medical</span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-settings" data-tab="settings" aria-selected="false">
               <span>Settings</span>
@@ -189,7 +216,6 @@
 
           <!-- Universal Omni-Log Quick Capture -->
           <div id="omni-card" class="card omni-card">
-            <progress id="omni-progress" class="busy-progress-bar omni-progress" aria-label="Logging health entry" hidden></progress>
             <div class="row-between omni-head">
               <div class="omni-head-copy">
                 <h2>Quick Omni-Log</h2>
@@ -198,7 +224,7 @@
                 </p>
               </div>
               <button type="button" id="evening-checkin-btn" class="btn btn-ai btn-sm omni-checkin-btn" title="Start or resume today's guided AI Check-In">
-                <tb-icon name="robot"></tb-icon>
+                <tb-icon name="robot" size="md"></tb-icon>
                 <span id="evening-checkin-label">Evening Check-In</span>
               </button>
             </div>
@@ -238,11 +264,6 @@
                   </button>
                 </div>
                 <div id="omni-feedback-slot" class="omni-feedback-slot">
-                  <div id="omni-busy-pill" class="omni-busy-pill" hidden>
-                    <progress class="loading-spinner omni-busy-spinner" aria-hidden="true"></progress>
-                    <span id="omni-busy-text" class="omni-busy-text">Parsing &amp; saving…</span>
-                    <span id="omni-busy-elapsed" class="omni-busy-elapsed num" aria-hidden="true" hidden></span>
-                  </div>
                   <span id="omni-status" class="muted omni-status" role="status" aria-live="polite"></span>
                 </div>
                 <button type="submit" id="omni-submit-btn" class="btn btn-primary omni-submit-btn">
@@ -515,9 +536,9 @@
           </div>
         </section>
 
-        <!-- TAB 4: MEDS & LABS -->
+        <!-- TAB 4: MEDICAL (Meds, Labs & Doctor Visit Summary) -->
         <section id="panel-meds" role="tabpanel" aria-labelledby="tab-meds" class="panel-body" hidden>
-          <div class="card">
+          <div class="card no-print">
             <div class="row-between">
               <h3>Medications &amp; Supplements</h3>
               <button type="button" id="new-med-btn" class="btn btn-primary btn-sm"><span>+ Add Med / Supp</span></button>
@@ -526,7 +547,7 @@
             <div id="meds-list" class="stack-sm"></div>
           </div>
 
-          <div class="card">
+          <div class="card no-print">
             <div class="row-between">
               <h3>Lab Results (Bloodwork)</h3>
               <div class="row-inline">
@@ -549,26 +570,46 @@
             </div>
             <div id="labs-list" class="stack-sm"></div>
           </div>
+
+          <details id="doctor-summary-disclosure" class="tb-disclosure doctor-disclosure">
+            <summary class="doctor-disclosure-summary no-print">
+              <span class="doctor-disclosure-title">Doctor Visit Summary</span>
+              <span class="muted tiny doctor-disclosure-meta">Clinician brief · Copy or print PDF</span>
+            </summary>
+            <div class="doctor-disclosure-body">
+              <div class="doctor-toolbar no-print">
+                <div class="row-inline doctor-filters">
+                  <label class="doctor-select-wrap" for="doctor-days-select">
+                    <span class="muted tiny">Window</span>
+                    <select id="doctor-days-select" class="select-sm" aria-label="Doctor summary timeframe">
+                      <option value="30">30 Days</option>
+                      <option value="90" selected>90 Days</option>
+                      <option value="180">6 Months</option>
+                      <option value="365">1 Year</option>
+                    </select>
+                  </label>
+                  <label class="doctor-select-wrap" for="doctor-labs-select">
+                    <span class="muted tiny">Labs</span>
+                    <select id="doctor-labs-select" class="select-sm" aria-label="Doctor summary labs filter">
+                      <option value="none" selected>Omit labs</option>
+                      <option value="abnormal">Flagged only</option>
+                      <option value="all">All labs</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="row-inline doctor-actions">
+                  <button type="button" id="copy-doctor-md-btn" class="btn btn-secondary btn-sm"><span>Copy Markdown</span></button>
+                  <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm"><span>Print / PDF</span></button>
+                  <button type="button" id="doctor-export-json-btn" class="btn btn-ghost btn-sm"><span>JSON</span></button>
+                  <button type="button" id="doctor-export-csv-btn" class="btn btn-ghost btn-sm"><span>CSV</span></button>
+                </div>
+              </div>
+              <article id="doctor-summary-body" class="doctor-sheet"></article>
+            </div>
+          </details>
         </section>
 
-        <!-- TAB 5: DOCTOR SUMMARY -->
-        <section id="panel-doctor" role="tabpanel" aria-labelledby="tab-doctor" class="panel-body" hidden>
-          <div class="row-between doctor-header no-print">
-            <div>
-              <h2>90-Day Doctor Visit Summary</h2>
-              <p class="muted sub-caption">BP, weight, sleep, medications, labs, and visit questions.</p>
-            </div>
-            <div class="row-inline doctor-actions">
-              <button type="button" id="doctor-export-json-btn" class="btn btn-secondary btn-sm"><span>Export JSON</span></button>
-              <button type="button" id="doctor-export-csv-btn" class="btn btn-secondary btn-sm"><span>Export CSV</span></button>
-              <button type="button" id="copy-doctor-md-btn" class="btn btn-secondary btn-sm"><span>Copy Markdown</span></button>
-              <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm"><span>Print / Save PDF</span></button>
-            </div>
-          </div>
-          <article id="doctor-summary-body" class="card md-body doctor-sheet"></article>
-        </section>
-
-        <!-- TAB 6: SETTINGS (Push Reminders & Health Profile) -->
+        <!-- TAB 5: SETTINGS (Push Reminders & Health Profile) -->
         <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="panel-body" hidden>
           <!-- Push Reminders (Web Push via Cloudflare Worker) -->
           <div id="push-card" class="card push-card">

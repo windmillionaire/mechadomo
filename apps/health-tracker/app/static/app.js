@@ -7,7 +7,7 @@ import {
   preserveViewportState,
   showToast,
 } from "toolbox-ui";
-import { loadThreads, startOrOpenDailyCheckin } from "./js/advisor.js";
+import { loadThreads, startOrOpenDailyCheckin, syncCheckinBar } from "./js/advisor.js";
 import { apiJson, loadAllData, loadDoctorSummary } from "./js/api.js";
 import {
   $,
@@ -27,7 +27,7 @@ import { applyHashStateOnLoadOrChange, handleLifecycleRollover, switchTab, wireE
 import { consumeShareQueryParams, drainPendingShares, updateAuthShareNote } from "./js/omni.js";
 import { loadPushConfig } from "./js/push.js";
 import { appHooks, state } from "./js/state.js";
-import { renderMedsLabsProfile } from "./js/views/meds_labs.js";
+import { renderDoctorSummary, renderMedsLabsProfile } from "./js/views/meds_labs.js";
 import { renderPlaybookTab } from "./js/views/playbook.js";
 import { renderTimeline } from "./js/views/timeline.js";
 import {
@@ -266,7 +266,7 @@ async function bootstrapAuthenticated() {
   await logQueue.claimUnowned(state.user?.email);
   await flushOfflineQueue(true);
   await loadAllData();
-  if (state.activeTab === "doctor") await loadDoctorSummary();
+  if ($("doctor-summary-disclosure")?.open) await loadDoctorSummary();
   await loadThreads();
   loadPushConfig().catch(() => {});
   await drainPendingShares({ mode: "online" });
@@ -341,11 +341,17 @@ function renderAll() {
           const revCount = dash.kpis?.needs_review_count || 0;
           const revBadge = $("badge-review");
           (revBadge.querySelector("span") || revBadge).textContent = String(revCount);
+          const revLabel = `${revCount} ${revCount === 1 ? "entry needs" : "entries need"} review`;
+          revBadge.title = revLabel;
+          revBadge.setAttribute("aria-label", revLabel);
           revBadge.hidden = revCount === 0;
 
           const regCount = dash.kpis?.regression_count || 0;
           const regBadge = $("badge-regression");
           (regBadge.querySelector("span") || regBadge).textContent = String(regCount);
+          const regLabel = `${regCount} slipping ${regCount === 1 ? "habit" : "habits"}`;
+          regBadge.title = regLabel;
+          regBadge.setAttribute("aria-label", regLabel);
           regBadge.hidden = regCount === 0;
 
           renderRegressionWatch(dash.regression_alerts || []);
@@ -360,6 +366,10 @@ function renderAll() {
           renderPlaybookTab(dash.interventions || [], state.protocols || []);
           renderTrendsTab(dash);
           renderMedsLabsProfile(prof);
+          syncCheckinBar();
+          if ($("doctor-summary-disclosure")?.open && state.user) {
+            loadDoctorSummary().catch(() => {});
+          }
         },
         { focusContainer: mainPane },
       );
@@ -384,6 +394,7 @@ Object.assign(appHooks, {
   flushOfflineQueue,
   sendTestPushNotification,
   renderAll,
+  renderDoctorSummary,
   renderTimeline,
   switchTab,
 });

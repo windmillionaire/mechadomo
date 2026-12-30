@@ -130,13 +130,15 @@ def get_dashboard(
 @router.get("/api/doctor-summary")
 def get_doctor_summary(
     request: Request,
-    days: int = Query(default=90, ge=14, le=365),
+    days: int = Query(default=90, ge=7, le=365),
+    labs_mode: str = Query(default="none"),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     db = get_db(request)
     uid = user["id"]
     profile = db.get_profile(uid)
     tz = user_tz(request, db, uid, profile)
+    eff_labs_mode = labs_mode if labs_mode in {"none", "abnormal", "all"} else "none"
     return build_doctor_summary(
         profile=profile,
         entries=db.list_entries(uid, limit=1500),
@@ -147,6 +149,7 @@ def get_doctor_summary(
         interventions=db.list_interventions(uid),
         checkins=db.list_intervention_checkins(uid),
         days=days,
+        labs_mode=eff_labs_mode,
         today=today_in_tz(tz),
     )
 

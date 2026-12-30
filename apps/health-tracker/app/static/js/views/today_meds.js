@@ -1,6 +1,6 @@
 /* Health Tracker — Today Tab Medication Stacks & PRN Quick-Log */
 
-import { showToast } from "toolbox-ui";
+import { showToast, tbIcon } from "toolbox-ui";
 import { apiJson, loadAllData } from "../api.js";
 import {
   $,
@@ -292,11 +292,7 @@ export function renderMedStacks(stacks, prnMeds = []) {
         ? `${lbl} marked taken — click to undo`
         : `Click to mark ${lbl} taken`;
       if (m.taken) {
-        const chk = document.createElement("span");
-        chk.className = "med-chip-check";
-        chk.setAttribute("aria-hidden", "true");
-        chk.textContent = "✓";
-        chip.append(chk);
+        chip.append(tbIcon("check", { size: "sm", className: "med-chip-check" }));
       }
       const chipLabel = document.createElement("span");
       chipLabel.className = "med-chip-label";

@@ -376,17 +376,20 @@ def test_android_web_share_target_manifest_sw_and_fallback(tmp_path: Path) -> No
     assert 'secFetchSite === "cross-site"' in sw_js
     assert "shared_at_ms" in sw_js and "local_date" in sw_js and "occurred_at" in sw_js
 
-    # 4. Frontend share pickup, share-time timestamp preservation, offline fallback, and auth-gate note
+    # 4. Frontend share pickup stages shared images in Omni-Log (no auto-submit), preserves timestamp, and notes auth gate
     assert 'export const SHARE_CACHE_NAME = "health-tracker-share-v1"' in oq_js
     assert "export async function listPendingShares" in oq_js
     assert "export async function loadPendingShare" in oq_js
     assert "export async function deletePendingShare" in oq_js
     assert "export async function clearPendingShares" in oq_js
     assert "async function drainPendingShares" in app_js
-    assert "isInstalledPwaMode()" in app_js
+    omni_js = (static_dir / "js" / "omni.js").read_text(encoding="utf-8")
+    drain_src = omni_js[omni_js.index("export async function drainPendingShares") :]
+    assert "addAttachedFiles(share.files)" in drain_src
+    assert "submitOmniPayload(" not in drain_src
     assert 'id="auth-share-note"' in html
-    assert "drainPendingShares({ mode: \"offline\" })" in app_js
-    assert "drainPendingShares({ mode: \"online\" })" in app_js
+    assert 'drainPendingShares({ mode: "offline" })' in app_js
+    assert 'drainPendingShares({ mode: "online" })' in app_js
 
 
 def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path: Path) -> None:

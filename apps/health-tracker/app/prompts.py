@@ -193,6 +193,7 @@ def build_advisor_prompt(
     dashboard: dict[str, Any],
     is_followup: bool = False,
     custom_prompt: str = "",
+    extra_context: str = "",
 ) -> str:
     kpis = dashboard.get("kpis") or {}
     playbook = [i for i in (dashboard.get("interventions") or []) if i["status"] == "playbook"]
@@ -282,7 +283,7 @@ Allowed `action` values and payload keys:
 - `add_doctor_question`: `question`
 - `update_health_notes`: `health_notes` (full updated notes text or `append_note`)
 - `add_med_regimen`: `name`, `kind` (`medication`|`supplement`), `dose`, `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), `notes`
-- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `vitals` array for `bp`/`weight`/`sleep`, optional `checkin` object `{energy, notes}` with `energy` 1–5 — omit `mood`/`stress` unless explicitly mentioned, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array, optional `intervention_checkins` array `[{intervention_id, title, status: "done"|"missed"|"partial", notes}]`). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
+- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]` to patch an existing entry from today in place — e.g. adding missing `duration_min` to a logged workout instead of duplicating it, optional `vitals` array for `bp`/`weight`/`sleep`, optional `checkin` object `{energy, notes}` with `energy` 1–5 — omit `mood`/`stress` unless explicitly mentioned, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array, optional `intervention_checkins` array `[{intervention_id, title, status: "done"|"missed"|"partial", notes}]`). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
 - `set_nudge`: add a brief temporary reminder chip on the user's Today & Log page (`text` <= 70 chars, optional `prefill` like `"BP "` or `"Weight "`, optional `days` default 7)
 
 """
@@ -324,7 +325,188 @@ Allowed `action` values and payload keys:
     if clean_custom:
         custom_section = f"\n## Custom User Instructions\n{clean_custom}\n"
 
-    return f"{header}{snapshot}{custom_section}\n## User Question\n{user_message}\n"
+    extra_section = f"\n{extra_context.strip()}\n" if (extra_context or "").strip() else ""
+
+    return f"{header}{snapshot}{extra_section}{custom_section}\n## User Question\n{user_message}\n"
+
+
+def build_today_checkin_context(dashboard: dict[str, Any]) -> str:
+    """Compact deterministic context of today's logged entries (with IDs) for check-in follow-ups & Review Day."""
+    today_str = str(dashboard.get("today") or "")
+    ts = dashboard.get("today_summary") or {}
+    rb = dashboard.get("routine_baseline") or {}
+    entries = ts.get("entries_logged") or []
+    entry_lines = (
+        "\n".join(
+            f"- [{e.get('id') or 'entry'}] {e.get('time') or '--:--'} ({e.get('type')}) {e.get('title')}"
+            + (f" [{e['meal_slot']}]" if e.get("meal_slot") else "")
+            + (
+                f" — duration_min={e['duration_min']}"
+                if e.get("type") == "activity"
+                else ""
+            )
+            for e in entries
+        )
+        or "- None logged yet today."
+    )
+    due_meds = ", ".join(f"{m['label']} ({m['remaining']} untaken)" for m in (ts.get("due_med_stacks") or [])) or "None"
+    open_habits = ", ".join(
+        f"[{h['id']}] {h['title']}" for h in (ts.get("checkin_habits") or ts.get("pending_habits") or [])
+    ) or "None"
+    win = int(rb.get("window_days") or 14)
+    return (
+        f"## Today's Check-In Context ({today_str})\n"
+        f"- **Totals:** {ts.get('meal_count', 0)} meals (~{ts.get('kcal_est', 0)} kcal, "
+        f"{ts.get('protein_g', 0)}g protein, {ts.get('fiber_g', 0)}g fiber, {ts.get('sodium_mg', 0)} mg sodium), "
+        f"Active={ts.get('active_min', 0)} min, Caffeine={ts.get('caffeine_mg', 0)} mg, "
+        f"Alcohol={ts.get('std_drinks', 0)} std drinks, "
+        f"Energy={'not logged' if ts.get('energy') is None else str(ts.get('energy')) + '/5'}\n"
+        f"- **Due Med Stacks:** {due_meds}\n"
+        f"- **Open Habits:** {open_habits}\n"
+        f"- **14d Rhythm ({rb.get('logged_days', 0)}/{win}d):** BP {rb.get('bp_days', 0)}d "
+        f"(PM {rb.get('bp_pm_days', 0)}d), Weight {rb.get('weight_days', 0)}d, Sleep {rb.get('sleep_days', 0)}d, "
+        f"Activity {rb.get('activity_days', 0)}d\n"
+        f"- **Today's Entries (use `entry_updates` with `[id]` to patch an existing entry rather than duplicating it):**\n"
+        f"{entry_lines}\n"
+    )
+
+
+def build_instant_checkin_content(
+    *,
+    profile: dict[str, Any],
+    dashboard: dict[str, Any],
+    current_time_str: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Deterministically build an instant, compact overview table and 1-tap Yes/No check-in cards (no LLM wait)."""
+    today_str = str(dashboard.get("today") or "")
+    ts = dashboard.get("today_summary") or {}
+    units = str(profile.get("units") or "us").lower()
+
+    # 1. Sleep & Vitals row
+    vital_bits: list[str] = []
+    if ts.get("sleep_hours") is not None:
+        vital_bits.append(f"{round(float(ts['sleep_hours']), 1):g}h sleep")
+    if ts.get("bp_systolic") is not None and ts.get("bp_diastolic") is not None:
+        vital_bits.append(f"BP {round(float(ts['bp_systolic']))}/{round(float(ts['bp_diastolic']))}")
+    if ts.get("weight_lb") is not None:
+        w_lb = float(ts["weight_lb"])
+        if units == "metric":
+            vital_bits.append(f"{round(w_lb / 2.20462, 1):g} kg")
+        else:
+            vital_bits.append(f"{round(w_lb, 1):g} lb")
+    vitals_val = " · ".join(vital_bits) if vital_bits else "None logged"
+
+    # 2. Nutrition row
+    meals = int(ts.get("meal_count") or 0)
+    kcal = int(ts.get("kcal_est") or 0)
+    pro = int(round(float(ts.get("protein_g") or 0)))
+    fib = int(round(float(ts.get("fiber_g") or 0)))
+    sod = int(round(float(ts.get("sodium_mg") or 0)))
+    if meals > 0 or kcal > 0:
+        nut_bits = []
+        if kcal > 0:
+            nut_bits.append(f"~{kcal:,} kcal")
+        nut_bits.append(f"{pro}g P")
+        nut_bits.append(f"{fib}g F")
+        if sod > 0:
+            nut_bits.append(f"{sod:,} mg Na")
+        meal_note = f" ({meals} {'meal' if meals == 1 else 'meals'})" if meals > 0 else ""
+        nutrition_val = " · ".join(nut_bits) + meal_note
+    else:
+        nutrition_val = "None logged"
+
+    # 3. Activity row
+    act_entries = [e for e in (ts.get("entries_logged") or []) if e.get("type") == "activity"]
+    active_min = int(ts.get("active_min") or 0)
+    if act_entries:
+        titles = ", ".join(str(e.get("title") or "Activity") for e in act_entries[:2])
+        if len(act_entries) > 2:
+            titles += f" +{len(act_entries) - 2}"
+        activity_val = f"{active_min}m ({titles})" if active_min > 0 else f"{titles} (0m recorded)"
+    elif active_min > 0:
+        activity_val = f"{active_min}m active"
+    else:
+        activity_val = "None logged"
+
+    # 4. Meds & Drinks row
+    meds_taken = ts.get("meds_taken") or []
+    caf = int(ts.get("caffeine_mg") or 0)
+    drinks = float(ts.get("std_drinks") or 0)
+    md_bits: list[str] = []
+    if meds_taken:
+        shown = ", ".join(meds_taken[:2])
+        if len(meds_taken) > 2:
+            shown += f" +{len(meds_taken) - 2}"
+        md_bits.append(shown)
+    if caf > 0:
+        md_bits.append(f"{caf} mg caf")
+    md_bits.append("0 drinks" if drinks == 0 else f"{drinks:g} {'drink' if drinks == 1 else 'drinks'}")
+    meds_drinks_val = " · ".join(md_bits)
+
+    rows = [
+        ("Sleep & Vitals", vitals_val),
+        ("Nutrition", nutrition_val),
+        ("Activity", activity_val),
+        ("Meds & Drinks", meds_drinks_val),
+    ]
+    if ts.get("energy") is not None:
+        rows.append(("Energy", f"{float(ts['energy']):g}/5"))
+
+    def _esc(val: str) -> str:
+        return val.replace("|", "\\|").replace("\n", " ")
+
+    table_lines = [
+        "| Today | Summary |",
+        "| --- | --- |",
+        *(f"| **{_esc(k)}** | {_esc(v)} |" for k, v in rows),
+    ]
+    content_md = "\n".join(table_lines)
+
+    # Turn-1 1-tap Yes/No proposal cards for due med stacks & open habits
+    proposals: list[dict[str, Any]] = []
+    for st in (ts.get("due_med_stacks") or [])[:3]:
+        slot = str(st.get("slot") or "").strip().lower()
+        sched_day = str(st.get("schedule_day") or "").strip().lower()
+        label = str(st.get("label") or f"{slot.replace('_', ' ').title()} Medications")
+        rem = int(st.get("remaining") or 1)
+        short_label = label.replace(" Medications", " meds")
+        proposals.append(
+            {
+                "action": "log_checkin_items",
+                "title": f"Took {short_label}?",
+                "summary": f"Mark {rem} remaining {'dose' if rem == 1 else 'doses'} taken for {today_str}.",
+                "payload": {
+                    "local_date": today_str,
+                    "med_stacks": [{"schedule_slot": slot, "schedule_day": sched_day}],
+                },
+                "meta": {"confirm_style": "yes_no", "checkin_card": True},
+            }
+        )
+
+    raw_open_habits = ts.get("checkin_habits")
+    open_habits = raw_open_habits if isinstance(raw_open_habits, list) else (ts.get("pending_habits") or [])
+    for h in open_habits[:4]:
+        hid = str(h.get("id") or "").strip()
+        htitle = str(h.get("title") or "Habit").strip()
+        is_on_track = h.get("today_status") == "on_track"
+        proposals.append(
+            {
+                "action": "log_checkin_items",
+                "title": f"{htitle}?",
+                "summary": (
+                    f"On track so far — confirm done for {today_str}."
+                    if is_on_track
+                    else f"Mark done for {today_str}."
+                ),
+                "payload": {
+                    "local_date": today_str,
+                    "intervention_checkins": [{"intervention_id": hid, "title": htitle, "status": "done"}],
+                },
+                "meta": {"confirm_style": "yes_no", "checkin_card": True},
+            }
+        )
+
+    return content_md, proposals
 
 
 def build_daily_checkin_prompt(

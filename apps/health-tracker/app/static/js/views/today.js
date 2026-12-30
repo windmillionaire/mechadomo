@@ -1,6 +1,6 @@
 /* Health Tracker — Today Tab Views & Quick Actions */
 
-import { focusIfFinePointer, makeUiIcon, scrollIntoViewSafe, showToast } from "toolbox-ui";
+import { focusIfFinePointer, makeUiIcon, scrollIntoViewSafe, showToast, tbIcon } from "toolbox-ui";
 import { startOrOpenDailyCheckin } from "../advisor.js";
 import { apiJson, loadAllData } from "../api.js";
 import {
@@ -125,18 +125,31 @@ export function renderEveningCheckinButton(info) {
   const btn = $("evening-checkin-btn");
   const lbl = $("evening-checkin-label");
   if (!btn || !lbl) return;
+  const iconEl = btn.querySelector("tb-icon");
   const completed = Boolean(info?.completed);
   const isEvening = Boolean(info?.is_evening);
   btn.classList.remove("btn-primary", "is-done");
   if (completed) {
-    lbl.textContent = "Checked In ✓";
+    if (iconEl) {
+      iconEl.setAttribute("name", "check");
+      iconEl.removeAttribute("size");
+    }
+    lbl.textContent = "Checked In";
     btn.classList.add("is-done");
     btn.title = "Reopen today's Evening Check-In thread";
   } else if (isEvening) {
+    if (iconEl) {
+      iconEl.setAttribute("name", "robot");
+      iconEl.setAttribute("size", "md");
+    }
     lbl.textContent = "Evening Check-In";
     btn.classList.add("btn-primary");
     btn.title = "Start or resume tonight's guided AI Check-In";
   } else {
+    if (iconEl) {
+      iconEl.setAttribute("name", "robot");
+      iconEl.setAttribute("size", "md");
+    }
     lbl.textContent = "Daily Check-In";
     btn.title = "Start a guided AI Check-In for today";
   }
@@ -697,7 +710,13 @@ export function renderDailyPlaybook(interventions) {
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = isDone ? "btn btn-ok btn-sm" : "btn btn-sm";
-    doneBtn.textContent = isDone ? "✓ Done" : "Done";
+    const doneLbl = document.createElement("span");
+    doneLbl.textContent = "Done";
+    if (isDone) {
+      doneBtn.append(tbIcon("check", "sm"), doneLbl);
+    } else {
+      doneBtn.append(doneLbl);
+    }
     doneBtn.title = isManualDone
       ? "Marked done manually — tap again to clear override"
       : iv.today_status === "on_track"
@@ -710,7 +729,9 @@ export function renderDailyPlaybook(interventions) {
     const missBtn = document.createElement("button");
     missBtn.type = "button";
     missBtn.className = isMissed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm";
-    missBtn.textContent = "Miss";
+    const missLbl = document.createElement("span");
+    missLbl.textContent = "Miss";
+    missBtn.append(missLbl);
     missBtn.title = isManualMiss
       ? "Marked missed manually — tap again to clear override"
       : "Mark missed for today";
@@ -745,9 +766,11 @@ export function renderDailyPlaybook(interventions) {
     row.append(top, meta);
     if (iv.regression_alert) {
       const warn = document.createElement("div");
-      warn.className = "text-warm";
+      warn.className = "text-warm regression-alert-line";
       warn.style.fontSize = "0.8rem";
-      warn.textContent = `⚠ ${iv.regression_alert.message}`;
+      const warnText = document.createElement("span");
+      warnText.textContent = iv.regression_alert.message;
+      warn.append(tbIcon("alert", "sm"), warnText);
       row.append(warn);
     }
     list.append(row);

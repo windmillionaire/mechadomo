@@ -62,6 +62,9 @@ def create_vital(
             notes=req.notes,
         )
         if req.energy is not None:
+            chk_thr = db.get_checkin_thread(user["id"], ld)
+            if chk_thr:
+                db.mark_checkin_thread_completed(user["id"], chk_thr["id"])
             fire_push_mark_done(push, user["id"], "evening", ld)
         fire_push_daily_summary(db, push, user["id"], tz)
         return row

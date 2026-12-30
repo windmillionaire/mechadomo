@@ -14,7 +14,8 @@ from app.parsers import now_in_tz
 from app.prompts import (
     StreamingProposalSanitizer,
     build_advisor_prompt,
-    build_daily_checkin_prompt,
+    build_instant_checkin_content,
+    build_today_checkin_context,
     build_weekly_review_prompt,
     extract_proposals_from_response,
 )
@@ -188,11 +189,11 @@ def register_health_advisor_routes(app: FastAPI) -> None:
         custom_prompt = load_custom_prompt(cur_cfg.data_dir)
         msg_text = body.message.strip()
 
+        is_checkin_thread = (thread or {}).get("kind") == "daily_checkin"
         request.state.health_checkin_followup_day = (
-            str((thread or {}).get("checkin_date") or dashboard["today"])
-            if (thread or {}).get("kind") == "daily_checkin" and is_followup
-            else ""
+            str((thread or {}).get("checkin_date") or dashboard["today"]) if is_checkin_thread else ""
         )
+        checkin_ctx = build_today_checkin_context(dashboard) if is_checkin_thread else ""
 
         prompt = build_advisor_prompt(
             user_message=msg_text,
@@ -200,6 +201,7 @@ def register_health_advisor_routes(app: FastAPI) -> None:
             dashboard=dashboard,
             is_followup=is_followup,
             custom_prompt=custom_prompt,
+            extra_context=checkin_ctx,
         )
 
         def _build_recovery_prompt() -> str:
@@ -209,6 +211,7 @@ def register_health_advisor_routes(app: FastAPI) -> None:
                 dashboard=dashboard,
                 is_followup=False,
                 custom_prompt=load_custom_prompt(cur_cfg.data_dir),
+                extra_context=checkin_ctx,
             )
             transcript = format_recovery_transcript(prior_msgs)
             return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
@@ -399,10 +402,8 @@ async def start_daily_checkin(
 ) -> StreamingResponse:
     cfg = get_settings(request)
     db = get_db(request)
-    proxy = _HealthRunnerProxy(request.app)
     body = req or DailyCheckinRequest()
     uid = user["id"]
-    auth_mode = proxy.auth_mode_for_role(user["role"])
 
     def _prepare() -> dict[str, Any]:
         profile = db.get_profile(uid)
@@ -429,24 +430,27 @@ async def start_daily_checkin(
                 "proposals": db.list_proposals(uid, th["id"]),
             }
 
-        check_usage_limits(db, cfg, user, auth_mode)
-        db.append_message(uid, th["id"], role="user", content="Evening Check-In", auto_title=False)
-        ws_dir, dash = export_user_workspace(db, cfg, uid, tz_name=tz)
-        prompt_txt = build_daily_checkin_prompt(
+        _, dash = export_user_workspace(db, cfg, uid, tz_name=tz)
+        content_md, raw_proposals = build_instant_checkin_content(
             profile=profile,
             dashboard=dash,
             current_time_str=now_local.strftime("%H:%M"),
-            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
-        mdl = cfg.resolve_auto_model(user["role"], "chat") if body.model in {"", "auto"} else body.model
-        eff = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
+        msg = db.append_message(
+            uid,
+            th["id"],
+            role="assistant",
+            content=content_md,
+            proposals=raw_proposals,
+            model="instant",
+            auto_title=False,
+        )
         return {
             "reused": False,
             "thread": th,
-            "workspace_dir": ws_dir,
-            "prompt": prompt_txt,
-            "model": mdl,
-            "effort": eff,
+            "message": msg,
+            "proposals": list(msg.get("proposals") or []),
+            "content": content_md,
         }
 
     prep = await asyncio.to_thread(_prepare)
@@ -465,69 +469,43 @@ async def start_daily_checkin(
         return StreamingResponse(_reuse_stream(), media_type="text/event-stream")
 
     th = prep["thread"]
-    ws = prep["workspace_dir"]
-    prompt = prep["prompt"]
-    model = prep["model"]
-    effort = prep["effort"]
-    turn_id = new_id("dchk")
+    msg = prep["message"]
+    saved_props = prep["proposals"]
+    content_md = prep["content"]
 
-    def _persist_done(ev: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
-        clean_md = str(ev.get("clean_text") or "")
-        raw_proposals = list(ev.get("proposals") or [])
-        used_model = str(ev.get("model") or model)
-        msg = db.append_message(
-            uid,
-            th["id"],
-            role="assistant",
-            content=clean_md,
-            proposals=raw_proposals,
-            tool_trace=ev.get("steps") or [],
-            model=used_model,
-            auto_title=False,
-        )
-        conv_id = str(ev.get("conversation_id") or "")
-        if conv_id:
-            db.update_thread_conversation_id(uid, th["id"], conv_id)
-        db.record_usage(
-            uid,
-            workflow="daily_checkin",
-            model=used_model,
-            auth_mode=str(ev.get("auth_mode") or auth_mode),
-            usage=ev.get("usage"),
-        )
-        return msg, list(msg.get("proposals") or []), used_model
-
-    async def _stream() -> AsyncIterator[str]:
+    async def _instant_stream() -> AsyncIterator[str]:
         yield format_sse_event({"type": "thread", "thread": th})
-        async for ev in proxy.stream_turn(
-            scope_id=uid,
-            turn_id=turn_id,
-            user_id=uid,
-            user_role=user["role"],
-            workspace_dir=ws,
-            prompt=prompt,
-            model=model,
-            effort=effort,
-            active_tab="today",
-        ):
-            if ev["type"] == "done":
-                msg, saved_props, used_model = await asyncio.to_thread(_persist_done, ev)
-                yield format_sse_event(
-                    {
-                        "type": "done",
-                        "thread": th,
-                        "message": msg,
-                        "proposals": saved_props,
-                        "model": used_model,
-                        "duration_seconds": ev.get("duration_seconds", 0),
-                        "elapsed_ms": ev.get("elapsed_ms", 0),
-                    }
-                )
-            else:
-                yield format_sse_event(ev)
+        yield format_sse_event({"type": "delta", "content": content_md})
+        yield format_sse_event(
+            {
+                "type": "done",
+                "thread": th,
+                "message": msg,
+                "proposals": saved_props,
+                "model": "instant",
+                "duration_seconds": 0,
+                "elapsed_ms": 0,
+            }
+        )
 
     return StreamingResponse(
-        _stream(),
+        _instant_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/api/advisor/daily-checkin/complete")
+def complete_daily_checkin(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    uid = user["id"]
+    tz = user_tz(request, db, uid)
+    today_str = today_in_tz(tz).isoformat()
+    th = db.get_checkin_thread(uid, today_str)
+    if th:
+        db.mark_checkin_thread_completed(uid, th["id"])
+    fire_push_mark_done(get_push(request), uid, "evening", today_str)
+    return {"ok": True, "date": today_str, "thread_id": th["id"] if th else ""}

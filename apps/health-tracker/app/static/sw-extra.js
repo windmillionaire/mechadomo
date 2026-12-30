@@ -34,7 +34,6 @@
       body: "Tap for today's rundown & energy check-in.",
       url: "/#tab=today&checkin=1",
       tag: "health-reminder",
-      icon: "/static/icon-192.png",
       badge: "/static/badge-96.png",
       rule_id: "evening",
     };
@@ -55,7 +54,6 @@
     }
     const options = {
       body: String(data.body || ""),
-      icon: String(data.icon || "/static/icon-192.png"),
       badge: String(data.badge || "/static/badge-96.png"),
       tag: String(data.tag || "health-reminder"),
       renotify: true,
@@ -64,6 +62,9 @@
         rule_id: String(data.rule_id || ""),
       },
     };
+    if (data.icon) {
+      options.icon = String(data.icon);
+    }
     event.waitUntil(sw.registration.showNotification(String(data.title || "Health Tracker"), options));
   });
 

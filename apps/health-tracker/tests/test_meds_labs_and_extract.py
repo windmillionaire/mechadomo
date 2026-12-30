@@ -223,8 +223,22 @@ def test_lab_prompt_sanitization_aliases_upsert_and_doctor_summary(tmp_path: Pat
     assert p_res.status_code == 200
     assert p_res.json()["notes"] == "Non-fasting sample"
 
-    # Doctor Summary formats one-sided ranges cleanly
-    doc = client.get("/api/doctor-summary?days=90").json()
+    # Doctor Summary omits labs by default (clinicians already have labs they ordered)
+    doc_default = client.get("/api/doctor-summary?days=90").json()
+    assert doc_default["labs_mode"] == "none"
+    assert doc_default["recent_labs"] == []
+    assert doc_default["labs_total_count"] == 6
+    assert "Recent Lab Results" not in doc_default["markdown"]
+
+    # Abnormal-only mode includes only flagged biomarkers
+    doc_abn = client.get("/api/doctor-summary?days=30&labs_mode=abnormal").json()
+    assert doc_abn["days"] == 30
+    assert doc_abn["labs_mode"] == "abnormal"
+    assert all(lb["flag"] != "normal" for lb in doc_abn["recent_labs"])
+
+    # All-labs mode includes all labs and formats one-sided ranges cleanly
+    doc = client.get("/api/doctor-summary?days=90&labs_mode=all").json()
+    assert doc["labs_mode"] == "all"
     assert "(ref <1.1)" in doc["markdown"]
     assert "(ref >60)" in doc["markdown"]
     assert "Non-fasting sample" in doc["markdown"]

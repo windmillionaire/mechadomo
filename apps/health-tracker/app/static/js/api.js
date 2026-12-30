@@ -1,6 +1,6 @@
 /* Health Tracker — API Client, Undoable Deletes, Data Loading, Export & Hash State */
 
-import { ariaNotify, flushPendingUndoCommits, renderMarkdown, showToast, showUndoToast } from "toolbox-ui";
+import { ariaNotify, flushPendingUndoCommits, showToast, showUndoToast } from "toolbox-ui";
 import { $, beginAppBusy, endAppBusy, localIsoDate, setOmniStatus, setText, tzHeaders } from "./dom.js";
 import { appHooks, pendingDeletes, state } from "./state.js";
 
@@ -132,10 +132,14 @@ export async function loadAllData() {
 }
 
 export async function loadDoctorSummary() {
+  const days = Number(state.doctorDays) || 90;
+  const labsMode = state.doctorLabsMode || "none";
   try {
-    const doc = await apiJson("/api/doctor-summary?days=90");
+    const doc = await apiJson(
+      `/api/doctor-summary?days=${encodeURIComponent(String(days))}&labs_mode=${encodeURIComponent(labsMode)}`,
+    );
     state.doctorSummary = doc;
-    renderMarkdown($("doctor-summary-body"), doc.markdown || "");
+    appHooks.renderDoctorSummary?.(doc);
   } catch (err) {
     setText("doctor-summary-body", `Could not load summary: ${err.message}`);
   }

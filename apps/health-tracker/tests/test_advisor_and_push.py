@@ -210,11 +210,6 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
         lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
     )
 
-    checkin_greeting = (
-        "Nice work logging your morning walk! A couple quick wrap-up questions for tonight:\n"
-        "1. Did you take an evening BP reading?\n"
-        "2. What did you have for dinner and how were energy/mood/stress?"
-    )
     checkin_reply = (
         "Got it — here's your 1-click Evening Check-In card:\n\n"
         "```health-proposal\n"
@@ -268,7 +263,7 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     class CheckinRunner(FakeRunner):
         async def run_turn(self, **kwargs: Any):
             self.turn_calls.append(kwargs)
-            reply = checkin_greeting if len(self.turn_calls) == 1 else checkin_reply
+            reply = checkin_reply
             yield {"type": "delta", "content": reply}
             yield {
                 "type": "done",
@@ -288,8 +283,19 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     _login(client)
     hdrs = {"X-Timezone": "America/Los_Angeles"}
 
-    # Seed sample data (gives 14-day routine baseline!) + add bedtime med & habit
+    # Seed sample data (gives 14-day routine baseline!) + add bedtime med, 0-min workout, & habit
     assert client.post("/api/sample/seed", headers=hdrs).status_code == 200
+    workout = client.post(
+        "/api/entries",
+        headers=hdrs,
+        json={
+            "entry_type": "activity",
+            "title": "Pull Day (Fitbod)",
+            "local_date": "2026-12-24",
+            "occurred_at": "2026-12-24T12:15",
+            "metrics": {"duration_min": 0, "active_kcal": 210},
+        },
+    ).json()
     client.post(
         "/api/interventions",
         headers=hdrs,
@@ -308,23 +314,30 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     assert dash["evening_checkin"]["completed"] is False
     nudge_ids = [n["id"] for n in dash["nudges"]]
     assert "evening_checkin" in nudge_ids
+    assert "subjective_checkin" not in nudge_ids
     assert dash["routine_baseline"]["bp_days"] >= 3
 
-    # 1. Start Daily Check-In -> streams greeting and creates daily_checkin thread
+    # 1. Start Daily Check-In -> instant deterministic overview table + Turn-1 Yes/No cards (ZERO LLM calls!)
     res1 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
     assert res1.status_code == 200
     events1 = [
         json.loads(line[6:]) for line in res1.text.splitlines() if line.startswith("data: ")
     ]
-    assert any(e.get("type") == "done" for e in events1)
-    assert len(runner.turn_calls) == 1
-    checkin_prompt = runner.turn_calls[0]["prompt"]
-    assert "My 14-Day Usual Logging Rhythm" in checkin_prompt
-    assert "Today's Rundown" in checkin_prompt
-    assert "Today's Energy" in checkin_prompt
-    assert "not** ask for Mood or Stress" in checkin_prompt
-    assert "subjective_checkin" not in nudge_ids
+    done1 = next(e for e in events1 if e.get("type") == "done")
+    assert done1["model"] == "instant"
+    assert len(runner.turn_calls) == 0
+    overview_md = done1["message"]["content"]
+    assert "| Today | Summary |" in overview_md
+    assert "Pull Day (Fitbod)" in overview_md
+    assert "_Open:_" not in overview_md
+    turn1_props = done1["proposals"]
+    assert turn1_props, "Instant check-in should emit Turn-1 Yes/No proposal cards for due meds/habits"
+    assert all(p.get("meta", {}).get("confirm_style") == "yes_no" for p in turn1_props)
     thread_id = next(e["thread"]["id"] for e in events1 if e.get("type") == "thread")
+
+    # Completing check-in via Done endpoint marks it completed cleanly
+    comp_res = client.post("/api/advisor/daily-checkin/complete", headers=hdrs)
+    assert comp_res.status_code == 200 and comp_res.json()["ok"] is True
 
     # 2. Second click on same day reuses existing check-in thread without new LLM turn
     res2 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
@@ -332,22 +345,27 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
         json.loads(line[6:]) for line in res2.text.splitlines() if line.startswith("data: ")
     ]
     assert any(e.get("type") == "reused" for e in events2)
-    assert len(runner.turn_calls) == 1
+    assert len(runner.turn_calls) == 0
 
-    # 3. User replies in check-in thread -> advisor emits log_checkin_items + set_nudge proposals
+    # 3. User sends follow-up in check-in thread -> prompt includes Today's Check-In Context + entry IDs
     res3 = client.post(
         f"/api/advisor/threads/{thread_id}/chat",
         headers=hdrs,
         json={"message": "BP 122/78, salmon & broccoli at 6:45, bedtime meds, energy 4 mood 5 stress 2"},
     )
     assert res3.status_code == 200
+    assert len(runner.turn_calls) == 1
+    assert "Today's Check-In Context (2026-12-24)" in runner.turn_calls[0]["prompt"]
+    assert workout["id"] in runner.turn_calls[0]["prompt"]
+
     detail = client.get(f"/api/advisor/threads/{thread_id}", headers=hdrs).json()
-    props = {p["action"]: p for p in detail["proposals"]}
-    assert "log_checkin_items" in props
-    assert "set_nudge" in props
+    followup_log_prop = next(
+        p for p in detail["proposals"] if p["action"] == "log_checkin_items" and p.get("title") == "Save Evening Check-In"
+    )
+    nudge_prop = next(p for p in detail["proposals"] if p["action"] == "set_nudge")
 
     # 4. Apply log_checkin_items -> logs meal, PM BP, checkin, bedtime med, habit & marks evening done
-    ap = client.post(f"/api/advisor/proposals/{props['log_checkin_items']['id']}/apply", headers=hdrs)
+    ap = client.post(f"/api/advisor/proposals/{followup_log_prop['id']}/apply", headers=hdrs)
     assert ap.status_code == 200, ap.text
     logged = ap.json()["result"]["logged"]
     assert len(logged["entries"]) == 1
@@ -358,8 +376,41 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     assert len(logged["med_stack_events"]) >= 1
     assert len(logged["intervention_checkins"]) == 1
 
+    # 5. Verify entry_updates patches existing workout in place (preserving active_kcal) + 10s Undo reverts it
+    upd_prop_msg = app.state.db.append_message(
+        detail["thread"]["user_id"],
+        thread_id,
+        role="assistant",
+        content="Updated workout duration.",
+        proposals=[
+            {
+                "action": "log_checkin_items",
+                "title": "Update Pull Day duration",
+                "summary": "Set Pull Day (Fitbod) to 45 min.",
+                "payload": {
+                    "local_date": "2026-12-24",
+                    "entry_updates": [{"entry_id": workout["id"], "metrics": {"duration_min": 45}}],
+                },
+            }
+        ],
+        auto_title=False,
+    )
+    upd_prop_id = upd_prop_msg["proposals"][0]["id"]
+    ap_upd = client.post(f"/api/advisor/proposals/{upd_prop_id}/apply", headers=hdrs)
+    assert ap_upd.status_code == 200, ap_upd.text
+    patched_w = app.state.db.get_entry(detail["thread"]["user_id"], workout["id"])
+    assert patched_w is not None
+    assert patched_w["metrics"]["duration_min"] == 45
+    assert patched_w["metrics"]["active_kcal"] == 210
+
+    undo_upd = client.post(f"/api/advisor/proposals/{upd_prop_id}/undo", headers=hdrs)
+    assert undo_upd.status_code == 200, undo_upd.text
+    reverted_w = app.state.db.get_entry(detail["thread"]["user_id"], workout["id"])
+    assert reverted_w is not None
+    assert reverted_w["metrics"]["duration_min"] == 0
+
     # Apply set_nudge -> shows up in dashboard nudges and can be deleted via DELETE /api/nudges/{id}
-    ap_nudge = client.post(f"/api/advisor/proposals/{props['set_nudge']['id']}/apply", headers=hdrs)
+    ap_nudge = client.post(f"/api/advisor/proposals/{nudge_prop['id']}/apply", headers=hdrs)
     assert ap_nudge.status_code == 200
     nudge_id = ap_nudge.json()["result"]["nudge"]["id"]
 

@@ -3,7 +3,7 @@
 export const LB_PER_KG = 2.20462;
 export const CM_PER_IN = 2.54;
 export const KM_PER_MI = 1.60934;
-export const VALID_TABS = ["today", "playbook", "trends", "meds", "doctor", "settings"];
+export const VALID_TABS = ["today", "playbook", "trends", "meds", "settings"];
 export const VALID_DAYS = new Set([14, 30, 90]);
 export const LOWER_IS_BETTER_METRICS = new Set(["bp_systolic", "bp_diastolic", "weight_lb", "stress", "glucose_mg_dl"]);
 
@@ -150,6 +150,8 @@ export const state = {
   labs: [],
   protocols: [],
   doctorSummary: null,
+  doctorDays: 90,
+  doctorLabsMode: "none",
   reviews: [],
   threads: [],
   activeThreadId: "",

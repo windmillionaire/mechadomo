@@ -227,7 +227,9 @@ export function renderTimeline() {
           const approveBtn = document.createElement("button");
           approveBtn.type = "button";
           approveBtn.className = "btn btn-ok btn-sm";
-          approveBtn.textContent = "✓ Approve";
+          const approveLbl = document.createElement("span");
+          approveLbl.textContent = "Approve";
+          approveBtn.append(tbIcon("check", "sm"), approveLbl);
           approveBtn.addEventListener("click", async () => {
             approveBtn.disabled = true;
             try {

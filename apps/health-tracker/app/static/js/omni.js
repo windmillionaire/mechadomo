@@ -146,17 +146,6 @@ export function clearAttachedFiles() {
   renderAttachedFileChips();
 }
 
-export function isInstalledPwaMode() {
-  try {
-    if (window.matchMedia?.("(display-mode: standalone)")?.matches) return true;
-    if (window.matchMedia?.("(display-mode: minimal-ui)")?.matches) return true;
-    if (window.matchMedia?.("(display-mode: window-controls-overlay)")?.matches) return true;
-  } catch {
-    /* ignore */
-  }
-  return Boolean(/** @type {Navigator & { standalone?: boolean }} */ (window.navigator)?.standalone);
-}
-
 export function consumeShareQueryParams() {
   try {
     const url = new URL(window.location.href);
@@ -213,7 +202,7 @@ export async function enqueueItemsOffline({
   localDate,
   occurredAt,
   keepLab,
-  allowRawImage = false,
+  allowRawImage = true,
 }) {
   if (!queued.length) {
     await enqueuePendingLog(
@@ -265,55 +254,37 @@ export async function submitOmniPayload({
   const isDelayedShare = fromShare && sharedAtMs > 0 && Date.now() - sharedAtMs > 2 * 60 * 1000;
   const shareTimeLabel = fromShare ? formatSharedTimeLabel(occurredAt, sharedAtMs) : "";
   const shareNote = isDelayedShare && shareTimeLabel ? ` · shared ${shareTimeLabel}` : "";
-  const verbPrefix = fromShare ? "Auto-logging shared screenshot" : "Extracting from screenshot";
 
   const initialBusy =
     queued.length > 1
-      ? {
-          phaseText: `${fromShare ? "Auto-logging" : "Processing"} ${queued.length} ${fromShare ? "shared screenshots" : "attachments"}…`,
-          buttonLabel: `Uploading 1/${queued.length}…`,
-          progressLabel: `Uploading ${queued.length} attachments`,
-          slowPhaseText: "",
-        }
-      : hasPdf
-        ? {
-            phaseText: "Extracting lab results from PDF…",
-            buttonLabel: "Extracting…",
-            progressLabel: "Extracting lab results from PDF",
-            slowPhaseText: "Reading lab PDF with AI…",
-          }
-        : queued.length
-          ? {
-              phaseText: `${verbPrefix}…`,
-              buttonLabel: "Extracting…",
-              progressLabel: "Extracting metrics from screenshot",
-              slowPhaseText: "Analyzing screenshot with AI…",
-            }
-          : {
-              phaseText: "Parsing & saving…",
-              buttonLabel: "Logging…",
-              progressLabel: "Logging health entry",
-              slowPhaseText: "Analyzing entry with AI…",
-            };
+      ? { buttonLabel: `Uploading 1/${queued.length}…` }
+      : queued.length
+        ? { buttonLabel: "Extracting…" }
+        : { buttonLabel: "Logging…" };
 
   let finalStatus = null;
   setOmniBusy(true, initialBusy);
 
-  let rawImageConsent = Boolean(allowRawImage);
+  let rawPdfConsent = Boolean(allowRawImage);
 
   const owner = state.user?.id || "";
   const clientIds = Array.from(
     { length: queued.length || 1 },
     () => globalThis.crypto?.randomUUID?.() || `q_${Date.now()}_${Math.random().toString(36).slice(2)}`,
   );
-  const submitOne = async (partText, fileObj, index = 0, forceRawConsent = rawImageConsent) => {
+  const submitOne = async (partText, fileObj, index = 0, forceRawConsent = null) => {
+    const isPdfFile = Boolean(
+      fileObj && (fileObj.type === "application/pdf" || (fileObj.name || "").toLowerCase().endsWith(".pdf")),
+    );
+    // Omni-Log images are sent directly without an extra prompt; scanned (unscrubbed) PDFs still confirm if needed.
+    const sendRaw = forceRawConsent !== null ? Boolean(forceRawConsent) : isPdfFile ? rawPdfConsent : Boolean(fileObj);
     const fd = new FormData();
     fd.append("client_id", clientIds[index]);
     fd.append("text", partText);
     fd.append("local_date", localDate);
     fd.append("occurred_at", occurredAt);
     fd.append("keep_lab_file", keepLab ? "true" : "false");
-    fd.append("allow_raw_image", forceRawConsent ? "true" : "false");
+    fd.append("allow_raw_image", sendRaw ? "true" : "false");
     if (fileObj) {
       fd.append("file", fileObj, fileObj.name || "screenshot.png");
     }
@@ -350,15 +321,13 @@ export async function submitOmniPayload({
     if (!resp.ok) {
       const errBody = await resp.json().catch(() => ({}));
       const detail = errBody.detail || `Failed (${resp.status})`;
-      if (resp.status === 400 && !forceRawConsent && String(detail).includes("allow_raw_image")) {
-        const approved = await confirmRawImageUpload(
-          fileObj?.name?.toLowerCase().endsWith(".pdf") ? "scanned lab PDF" : "medical screenshot",
-        );
+      if (resp.status === 400 && !sendRaw && String(detail).includes("allow_raw_image")) {
+        const approved = await confirmRawImageUpload(isPdfFile ? "scanned lab PDF" : "unscrubbed document");
         if (approved) {
-          rawImageConsent = true;
+          rawPdfConsent = true;
           return submitOne(partText, fileObj, index, true);
         }
-        throw new Error("Cancelled — raw image/PDF was not sent to Gemini.");
+        throw new Error("Cancelled — unscrubbed document was not sent to Gemini.");
       }
       throw new Error(detail);
     }
@@ -384,7 +353,7 @@ export async function submitOmniPayload({
         localDate,
         occurredAt,
         keepLab,
-        allowRawImage: rawImageConsent,
+        allowRawImage: true,
       });
       if (!fromShare) {
         $("omni-input").value = "";
@@ -450,11 +419,7 @@ export async function submitOmniPayload({
             });
           }
         }
-        updateOmniBusy({
-          phaseText: "Updating dashboard…",
-          buttonLabel: "Refreshing…",
-          slowPhaseText: "",
-        });
+        updateOmniBusy({ buttonLabel: "Refreshing…" });
         await loadAllData();
         return { ok: true, queuedOffline: false };
       } catch (err) {
@@ -471,7 +436,7 @@ export async function submitOmniPayload({
             localDate,
             occurredAt,
             keepLab,
-            allowRawImage: rawImageConsent,
+            allowRawImage: true,
           });
           if (!fromShare) {
             $("omni-input").value = "";
@@ -491,7 +456,7 @@ export async function submitOmniPayload({
       }
     }
 
-    // Multi-file sequential batch with live determinate progress & partial-failure preservation
+    // Multi-file sequential batch with partial-failure preservation
     let totalSaved = 0;
     let purgedCount = 0;
     let abortedAuth = false;
@@ -501,21 +466,13 @@ export async function submitOmniPayload({
     const errors = [];
     for (let i = 0; i < queued.length; i += 1) {
       const item = queued[i];
-      updateOmniBusy({
-        phaseText: `${fromShare ? "Auto-logging shared screenshot" : "Processing attachment"} ${i + 1} of ${queued.length} (${item.file.name || "image"})…`,
-        buttonLabel: `Uploading ${i + 1}/${queued.length}…`,
-        progressLabel: `Processing attachment ${i + 1} of ${queued.length}`,
-        progressValue: i + 0.15,
-        progressMax: queued.length,
-        slowPhaseText: "",
-      });
+      updateOmniBusy({ buttonLabel: `Uploading ${i + 1}/${queued.length}…` });
       try {
         const res = await submitOne(i === 0 ? text : "", item.file, i);
         const c = res.created || {};
         totalSaved +=
           (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
         if (res.screenshot_purged) purgedCount += 1;
-        updateOmniBusy({ progressValue: i + 1, progressMax: queued.length });
       } catch (err) {
         if (err?.isAuthError) {
           abortedAuth = true;
@@ -536,7 +493,7 @@ export async function submitOmniPayload({
             localDate,
             occurredAt,
             keepLab,
-            allowRawImage: rawImageConsent,
+            allowRawImage: true,
           });
           queuedOfflineCount += rest.length;
           await appHooks.refreshOfflineQueueBanner();
@@ -578,13 +535,7 @@ export async function submitOmniPayload({
           { tone: "ok" },
         );
       }
-      updateOmniBusy({
-        phaseText: "Updating dashboard…",
-        buttonLabel: "Refreshing…",
-        progressValue: queued.length,
-        progressMax: queued.length,
-        slowPhaseText: "",
-      });
+      updateOmniBusy({ buttonLabel: "Refreshing…" });
       await loadAllData();
       return { ok: true, queuedOffline: queuedOfflineCount > 0 };
     }
@@ -601,11 +552,7 @@ export async function submitOmniPayload({
     showToast(`${failedIds.size} attachment${failedIds.size === 1 ? "" : "s"} failed — kept queued for retry.`, {
       tone: "danger",
     });
-    updateOmniBusy({
-      phaseText: "Updating dashboard…",
-      buttonLabel: "Refreshing…",
-      slowPhaseText: "",
-    });
+    updateOmniBusy({ buttonLabel: "Refreshing…" });
     await loadAllData();
     return { ok: false, failedFiles, error: errors[0] };
   } catch (err) {
@@ -629,17 +576,6 @@ export async function handleOmniSubmit(e) {
     setOmniStatus("Type an entry or paste/attach screenshot(s) or lab PDF(s) first.", { tone: "warm" });
     return;
   }
-  let allowRawImage = false;
-  if (queued.some((q) => !q.isPdf)) {
-    const ok = await confirmRawImageUpload(
-      queued.length > 1 ? "set of medical screenshots" : "medical screenshot",
-    );
-    if (!ok) {
-      setOmniStatus("Upload cancelled — raw image was not sent to Gemini.", { tone: "warm" });
-      return;
-    }
-    allowRawImage = true;
-  }
   const ts = state.pendingShareTimestamp;
   await submitOmniPayload({
     text,
@@ -647,7 +583,7 @@ export async function handleOmniSubmit(e) {
     localDate: ts?.localDate || localIsoDate(),
     occurredAt: ts?.occurredAt || localIsoDatetime(),
     keepLab: $("omni-keep-lab").checked,
-    allowRawImage,
+    allowRawImage: false,
     fromShare: false,
     sharedAtMs: ts?.sharedAtMs || 0,
   });
@@ -678,8 +614,9 @@ export async function drainPendingShares({ mode = "online" } = {}) {
     if (!pendingMetas.length) return;
 
     appHooks.switchTab("today", { syncHash: true, replaceHash: true });
-    const allowAutoSubmit = mode === "offline" || isInstalledPwaMode();
 
+    let stagedCount = 0;
+    let firstTs = null;
     for (const meta of pendingMetas) {
       const share = await loadPendingShare(meta.share_id);
       if (!share || !share.files?.length) {
@@ -691,85 +628,25 @@ export async function drainPendingShares({ mode = "online" } = {}) {
       const occurredAt = share.occurred_at || localIsoDatetime();
       const sharedAtMs = Number(share.shared_at_ms) || 0;
 
-      if (!allowAutoSubmit) {
-        // Non-standalone browser tab: stage in Omni-Log composer instead of auto-submitting (CSRF guard)
-        addAttachedFiles(share.files);
+      // Always stage shared image(s) in Omni-Log so the user can add text notes before submitting
+      const added = addAttachedFiles(share.files);
+      stagedCount += added || share.files.length;
+      if (!firstTs) {
+        firstTs = { localDate, occurredAt, sharedAtMs };
+      }
+      if (!state.pendingShareTimestamp) {
         state.pendingShareTimestamp = { localDate, occurredAt, sharedAtMs };
-        await deletePendingShare(meta.share_id);
-        const timeLabel = formatSharedTimeLabel(occurredAt, sharedAtMs);
-        const timeNote = timeLabel ? ` (shared ${timeLabel})` : "";
-        setOmniStatus(`Shared screenshot attached${timeNote} — tap Log Entry to submit.`);
-        showToast(`Shared screenshot ready in Omni-Log${timeNote}.`, { tone: "ok" });
-        continue;
       }
-
-      const queued = share.files.map((file, idx) => ({
-        id: `shr_att_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-        file,
-        dataUrl: "",
-        isPdf: false,
-      }));
-
-      // Show live thumbnail preview in Omni-Log while online auto-submit is in progress
-      const previewIds = new Set();
-      if (mode === "online" && !state.attachedFiles.length) {
-        for (const item of queued) {
-          previewIds.add(item.id);
-          state.attachedFiles.push(item);
-          compressImageToDataUrl(item.file)
-            .then((dataUrl) => {
-              item.dataUrl = dataUrl;
-              renderAttachedFileChips();
-            })
-            .catch(() => {});
-        }
-        renderAttachedFileChips();
-      }
-
-      let shareRawConsent = false;
-      if (mode === "online") {
-        shareRawConsent = await confirmRawImageUpload(
-          share.files.length > 1 ? "set of shared screenshots" : "shared screenshot",
-        );
-        if (!shareRawConsent) {
-          addAttachedFiles(share.files);
-          state.pendingShareTimestamp = { localDate, occurredAt, sharedAtMs };
-          await deletePendingShare(meta.share_id);
-          setOmniStatus("Shared screenshot staged in Omni-Log — tap Log Entry when ready to send.", { tone: "warm" });
-          continue;
-        }
-      }
-
-      const res = await submitOmniPayload({
-        text: "",
-        queued,
-        localDate,
-        occurredAt,
-        keepLab: false,
-        allowRawImage: shareRawConsent,
-        fromShare: true,
-        sharedAtMs,
-        forceOffline: mode === "offline",
-      });
-
-      if (previewIds.size) {
-        state.attachedFiles = state.attachedFiles.filter((x) => !previewIds.has(x.id));
-        renderAttachedFileChips();
-      }
-
-      if (res?.authRequired) {
-        // Leave in SHARE_CACHE so signing in automatically completes submission with original share time
-        await updateAuthShareNote();
-        break;
-      }
-
       await deletePendingShare(meta.share_id);
+    }
 
-      if (!res?.ok && res?.failedFiles?.length) {
-        // Keep failed screenshot attached in Omni-Log with original share timestamp for 1-tap retry
-        addAttachedFiles(res.failedFiles);
-        state.pendingShareTimestamp = { localDate, occurredAt, sharedAtMs };
-      }
+    if (stagedCount > 0 && firstTs) {
+      const timeLabel = formatSharedTimeLabel(firstTs.occurredAt, firstTs.sharedAtMs);
+      const timeNote = timeLabel ? ` (shared ${timeLabel})` : "";
+      const noun = stagedCount === 1 ? "Shared image" : `${stagedCount} shared images`;
+      const actionHint = mode === "offline" ? "add notes and tap Log Entry to queue offline" : "add notes if needed, then tap Log Entry";
+      setOmniStatus(`${noun} attached${timeNote} — ${actionHint}.`);
+      showToast(`${noun} ready in Omni-Log${timeNote}.`, { tone: "ok" });
     }
   } finally {
     _drainingShares = false;

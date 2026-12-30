@@ -315,13 +315,15 @@ def build_doctor_summary(
     interventions: list[dict[str, Any]],
     checkins: list[dict[str, Any]],
     days: int = 90,
+    labs_mode: str = "none",
     today: date | None = None,
 ) -> dict[str, Any]:
-    """Build a clean, clinician-ready 90-day health summary (JSON + printable Markdown)."""
+    """Build a clean, clinician-ready health summary (structured JSON + printable Markdown)."""
     ref = today or date.today()
     start_dt = ref - timedelta(days=days - 1)
     start_s = start_dt.isoformat()
     end_s = ref.isoformat()
+    eff_labs_mode = labs_mode if labs_mode in {"none", "abnormal", "all"} else "none"
 
     series = build_daily_series(entries, vitals, med_events, days=days, end_date=ref)
     eval_ints, _ = evaluate_interventions(interventions, checkins, series, today=ref)
@@ -337,6 +339,7 @@ def build_doctor_summary(
     bp_pm = [v for v in bp_rows if v not in bp_am]
     elevated_cnt = sum(1 for v in bp_rows if (v["systolic"] >= 130 or (v.get("diastolic") or 0) >= 80))
     urgent_cnt = sum(1 for v in bp_rows if (v["systolic"] >= 180 or (v.get("diastolic") or 0) >= 120))
+    bp_pulses = [float(v["pulse"]) for v in bp_rows if v.get("pulse") is not None]
 
     def _bp_stat(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not rows:
@@ -347,11 +350,28 @@ def build_doctor_summary(
             "avg_dia": round(mean(float(r["diastolic"]) for r in rows), 1),
             "max_sys": max(int(r["systolic"]) for r in rows),
             "min_sys": min(int(r["systolic"]) for r in rows),
+            "max_dia": max(int(r["diastolic"]) for r in rows),
+            "min_dia": min(int(r["diastolic"]) for r in rows),
         }
 
-    w_points = [r["weight_lb"] for r in series if r["weight_lb"] is not None]
-    sleep_points = [r["sleep_hours"] for r in series if r["sleep_hours"] is not None]
-    active_days = [r["active_min"] for r in series if r["has_any_log"]]
+    bp_overall = _bp_stat(bp_rows)
+    bp_aha = classify_bp_aha(bp_overall["avg_sys"], bp_overall["avg_dia"]) if bp_overall else None
+
+    w_points = [float(r["weight_lb"]) for r in series if r["weight_lb"] is not None]
+    sleep_points = [float(r["sleep_hours"]) for r in series if r["sleep_hours"] is not None]
+    rhr_points = [float(r["resting_hr"]) for r in series if r.get("resting_hr") is not None]
+    hrv_points = [float(r["hrv_ms"]) for r in series if r.get("hrv_ms") is not None]
+    logged_series = [r for r in series if r["has_any_log"]]
+    active_days = [float(r["active_min"]) for r in logged_series]
+
+    meal_days = [r for r in series if (r.get("meal_count") or 0) > 0]
+    kcal_vals = [float(r["kcal_est"]) for r in meal_days if (r.get("kcal_est") or 0) > 0]
+    pro_vals = [float(r["protein_g"]) for r in meal_days if (r.get("protein_g") or 0) > 0]
+    sod_vals = [float(r["sodium_mg"]) for r in meal_days if (r.get("sodium_mg") or 0) > 0]
+    high_sod_days = sum(1 for r in meal_days if r.get("high_sodium_day"))
+    total_drinks = sum(float(r.get("std_drinks") or 0) for r in series)
+    alcohol_days = sum(1 for r in series if r.get("had_alcohol"))
+    weeks_in_window = max(1.0, len(logged_series) / 7.0) if logged_series else max(1.0, days / 7.0)
 
     # 30-day med adherence per active scheduled med
     cutoff_30 = (ref - timedelta(days=29)).isoformat()
@@ -379,6 +399,15 @@ def build_doctor_summary(
             }
         )
 
+    # Filter labs according to labs_mode (doctors usually already have labs they ordered)
+    abnormal_labs = [lb for lb in labs if str(lb.get("flag") or "normal").lower() != "normal"]
+    if eff_labs_mode == "all":
+        selected_labs = labs[:50]
+    elif eff_labs_mode == "abnormal":
+        selected_labs = abnormal_labs[:50]
+    else:
+        selected_labs = []
+
     # Top symptoms in window
     sym_counts = Counter(
         e["title"]
@@ -395,49 +424,79 @@ def build_doctor_summary(
         "window_start": start_s,
         "window_end": end_s,
         "days": days,
+        "labs_mode": eff_labs_mode,
+        "labs_total_count": len(labs),
+        "labs_abnormal_count": len(abnormal_labs),
         "profile": {
             "age": profile.get("age"),
             "sex": profile.get("sex"),
             "height_in": profile.get("height_in"),
+            "units": profile.get("units") or "us",
             "goals_text": profile.get("goals_text", ""),
         },
         "blood_pressure": {
-            "overall": _bp_stat(bp_rows),
+            "overall": bp_overall,
             "am": _bp_stat(bp_am),
             "pm": _bp_stat(bp_pm),
+            "avg_pulse": round(mean(bp_pulses)) if bp_pulses else None,
+            "aha_stage": bp_aha["stage"] if bp_aha else None,
+            "aha_tone": bp_aha["tone"] if bp_aha else None,
             "pct_ge_130_80": round((elevated_cnt / len(bp_rows)) * 100, 1) if bp_rows else None,
             "urgent_ge_180_120_count": urgent_cnt,
         },
         "weight": {
             "count": len(w_points),
-            "start_lb": w_points[0] if w_points else None,
-            "latest_lb": w_points[-1] if w_points else None,
+            "start_lb": round(w_points[0], 1) if w_points else None,
+            "latest_lb": round(w_points[-1], 1) if w_points else None,
+            "min_lb": round(min(w_points), 1) if w_points else None,
+            "max_lb": round(max(w_points), 1) if w_points else None,
             "change_lb": round(w_points[-1] - w_points[0], 1) if len(w_points) >= 2 else None,
         },
         "sleep": {
             "count": len(sleep_points),
             "avg_hours": round(mean(sleep_points), 2) if sleep_points else None,
             "nights_under_6h": sum(1 for s in sleep_points if s < 6.0),
+            "avg_rhr": round(mean(rhr_points)) if rhr_points else None,
+            "avg_hrv_ms": round(mean(hrv_points)) if hrv_points else None,
         },
         "activity": {
             "avg_daily_min": round(mean(active_days), 1) if active_days else None,
             "avg_weekly_min": round(mean(active_days) * 7, 0) if active_days else None,
         },
+        "nutrition": {
+            "logged_days": len(meal_days),
+            "avg_kcal": round(mean(kcal_vals)) if kcal_vals else None,
+            "avg_protein_g": round(mean(pro_vals)) if pro_vals else None,
+            "avg_sodium_mg": round(mean(sod_vals)) if sod_vals else None,
+            "high_sodium_days": high_sod_days,
+            "alcohol_days": alcohol_days,
+            "avg_weekly_drinks": round(total_drinks / weeks_in_window, 1) if logged_series else None,
+        },
         "active_medications": active_meds,
-        "recent_labs": labs[:30],
+        "recent_labs": selected_labs,
         "symptoms": top_symptoms,
         "playbook_interventions": [
-            {"title": i["title"], "effect": i["proven_effect_summary"], "adherence_30d": f"{i['adherence_30d_done']}/{i['adherence_30d_total']}"}
+            {
+                "title": i["title"],
+                "effect": i["proven_effect_summary"],
+                "adherence_30d": f"{i['adherence_30d_done']}/{i['adherence_30d_total']}",
+            }
             for i in playbook
         ],
         "active_experiments": [
-            {"title": i["title"], "start_date": i["start_date"], "delta": i["delta"], "unit": i["metric_unit"]}
+            {
+                "title": i["title"],
+                "start_date": i["start_date"],
+                "delta": i["delta"],
+                "unit": i["metric_unit"],
+                "metric_label": i["metric_label"],
+            }
             for i in testing
         ],
         "doctor_questions": profile.get("doctor_questions") or [],
     }
 
-    # Render clean printable Markdown
+    # Render clean printable Markdown matching the selected timeframe & labs_mode
     lines = [
         f"# Personal Health Summary ({start_s} to {end_s})",
         "",
@@ -457,11 +516,13 @@ def build_doctor_summary(
         lines.append(f"- **Goals:** {profile['goals_text']}")
 
     lines.extend(["", "## Blood Pressure"])
-    bp_ov = summary_data["blood_pressure"]["overall"]
-    if bp_ov:
+    if bp_overall:
+        stage_suffix = f" ({bp_aha['stage']})" if bp_aha else ""
+        pulse_suffix = f" · Avg pulse {summary_data['blood_pressure']['avg_pulse']} bpm" if summary_data["blood_pressure"]["avg_pulse"] else ""
         lines.append(
-            f"- **Overall ({bp_ov['count']} readings):** {bp_ov['avg_sys']}/{bp_ov['avg_dia']} mmHg "
-            f"(systolic range {bp_ov['min_sys']}–{bp_ov['max_sys']}; {summary_data['blood_pressure']['pct_ge_130_80']}% ≥130/80)"
+            f"- **Overall ({bp_overall['count']} readings):** {bp_overall['avg_sys']}/{bp_overall['avg_dia']} mmHg{stage_suffix}"
+            f" (systolic range {bp_overall['min_sys']}–{bp_overall['max_sys']}; "
+            f"{summary_data['blood_pressure']['pct_ge_130_80']}% ≥130/80{pulse_suffix})"
         )
         if summary_data["blood_pressure"]["am"]:
             am = summary_data["blood_pressure"]["am"]
@@ -478,7 +539,7 @@ def build_doctor_summary(
     if w_points:
         chg = summary_data["weight"]["change_lb"]
         chg_str = f" ({'+' if chg > 0 else ''}{chg} lb)" if chg is not None else ""
-        lines.append(f"- **Weight:** Latest {w_points[-1]} lb{chg_str} across {len(w_points)} weigh-ins")
+        lines.append(f"- **Weight:** Latest {summary_data['weight']['latest_lb']} lb{chg_str} across {len(w_points)} weigh-ins")
     if sleep_points:
         lines.append(
             f"- **Sleep:** Avg {summary_data['sleep']['avg_hours']} hrs/night "
@@ -486,6 +547,14 @@ def build_doctor_summary(
         )
     if summary_data["activity"]["avg_weekly_min"] is not None:
         lines.append(f"- **Activity:** ~{int(summary_data['activity']['avg_weekly_min'])} active min/week")
+    if summary_data["nutrition"]["avg_sodium_mg"] is not None or summary_data["nutrition"]["avg_weekly_drinks"] is not None:
+        nut_bits = []
+        if summary_data["nutrition"]["avg_sodium_mg"] is not None:
+            nut_bits.append(f"~{summary_data['nutrition']['avg_sodium_mg']:,} mg/d sodium")
+        if summary_data["nutrition"]["avg_weekly_drinks"] is not None:
+            nut_bits.append(f"~{summary_data['nutrition']['avg_weekly_drinks']} drinks/wk")
+        if nut_bits:
+            lines.append(f"- **Diet & Alcohol:** {' · '.join(nut_bits)}")
 
     lines.extend(["", "## Active Medications & Supplements"])
     if active_meds:
@@ -504,9 +573,10 @@ def build_doctor_summary(
     else:
         lines.append("- None recorded.")
 
-    if labs:
-        lines.extend(["", "## Recent Lab Results"])
-        for lb in labs[:50]:
+    if selected_labs:
+        lab_heading = "## Flagged Lab Results" if eff_labs_mode == "abnormal" else "## Recent Lab Results"
+        lines.extend(["", lab_heading])
+        for lb in selected_labs:
             flag_txt = f" **[{lb['flag'].upper()}]**" if lb.get("flag") and lb["flag"] != "normal" else ""
             ref_low = lb.get("ref_low")
             ref_high = lb.get("ref_high")

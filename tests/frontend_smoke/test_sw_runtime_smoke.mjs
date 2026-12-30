@@ -505,6 +505,8 @@ for (const spec of EXTRA_SW_APPS) {
       await sw.dispatchPush({ title: "Evening Check-in", body: "Log energy", url: "/#tab=today&checkin=1" });
       assert.equal(sw.notifications.length, 1);
       assert.equal(sw.notifications[0].title, "Evening Check-in");
+      assert.equal(sw.notifications[0].options.badge, "/static/badge-96.png");
+      assert.equal(sw.notifications[0].options.icon, undefined);
       await sw.dispatchNotificationClick({ data: { url: "/#tab=today&checkin=1" } });
       assert.equal(sw.postedClientMessages.at(-1)?.type, "OPEN_DAILY_CHECKIN");
 

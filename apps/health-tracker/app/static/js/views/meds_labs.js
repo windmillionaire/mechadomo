@@ -5,7 +5,14 @@ import { renderMiniSparkline } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
 import { $, detectClientTimezone, localIsoDate, setText } from "../dom.js";
-import { currentProfile, formatLabFlagLabel, formatMedScheduleLabel, getLabFlagToneClass } from "../format.js";
+import {
+  currentProfile,
+  formatLabFlagLabel,
+  formatMedScheduleLabel,
+  formatWeight,
+  formatWeightDelta,
+  getLabFlagToneClass,
+} from "../format.js";
 import { openEditLabDialog, openEditMedDialog } from "../modals/editors.js";
 import { CM_PER_IN, LB_PER_KG, pendingDeletes, state } from "../state.js";
 
@@ -707,4 +714,400 @@ export function renderMedsLabsProfile(prof) {
   $("prof-goals").value = prof.goals_text || "";
   $("prof-notes").value = prof.health_notes || "";
   $("prof-doc-q").value = (prof.doctor_questions || []).join("\n");
+}
+
+function fmtShortIsoDate(iso) {
+  const s = String(iso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+export function renderDoctorSummary(doc) {
+  const host = $("doctor-summary-body");
+  if (!host) return;
+  host.replaceChildren();
+  if (!doc) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Expand to generate your clinician brief.";
+    host.append(p);
+    return;
+  }
+
+  const prof = doc.profile || currentProfile();
+  const labsSel = $("doctor-labs-select");
+  if (labsSel) {
+    const abnCnt = Number(doc.labs_abnormal_count || 0);
+    const totCnt = Number(doc.labs_total_count || 0);
+    const abnOpt = labsSel.querySelector('option[value="abnormal"]');
+    const allOpt = labsSel.querySelector('option[value="all"]');
+    if (abnOpt) abnOpt.textContent = abnCnt ? `Flagged only (${abnCnt})` : "Flagged only";
+    if (allOpt) allOpt.textContent = totCnt ? `All labs (${totCnt})` : "All labs";
+  }
+
+  // 1. Header strip (window + profile metadata)
+  const head = document.createElement("div");
+  head.className = "doctor-brief-head";
+  const hTitle = document.createElement("div");
+  hTitle.className = "doctor-brief-title";
+  const hStrong = document.createElement("strong");
+  hStrong.textContent = `Health Summary · Last ${doc.days} Days`;
+  const rangeSpan = document.createElement("span");
+  rangeSpan.className = "muted num tiny";
+  rangeSpan.textContent = `${fmtShortIsoDate(doc.window_start)} – ${fmtShortIsoDate(doc.window_end)}`;
+  hTitle.append(hStrong, rangeSpan);
+  head.append(hTitle);
+
+  const metaBits = [];
+  if (prof.age) metaBits.push(`Age ${prof.age}`);
+  if (prof.sex) metaBits.push(String(prof.sex));
+  if (prof.height_in) {
+    const h = Number(prof.height_in);
+    metaBits.push(
+      prof.units === "metric"
+        ? `${Math.round(h * CM_PER_IN)} cm`
+        : `${Math.floor(h / 12)}'${Math.round(h % 12)}"`,
+    );
+  }
+  if (metaBits.length || prof.goals_text) {
+    const metaEl = document.createElement("div");
+    metaEl.className = "doctor-brief-meta muted";
+    metaEl.textContent = [metaBits.join(" · "), prof.goals_text ? `Goals: ${prof.goals_text}` : ""]
+      .filter(Boolean)
+      .join(" — ");
+    head.append(metaEl);
+  }
+  host.append(head);
+
+  // 2. 4-Card Clinical Snapshot Grid (BP, Weight, Sleep, Activity & Diet)
+  const bp = doc.blood_pressure || {};
+  const bpOv = bp.overall;
+  const w = doc.weight || {};
+  const sl = doc.sleep || {};
+  const act = doc.activity || {};
+  const nut = doc.nutrition || {};
+
+  const kpiGrid = document.createElement("div");
+  kpiGrid.className = "doctor-kpi-grid";
+
+  const makeKpi = ({ label, value, badge, lines }) => {
+    const card = document.createElement("div");
+    card.className = "doctor-kpi-card";
+    const lbl = document.createElement("div");
+    lbl.className = "kpi-label";
+    lbl.textContent = label;
+    const valRow = document.createElement("div");
+    valRow.className = "kpi-value-row";
+    const valEl = document.createElement("div");
+    valEl.className = "doctor-kpi-val num";
+    valEl.textContent = value;
+    valRow.append(valEl);
+    if (badge) {
+      const b = document.createElement("span");
+      b.className = `pill kpi-stage-pill ${badge.cls}`;
+      b.textContent = badge.text;
+      valRow.append(b);
+    }
+    card.append(lbl, valRow);
+    for (const line of lines.filter(Boolean)) {
+      const sub = document.createElement("div");
+      sub.className = `doctor-kpi-sub num${line.tone ? ` text-${line.tone}` : ""}`;
+      sub.textContent = typeof line === "string" ? line : line.text;
+      card.append(sub);
+    }
+    return card;
+  };
+
+  // BP card
+  const bpLines = [];
+  if (bpOv) {
+    const amPm = [];
+    if (bp.am) amPm.push(`AM ${bp.am.avg_sys}/${bp.am.avg_dia} (n=${bp.am.count})`);
+    if (bp.pm) amPm.push(`PM ${bp.pm.avg_sys}/${bp.pm.avg_dia} (n=${bp.pm.count})`);
+    if (amPm.length) bpLines.push(amPm.join(" · "));
+    const extra = [`n=${bpOv.count}`, `${bp.pct_ge_130_80 ?? 0}% ≥130/80`];
+    if (bp.avg_pulse) extra.push(`Pulse ${bp.avg_pulse}`);
+    bpLines.push(extra.join(" · "));
+    if (bp.urgent_ge_180_120_count > 0) {
+      bpLines.push({ text: `${bp.urgent_ge_180_120_count} urgent reading(s) ≥180/120`, tone: "danger" });
+    }
+  } else {
+    bpLines.push("No BP readings in window");
+  }
+  const bpToneCls = bp.aha_tone === "danger" ? "pill-danger" : bp.aha_tone === "warn" ? "pill-warn" : "pill-ok";
+  kpiGrid.append(
+    makeKpi({
+      label: "Blood Pressure",
+      value: bpOv ? `${bpOv.avg_sys}/${bpOv.avg_dia}` : "—",
+      badge: bp.aha_stage ? { text: bp.aha_stage, cls: bpToneCls } : null,
+      lines: bpLines,
+    }),
+  );
+
+  // Weight card
+  const wLines = [];
+  if (w.count > 0) {
+    if (w.change_lb != null) {
+      wLines.push(`${formatWeightDelta(w.change_lb, prof)} from ${formatWeight(w.start_lb, prof)}`);
+    }
+    const rangeTxt =
+      w.min_lb != null && w.max_lb != null && w.min_lb !== w.max_lb
+        ? `Range ${formatWeight(w.min_lb, prof)}–${formatWeight(w.max_lb, prof)} · n=${w.count}`
+        : `${w.count} weigh-in${w.count === 1 ? "" : "s"}`;
+    wLines.push(rangeTxt);
+  } else {
+    wLines.push("No weigh-ins in window");
+  }
+  kpiGrid.append(
+    makeKpi({
+      label: "Weight",
+      value: w.latest_lb != null ? formatWeight(w.latest_lb, prof) : "—",
+      badge: null,
+      lines: wLines,
+    }),
+  );
+
+  // Sleep card
+  const slLines = [];
+  if (sl.count > 0) {
+    slLines.push(`${sl.count} nights · ${sl.nights_under_6h} under 6h`);
+    const recBits = [];
+    if (sl.avg_rhr) recBits.push(`RHR ${sl.avg_rhr} bpm`);
+    if (sl.avg_hrv_ms) recBits.push(`HRV ${sl.avg_hrv_ms} ms`);
+    if (recBits.length) slLines.push(recBits.join(" · "));
+  } else {
+    slLines.push("No sleep logs in window");
+  }
+  kpiGrid.append(
+    makeKpi({
+      label: "Sleep",
+      value: sl.avg_hours != null ? `${sl.avg_hours} hrs` : "—",
+      badge: null,
+      lines: slLines,
+    }),
+  );
+
+  // Activity & Guardrails card
+  const actLines = [];
+  if (nut.avg_sodium_mg != null) {
+    actLines.push(`Sodium ~${Number(nut.avg_sodium_mg).toLocaleString()} mg/d`);
+  }
+  if (nut.avg_weekly_drinks != null) {
+    actLines.push(`Alcohol ~${nut.avg_weekly_drinks} drinks/wk`);
+  }
+  if (!actLines.length) {
+    actLines.push(act.avg_daily_min != null ? `~${act.avg_daily_min} min/logged day` : "No activity logged");
+  }
+  kpiGrid.append(
+    makeKpi({
+      label: "Activity & Diet",
+      value: act.avg_weekly_min != null ? `${Math.round(act.avg_weekly_min)} min/wk` : "—",
+      badge: null,
+      lines: actLines,
+    }),
+  );
+  host.append(kpiGrid);
+
+  // Helper for clean section blocks
+  const makeSection = (titleText) => {
+    const sec = document.createElement("section");
+    sec.className = "doctor-section";
+    const h = document.createElement("h4");
+    h.className = "doctor-section-title";
+    h.textContent = titleText;
+    sec.append(h);
+    return sec;
+  };
+
+  // 3. Visit Questions (front and center for clinician visits!)
+  const questions = doc.doctor_questions || [];
+  const qSec = makeSection("Questions for This Visit");
+  if (questions.length) {
+    const ul = document.createElement("ul");
+    ul.className = "doctor-questions-list";
+    for (const q of questions) {
+      const li = document.createElement("li");
+      li.textContent = q;
+      ul.append(li);
+    }
+    qSec.append(ul);
+  } else {
+    const emptyQ = document.createElement("p");
+    emptyQ.className = "muted tiny";
+    emptyQ.textContent = "None queued yet — add questions in Settings or via the AI Advisor.";
+    qSec.append(emptyQ);
+  }
+  host.append(qSec);
+
+  // 4. Active Medications & Supplements Table
+  const meds = doc.active_medications || [];
+  const medSec = makeSection("Active Medications & Supplements");
+  if (meds.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrapper";
+    const tbl = document.createElement("table");
+    tbl.className = "doctor-table";
+    const thead = document.createElement("thead");
+    const trH = document.createElement("tr");
+    for (const col of ["Medication", "Dose", "Schedule", "30d Logged"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = col;
+      trH.append(th);
+    }
+    thead.append(trH);
+    const tbody = document.createElement("tbody");
+    for (const m of meds) {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = m.name;
+      tdName.append(strong);
+      if (m.started_on) {
+        const st = document.createElement("div");
+        st.className = "muted tiny";
+        st.textContent = `Since ${m.started_on}`;
+        tdName.append(st);
+      }
+      const tdDose = document.createElement("td");
+      tdDose.textContent = m.dose || "—";
+      const tdSched = document.createElement("td");
+      tdSched.textContent = formatMedScheduleLabel(m.schedule_slot, m.schedule_day);
+      const tdAdh = document.createElement("td");
+      tdAdh.className = "num";
+      tdAdh.textContent =
+        m.schedule_slot === "prn"
+          ? "As needed"
+          : m.schedule_slot === "weekly"
+            ? `${m.adherence_30d_days} dose${m.adherence_30d_days === 1 ? "" : "s"}`
+            : `${m.adherence_30d_days}/30d`;
+      tr.append(tdName, tdDose, tdSched, tdAdh);
+      tbody.append(tr);
+    }
+    tbl.append(thead, tbody);
+    wrap.append(tbl);
+    medSec.append(wrap);
+  } else {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = "No active medications or supplements recorded.";
+    medSec.append(p);
+  }
+  host.append(medSec);
+
+  // 5. Symptoms (only if logged in window)
+  const syms = doc.symptoms || [];
+  if (syms.length) {
+    const symSec = makeSection("Logged Symptoms");
+    const list = document.createElement("div");
+    list.className = "doctor-pill-list";
+    for (const s of syms) {
+      const pill = document.createElement("span");
+      pill.className = "pill";
+      pill.textContent = `${s.symptom} (${s.count}×)`;
+      list.append(pill);
+    }
+    symSec.append(list);
+    host.append(symSec);
+  }
+
+  // 6. Active Lifestyle Habits & Experiments (only if any)
+  const habits = doc.playbook_interventions || [];
+  const exps = doc.active_experiments || [];
+  if (habits.length || exps.length) {
+    const habSec = makeSection("Lifestyle Habits & Trials");
+    const ul = document.createElement("ul");
+    ul.className = "doctor-list";
+    for (const h of habits) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = h.title;
+      li.append(
+        strong,
+        document.createTextNode(
+          `${h.effect ? ` — ${h.effect}` : ""} (30d: ${h.adherence_30d})`,
+        ),
+      );
+      ul.append(li);
+    }
+    for (const e of exps) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = e.title;
+      const deltaTxt =
+        e.delta != null ? ` · ${e.delta > 0 ? "+" : ""}${e.delta} ${e.unit || ""} ${e.metric_label || ""}`.trimEnd() : "";
+      li.append(strong, document.createTextNode(` (trial since ${e.start_date}${deltaTxt})`));
+      ul.append(li);
+    }
+    habSec.append(ul);
+    host.append(habSec);
+  }
+
+  // 7. Optional Lab Results (omitted by default; shown when Flagged only or All labs is selected)
+  const labs = doc.recent_labs || [];
+  if (doc.labs_mode && doc.labs_mode !== "none") {
+    const labSec = makeSection(doc.labs_mode === "abnormal" ? "Flagged Lab Results" : "Recent Lab Results");
+    if (labs.length) {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrapper";
+      const tbl = document.createElement("table");
+      tbl.className = "doctor-table";
+      const thead = document.createElement("thead");
+      const trH = document.createElement("tr");
+      for (const col of ["Date", "Biomarker", "Result", "Flag"]) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = col;
+        trH.append(th);
+      }
+      thead.append(trH);
+      const tbody = document.createElement("tbody");
+      for (const lb of labs) {
+        const tr = document.createElement("tr");
+        const tdDate = document.createElement("td");
+        tdDate.className = "num";
+        tdDate.textContent = lb.test_date || "";
+        const tdBio = document.createElement("td");
+        const bioStrong = document.createElement("strong");
+        bioStrong.textContent = lb.biomarker || "";
+        tdBio.append(bioStrong);
+        if (lb.notes) {
+          const nt = document.createElement("div");
+          nt.className = "muted tiny";
+          nt.textContent = lb.notes;
+          tdBio.append(nt);
+        }
+        const tdVal = document.createElement("td");
+        tdVal.className = "num";
+        const valText = lb.value_text || (lb.value_num != null ? String(lb.value_num) : "—");
+        const refParts =
+          lb.ref_low != null && lb.ref_high != null
+            ? ` (ref ${lb.ref_low}–${lb.ref_high})`
+            : lb.ref_high != null
+              ? ` (ref <${lb.ref_high})`
+              : lb.ref_low != null
+                ? ` (ref >${lb.ref_low})`
+                : "";
+        tdVal.textContent = `${valText}${lb.unit ? ` ${lb.unit}` : ""}${refParts}`;
+        const tdFlag = document.createElement("td");
+        const fl = document.createElement("span");
+        fl.className = `pill ${getLabFlagToneClass(lb.flag)}`;
+        fl.textContent = formatLabFlagLabel(lb.flag);
+        tdFlag.append(fl);
+        tr.append(tdDate, tdBio, tdVal, tdFlag);
+        tbody.append(tr);
+      }
+      tbl.append(thead, tbody);
+      wrap.append(tbl);
+      labSec.append(wrap);
+    } else {
+      const p = document.createElement("p");
+      p.className = "muted tiny";
+      p.textContent =
+        doc.labs_mode === "abnormal" ? "No abnormal or flagged lab results." : "No lab results recorded.";
+      labSec.append(p);
+    }
+    host.append(labSec);
+  }
 }
