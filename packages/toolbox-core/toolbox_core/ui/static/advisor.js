@@ -587,6 +587,7 @@ export function renderProposalCard(
   let undoStarted = 0;
   let hovered = false;
   let focused = false;
+  let renderAbort = null;
 
   const clearUndoTimer = () => {
     if (undoTimerId !== null) {
@@ -602,10 +603,8 @@ export function renderProposalCard(
       card.contains?.(document.activeElement);
 
     clearUndoTimer();
-    card.onmouseenter = null;
-    card.onmouseleave = null;
-    card.onfocusin = null;
-    card.onfocusout = null;
+    renderAbort?.abort();
+    renderAbort = null;
     hovered = false;
     focused = false;
     delete card.dataset.paused;
@@ -770,6 +769,8 @@ export function renderProposalCard(
           undoStarted = nowMs();
           undoTimerId = window.setTimeout(() => {
             undoTimerId = null;
+            renderAbort?.abort();
+            renderAbort = null;
             undoBtn.remove();
             bar.remove();
           }, undoRemaining);
@@ -780,26 +781,45 @@ export function renderProposalCard(
           typeof window.matchMedia !== "function" ||
           window.matchMedia("(hover: hover)").matches;
 
+        renderAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const listenerOpts = renderAbort ? { signal: renderAbort.signal } : undefined;
+
         if (canHover) {
-          card.onmouseenter = () => {
-            hovered = true;
-            pauseUndo();
-          };
-          card.onmouseleave = () => {
-            hovered = false;
-            scheduleExpire();
-          };
+          card.addEventListener(
+            "mouseenter",
+            () => {
+              hovered = true;
+              pauseUndo();
+            },
+            listenerOpts,
+          );
+          card.addEventListener(
+            "mouseleave",
+            () => {
+              hovered = false;
+              scheduleExpire();
+            },
+            listenerOpts,
+          );
         }
-        card.onfocusin = () => {
-          focused = true;
-          pauseUndo();
-        };
-        card.onfocusout = (e) => {
-          if (!card.contains?.(e?.relatedTarget)) {
-            focused = false;
-            scheduleExpire();
-          }
-        };
+        card.addEventListener(
+          "focusin",
+          () => {
+            focused = true;
+            pauseUndo();
+          },
+          listenerOpts,
+        );
+        card.addEventListener(
+          "focusout",
+          (e) => {
+            if (!card.contains?.(e?.relatedTarget)) {
+              focused = false;
+              scheduleExpire();
+            }
+          },
+          listenerOpts,
+        );
 
         undoBtn.addEventListener("click", async () => {
           clearUndoTimer();
@@ -1635,6 +1655,18 @@ export function createAdvisorController({
       }
     };
 
+    const flushStreamRender = rafThrottle(() => {
+      if (!bodyEl) return;
+      if (fenceTag) {
+        const san = sanitizeStreamingProposals(fullText, fenceTag, { isFinal: false });
+        renderMarkdownFn(bodyEl, san.text);
+        if (proposalsEl) syncPendingProposalPlaceholder(proposalsEl, san);
+      } else {
+        renderMarkdownFn(bodyEl, fullText);
+      }
+      autoScroll.scrollToBottom();
+    });
+
     try {
       const payload =
         typeof getRequestBody === "function"
@@ -1675,16 +1707,7 @@ export function createAdvisorController({
             updateActivity(ev.label || ev.summary, startedAt);
           } else if (evType === "text_delta") {
             fullText += String(ev.text || "");
-            if (bodyEl) {
-              if (fenceTag) {
-                const san = sanitizeStreamingProposals(fullText, fenceTag, { isFinal: false });
-                renderMarkdownFn(bodyEl, san.text);
-                if (proposalsEl) syncPendingProposalPlaceholder(proposalsEl, san);
-              } else {
-                renderMarkdownFn(bodyEl, fullText);
-              }
-            }
-            autoScroll.scrollToBottom();
+            flushStreamRender();
           } else if (evType === "proposal_building" && proposalsEl) {
             clearBuilding();
             if (ev.building) {
@@ -1701,7 +1724,11 @@ export function createAdvisorController({
             renderProposalsBlock(proposalsEl, ev.items || [], ev.malformed || []);
             autoScroll.scrollToBottom();
           } else if (evType === "done") {
+            flushStreamRender.cancel();
             clearBuilding();
+            if (proposalsEl && fenceTag) {
+              syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
+            }
             const rawFinal = ev.clean_text ?? ev.content ?? fullText;
             const finalTxt = fenceTag
               ? sanitizeStreamingProposals(String(rawFinal), fenceTag, { isFinal: true }).text
@@ -1721,7 +1748,11 @@ export function createAdvisorController({
             }
             autoScroll.scrollToBottom();
           } else if (evType === "error") {
+            flushStreamRender.cancel();
             clearBuilding();
+            if (proposalsEl && fenceTag) {
+              syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
+            }
             const errMsg = ev.message || ev.error || "Advisor request failed.";
             if (bodyEl) bodyEl.textContent = errMsg;
             notify?.(errMsg, { tone: "danger" });
@@ -1730,7 +1761,11 @@ export function createAdvisorController({
         { signal: activeAbort?.signal }
       );
     } catch (err) {
+      flushStreamRender.cancel();
       clearBuilding();
+      if (proposalsEl && fenceTag) {
+        syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
+      }
       if (err?.name === "AbortError") {
         if (!fullText && bodyEl) bodyEl.textContent = "Stopped.";
       } else {
@@ -1738,6 +1773,7 @@ export function createAdvisorController({
         notify?.("Connection error while streaming.", { tone: "danger" });
       }
     } finally {
+      flushStreamRender.cancel();
       activeAbort = null;
       stopActivity();
       setBusy(false);

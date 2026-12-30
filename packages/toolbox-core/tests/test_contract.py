@@ -22,6 +22,7 @@ from toolbox_core.testing import (
     audit_public_repo_hygiene,
     audit_pwa_contract,
     audit_shared_ui_chassis,
+    audit_toolbox_ui_js_usage,
 )
 
 
@@ -433,3 +434,44 @@ def test_contract_point_14_js_api_route_cross_check_with_routers(tmp_path: Path)
     assert len(v) == 1 and "js/api.js" in v[0] and "/api/iteems/typo" in v[0]
     with pytest.raises(AssertionError, match="/api/iteems/typo"):
         assert_toolbox_app_contract(app_root, app_key="demo", strict_ui_chassis=True)
+
+
+def test_audit_toolbox_ui_js_usage_catches_advisor_api_mismatches(tmp_path: Path) -> None:
+    app_root = _write_full_contract_app(tmp_path / "ui-usage", with_chassis=True)
+    static = app_root / "app" / "static"
+    js_sub = static / "js"
+    js_sub.mkdir()
+
+    # Valid usage + commented mentions pass cleanly
+    (js_sub / "advisor.js").write_text(
+        """// Never call _chatAutoScroll?.maybeScroll() or { visibleText, pendingTitle }
+export function good(autoScroll, activityEl, raw) {
+  autoScroll?.scrollToBottom(true);
+  renderLiveActivity(activityEl, { text: "Thinking...", startedAt: 0, active: true });
+  const { text: visibleText, buildingProposal } = sanitizeStreamingProposals(raw, "demo-proposal", { isFinal: false });
+  return [visibleText, buildingProposal];
+}
+""",
+        encoding="utf-8",
+    )
+    assert audit_toolbox_ui_js_usage(static) == []
+
+    # Broken usage matching Radar's live crash patterns -> all 3 categories caught
+    (js_sub / "advisor.js").write_text(
+        """export function broken(autoScroll, activityEl, ev, raw) {
+  autoScroll?.maybeScroll();
+  renderLiveActivity(activityEl, "Scouting...");
+  renderLiveActivity(activityEl, ev.message || "Working...");
+  const { visibleText, pendingTitle } = sanitizeStreamingProposals(raw, "demo-proposal");
+  return [visibleText, pendingTitle];
+}
+""",
+        encoding="utf-8",
+    )
+    violations = audit_toolbox_ui_js_usage(static)
+    assert len(violations) == 4
+    assert any("maybeScroll" in v for v in violations)
+    assert sum("renderLiveActivity" in v for v in violations) == 2
+    assert any("visibleText/pendingTitle" in v for v in violations)
+    with pytest.raises(AssertionError, match="maybeScroll"):
+        assert_toolbox_app_contract(app_root, app_key="demo", check_js_syntax=False)

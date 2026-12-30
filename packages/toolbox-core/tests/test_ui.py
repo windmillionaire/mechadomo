@@ -475,6 +475,185 @@ def test_sw_response_caching_invalidation_and_wake_portal_runtime(tmp_path: Path
     assert "2800" in runtime_src
 
 
+def test_sw_response_byte_stable_digest_and_static_prefix_wiring(tmp_path: Path) -> None:
+    app_static = tmp_path / "static"
+    app_static.mkdir()
+    app_js = app_static / "app.js"
+    app_js.write_text("export const v = 1;\n", encoding="utf-8")
+
+    r1 = sw_response("picks", app_static_dir=app_static, static_prefix="/assets/")
+    body1 = r1.body.decode("utf-8")
+    m_cache1 = re.search(r'const SHELL_CACHE = "([^"]+)";', body1)
+    m_cfg1 = re.search(r"self\.__TOOLBOX_SW__ = (\{[\s\S]*?\n\});", body1)
+    assert m_cache1 is not None and m_cfg1 is not None
+    cfg1 = json.loads(m_cfg1.group(1))
+    assert cfg1["staticPrefix"] == "/assets"
+    assert re.fullmatch(r"[0-9a-f]{12}", cfg1["appStaticHash"])
+
+    # Touching mtime with identical file bytes MUST NOT rotate SHELL_CACHE or appStaticHash
+    st = app_js.stat()
+    os.utime(app_js, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    r2 = sw_response("picks", app_static_dir=app_static, static_prefix="/assets")
+    body2 = r2.body.decode("utf-8")
+    m_cache2 = re.search(r'const SHELL_CACHE = "([^"]+)";', body2)
+    m_cfg2 = re.search(r"self\.__TOOLBOX_SW__ = (\{[\s\S]*?\n\});", body2)
+    assert m_cache2 is not None and m_cfg2 is not None
+    cfg2 = json.loads(m_cfg2.group(1))
+    assert m_cache2.group(1) == m_cache1.group(1)
+    assert cfg2["appStaticHash"] == cfg1["appStaticHash"]
+
+    # 1-byte content change DOES rotate SHELL_CACHE and appStaticHash
+    app_js.write_text("export const v = 2;\n", encoding="utf-8")
+    os.utime(app_js, ns=(app_js.stat().st_atime_ns, app_js.stat().st_mtime_ns + 10_000))
+    r3 = sw_response("picks", app_static_dir=app_static, static_prefix="/assets")
+    body3 = r3.body.decode("utf-8")
+    m_cache3 = re.search(r'const SHELL_CACHE = "([^"]+)";', body3)
+    m_cfg3 = re.search(r"self\.__TOOLBOX_SW__ = (\{[\s\S]*?\n\});", body3)
+    assert m_cache3 is not None and m_cfg3 is not None
+    cfg3 = json.loads(m_cfg3.group(1))
+    assert m_cache3.group(1) != m_cache1.group(1)
+    assert cfg3["appStaticHash"] != cfg1["appStaticHash"]
+
+
+def test_sw_runtime_cache_first_versioned_static_and_network_first_unversioned() -> None:
+    sw_runtime_path = UI_STATIC_DIR / "sw-runtime.js"
+    script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const src = fs.readFileSync({json.dumps(str(sw_runtime_path))}, "utf8");
+const store = new Map();
+function openCache(name) {{
+  if (!store.has(name)) store.set(name, new Map());
+  const bucket = store.get(name);
+  return {{
+    async match(req) {{
+      const key = typeof req === "string" ? req : req.url;
+      return bucket.get(key) || undefined;
+    }},
+    async put(req, resp) {{
+      const key = typeof req === "string" ? req : req.url;
+      bucket.set(key, resp);
+    }},
+  }};
+}}
+
+const fetchCalls = [];
+let nextFetchImpl = null;
+const listeners = new Map();
+
+const sandbox = {{
+  URL,
+  Headers,
+  Response,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  location: {{ origin: "https://app.example.test" }},
+  caches: {{
+    async open(name) {{ return openCache(name); }},
+    async match(req) {{
+      const key = typeof req === "string" ? req : req.url;
+      for (const bucket of store.values()) {{
+        if (bucket.has(key)) return bucket.get(key);
+      }}
+      return undefined;
+    }},
+    async keys() {{ return Array.from(store.keys()); }},
+    async delete(k) {{ return store.delete(k); }},
+  }},
+  clients: {{ async claim() {{}}, async matchAll() {{ return []; }} }},
+  skipWaiting: async () => {{}},
+  addEventListener(type, fn) {{ listeners.set(type, fn); }},
+  fetch: async (req, opts) => {{
+    const url = typeof req === "string" ? req : req.url;
+    fetchCalls.push(url);
+    return nextFetchImpl(url, opts);
+  }},
+}};
+sandbox.self = sandbox;
+vm.runInNewContext(src, sandbox);
+
+sandbox.toolboxSw.init({{
+  appKey: "demo",
+  shellCache: "demo-shell-v2",
+  dataCache: "demo-data-v1",
+  uiPrefix: "/_toolbox/ui",
+  staticPrefix: "/static",
+  appStaticHash: "abcdef123456",
+  shellTimeoutMs: 200,
+}});
+
+async function dispatchFetch(path) {{
+  let promise = null;
+  const event = {{
+    request: {{ method: "GET", url: "https://app.example.test" + path }},
+    respondWith(p) {{ promise = p; }},
+  }};
+  listeners.get("fetch")(event);
+  return promise ? await promise : null;
+}}
+
+// 1. Versioned /static/v/<hash>/* -> Cache-First when Cache-Control includes immutable
+nextFetchImpl = async () => new Response("console.log(1)", {{
+  status: 200,
+  headers: {{ "Cache-Control": "public, max-age=31536000, immutable" }},
+}});
+const r1 = await dispatchFetch("/static/v/abcdef123456/app.js");
+assert.equal(r1.status, 200);
+assert.equal(fetchCalls.length, 1);
+
+// Second request hits cache with ZERO network fetches
+const r2 = await dispatchFetch("/static/v/abcdef123456/app.js");
+assert.equal(await r2.text(), "console.log(1)");
+assert.equal(fetchCalls.length, 1);
+
+// 2. Versioned /_toolbox/ui/v/<hash>/* -> Cache-First too
+const rUi1 = await dispatchFetch("/_toolbox/ui/v/111122223333/ui.js");
+assert.equal(rUi1.status, 200);
+assert.equal(fetchCalls.length, 2);
+const rUi2 = await dispatchFetch("/_toolbox/ui/v/111122223333/ui.js");
+assert.equal(rUi2.status, 200);
+assert.equal(fetchCalls.length, 2);
+
+// 3. Stale /static/v/<old>/* returning 200 no-cache is NOT cached in SHELL_CACHE
+nextFetchImpl = async () => new Response("old-fallback", {{
+  status: 200,
+  headers: {{ "Cache-Control": "no-cache" }},
+}});
+const rStale = await dispatchFetch("/static/v/000000000000/app.js");
+assert.equal(await rStale.text(), "old-fallback");
+assert.equal(store.get("demo-shell-v2").has("https://app.example.test/static/v/000000000000/app.js"), false);
+
+// 4. Wake-Portal 530 on cache miss is NOT cached
+nextFetchImpl = async () => new Response("asleep", {{
+  status: 530,
+  headers: {{ "Cache-Control": "public, max-age=31536000, immutable" }},
+}});
+const r530 = await dispatchFetch("/static/v/abcdef123456/missing.js");
+assert.equal(r530.status, 530);
+assert.equal(store.get("demo-shell-v2").has("https://app.example.test/static/v/abcdef123456/missing.js"), false);
+
+// 5. Unversioned /static/icon.svg stays Network-First with Wake-Portal 530 fallback
+nextFetchImpl = async () => new Response("svg-v1", {{ status: 200 }});
+const icon1 = await dispatchFetch("/static/icon.svg");
+assert.equal(await icon1.text(), "svg-v1");
+const callsBeforeIcon2 = fetchCalls.length;
+nextFetchImpl = async () => new Response("svg-v2", {{ status: 200 }});
+const icon2 = await dispatchFetch("/static/icon.svg");
+assert.equal(await icon2.text(), "svg-v2");
+assert.equal(fetchCalls.length, callsBeforeIcon2 + 1);
+
+// On Wake-Portal 530, unversioned /static/icon.svg falls back to cached svg-v2
+nextFetchImpl = async () => new Response("wake", {{ status: 530 }});
+const iconOffline = await dispatchFetch("/static/icon.svg");
+assert.equal(await iconOffline.text(), "svg-v2");
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"sw-runtime.js test failed:\n{res.stderr}\n{res.stdout}"
+
+
 def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     # D1-A: flat hairline cards, oklab, zero specular rim, zero resting card shadow
     tokens_css = (UI_STATIC_DIR / "tokens.css").read_text(encoding="utf-8")

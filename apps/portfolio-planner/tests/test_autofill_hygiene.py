@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from conftest import APP_DIR, login, make_settings
 from fastapi.testclient import TestClient
 
@@ -267,3 +270,188 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
     action_names = {a["action"] for a in ws_manifest["proposal_actions"]}
     assert "update_targets" in action_names
     assert "test-secret" not in manifest_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node is required to test Portfolio charts.js runtime")
+def test_portfolio_charts_tooltip_listeners_do_not_leak() -> None:
+    charts_uri = (APP_DIR / "app" / "static" / "charts.js").as_uri()
+    ui_entry_uri = (
+        APP_DIR.parents[1] / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
+    ).as_uri()
+    loader_src = (
+        f'export async function resolve(specifier, context, nextResolve) {{'
+        f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+        f'  return nextResolve(specifier, context);'
+        f'}}'
+    )
+    loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+
+    script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+
+register({json.dumps(loader_url)});
+
+function makeEl(tag = "div") {{
+  const attrs = new Map();
+  const listeners = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    hidden: false,
+    dataset: {{}},
+    children: [],
+    parentNode: null,
+    _rootConnected: false,
+    get isConnected() {{
+      if (this._rootConnected) return true;
+      return Boolean(this.parentNode?.isConnected);
+    }},
+    style: {{ setProperty() {{}}, removeProperty() {{}} }},
+    classList: {{
+      _set: new Set(),
+      add(c) {{ this._set.add(c); }},
+      remove(c) {{ this._set.delete(c); }},
+      contains(c) {{ return this._set.has(c); }},
+    }},
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    setAttributeNS(_ns, k, v) {{ attrs.set(k, String(v)); }},
+    getAttribute(k) {{ return attrs.get(k) ?? null; }},
+    hasAttribute(k) {{ return attrs.has(k); }},
+    removeAttribute(k) {{ attrs.delete(k); }},
+    append(...nodes) {{
+      for (const n of nodes) {{
+        if (n && typeof n === "object") n.parentNode = el;
+        el.children.push(n);
+      }}
+    }},
+    replaceChildren(...nodes) {{
+      for (const old of el.children) {{
+        if (old && typeof old === "object") old.parentNode = null;
+      }}
+      el.children = [];
+      el.append(...nodes);
+    }},
+    contains(node) {{
+      if (!node) return false;
+      if (node === el) return true;
+      return el.children.some((c) => typeof c === "object" && c && c.contains?.(node));
+    }},
+    addEventListener(type, fn, opts) {{
+      if (opts?.signal?.aborted) return;
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+      if (opts?.signal) {{
+        opts.signal.addEventListener("abort", () => listeners.get(type)?.delete(fn), {{ once: true }});
+      }}
+    }},
+    removeEventListener(type, fn) {{
+      listeners.get(type)?.delete(fn);
+    }},
+    getBoundingClientRect: () => ({{ left: 0, top: 0, width: 400, height: 200, bottom: 200 }}),
+  }};
+  return el;
+}}
+
+const docListeners = new Map();
+const countDocListeners = () =>
+  (docListeners.get("keydown")?.size || 0) + (docListeners.get("pointerdown")?.size || 0);
+
+globalThis.document = {{
+  createElement: (tag) => makeEl(tag),
+  createElementNS: (_ns, tag) => makeEl(tag),
+  createTextNode: (t) => String(t),
+  addEventListener(type, fn, opts) {{
+    if (opts?.signal?.aborted) return;
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+    if (opts?.signal) {{
+      opts.signal.addEventListener("abort", () => docListeners.get(type)?.delete(fn), {{ once: true }});
+    }}
+  }},
+  removeEventListener(type, fn) {{
+    docListeners.get(type)?.delete(fn);
+  }},
+  dispatchEvent(ev) {{
+    for (const fn of [...(docListeners.get(ev.type) || [])]) fn(ev);
+  }},
+}};
+globalThis.window = {{ setTimeout, clearTimeout }};
+
+const {{
+  renderAllocationBars,
+  renderDonutChart,
+  renderTaxBucketsBar,
+  renderTimelineChart,
+  renderTreasuryCurveChart,
+}} = await import({json.dumps(charts_uri)});
+
+const host = makeEl("div");
+host._rootConnected = true;
+
+const allocData = [
+  {{ id: "b1", name: "US Equities", actual_pct: 60, target_pct: 60, actual_usd: 60000, drift_pct: 0, drift_usd: 0, status: "on_target", is_leaf: true }},
+];
+const taxData = [
+  {{ key: "taxable", label: "Taxable", value_usd: 50000, pct: 50 }},
+  {{ key: "tax_free", label: "Roth", value_usd: 50000, pct: 50 }},
+];
+const timelineData = [
+  {{ date: "2026-01-01", total_value_usd: 95000 }},
+  {{ date: "2026-02-01", total_value_usd: 100000 }},
+];
+const curveData = {{
+  available: true,
+  as_of_date: "2026-02-01",
+  nominal_par_yields_pct: {{ "2Y": 4.2, "10Y": 4.5 }},
+  tips_real_yields_pct: {{ "10Y": 2.1 }},
+  breakeven_inflation_pct: {{ "10Y": 2.4 }},
+}};
+
+// 1. Repeated renders on a persistent connected container never accumulate document listeners
+for (let i = 0; i < 5; i += 1) {{
+  renderAllocationBars(host, allocData);
+  assert.equal(countDocListeners(), 2);
+}}
+for (let i = 0; i < 5; i += 1) {{
+  renderDonutChart(host, allocData, 60000);
+  assert.equal(countDocListeners(), 2);
+}}
+for (let i = 0; i < 5; i += 1) {{
+  renderTaxBucketsBar(host, taxData);
+  assert.equal(countDocListeners(), 2);
+}}
+for (let i = 0; i < 5; i += 1) {{
+  renderTimelineChart(host, timelineData);
+  assert.equal(countDocListeners(), 2);
+}}
+for (let i = 0; i < 5; i += 1) {{
+  renderTreasuryCurveChart(host, curveData);
+  assert.equal(countDocListeners(), 2);
+}}
+
+// 2. Empty-state renders clean up prior AbortController listeners completely
+renderAllocationBars(host, []);
+assert.equal(countDocListeners(), 0);
+
+renderTimelineChart(host, timelineData);
+assert.equal(countDocListeners(), 2);
+renderTimelineChart(host, []);
+assert.equal(countDocListeners(), 0);
+
+renderTreasuryCurveChart(host, curveData);
+assert.equal(countDocListeners(), 2);
+renderTreasuryCurveChart(host, {{ available: false }});
+assert.equal(countDocListeners(), 0);
+
+// 3. External container.replaceChildren() (detaching tip while host stays connected) self-cleans via !tip.isConnected
+renderAllocationBars(host, allocData);
+assert.equal(countDocListeners(), 2);
+host.replaceChildren();
+assert.equal(host.isConnected, true);
+document.dispatchEvent({{ type: "keydown", key: "Escape" }});
+assert.equal(countDocListeners(), 0);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Portfolio charts.js leak test failed:\n{res.stderr}\n{res.stdout}"

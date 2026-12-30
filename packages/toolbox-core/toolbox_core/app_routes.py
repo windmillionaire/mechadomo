@@ -214,6 +214,7 @@ def register_shell_routes(
             extra_precache=base_precache,
             extra_routes_js=extra_sw_routes_js,
             prefix=ui_prefix,
+            static_prefix=static_prefix,
             static_url=static_url,
             auto_precache_static=auto_precache_static,
         )

@@ -3,6 +3,16 @@ import { tbIcon } from "toolbox-ui";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 let _chartTipSeq = 1;
+const _hostTooltipAborts = new WeakMap();
+
+function cleanupChartTooltip(host) {
+  if (!host) return;
+  const prev = _hostTooltipAborts.get(host);
+  if (prev) {
+    prev.abort();
+    _hostTooltipAborts.delete(host);
+  }
+}
 
 function svgEl(tag, attrs = {}, text = "") {
   const el = document.createElementNS(SVG_NS, tag);
@@ -41,6 +51,7 @@ export function fmtPct(value, signed = false, digits = 1) {
  * Dismissible via Escape or outside tap, hoverable without flickering, and stays within bounds.
  */
 function createChartTooltip(host) {
+  cleanupChartTooltip(host);
   host.classList.add("chart-host");
   const tipId = `chart-tip-${_chartTipSeq++}`;
   const tip = document.createElement("div");
@@ -129,29 +140,33 @@ function createChartTooltip(host) {
     if (!pinnedTarget) scheduleHide();
   });
 
-  // Dismissible via Escape or outside tap/click (auto-cleans if host is re-rendered/detached)
-  const onDocKeyDown = (e) => {
-    if (!host.isConnected) {
-      document.removeEventListener("keydown", onDocKeyDown);
-      document.removeEventListener("pointerdown", onDocPointerDown);
-      return;
+  // Dismissible via Escape or outside tap/click (cleaned up via per-host AbortController on re-render or detach)
+  const ac = new AbortController();
+  _hostTooltipAborts.set(host, ac);
+  ac.signal.addEventListener("abort", clearHide, { once: true });
+
+  const abortIfDetached = () => {
+    if (!host.isConnected || !tip.isConnected) {
+      ac.abort();
+      if (_hostTooltipAborts.get(host) === ac) _hostTooltipAborts.delete(host);
+      return true;
     }
+    return false;
+  };
+  const onDocKeyDown = (e) => {
+    if (abortIfDetached()) return;
     if (e.key === "Escape" && !tip.hidden) {
       hide(true);
     }
   };
   const onDocPointerDown = (e) => {
-    if (!host.isConnected) {
-      document.removeEventListener("keydown", onDocKeyDown);
-      document.removeEventListener("pointerdown", onDocPointerDown);
-      return;
-    }
+    if (abortIfDetached()) return;
     if (!tip.hidden && !host.contains(e.target)) {
       hide(true);
     }
   };
-  document.addEventListener("keydown", onDocKeyDown);
-  document.addEventListener("pointerdown", onDocPointerDown);
+  document.addEventListener("keydown", onDocKeyDown, { signal: ac.signal });
+  document.addEventListener("pointerdown", onDocPointerDown, { signal: ac.signal });
 
   let lastPointerType = "";
 
@@ -222,6 +237,7 @@ function createChartTooltip(host) {
  * Target vs Actual horizontal allocation & drift chart (supports both flat and nested parent/child buckets).
  */
 export function renderAllocationBars(container, allocations, opts = {}) {
+  cleanupChartTooltip(container);
   container.replaceChildren();
   if (!allocations || !allocations.length) {
     const empty = document.createElement("p");
@@ -364,6 +380,7 @@ export function renderAllocationBars(container, allocations, opts = {}) {
  * Native SVG Donut Chart for actual allocation with interactive touch/click/focus tooltips.
  */
 export function renderDonutChart(container, leafAllocations, totalUsd) {
+  cleanupChartTooltip(container);
   container.replaceChildren();
   const nonZero = (leafAllocations || []).filter((b) => Number(b.actual_usd || 0) > 0);
   const size = 200;
@@ -498,6 +515,7 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
  * and optional click-through filtering into the Holdings tab.
  */
 export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
+  cleanupChartTooltip(container);
   container.replaceChildren();
   const onSelectTaxBucket = typeof opts.onSelectTaxBucket === "function" ? opts.onSelectTaxBucket : null;
   const colors = {
@@ -576,6 +594,7 @@ export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
  * Native SVG snapshot net-worth timeline chart with touch-friendly hit targets & tooltips.
  */
 export function renderTimelineChart(container, timeline) {
+  cleanupChartTooltip(container);
   container.replaceChildren();
   if (!timeline || timeline.length === 0) {
     const p = document.createElement("p");
@@ -730,6 +749,7 @@ export function renderTimelineChart(container, timeline) {
  * Diverging stress-test tornado bars for What-If flyer upside/downside impact.
  */
 export function renderStressTornado(container, stressTests) {
+  cleanupChartTooltip(container);
   container.replaceChildren();
   if (!stressTests || !stressTests.length) return;
   const maxAbs = Math.max(100, ...stressTests.map((s) => Math.abs(Number(s.flyer_delta_usd || 0))));
@@ -779,6 +799,7 @@ const TREASURY_TENORS = ["1M", "3M", "6M", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", 
  * with WCAG 1.4.13 pixel-clamped touch, pointer, and keyboard tooltips.
  */
 export function renderTreasuryCurveChart(container, curve) {
+  cleanupChartTooltip(container);
   container.replaceChildren();
   const nominal = curve?.nominal_par_yields_pct || {};
   const tipsReal = curve?.tips_real_yields_pct || {};

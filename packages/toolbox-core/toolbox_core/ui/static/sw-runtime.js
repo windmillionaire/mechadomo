@@ -46,6 +46,8 @@
         shellCache: "toolbox-shell-v1",
         dataCache: "toolbox-data-v1",
         uiPrefix: "/_toolbox/ui",
+        staticPrefix: "/static",
+        appStaticHash: "",
         uiAssets: [],
         extraPrecache: [],
         cacheableApiPaths: [],
@@ -62,6 +64,8 @@
 
     const uiPrefix = String(cfg.uiPrefix || "/_toolbox/ui").replace(/\/+$/, "");
     const versionedUiPrefix = uiPrefix + "/v/";
+    const staticPrefix = String(cfg.staticPrefix || "/static").replace(/\/+$/, "");
+    const versionedStaticPrefix = staticPrefix ? staticPrefix + "/v/" : "";
     const cacheableSet = new Set(cfg.cacheableApiPaths || []);
     const keepSet = new Set([cfg.shellCache, cfg.dataCache].concat(cfg.extraKeepCaches || []));
 
@@ -156,15 +160,24 @@
         return;
       }
 
-      // 1. Immutable content-hashed shared UI assets -> Cache-First
-      if (path.startsWith(versionedUiPrefix)) {
+      // 1. Immutable content-hashed shared UI & app static assets -> Cache-First
+      const isVersionedImmutable =
+        path.startsWith(versionedUiPrefix) ||
+        (versionedStaticPrefix && path.startsWith(versionedStaticPrefix));
+      if (isVersionedImmutable) {
         event.respondWith(
-          (async function cacheFirstUi() {
+          (async function cacheFirstImmutable() {
             const cache = await caches.open(cfg.shellCache);
-            const cached = await cache.match(req);
+            const cached = (await cache.match(req)) || (await caches.match(req));
             if (cached) return cached;
             const resp = await fetch(req);
-            if (resp && resp.status === 200) {
+            const cc = (resp && resp.headers && resp.headers.get("Cache-Control")) || "";
+            if (
+              resp &&
+              !isOriginUnavailable(resp) &&
+              resp.status === 200 &&
+              cc.includes("immutable")
+            ) {
               cache.put(req, resp.clone());
             }
             return resp;
@@ -173,11 +186,11 @@
         return;
       }
 
-      // 2. App shell & static assets -> 2.8s Network-First with Wake-Portal offline fallback
+      // 2. App shell & unversioned static assets -> 2.8s Network-First with Wake-Portal offline fallback
       if (
         path === "/" ||
         path === "/manifest.json" ||
-        path.startsWith("/static/") ||
+        (staticPrefix && path.startsWith(staticPrefix + "/")) ||
         path.startsWith(uiPrefix + "/")
       ) {
         event.respondWith(

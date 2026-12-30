@@ -315,6 +315,8 @@ def test_shell_auth_and_advisor_route_helpers_end_to_end(tmp_path: Path) -> None
     assert "/static/v/" in idx_html
     sw_text = client.get("/sw.js").text
     assert "/js/mod.js" in sw_text
+    assert '"staticPrefix": "/static"' in sw_text
+    assert '"appStaticHash":' in sw_text
 
     # Auth + bootstrap
     assert client.get("/api/public-config").json()["dev_bypass_active"] is True

@@ -405,14 +405,20 @@ export async function sendAdvisorMessage(rawText) {
   const footerSlot = document.createElement("div");
   liveBubble.append(activityEl, traceSlot, liveBody, proposalSlot, footerSlot);
   box.append(liveBubble);
-  _chatAutoScroll?.maybeScroll();
 
-  renderLiveActivity(activityEl, "Scouting your radar...");
-
+  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+  let activityCtrl = null;
   let rawAccum = "";
   let donePayload = null;
 
   try {
+    _chatAutoScroll?.scrollToBottom(true);
+    activityCtrl = renderLiveActivity(activityEl, {
+      text: "Scouting your radar...",
+      startedAt,
+      active: true,
+    });
+
     const res = await fetch("/api/advisor/stream", {
       method: "POST",
       credentials: "same-origin",
@@ -433,22 +439,31 @@ export async function sendAdvisorMessage(rawText) {
       if (!ev || typeof ev !== "object") return;
       const type = ev.type || evType;
       if (type === "status") {
-        renderLiveActivity(activityEl, ev.message || "Working...");
+        activityCtrl?.stop?.();
+        activityCtrl = renderLiveActivity(activityEl, {
+          text: ev.message || "Working...",
+          startedAt,
+          active: true,
+        });
       } else if (type === "text_delta" || type === "text" || type === "delta") {
         rawAccum += ev.text || "";
-        const { visibleText, pendingTitle } = sanitizeStreamingProposals(rawAccum, PROPOSAL_FENCE);
-        renderMarkdown(liveBody, visibleText);
-        syncPendingProposalPlaceholder(proposalSlot, pendingTitle);
-        _chatAutoScroll?.maybeScroll();
+        const san = sanitizeStreamingProposals(rawAccum, PROPOSAL_FENCE, { isFinal: false });
+        renderMarkdown(liveBody, san.text);
+        syncPendingProposalPlaceholder(proposalSlot, san);
+        _chatAutoScroll?.scrollToBottom();
       } else if (type === "done") {
+        syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
         donePayload = ev;
       } else if (type === "error") {
+        syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
         streamError = new Error(ev.error || ev.message || "AI Scout error.");
       }
     });
     if (streamError) throw streamError;
 
-    activityEl.replaceChildren();
+    activityCtrl?.stop?.();
+    activityCtrl = null;
+    renderLiveActivity(activityEl, { active: false });
     if (donePayload) {
       const saved = donePayload.message || {
         role: "assistant",
@@ -463,9 +478,11 @@ export async function sendAdvisorMessage(rawText) {
         if (existing) existing.title = donePayload.thread.title;
         renderThreadSelect();
       }
-      renderMarkdown(liveBody, saved.content || "");
+      const finalSan = sanitizeStreamingProposals(saved.content || "", PROPOSAL_FENCE, { isFinal: true });
+      renderMarkdown(liveBody, finalSan.text);
+      syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
       proposalSlot.replaceChildren();
-      if (saved.proposals?.length) {
+      if (saved.proposals?.length || donePayload.malformed_proposals?.length) {
         renderProposalGroup(proposalSlot, saved.proposals, donePayload.malformed_proposals || []);
       }
       if (saved.tool_trace?.length) {
@@ -474,21 +491,24 @@ export async function sendAdvisorMessage(rawText) {
       }
       footerSlot.replaceChildren(
         renderTurnFooter({
-          text: saved.content || "",
+          text: finalSan.text,
           model: saved.model || "",
           onRetry: () => sendAdvisorMessage(text),
         }),
       );
     }
   } catch (err) {
-    activityEl.replaceChildren();
+    syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
     liveBody.textContent = err.message || "Could not reach AI Scout.";
     showToast(err.message || "AI Scout stream failed.", { tone: "danger" });
   } finally {
+    activityCtrl?.stop?.();
+    activityCtrl = null;
+    renderLiveActivity(activityEl, { active: false });
     state.advisorStreaming = false;
     $("advisor-send-btn").disabled = false;
     $("advisor-cancel-btn").hidden = true;
-    _chatAutoScroll?.maybeScroll();
+    _chatAutoScroll?.scrollToBottom();
   }
 }
 

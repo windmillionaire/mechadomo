@@ -1205,6 +1205,17 @@ _HTML_API_ENDPOINT_RE = re.compile(r"""\bendpoint\s*=\s*['"](/api/[^'"?]+)['"]""
 _JS_TRAILING_QS_INTERP_RE = re.compile(r"""(?<!/)\$\{[^}]+\}$""")
 _JS_INTERP_RE = re.compile(r"""\$\{[^}]+\}""")
 
+_CHAT_AUTOSCROLL_MAYBE_SCROLL_RE = re.compile(r"""(?:\?\.|\.)maybeScroll\s*\(""")
+_RENDER_LIVE_ACTIVITY_STRING_ARG_RE = re.compile(
+    r"""\brenderLiveActivity\s*\(\s*(?:[^,();'"]+|\([^()]*\)|'[^']*'|"[^"]*")+\s*,\s*(?:['"`]|(?!\{)[^,\n;)]*(?:\|\||\?\?)\s*['"`])"""
+)
+_SANITIZE_PROPOSALS_BAD_DESTRUCTURE_RE = re.compile(
+    r"""\{(?:[^}]*,)?\s*(?:visibleText|pendingTitle)\b[^}]*\}\s*=\s*sanitizeStreamingProposals\s*\("""
+)
+_SANITIZE_PROPOSALS_BAD_PROP_RE = re.compile(
+    r"""\bsanitizeStreamingProposals\s*\([^)]*\)\s*(?:\?\.|\.)(?:visibleText|pendingTitle)\b"""
+)
+
 _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
     "register_bootstrap_routes": ("/api/bootstrap", "/api/me", "/api/auth/me"),
     "register_auth_routes": (
@@ -1369,6 +1380,41 @@ def audit_js_api_routes(
     return violations
 
 
+def audit_toolbox_ui_js_usage(static_dir: Path) -> list[str]:
+    """Catch known fatal ``toolbox-ui`` advisor helper API mismatches in app static JS."""
+    violations: list[str] = []
+    for js_file in _iter_static_files(static_dir, "*.js"):
+        label = _rel_label(js_file, static_dir)
+        cleaned = _strip_js_comments_preserving_lines(
+            js_file.read_text(encoding="utf-8", errors="replace")
+        )
+        for m in _CHAT_AUTOSCROLL_MAYBE_SCROLL_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(
+                f"{label}:{line_no} calls nonexistent '.maybeScroll()'; "
+                "use initChatAutoScroll().scrollToBottom() instead"
+            )
+        for m in _RENDER_LIVE_ACTIVITY_STRING_ARG_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(
+                f"{label}:{line_no} passes a string as the 2nd argument to renderLiveActivity(); "
+                "pass an options object { text, startedAt, active: true }"
+            )
+        for m in _SANITIZE_PROPOSALS_BAD_DESTRUCTURE_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(
+                f"{label}:{line_no} destructures nonexistent visibleText/pendingTitle from "
+                "sanitizeStreamingProposals(); use { text, buildingProposal, pendingCount, titles, malformedBlocks }"
+            )
+        for m in _SANITIZE_PROPOSALS_BAD_PROP_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(
+                f"{label}:{line_no} reads nonexistent .visibleText/.pendingTitle from "
+                "sanitizeStreamingProposals(); use .text and pass the full sanitized object"
+            )
+    return violations
+
+
 def audit_js_syntax(static_dir: Path) -> list[str]:
     """Validate syntax of all ``*.js`` files under ``static_dir`` using ``node --check``."""
     js_files = sorted(static_dir.rglob("*.js"))
@@ -1507,9 +1553,10 @@ def assert_toolbox_app_contract(
     # 12. Public-repo hygiene (zero personal emails/domains/secrets/IDs in tracked files)
     violations.extend(audit_public_repo_hygiene(app_root))
 
-    # 13. Valid JS syntax (node --check)
+    # 13. Valid JS syntax (node --check) + shared toolbox-ui JS API usage
     if check_js_syntax:
         violations.extend(audit_js_syntax(static_dir))
+    violations.extend(audit_toolbox_ui_js_usage(static_dir))
 
     # 14. Static JS/HTML /api/... references match backend app/**/*.py route declarations
     if check_api_routes:
