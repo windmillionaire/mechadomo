@@ -9,7 +9,7 @@ Always-on rules live in [`.agents/rules/toolbox-rules.md`](.agents/rules/toolbox
 - [`.agents/skills/toolbox-ux/SKILL.md`](.agents/skills/toolbox-ux/SKILL.md) — Editorial Jewel design tokens, catalog-driven `⊞` Suite Switcher, split-pane layout, zero-leak proposal streaming, dialogs/toasts, and accessibility contract
 - [`.agents/skills/toolbox-hosting/SKILL.md`](.agents/skills/toolbox-hosting/SKILL.md) — Host architecture, `packages/toolbox-core` contract, rootless `systemd --user`, Cloudflare Tunnel, non-secret deploy coordinates (`./setup.sh deploy --json` backed by `.setup/deploy.json`), `wake-setup`/`push-setup`, and WAL-safe backups
 
-> **Cloud Deploys:** Before emitting any Cloud Run (`portal/`), Cloudflare Worker (`worker/`), or Tunnel deploy command, run `./setup.sh deploy --json` (backed by gitignored `.setup/deploy.json`) to get exact ready-to-copy-paste commands instead of guessing names or placeholders.
+> **Cloud Deploys:** Use `./setup.sh deploy --json` (backed by gitignored `.setup/deploy.json`) to inspect exact Cloud Run (`portal/`), Cloudflare Worker (`worker/`), and Tunnel coordinates, and `./setup.sh deploy run --portal|--worker|--all [--dry-run] --json` to run pre-deploy tests, deploy directly, and verify `/api/health` whenever `gcloud` / `cf` are authenticated on the host (immediately when asked, or after brief confirmation following edits + tests) rather than only handing the user copy-paste commands.
 
 ## Mandatory Safety & Hygiene Rules
 

@@ -13,7 +13,11 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -621,3 +625,372 @@ def init_deploy_config(
         "saved_config": saved,
         **cmd_info,
     }
+
+
+_PORTAL_AUTH_ERROR_MARKERS: tuple[str, ...] = (
+    "reauthentication",
+    "gcloud auth login",
+    "not logged in",
+    "do not currently have an active account",
+    "invalid_grant",
+    "unauthenticated",
+    "permission_denied",
+    "credentials could not be refreshed",
+)
+
+_WORKER_AUTH_ERROR_MARKERS: tuple[str, ...] = (
+    "not authenticated",
+    "cf auth login",
+    "authentication error",
+    "invalid api token",
+    "invalid token",
+    "token expired",
+    "unauthorized",
+    "401",
+    "please log in",
+)
+
+
+def _tail_output(text: str, *, max_chars: int = 2400) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return "...\n" + cleaned[-max_chars:]
+
+
+def _detect_reauth_hint(target: str, output: str) -> str | None:
+    lowered = output.lower()
+    if target == "portal":
+        if any(marker in lowered for marker in _PORTAL_AUTH_ERROR_MARKERS):
+            return "gcloud auth login"
+    elif target == "worker":
+        if any(marker in lowered for marker in _WORKER_AUTH_ERROR_MARKERS):
+            return "cd worker && npx cf auth login"
+    return None
+
+
+def _run_subprocess(
+    cmd: Sequence[str],
+    *,
+    cwd: Path,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, str]:
+    proc = subprocess.run(
+        list(cmd),
+        cwd=cwd,
+        env=dict(env) if env is not None else None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode, combined.strip()
+
+
+def _probe_portal_health(
+    url: str,
+    *,
+    timeout: float = 10.0,
+    attempts: int = 2,
+    retry_delay: float = 1.5,
+) -> dict[str, Any]:
+    """Probe Cloud Run Wake Portal `/api/health` (Cloud Run reserves `/healthz`)."""
+    last_status: int | None = None
+    last_error = ""
+    for attempt in range(1, max(1, attempts) + 1):
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "wake-hub-health-probe/1.0", "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status_code = int(getattr(resp, "status", 200))
+                body = resp.read().decode("utf-8", errors="replace").strip()
+                last_status = status_code
+                if 200 <= status_code < 300:
+                    payload: Any = None
+                    with contextlib.suppress(json.JSONDecodeError):
+                        payload = json.loads(body) if body else None
+                    ok = True
+                    if isinstance(payload, dict) and payload.get("ok") is False:
+                        ok = False
+                    return {
+                        "url": url,
+                        "ok": ok,
+                        "status_code": status_code,
+                        "attempts": attempt,
+                    }
+                last_error = f"HTTP {status_code}"
+        except urllib.error.HTTPError as exc:
+            last_status = exc.code
+            last_error = f"HTTP {exc.code}"
+        except (OSError, TimeoutError, urllib.error.URLError, ValueError) as exc:
+            last_error = str(exc)
+        if attempt < attempts:
+            time.sleep(retry_delay)
+    return {
+        "url": url,
+        "ok": False,
+        "status_code": last_status,
+        "attempts": max(1, attempts),
+        "error": last_error or "health probe failed",
+    }
+
+
+def _build_pythonpath_env(paths: Sequence[Path]) -> dict[str, str]:
+    env = dict(os.environ)
+    parts = [str(p) for p in paths]
+    existing = env.get("PYTHONPATH", "").strip()
+    if existing:
+        parts.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    return env
+
+
+def run_deploy(
+    root_dir: Path,
+    *,
+    portal: bool = False,
+    worker: bool = False,
+    skip_tests: bool = False,
+    skip_health: bool = False,
+    dry_run: bool = False,
+    probe_gce_metadata: bool = True,
+    cloudflared_system_config: Path | None = None,
+) -> dict[str, Any]:
+    """Execute Cloud Run (`portal/`) and/or Cloudflare Worker (`worker/`) deploys using `.setup/deploy.json`."""
+    targets = [name for name, enabled in (("portal", portal), ("worker", worker)) if enabled]
+    if not targets:
+        raise DeployConfigError("Select at least one deploy target (--portal, --worker, or --all).")
+
+    root = root_dir.resolve()
+    cmd_info = build_deploy_commands(
+        root,
+        probe_gce_metadata=probe_gce_metadata,
+        cloudflared_system_config=cloudflared_system_config,
+    )
+    cfg: dict[str, str] = cmd_info["config"]
+
+    not_ready_errors: list[str] = []
+    if portal and not cmd_info["portal_deploy_ready"]:
+        missing = ", ".join(cmd_info["missing_for_portal_deploy"])
+        not_ready_errors.append(f"Cloud Run portal deploy missing: {missing}")
+    if worker and not cmd_info["worker_deploy_ready"]:
+        missing = ", ".join(cmd_info["missing_for_worker_deploy"]) or "app_routes"
+        not_ready_errors.append(f"Cloudflare Worker deploy missing: {missing}")
+
+    if not_ready_errors:
+        return {
+            "ok": False,
+            "status": "error",
+            "action": "run",
+            "error_code": "deploy_not_ready",
+            "message": "; ".join(not_ready_errors),
+            "hint": "Populate missing coordinates via `./setup.sh deploy init --json` and `./setup.sh deploy set ...`.",
+            "deploy_file": str(deploy_config_path(root)),
+            "targets": targets,
+            "dry_run": dry_run,
+            **cmd_info,
+        }
+
+    root_python = (
+        str(root / ".venv" / "bin" / "python")
+        if (root / ".venv" / "bin" / "python").is_file()
+        else sys.executable
+    )
+    portal_test_file = root / "tests" / "test_portal.py"
+    worker_dir = root / "worker"
+
+    plan: dict[str, Any] = {}
+    if portal:
+        gcloud_cmd = [
+            "gcloud",
+            "run",
+            "deploy",
+            cfg["cloud_run_service"],
+            f"--project={cfg['gcp_project']}",
+            f"--region={cfg['cloud_run_region']}",
+            "--source=.",
+        ]
+        wake_url = cfg.get("wake_url", "").rstrip("/")
+        health_url = f"{wake_url}/api/health" if (wake_url and not skip_health) else None
+        plan["portal"] = {
+            "cwd": str(root),
+            "test_cmd": (
+                [root_python, "-m", "pytest", "-q", "tests/test_portal.py"]
+                if (not skip_tests and portal_test_file.is_file())
+                else None
+            ),
+            "deploy_cmd": gcloud_cmd,
+            "health_url": health_url,
+            "gcloud_available": shutil.which("gcloud") is not None,
+        }
+
+    if worker:
+        worker_env_overrides: dict[str, str] = {
+            "CLOUDFLARE_ZONE": cfg["cloudflare_zone"],
+            "WAKE_URL": cfg["wake_url"].rstrip("/") + "/",
+            "APP_ROUTES": cmd_info["app_routes_json"],
+        }
+        if cfg.get("cloudflare_worker_name"):
+            worker_env_overrides["WORKER_NAME"] = cfg["cloudflare_worker_name"]
+        if cfg.get("push_kv_id"):
+            worker_env_overrides["PUSH_KV_ID"] = cfg["push_kv_id"]
+        plan["worker"] = {
+            "cwd": str(worker_dir),
+            "test_cmd": ["npm", "test"] if not skip_tests else None,
+            "deploy_cmd": ["npm", "run", "deploy"],
+            "env": worker_env_overrides,
+            "app_routes_count": len(cmd_info["app_routes"]),
+            "worker_dir_exists": worker_dir.is_dir(),
+            "npm_available": shutil.which("npm") is not None,
+            "cf_bin_available": (worker_dir / "node_modules" / ".bin" / "cf").is_file(),
+        }
+
+    if dry_run:
+        return {
+            "ok": True,
+            "status": "dry_run",
+            "action": "run",
+            "deploy_file": str(deploy_config_path(root)),
+            "targets": targets,
+            "dry_run": True,
+            "plan": plan,
+            **cmd_info,
+        }
+
+    results: dict[str, Any] = {}
+
+    if portal:
+        p_plan: dict[str, Any] = plan["portal"]
+        p_res: dict[str, Any] = {"ok": False, "target": "portal"}
+        if not p_plan["gcloud_available"]:
+            p_res.update(
+                {
+                    "stage": "preflight",
+                    "error": "`gcloud` CLI is not installed or not on PATH.",
+                    "hint": "Install Google Cloud CLI and authenticate with `gcloud auth login`.",
+                }
+            )
+        else:
+            test_ok = True
+            if p_plan["test_cmd"]:
+                test_env = _build_pythonpath_env([root, root / "packages" / "toolbox-core"])
+                rc_t, out_t = _run_subprocess(p_plan["test_cmd"], cwd=root, env=test_env)
+                p_res["tests"] = {
+                    "ok": rc_t == 0,
+                    "returncode": rc_t,
+                    "output_tail": _tail_output(out_t),
+                }
+                if rc_t != 0:
+                    test_ok = False
+                    p_res["stage"] = "test"
+                    p_res["error"] = "Pre-deploy portal tests failed; aborting Cloud Run deploy."
+            else:
+                p_res["tests"] = {"ok": True, "skipped": True}
+
+            if test_ok:
+                rc_d, out_d = _run_subprocess(p_plan["deploy_cmd"], cwd=root)
+                p_res["deploy"] = {
+                    "ok": rc_d == 0,
+                    "returncode": rc_d,
+                    "output_tail": _tail_output(out_d),
+                }
+                if rc_d != 0:
+                    p_res["stage"] = "deploy"
+                    p_res["error"] = "Cloud Run deploy failed."
+                    reauth = _detect_reauth_hint("portal", out_d)
+                    if reauth:
+                        p_res["reauth_hint"] = reauth
+                else:
+                    if p_plan["health_url"]:
+                        hc = _probe_portal_health(p_plan["health_url"])
+                        p_res["health_check"] = hc
+                        if hc["ok"]:
+                            p_res["ok"] = True
+                            p_res["stage"] = "done"
+                        else:
+                            p_res["stage"] = "health_check"
+                            p_res["error"] = f"Post-deploy health probe failed for {p_plan['health_url']}."
+                    else:
+                        p_res["health_check"] = {"ok": True, "skipped": True}
+                        p_res["ok"] = True
+                        p_res["stage"] = "done"
+        results["portal"] = p_res
+
+    if worker:
+        w_plan: dict[str, Any] = plan["worker"]
+        w_res: dict[str, Any] = {
+            "ok": False,
+            "target": "worker",
+            "app_routes_count": w_plan["app_routes_count"],
+        }
+        if not w_plan["worker_dir_exists"]:
+            w_res.update(
+                {
+                    "stage": "preflight",
+                    "error": f"Worker directory not found: {worker_dir}",
+                }
+            )
+        elif not w_plan["npm_available"]:
+            w_res.update(
+                {
+                    "stage": "preflight",
+                    "error": "`npm` is not installed or not on PATH.",
+                }
+            )
+        else:
+            test_ok = True
+            if w_plan["test_cmd"]:
+                rc_t, out_t = _run_subprocess(w_plan["test_cmd"], cwd=worker_dir)
+                w_res["tests"] = {
+                    "ok": rc_t == 0,
+                    "returncode": rc_t,
+                    "output_tail": _tail_output(out_t),
+                }
+                if rc_t != 0:
+                    test_ok = False
+                    w_res["stage"] = "test"
+                    w_res["error"] = "Pre-deploy worker tests failed; aborting Cloudflare Worker deploy."
+            else:
+                w_res["tests"] = {"ok": True, "skipped": True}
+
+            if test_ok:
+                deploy_env = dict(os.environ)
+                deploy_env.update(w_plan["env"])
+                rc_d, out_d = _run_subprocess(w_plan["deploy_cmd"], cwd=worker_dir, env=deploy_env)
+                w_res["deploy"] = {
+                    "ok": rc_d == 0,
+                    "returncode": rc_d,
+                    "output_tail": _tail_output(out_d),
+                }
+                if rc_d != 0:
+                    w_res["stage"] = "deploy"
+                    w_res["error"] = "Cloudflare Worker deploy failed."
+                    reauth = _detect_reauth_hint("worker", out_d)
+                    if reauth:
+                        w_res["reauth_hint"] = reauth
+                else:
+                    w_res["ok"] = True
+                    w_res["stage"] = "done"
+        results["worker"] = w_res
+
+    overall_ok = all(bool(item.get("ok")) for item in results.values())
+    out_payload: dict[str, Any] = {
+        "ok": overall_ok,
+        "status": "ok" if overall_ok else "error",
+        "action": "run",
+        "deploy_file": str(deploy_config_path(root)),
+        "targets": targets,
+        "dry_run": False,
+        "results": results,
+        **cmd_info,
+    }
+    if not overall_ok:
+        failed_targets = [k for k, v in results.items() if not v.get("ok")]
+        out_payload["error_code"] = "deploy_failed"
+        out_payload["message"] = f"Deploy failed for: {', '.join(failed_targets)}"
+        reauth_hints = [v["reauth_hint"] for v in results.values() if v.get("reauth_hint")]
+        if reauth_hints:
+            out_payload["hint"] = f"Re-authenticate and retry: {' ; '.join(reauth_hints)}"
+    return out_payload

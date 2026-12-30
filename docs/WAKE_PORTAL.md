@@ -32,6 +32,13 @@ Record your non-secret cloud deployment coordinates once in gitignored, secret-c
 
 # Print discovered coordinates, any missing fields, and ready-to-copy-paste deploy commands
 ./setup.sh deploy --json
+
+# Preview or run Cloud Run (portal/) and/or Cloudflare Worker (worker/) deploys directly
+# (runs pre-deploy tests, merges all APP_ROUTES + PUSH_KV_ID, and verifies /api/health)
+./setup.sh deploy run --all --dry-run --json
+./setup.sh deploy run --portal --json
+./setup.sh deploy run --worker --json
+./setup.sh deploy run --all --json
 ```
 
 Use the built-in secret-safe CLI helpers so `SYNC_TOKEN`, `VAPID_PRIVATE_KEY`, and `PUSH_API_TOKEN` are **never** printed to stdout or pasted into chat, and `APP_ROUTES` automatically merges every configured app from `catalog.json` (+ `catalog.local.json`):

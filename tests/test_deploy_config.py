@@ -741,3 +741,175 @@ def test_cli_deploy_show_init_set_and_error_handling(
         bad_err, _ = _parse_json_stdout(capsys)
         assert bad_err["ok"] is False
         assert bad_err["error_code"] == "invalid_arguments"
+
+
+def test_cli_deploy_run_dry_run_execution_and_error_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_host_probes(monkeypatch, tmp_path)
+    root = _make_repo(tmp_path)
+    (root / "apps" / "health-tracker" / ".env").parent.mkdir(parents=True, exist_ok=True)
+    (root / "apps" / "health-tracker" / ".env").write_text("APP_SECRET_KEY=dummy\n", encoding="utf-8")
+    (root / "tests").mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "test_portal.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    (root / "worker").mkdir(parents=True, exist_ok=True)
+
+    # 1. Omitting --portal / --worker / --all returns invalid_arguments (exit code 2)
+    rc_missing_target = suite_cli.main(["deploy", "run", "--json"], root_dir=root)
+    assert rc_missing_target == EXIT_INVALID_ANSWERS
+    missing_target_err, _ = _parse_json_stdout(capsys)
+    assert missing_target_err["ok"] is False
+    assert missing_target_err["error_code"] == "invalid_arguments"
+
+    # 2. Missing deploy.json coordinates fails with deploy_not_ready
+    rc_not_ready = suite_cli.main(
+        ["deploy", "run", "--all", "--no-gce-metadata", "--json"],
+        root_dir=root,
+    )
+    assert rc_not_ready != EXIT_OK
+    not_ready, _ = _parse_json_stdout(capsys)
+    assert not_ready["ok"] is False
+    assert not_ready["error_code"] == "deploy_not_ready"
+    assert "gcp_project" in not_ready["missing_for_portal_deploy"]
+
+    # Populate complete coordinates
+    save_deploy_config(
+        root,
+        {
+            "gcp_project": "run-proj-1",
+            "cloud_run_service": "run-wake-gate",
+            "cloud_run_region": "us-central1",
+            "cloudflare_worker_name": "run-wake-worker",
+            "cloudflare_zone": "run.example.com",
+            "wake_url": "https://wake.run.example.com",
+            "push_kv_id": VALID_KV_ID,
+        },
+    )
+
+    # 3. --dry-run --all returns full planned commands without invoking subprocesses
+    called: list[tuple[list[str], Path, dict[str, str] | None]] = []
+
+    def _fail_if_called(cmd, *, cwd, env=None):
+        called.append((list(cmd), cwd, dict(env) if env else None))
+        return 0, "ok"
+
+    monkeypatch.setattr(deploy_config, "_run_subprocess", _fail_if_called)
+    monkeypatch.setattr(deploy_config.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    rc_dry = suite_cli.main(
+        ["deploy", "run", "--all", "--dry-run", "--no-gce-metadata", "--json"],
+        root_dir=root,
+    )
+    assert rc_dry == EXIT_OK
+    dry_out, _ = _parse_json_stdout(capsys)
+    assert dry_out["ok"] is True
+    assert dry_out["status"] == "dry_run"
+    assert dry_out["targets"] == ["portal", "worker"]
+    assert dry_out["plan"]["portal"]["deploy_cmd"] == [
+        "gcloud",
+        "run",
+        "deploy",
+        "run-wake-gate",
+        "--project=run-proj-1",
+        "--region=us-central1",
+        "--source=.",
+    ]
+    assert dry_out["plan"]["portal"]["health_url"] == "https://wake.run.example.com/api/health"
+    assert dry_out["plan"]["worker"]["env"]["WORKER_NAME"] == "run-wake-worker"
+    assert dry_out["plan"]["worker"]["env"]["PUSH_KV_ID"] == VALID_KV_ID
+    assert "health.run.example.com" in dry_out["plan"]["worker"]["env"]["APP_ROUTES"]
+    assert called == []
+
+    # Human dry-run renders cleanly
+    rc_dry_human = suite_cli.main(
+        ["deploy", "run", "--all", "--dry-run", "--no-gce-metadata"],
+        root_dir=root,
+    )
+    assert rc_dry_human == EXIT_OK
+    dry_human_txt = capsys.readouterr().out
+    assert "Personal Toolbox Deploy Run (dry-run)" in dry_human_txt
+    assert "run-wake-gate" in dry_human_txt
+
+    # 4. Successful full --all run invokes portal test -> gcloud deploy -> health probe -> worker test -> npm run deploy
+    probed_urls: list[str] = []
+
+    def _ok_probe(url, **kwargs):
+        probed_urls.append(url)
+        return {"url": url, "ok": True, "status_code": 200, "attempts": 1}
+
+    monkeypatch.setattr(deploy_config, "_probe_portal_health", _ok_probe)
+    rc_all = suite_cli.main(["deploy", "run", "--all", "--no-gce-metadata", "--json"], root_dir=root)
+    assert rc_all == EXIT_OK
+    all_out, _ = _parse_json_stdout(capsys)
+    assert all_out["ok"] is True
+    assert all_out["results"]["portal"]["ok"] is True
+    assert all_out["results"]["portal"]["health_check"]["status_code"] == 200
+    assert all_out["results"]["worker"]["ok"] is True
+    assert probed_urls == ["https://wake.run.example.com/api/health"]
+    assert len(called) == 4
+    # Portal pytest received PYTHONPATH including repo root and packages/toolbox-core
+    portal_test_cmd, portal_test_cwd, portal_test_env = called[0]
+    assert "tests/test_portal.py" in portal_test_cmd
+    assert portal_test_cwd == root.resolve()
+    assert portal_test_env is not None
+    assert str(root.resolve() / "packages" / "toolbox-core") in portal_test_env["PYTHONPATH"]
+    # Worker deploy received merged APP_ROUTES and PUSH_KV_ID
+    worker_deploy_cmd, worker_deploy_cwd, worker_deploy_env = called[3]
+    assert worker_deploy_cmd == ["npm", "run", "deploy"]
+    assert worker_deploy_cwd == root.resolve() / "worker"
+    assert worker_deploy_env is not None
+    assert worker_deploy_env["WORKER_NAME"] == "run-wake-worker"
+    assert worker_deploy_env["PUSH_KV_ID"] == VALID_KV_ID
+
+    # 5. Pre-deploy test failure aborts before calling gcloud or npm run deploy
+    called.clear()
+
+    def _fail_tests(cmd, *, cwd, env=None):
+        called.append((list(cmd), cwd, None))
+        if "pytest" in " ".join(cmd) or cmd == ["npm", "test"]:
+            return 1, "1 failed in test suite"
+        return 0, "should not deploy"
+
+    monkeypatch.setattr(deploy_config, "_run_subprocess", _fail_tests)
+    rc_test_fail = suite_cli.main(
+        ["deploy", "run", "--all", "--no-gce-metadata", "--json"],
+        root_dir=root,
+    )
+    assert rc_test_fail != EXIT_OK
+    test_fail_out, _ = _parse_json_stdout(capsys)
+    assert test_fail_out["ok"] is False
+    assert test_fail_out["results"]["portal"]["stage"] == "test"
+    assert "deploy" not in test_fail_out["results"]["portal"]
+    assert test_fail_out["results"]["worker"]["stage"] == "test"
+    assert "deploy" not in test_fail_out["results"]["worker"]
+    assert len(called) == 2
+
+    # 6. Auth failure attaches exact reauth_hint for gcloud and cf, and --skip-tests/--skip-health work
+    def _auth_fail(cmd, *, cwd, env=None):
+        if cmd[0] == "gcloud":
+            return 1, "ERROR: (gcloud.run.deploy) Reauthentication failed. Please run `gcloud auth login`."
+        return 1, "Authentication error (401): Not authenticated. Run `cf auth login`."
+
+    monkeypatch.setattr(deploy_config, "_run_subprocess", _auth_fail)
+    rc_auth = suite_cli.main(
+        ["deploy", "run", "--all", "--skip-tests", "--skip-health", "--no-gce-metadata", "--json"],
+        root_dir=root,
+    )
+    assert rc_auth != EXIT_OK
+    auth_out, _ = _parse_json_stdout(capsys)
+    assert auth_out["ok"] is False
+    assert auth_out["results"]["portal"]["tests"]["skipped"] is True
+    assert auth_out["results"]["portal"]["reauth_hint"] == "gcloud auth login"
+    assert auth_out["results"]["worker"]["reauth_hint"] == "cd worker && npx cf auth login"
+    assert "gcloud auth login" in auth_out["hint"]
+    assert "cd worker && npx cf auth login" in auth_out["hint"]
+
+    # Human output for failed run shows reauth hints
+    rc_auth_human = suite_cli.main(
+        ["deploy", "run", "--all", "--skip-tests", "--no-gce-metadata"],
+        root_dir=root,
+    )
+    assert rc_auth_human != EXIT_OK
+    auth_human_txt = capsys.readouterr().out
+    assert "reauth: gcloud auth login" in auth_human_txt
+    assert "reauth: cd worker && npx cf auth login" in auth_human_txt

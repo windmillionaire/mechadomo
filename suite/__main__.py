@@ -41,6 +41,7 @@ from suite.deploy_config import (
     build_deploy_commands,
     deploy_config_path,
     init_deploy_config,
+    run_deploy,
     save_deploy_config,
 )
 from suite.dev_tools import (
@@ -120,7 +121,7 @@ _DEFAULT_NESTED_ACTIONS: dict[str, tuple[str, frozenset[str], frozenset[str]]] =
     ),
     "deploy": (
         "show",
-        frozenset({"show", "init", "set"}),
+        frozenset({"show", "init", "set", "run"}),
         frozenset(),
     ),
 }
@@ -924,15 +925,15 @@ def _build_parser() -> _JSONArgumentParser:
         help="Compute APP_ROUTES and commands without writing files.",
     )
 
-    # deploy [show|init|set]
+    # deploy [show|init|set|run]
     p_deploy = subparsers.add_parser(
         "deploy",
         parents=[json_parent],
-        help="Inspect, auto-discover, or update non-secret cloud deployment coordinates (.setup/deploy.json).",
+        help="Inspect, configure, or run Cloud Run (portal/) and Cloudflare Worker (worker/) deploys.",
         description=(
-            "Manage non-secret cloud deployment coordinates in .setup/deploy.json and generate "
-            "ready-to-copy-paste Cloud Run / Cloudflare Worker / Tunnel deploy commands. "
-            "Defaults to `show` when no action is specified."
+            "Manage non-secret cloud deployment coordinates in .setup/deploy.json, generate "
+            "exact Cloud Run / Cloudflare Worker / Tunnel commands, or run Cloud Run / Worker "
+            "deploys directly via `deploy run`. Defaults to `show` when no action is specified."
         ),
     )
     deploy_sub = p_deploy.add_subparsers(dest="deploy_action", metavar="action", required=True)
@@ -996,6 +997,55 @@ def _build_parser() -> _JSONArgumentParser:
         default=None,
         metavar="FIELD",
         help="Remove a field from .setup/deploy.json (repeatable).",
+    )
+
+    p_deploy_run = deploy_sub.add_parser(
+        "run",
+        parents=[json_parent],
+        help="Run pre-deploy tests and deploy Cloud Run (portal/) and/or Cloudflare Worker (worker/).",
+    )
+    p_deploy_run.add_argument(
+        "--portal",
+        action="store_true",
+        default=False,
+        help="Deploy Cloud Run Wake Portal (portal/).",
+    )
+    p_deploy_run.add_argument(
+        "--worker",
+        action="store_true",
+        default=False,
+        help="Deploy Cloudflare Worker (worker/) with the complete merged APP_ROUTES map.",
+    )
+    p_deploy_run.add_argument(
+        "--all",
+        dest="deploy_all",
+        action="store_true",
+        default=False,
+        help="Deploy both Cloud Run (portal/) and Cloudflare Worker (worker/).",
+    )
+    p_deploy_run.add_argument(
+        "--skip-tests",
+        action="store_true",
+        default=False,
+        help="Skip pre-deploy portal/worker automated test suites.",
+    )
+    p_deploy_run.add_argument(
+        "--skip-health",
+        action="store_true",
+        default=False,
+        help="Skip post-deploy /api/health probe for Cloud Run.",
+    )
+    p_deploy_run.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Validate coordinates and show planned commands without running tests or deploying.",
+    )
+    p_deploy_run.add_argument(
+        "--no-gce-metadata",
+        action="store_true",
+        default=False,
+        help="Skip probing GCE instance metadata server.",
     )
 
     # feedback [list|resolve]
@@ -1382,6 +1432,50 @@ def _print_users_human(payload: dict[str, Any]) -> None:
 def _print_deploy_human(payload: dict[str, Any]) -> None:
     action = payload.get("action", "show")
     deploy_file = payload.get("deploy_file", ".setup/deploy.json")
+    if action == "run":
+        targets = ", ".join(payload.get("targets") or []) or "(none)"
+        mode = "dry-run" if payload.get("dry_run") else ("ok" if payload.get("ok") else "failed")
+        print(f"Personal Toolbox Deploy Run ({mode}) — targets: {targets}")
+        if payload.get("dry_run"):
+            plan = payload.get("plan") or {}
+            for target, spec in plan.items():
+                print(f"\n[{target}] (dry-run)")
+                if spec.get("test_cmd"):
+                    print(f"  test:   {' '.join(spec['test_cmd'])}")
+                else:
+                    print("  test:   (skipped)")
+                print(f"  deploy: {' '.join(spec.get('deploy_cmd') or [])}")
+                if spec.get("health_url"):
+                    print(f"  health: {spec['health_url']}")
+                if "app_routes_count" in spec:
+                    print(f"  routes: {spec['app_routes_count']} app route(s)")
+            return
+        results = payload.get("results") or {}
+        for target, res in results.items():
+            state = "OK" if res.get("ok") else f"FAILED ({res.get('stage', 'error')})"
+            print(f"\n[{target}] {state}")
+            tests = res.get("tests") or {}
+            if tests.get("skipped"):
+                print("  tests:  skipped")
+            elif tests:
+                print(f"  tests:  {'passed' if tests.get('ok') else 'failed'}")
+            dep = res.get("deploy") or {}
+            if dep:
+                print(f"  deploy: {'succeeded' if dep.get('ok') else 'failed'}")
+            hc = res.get("health_check") or {}
+            if hc and not hc.get("skipped"):
+                hc_state = f"OK ({hc.get('status_code')})" if hc.get("ok") else f"FAILED ({hc.get('error')})"
+                print(f"  health: {hc.get('url')} -> {hc_state}")
+            if res.get("error"):
+                print(f"  error:  {res['error']}")
+            if res.get("reauth_hint"):
+                print(f"  reauth: {res['reauth_hint']}")
+        if not payload.get("ok") and not results and payload.get("message"):
+            print(f"\nError: {payload['message']}")
+            if payload.get("hint"):
+                print(f"Hint:  {payload['hint']}")
+        return
+
     print(f"Personal Toolbox Deploy Registry ({action}) — {deploy_file}")
     cfg = payload.get("config") or {}
     sources = payload.get("sources") or {}
@@ -1911,6 +2005,23 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
                 **cmd_info,
             }
             return EXIT_OK, payload, False
+        if action == "run":
+            do_portal = bool(args.portal or args.deploy_all)
+            do_worker = bool(args.worker or args.deploy_all)
+            if not (do_portal or do_worker):
+                raise _CLIUsageError(
+                    "Specify at least one target: --portal, --worker, or --all."
+                )
+            payload = run_deploy(
+                root,
+                portal=do_portal,
+                worker=do_worker,
+                skip_tests=args.skip_tests,
+                skip_health=args.skip_health,
+                dry_run=args.dry_run,
+                probe_gce_metadata=not args.no_gce_metadata,
+            )
+            return _status_to_exit_code(payload), payload, False
         raise _CLIUsageError(f"Unsupported deploy action: {action!r}")
 
     if cmd == "feedback":
