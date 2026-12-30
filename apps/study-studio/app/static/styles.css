@@ -493,6 +493,7 @@
   }
 
   .study-popover {
+    flex-direction: column;
     padding: 0.55rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -501,20 +502,37 @@
     box-shadow: var(--shadow-overlay);
     overscroll-behavior: contain;
     opacity: 0;
-    transition-property: opacity, transform, display, overlay;
-    transition-duration: 150ms;
-    transition-timing-function: var(--ease-out);
-    transition-behavior: allow-discrete;
+    pointer-events: none;
+    transition-property: opacity, transform;
+    transition-duration: var(--dur-exit);
+    transition-timing-function: var(--ease-exit);
   }
 
-  .study-popover:not(:popover-open):not(.\:popover-open) {
-    display: none;
+  @supports (overlay: auto) {
+    .study-popover {
+      transition-property: opacity, transform, display, overlay;
+      transition-behavior: allow-discrete;
+    }
+  }
+
+  @supports not selector(:popover-open) {
+    .study-popover:not(.\:popover-open) {
+      display: none;
+    }
+  }
+
+  @supports selector(:popover-open) {
+    .study-popover:not(:popover-open):not(.\:popover-open) {
+      display: none;
+    }
   }
 
   .study-popover:is(:popover-open, .\:popover-open) {
     display: flex;
-    flex-direction: column;
     opacity: 1;
+    pointer-events: auto;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease-out);
     @starting-style {
       opacity: 0;
     }
@@ -544,7 +562,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .study-popover {
+    .study-popover,
+    .study-popover:is(:popover-open, .\:popover-open) {
       transition-duration: var(--dur-reduced);
     }
   }
@@ -568,14 +587,14 @@
   }
 
   @supports not (position-area: block-end) {
-    .pinned-popover:is(:popover-open, .\:popover-open) {
+    .pinned-popover {
       position: fixed;
       inset: var(--pinned-pop-top, 100px) auto auto var(--pinned-pop-left, 12px);
       margin: 0;
       z-index: 60;
     }
 
-    .new-artifact-popover:is(:popover-open, .\:popover-open) {
+    .new-artifact-popover {
       position: fixed;
       inset: var(--artifact-pop-top, 200px) auto auto var(--artifact-pop-left, 12px);
       margin: 0;

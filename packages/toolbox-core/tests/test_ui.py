@@ -1355,6 +1355,26 @@ def test_motion_and_mobile_viewport_css_contracts() -> None:
     assert backdrop_match is not None
     assert "transition-property: opacity, display, overlay;" in backdrop_match.group(1)
 
+    # Suite popover keeps flex-direction: column on base rule (prevents flex-row flash during
+    # allow-discrete exit), gates discrete display/overlay transitions on @supports (overlay: auto),
+    # keeps display: flex active during [data-closing], and keeps fallback position on base rule
+    suite_base_match = re.search(r"\.suite-popover,\s*\.tb-suite-popover\s*\{([^}]+)\}", components_css)
+    assert suite_base_match is not None
+    assert "flex-direction: column;" in suite_base_match.group(1)
+    assert "pointer-events: none;" in suite_base_match.group(1)
+    assert "@supports (overlay: auto)" in components_css
+    assert "@supports not selector(:popover-open)" in components_css
+    assert re.search(
+        r"\.suite-popover:popover-open,\s*\.tb-suite-popover:popover-open\s*\{\s*display:\s*flex;\s*\}",
+        components_css,
+    )
+    fallback_pos_match = re.search(
+        r"@supports not \(position-area: block-end\)\s*\{([\s\S]*?)\n  \}",
+        components_css,
+    )
+    assert fallback_pos_match is not None
+    assert ":popover-open" not in fallback_pos_match.group(1)
+
     # Constant-width chip dot, dialog size variants, disclosure, panel swap, progress & mobile bottom nav
     assert ".tb-chip::before" in components_css
     assert "dialog.tb-dialog-xl" in components_css

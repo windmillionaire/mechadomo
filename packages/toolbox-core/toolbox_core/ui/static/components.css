@@ -1200,6 +1200,7 @@
   .tb-suite-popover {
     inline-size: min(332px, calc(100dvw - 16px));
     max-block-size: calc(var(--tb-vv-height, 100dvh) - 5rem);
+    flex-direction: column;
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 0.55rem;
@@ -1211,15 +1212,25 @@
     box-shadow: var(--shadow-overlay);
     transform-origin: top right;
     opacity: 0;
-    transition-property: opacity, transform, display, overlay;
+    pointer-events: none;
+    transition-property: opacity, transform;
     transition-duration: var(--dur-exit);
     transition-timing-function: var(--ease-exit);
-    transition-behavior: allow-discrete;
   }
 
-  .suite-popover:not(.\:popover-open),
-  .tb-suite-popover:not(.\:popover-open) {
-    display: none;
+  @supports (overlay: auto) {
+    .suite-popover,
+    .tb-suite-popover {
+      transition-property: opacity, transform, display, overlay;
+      transition-behavior: allow-discrete;
+    }
+  }
+
+  @supports not selector(:popover-open) {
+    .suite-popover:not(.\:popover-open),
+    .tb-suite-popover:not(.\:popover-open) {
+      display: none;
+    }
   }
 
   @supports selector(:popover-open) {
@@ -1228,11 +1239,15 @@
       display: none;
     }
 
+    .suite-popover:popover-open,
+    .tb-suite-popover:popover-open {
+      display: flex;
+    }
+
     .suite-popover:popover-open:where(:not([data-closing])),
     .tb-suite-popover:popover-open:where(:not([data-closing])) {
-      display: flex;
-      flex-direction: column;
       opacity: 1;
+      pointer-events: auto;
       transition-duration: var(--dur-med);
       transition-timing-function: var(--ease-standard);
       @starting-style {
@@ -1241,11 +1256,15 @@
     }
   }
 
+  .suite-popover.\:popover-open,
+  .tb-suite-popover.\:popover-open {
+    display: flex;
+  }
+
   .suite-popover.\:popover-open:where(:not([data-closing])),
   .tb-suite-popover.\:popover-open:where(:not([data-closing])) {
-    display: flex;
-    flex-direction: column;
     opacity: 1;
+    pointer-events: auto;
     transition-duration: var(--dur-med);
     transition-timing-function: var(--ease-standard);
   }
@@ -1268,7 +1287,9 @@
 
   @media (prefers-reduced-motion: reduce) {
     .suite-popover,
-    .tb-suite-popover {
+    .tb-suite-popover,
+    .suite-popover:is(:popover-open, .\:popover-open):where(:not([data-closing])),
+    .tb-suite-popover:is(:popover-open, .\:popover-open):where(:not([data-closing])) {
       transition-duration: var(--dur-reduced);
     }
   }
@@ -1285,8 +1306,8 @@
   }
 
   @supports not (position-area: block-end) {
-    .suite-popover:is(:popover-open, .\:popover-open),
-    .tb-suite-popover:is(:popover-open, .\:popover-open) {
+    .suite-popover,
+    .tb-suite-popover {
       position: fixed;
       inset: var(--suite-pop-top, 56px) var(--suite-pop-right, 12px) auto auto;
       margin: 0;
