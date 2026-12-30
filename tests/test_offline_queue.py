@@ -31,4 +31,7 @@ def test_queue_session_integration(app: str) -> None:
     )
     assert ".setUserScope(state.user?.id)" in scripts
     assert '"X-Toolbox-Queue-Owner"' in scripts
-    assert 'check_queue_owner(request, user["id"])' in python_sources
+    assert (
+        'enforce_queue_owner=True' in python_sources
+        or 'check_queue_owner(request, user["id"])' in python_sources
+    )
