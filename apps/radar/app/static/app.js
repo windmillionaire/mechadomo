@@ -14,7 +14,13 @@ import {
   renderAdvisorStarterPrompts,
   wireAdvisorEvents,
 } from "./js/advisor.js";
-import { loadEvents, loadNowData, loadPlaces, refreshAllData } from "./js/api.js";
+import {
+  loadEvents,
+  loadGazetteerPlaces,
+  loadNowData,
+  loadPlaces,
+  refreshAllData,
+} from "./js/api.js";
 import { onSignedIn, showAuthGate, signOut, wireAuthEvents } from "./js/auth.js";
 import { $, isAcceptedAttachment, setCountBadge } from "./js/dom.js";
 import { renderFacetSelects, wireFacetEvents } from "./js/facets.js";
@@ -41,7 +47,12 @@ import {
 } from "./js/views/discover.js";
 import { renderEventsTimeline } from "./js/views/events.js";
 import {
+  renderNeighborhoodsView,
+  wireNeighborhoodsViewEvents,
+} from "./js/views/neighborhoods.js";
+import {
   renderNowTab,
+  requestNowNearbyPlaces,
   tryAutoLocateNearbyPlaces,
   wireNowViewEvents,
 } from "./js/views/now.js";
@@ -50,6 +61,7 @@ import {
   invalidateLeafletMap,
   renderPlacesList,
   renderPlacesMap,
+  setPlacesView,
   wirePlacesViewEvents,
 } from "./js/views/places.js";
 
@@ -85,8 +97,12 @@ function applyModeUi({ clearDiscover = true } = {}) {
   syncDiscoverMeta();
   renderDiscoverResult();
 
-  if (state.tab === "saved" && !isEvent && state.placesView === "map") {
-    renderPlacesMap();
+  if (state.tab === "saved" && !isEvent) {
+    if (state.placesView === "map") {
+      renderPlacesMap();
+    } else if (state.placesView === "neighborhoods") {
+      renderNeighborhoodsView();
+    }
   } else if (isEvent) {
     destroyLeafletMap();
   }
@@ -169,8 +185,15 @@ function setActiveTab(nextTab, { updateHash = true } = {}) {
 
   if (updateHash) syncHash({ push: true });
 
-  if (valid === "saved" && state.mode === "place" && state.placesView === "map") {
-    renderPlacesMap();
+  if (valid === "saved" && state.mode === "place") {
+    if (state.placesView === "map") {
+      renderPlacesMap();
+    } else if (state.placesView === "neighborhoods") {
+      renderNeighborhoodsView();
+      if (state.placeFilters.status !== "all" && !state.gazetteerPlaces) {
+        void loadGazetteerPlaces();
+      }
+    }
   }
   if (valid === "discover") {
     loadDiscoverHistory();
@@ -194,10 +217,14 @@ Object.assign(appHooks, {
   refreshAllData,
   loadNowData,
   loadPlaces,
+  loadGazetteerPlaces,
   loadEvents,
   renderNowTab,
   renderPlacesList,
   renderPlacesMap,
+  renderNeighborhoodsView,
+  setPlacesView,
+  requestNowNearbyPlaces,
   destroyLeafletMap,
   invalidateLeafletMap,
   renderEventsTimeline,
@@ -331,6 +358,7 @@ async function init() {
   wireAuthEvents();
   wireNowViewEvents();
   wirePlacesViewEvents();
+  wireNeighborhoodsViewEvents();
   wireFacetEvents();
   wireDiscoverViewEvents();
   initAddDialog();

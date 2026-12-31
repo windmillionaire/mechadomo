@@ -573,6 +573,15 @@ class BaseRadarDB(SQLiteDatabase):
         days_until_start = (start_d - today).days if start_d else None
         days_until_end = (end_d - today).days if end_d else None
         is_past = bool(end_d and end_d < today)
+        td_date = _parse_date_safe(row["ticket_deadline"] or "")
+        days_until_deadline = (td_date - today).days if td_date else None
+        deadline_soon = bool(
+            td_date is not None
+            and not is_past
+            and row["status"] == "want"
+            and days_until_deadline is not None
+            and 0 <= days_until_deadline <= 7
+        )
         closing_soon = bool(
             is_multi_day
             and end_d is not None
@@ -629,9 +638,11 @@ class BaseRadarDB(SQLiteDatabase):
             "is_ongoing": is_ongoing,
             "is_past": is_past,
             "closing_soon": closing_soon,
+            "deadline_soon": deadline_soon,
             "needs_wrapup": needs_wrapup,
             "days_until_start": days_until_start,
             "days_until_end": days_until_end,
+            "days_until_deadline": days_until_deadline,
             "linked_place": (
                 {
                     "id": linked_place["id"],

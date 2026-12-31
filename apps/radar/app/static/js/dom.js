@@ -122,3 +122,28 @@ export function isAcceptedAttachment(file) {
   if (ACCEPTED_ATTACHMENT_MIME_PREFIXES.some((p) => mime.startsWith(p))) return true;
   return ACCEPTED_ATTACHMENT_EXT_RE.test(String(file.name || ""));
 }
+
+const PLACE_CATEGORY_CODES = {
+  Restaurant: "R",
+  "Cafe & Bakery": "C",
+  "Bar & Nightlife": "B",
+  "Museum & Art": "M",
+  "Park & Outdoors": "P",
+  "Shop & Market": "S",
+  "Venue & Theater": "V",
+  Other: "O",
+};
+
+export function getCategoryPinCode(category, kind = "place") {
+  if (kind === "event") return "E";
+  const key = String(category || "").trim();
+  if (PLACE_CATEGORY_CODES[key]) return PLACE_CATEGORY_CODES[key];
+  const first = key.replace(/[^A-Za-z]/g, "").slice(0, 1).toUpperCase();
+  return first || "O";
+}
+
+export function estimateWalkMinutes(distanceMiles) {
+  const mi = Number(distanceMiles);
+  if (!Number.isFinite(mi) || mi < 0) return null;
+  return Math.max(1, Math.round(mi * 20));
+}

@@ -1,8 +1,8 @@
-/* Radar — Tab 1: NOW Renderer (Mode-Aware: Nearby Saved Places OR Upcoming Events) */
+/* Radar — Tab 1: NOW Renderer (Mode-Aware: Nearby Saved Places + Events OR "Goings On" Dispatch) */
 
 import { showToast, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { formatEventDateLabel } from "../dates.js";
+import { formatEventDateLabel, getEventDeadlineInfo, localTodayIso } from "../dates.js";
 import {
   $,
   createRatingBtn,
@@ -28,7 +28,7 @@ export async function tryAutoLocateNearbyPlaces() {
   }
 }
 
-export function requestNowNearbyPlaces({ triggerBtn = null, silent = false } = {}) {
+export function requestNowNearbyPlaces({ triggerBtn = null, silent = false, onSuccess = null } = {}) {
   if (!navigator.geolocation) {
     if (!silent) showToast("Browser geolocation is unavailable on this device.", { tone: "warm" });
     return;
@@ -39,7 +39,8 @@ export function requestNowNearbyPlaces({ triggerBtn = null, silent = false } = {
       state.nearMe.lat = Number(pos.coords.latitude.toFixed(6));
       state.nearMe.lng = Number(pos.coords.longitude.toFixed(6));
       if (triggerBtn) setBtnLoading(triggerBtn, false);
-      await Promise.all([appHooks.loadNowData(), appHooks.loadPlaces()]);
+      await Promise.all([appHooks.loadNowData(), appHooks.loadPlaces(), appHooks.loadEvents()]);
+      if (typeof onSuccess === "function") onSuccess();
     },
     (err) => {
       if (triggerBtn) setBtnLoading(triggerBtn, false);
@@ -125,6 +126,36 @@ function formatRadiusMiles(miles) {
   return { num: clean, label, unit: clean === 1 ? "mile" : "miles", titleUnit: clean === 1 ? "Mile" : "Miles" };
 }
 
+export function buildUrgentDispatchEvents(data, todayIso = "") {
+  const effToday = todayIso || data?.today || localTodayIso();
+  const byId = new Map();
+
+  const addIfUrgent = (ev) => {
+    if (!ev || !ev.id) return;
+    if (!byId.has(ev.id)) byId.set(ev.id, ev);
+  };
+
+  for (const ev of data?.ticket_deadlines || []) addIfUrgent(ev);
+  for (const ev of data?.closing_soon || []) addIfUrgent(ev);
+  for (const ev of data?.coming_up || []) {
+    const dl = getEventDeadlineInfo(ev, effToday);
+    if (dl?.urgent || ev.closing_soon) addIfUrgent(ev);
+  }
+
+  const urgencyScore = (ev) => {
+    const dl = getEventDeadlineInfo(ev, effToday);
+    const dlDays = dl?.urgent ? dl.daysLeft : 999;
+    const endDays = ev.closing_soon && typeof ev.days_until_end === "number" ? ev.days_until_end : 999;
+    return Math.min(dlDays, endDays);
+  };
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const diff = urgencyScore(a) - urgencyScore(b);
+    if (diff !== 0) return diff;
+    return String(a.start_date || "9999-12-31").localeCompare(String(b.start_date || "9999-12-31"));
+  });
+}
+
 export function renderNowTab() {
   const data = state.nowData;
   if (!data) return;
@@ -136,7 +167,7 @@ export function renderNowTab() {
   }
   const nearHeading = $("now-nearby-heading");
   if (nearHeading) {
-    nearHeading.textContent = `Within ${radius.label} ${radius.titleUnit}`;
+    nearHeading.textContent = `Saved Places Within ${radius.label} ${radius.titleUnit}`;
   }
 
   const counts = data.counts || {};
@@ -188,6 +219,26 @@ export function renderNowTab() {
     }
   }
 
+  // Dormant data.nearby_events surfaced in Places mode (RADAR-2)
+  const nearEvSec = $("now-nearby-events-section");
+  const nearEvList = $("now-nearby-events-list");
+  const nearEvMeta = $("now-nearby-events-meta");
+  if (nearEvSec && nearEvList) {
+    const nearEvents = hasLoc ? data.nearby_events || [] : [];
+    nearEvList.replaceChildren();
+    if (nearEvents.length) {
+      nearEvSec.hidden = false;
+      if (nearEvMeta) {
+        nearEvMeta.textContent = `${nearEvents.length} active event${nearEvents.length === 1 ? "" : "s"} within ${radius.label} ${radius.unit}`;
+      }
+      for (const ev of nearEvents) {
+        nearEvList.append(buildEventCard(ev, { showPairAction: true }));
+      }
+    } else {
+      nearEvSec.hidden = true;
+    }
+  }
+
   const recentList = $("now-recent-places-list");
   recentList.replaceChildren();
   const recentWant = data.recent_want_places || [];
@@ -202,7 +253,7 @@ export function renderNowTab() {
     recentList.append(empty);
   }
 
-  // ── Now: Events View ──
+  // ── Now: Events View ("Goings On" Cultural Dispatch) ──
   const wrapSec = $("now-wrapup-section");
   const wrapList = $("now-wrapup-list");
   wrapList.replaceChildren();
@@ -215,25 +266,43 @@ export function renderNowTab() {
     wrapSec.hidden = true;
   }
 
+  const urgentEvents = buildUrgentDispatchEvents(data);
+  const urgentIds = new Set(urgentEvents.map((e) => e.id));
+
   const closeSec = $("now-closing-section");
   const closeList = $("now-closing-list");
+  const closeMeta = $("now-closing-meta");
   closeList.replaceChildren();
-  if (data.closing_soon?.length) {
+  if (urgentEvents.length) {
     closeSec.hidden = false;
-    for (const ev of data.closing_soon) {
-      closeList.append(buildEventCard(ev));
+    if (closeMeta) {
+      closeMeta.textContent = "RSVP cutoffs ≤7d & runs ending ≤14d";
+    }
+    for (const ev of urgentEvents) {
+      closeList.append(buildEventCard(ev, { showPairAction: true }));
     }
   } else {
     closeSec.hidden = true;
   }
 
+  const upSec = $("now-upcoming-section");
   const upList = $("now-upcoming-list");
+  const upMeta = $("now-upcoming-meta");
   upList.replaceChildren();
-  if (data.coming_up?.length) {
-    for (const ev of data.coming_up) {
-      upList.append(buildEventCard(ev));
+  const remainingUpcoming = (data.coming_up || []).filter((ev) => !urgentIds.has(ev.id));
+  if (remainingUpcoming.length) {
+    if (upSec) upSec.hidden = false;
+    if (upMeta) {
+      upMeta.textContent = `${remainingUpcoming.length} scheduled`;
     }
+    for (const ev of remainingUpcoming) {
+      upList.append(buildEventCard(ev, { showPairAction: true }));
+    }
+  } else if (urgentEvents.length) {
+    if (upSec) upSec.hidden = true;
   } else {
+    if (upSec) upSec.hidden = false;
+    if (upMeta) upMeta.textContent = "";
     const empty = document.createElement("div");
     empty.className = "empty-state";
     empty.textContent = "No upcoming events saved yet.";

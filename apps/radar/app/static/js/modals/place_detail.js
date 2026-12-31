@@ -135,16 +135,22 @@ function renderPlaceDetail(place, linkedEvents) {
   if (linkedEvents.length) {
     evSec.hidden = false;
     for (const ev of linkedEvents) {
-      const row = document.createElement("div");
-      row.className = "visit-row";
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "visit-row visit-row-btn";
       const txt = document.createElement("div");
+      txt.className = "visit-row-copy";
       const st = document.createElement("strong");
       st.textContent = ev.title;
       const sm = document.createElement("div");
       sm.className = "muted tiny";
       sm.textContent = `${formatEventDateLabel(ev)} · ${ev.status}`;
       txt.append(st, sm);
-      row.append(txt);
+      row.append(txt, tbIcon("chevron-right", "sm"));
+      row.addEventListener("click", () => {
+        closeDialog($("place-detail-dialog"));
+        appHooks.openEventDetailDialog(ev.id);
+      });
       evList.append(row);
     }
   } else {

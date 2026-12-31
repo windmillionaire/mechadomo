@@ -36,12 +36,15 @@ class AnalyticsMixin(EventsMixin):
         all_events = self.list_events(email, window="all", today_iso=eff_today)
         coming_up: list[dict[str, Any]] = []
         closing_soon: list[dict[str, Any]] = []
+        ticket_deadlines: list[dict[str, Any]] = []
         needs_wrapup: list[dict[str, Any]] = []
 
         for ev in all_events:
             if ev["needs_wrapup"]:
                 needs_wrapup.append(ev)
                 continue
+            if ev.get("deadline_soon"):
+                ticket_deadlines.append(ev)
             if ev["closing_soon"]:
                 closing_soon.append(ev)
             if ev["status"] in {"want", "ticketed"} and not ev["is_past"]:
@@ -49,6 +52,12 @@ class AnalyticsMixin(EventsMixin):
 
         coming_up.sort(key=lambda e: (e["start_date"] or "9999-12-31", e["start_time"] or "99:99"))
         closing_soon.sort(key=lambda e: e["days_until_end"] if e["days_until_end"] is not None else 999)
+        ticket_deadlines.sort(
+            key=lambda e: (
+                e["days_until_deadline"] if e.get("days_until_deadline") is not None else 999,
+                e["start_date"] or "9999-12-31",
+            )
+        )
         needs_wrapup.sort(key=lambda e: e["end_date"] or e["start_date"], reverse=True)
 
         nearby_places: list[dict[str, Any]] = []
@@ -83,6 +92,7 @@ class AnalyticsMixin(EventsMixin):
             "today": eff_today,
             "coming_up": coming_up[:12],
             "closing_soon": closing_soon[:8],
+            "ticket_deadlines": ticket_deadlines[:8],
             "needs_wrapup": needs_wrapup[:10],
             "nearby_places": nearby_places,
             "nearby_events": nearby_events,

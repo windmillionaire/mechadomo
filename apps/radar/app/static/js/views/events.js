@@ -1,14 +1,33 @@
-/* Radar — Tab 2 (Saved): Events Timeline */
+/* Radar — Tab 2 (Saved): Events Timeline & "Goings On" Dispatch Cards */
 
 import { preserveViewportState, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { formatEventDateLabel, localTodayIso, parsePlainDate } from "../dates.js";
+import {
+  formatEventDateLabel,
+  getEventDeadlineInfo,
+  localTodayIso,
+  parsePlainDate,
+} from "../dates.js";
 import { $, formatDistanceShort, formatShortCost, safeExternalEventUrl } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
-export function buildEventCard(ev) {
+function _hasCoords(ev) {
+  return (
+    typeof ev?.lat === "number" &&
+    typeof ev?.lng === "number" &&
+    !Number.isNaN(ev.lat) &&
+    !Number.isNaN(ev.lng)
+  );
+}
+
+export function buildEventCard(ev, { showPairAction = false } = {}) {
   const card = document.createElement("article");
   card.className = "shelf-item-card";
+
+  const deadline = getEventDeadlineInfo(ev);
+  if (ev.closing_soon || deadline?.urgent) {
+    card.classList.add("is-urgent");
+  }
 
   const head = document.createElement("div");
   head.className = "shelf-item-head";
@@ -19,6 +38,12 @@ export function buildEventCard(ev) {
   titleBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
   head.append(titleBtn);
 
+  if (deadline && deadline.isWant) {
+    const dlPill = document.createElement("span");
+    dlPill.className = deadline.urgent ? "badge pill-danger" : "badge pill-warn";
+    dlPill.textContent = deadline.label;
+    head.append(dlPill);
+  }
   if (ev.closing_soon) {
     const pill = document.createElement("span");
     pill.className = "badge pill-danger";
@@ -59,6 +84,9 @@ export function buildEventCard(ev) {
   line.append(datePart);
 
   const locShort = [ev.neighborhood, ev.area].filter(Boolean).join(", ") || ev.city;
+  const distText =
+    typeof ev.distance_miles === "number" ? formatDistanceShort({ distance_miles: ev.distance_miles }) : "";
+
   if (ev.linked_place) {
     const sep = document.createElement("span");
     sep.textContent = "·";
@@ -70,17 +98,14 @@ export function buildEventCard(ev) {
     linkBtn.append(tbIcon("pin", "sm"), sp);
     linkBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(ev.linked_place.id));
     line.append(sep, linkBtn);
-    if (locShort) {
+    const tailParts = [locShort, distText].filter(Boolean);
+    if (tailParts.length) {
       const rest = document.createElement("span");
-      rest.textContent = `· ${locShort}`;
+      rest.textContent = `· ${tailParts.join(" · ")}`;
       line.append(rest);
     }
   } else {
-    const restParts = [
-      ev.venue_name,
-      locShort,
-      typeof ev.distance_miles === "number" ? formatDistanceShort({ distance_miles: ev.distance_miles }) : "",
-    ].filter(Boolean);
+    const restParts = [ev.venue_name, locShort, distText].filter(Boolean);
     if (restParts.length) {
       const rest = document.createElement("span");
       rest.textContent = `· ${restParts.join(" · ")}`;
@@ -99,6 +124,19 @@ export function buildEventCard(ev) {
 
   const actions = document.createElement("div");
   actions.className = "shelf-item-actions";
+
+  if ((showPairAction || !ev.is_past) && _hasCoords(ev) && !ev.is_past) {
+    const pairBtn = document.createElement("button");
+    pairBtn.type = "button";
+    pairBtn.className = "btn btn-ghost btn-sm";
+    const pSp = document.createElement("span");
+    pSp.textContent = "Pair Nearby";
+    pairBtn.append(pSp);
+    pairBtn.addEventListener("click", () =>
+      appHooks.openEventDetailDialog(ev.id, { scrollToWalkable: true }),
+    );
+    actions.append(pairBtn);
+  }
 
   if (ev.status === "want") {
     const gBtn = document.createElement("button");
@@ -159,6 +197,15 @@ export function buildEventCard(ev) {
   return card;
 }
 
+function _compareEventsChronologically(a, b) {
+  const sa = a?.start_date || "9999-12-31";
+  const sb = b?.start_date || "9999-12-31";
+  if (sa !== sb) return sa.localeCompare(sb);
+  const ta = a?.start_time || "99:99";
+  const tb = b?.start_time || "99:99";
+  return ta.localeCompare(tb);
+}
+
 export function renderEventsTimeline() {
   const wrap = $("events-timeline");
   preserveViewportState(
@@ -181,7 +228,8 @@ export function renderEventsTimeline() {
         return;
       }
 
-      const today = parsePlainDate(localTodayIso());
+      const todayIso = localTodayIso();
+      const today = parsePlainDate(todayIso);
       const groups = {
         "This Week": [],
         "This Month": [],
@@ -191,12 +239,17 @@ export function renderEventsTimeline() {
 
       for (const ev of state.events) {
         const sd = parsePlainDate(ev.start_date);
+        const dl = getEventDeadlineInfo(ev, todayIso);
+        if (dl?.urgent || ev.closing_soon) {
+          groups["This Week"].push(ev);
+          continue;
+        }
         if (!sd || !today) {
           groups["Later & Ongoing"].push(ev);
           continue;
         }
         const dStart = typeof ev.days_until_start === "number" ? ev.days_until_start : 999;
-        if (dStart <= 7 || ev.closing_soon) {
+        if (dStart <= 7) {
           groups["This Week"].push(ev);
         } else if (sd.year === today.year && sd.month === today.month) {
           groups["This Month"].push(ev);
@@ -212,6 +265,7 @@ export function renderEventsTimeline() {
 
       for (const [label, items] of Object.entries(groups)) {
         if (!items.length) continue;
+        items.sort(_compareEventsChronologically);
         const sec = document.createElement("div");
         sec.className = "timeline-group";
         const bar = document.createElement("div");
