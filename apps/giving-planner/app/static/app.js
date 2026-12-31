@@ -20,7 +20,14 @@ import { apiFetch } from "./js/api.js";
 import { onAuthenticated, showAuthGate, wireAuthEvents } from "./js/auth.js";
 import { $, confirmAction, showToast } from "./js/dom.js";
 import { clearPendingImport, wireCsvDropzoneEvents } from "./js/import_csv.js";
-import { openContribModal, openGrantModal, openSlateModal, wireEntryModalEvents } from "./js/modals/entry_modals.js";
+import { openCompareModal, wireCompareModalEvents } from "./js/modals/compare_modal.js";
+import {
+  addOrgToDraftSlate,
+  openContribModal,
+  openGrantModal,
+  openSlateModal,
+  wireEntryModalEvents,
+} from "./js/modals/entry_modals.js";
 import {
   openAddOrgModal,
   openOrgModal,
@@ -37,7 +44,7 @@ import {
   updateTimeframeInputsVisibility,
 } from "./js/routing.js";
 import { appHooks, state } from "./js/state.js";
-import { renderLedgerTables, renderSlates } from "./js/views/ledger.js";
+import { renderLedgerTables, renderSlates, renderTaxSheet, wireLedgerEvents } from "./js/views/ledger.js";
 import {
   loadAndRenderOrgDossier,
   openOrgDossier,
@@ -46,11 +53,49 @@ import {
   wireDossierEvents,
 } from "./js/views/org_dossier.js";
 import { renderOrgsTable, wireOrgsEvents } from "./js/views/orgs.js";
-import { populateDatalistsAndSelects, renderOverview, renderTopbarAndYears } from "./js/views/overview.js";
+import {
+  populateDatalistsAndSelects,
+  renderOverview,
+  renderTopbarAndYears,
+  wireOverviewEvents,
+} from "./js/views/overview.js";
 import { renderThesisSettings, wireThesisEvents } from "./js/views/thesis.js";
 
 let _shortcutsCtrl = null;
 let _lastTz = "";
+let _taxSheetLoadSeq = 0;
+
+async function refreshTaxSheet() {
+  const ov = state.overview;
+  if (!ov) return;
+  const years = ov.available_years?.length ? ov.available_years : [new Date().getFullYear()];
+  if (!state.taxYear || !years.map(String).includes(String(state.taxYear))) {
+    state.taxYear =
+      state.timeframe === "full_year" && state.year && years.map(String).includes(String(state.year))
+        ? String(state.year)
+        : String(years[0]);
+  }
+  const yr = String(state.taxYear);
+  const yrFrom = `${yr}-01-01`;
+  const yrTo = `${yr}-12-31`;
+  const seq = ++_taxSheetLoadSeq;
+
+  if (ov.date_from === yrFrom && ov.date_to === yrTo && state.channel === "all") {
+    state.taxSheetGrants = state.grants;
+    state.taxSheetContribs = state.contributions;
+    renderTaxSheet();
+    return;
+  }
+
+  const [yrGrants, yrContribs] = await Promise.all([
+    apiFetch(`/api/grants?date_from=${encodeURIComponent(yrFrom)}&date_to=${encodeURIComponent(yrTo)}&channel=all`),
+    apiFetch(`/api/contributions?date_from=${encodeURIComponent(yrFrom)}&date_to=${encodeURIComponent(yrTo)}`),
+  ]);
+  if (seq !== _taxSheetLoadSeq) return;
+  state.taxSheetGrants = yrGrants;
+  state.taxSheetContribs = yrContribs;
+  renderTaxSheet();
+}
 
 async function refreshAll() {
   const qs = new URLSearchParams({ timeframe: state.timeframe, channel: state.channel });
@@ -59,12 +104,27 @@ async function refreshAll() {
     qs.set("custom_from", state.customFrom);
     qs.set("custom_to", state.customTo);
   }
-  const [overview, grants, contributions] = await Promise.all([
-    apiFetch(`/api/overview?${qs.toString()}`),
-    apiFetch("/api/grants"),
-    apiFetch("/api/contributions"),
-  ]);
+  const overview = await apiFetch(`/api/overview?${qs.toString()}`);
   state.overview = overview;
+
+  const grantQs = new URLSearchParams();
+  const contribQs = new URLSearchParams();
+  if (overview.date_from) {
+    grantQs.set("date_from", overview.date_from);
+    contribQs.set("date_from", overview.date_from);
+  }
+  if (overview.date_to) {
+    grantQs.set("date_to", overview.date_to);
+    contribQs.set("date_to", overview.date_to);
+  }
+  if (state.channel && state.channel !== "all") {
+    grantQs.set("channel", state.channel);
+  }
+
+  const [grants, contributions] = await Promise.all([
+    apiFetch(`/api/grants?${grantQs.toString()}`),
+    apiFetch(`/api/contributions?${contribQs.toString()}`),
+  ]);
   state.grants = grants;
   state.contributions = contributions;
 
@@ -75,6 +135,7 @@ async function refreshAll() {
   renderSlates();
   renderThesisSettings();
   populateDatalistsAndSelects();
+  await refreshTaxSheet();
   if (state.selectedOrgId) {
     await loadAndRenderOrgDossier(state.selectedOrgId);
   }
@@ -83,6 +144,7 @@ async function refreshAll() {
 Object.assign(appHooks, {
   showAuthGate,
   refreshAll,
+  refreshTaxSheet,
   clearPendingImport,
   restoreAdvisorState,
   openAdvisorWithPrompt,
@@ -98,6 +160,8 @@ Object.assign(appHooks, {
   openGrantModal,
   openContribModal,
   openSlateModal,
+  openCompareModal,
+  addOrgToDraftSlate,
 });
 
 function wireEvents() {
@@ -155,10 +219,13 @@ function wireEvents() {
   wireAuthEvents({
     onShortcuts: () => _shortcutsCtrl?.open(),
   });
+  wireOverviewEvents();
   wireOrgsEvents();
   wireDossierEvents();
   wireOrgModalEvents();
+  wireCompareModalEvents();
   wireEntryModalEvents();
+  wireLedgerEvents();
   wireCsvDropzoneEvents();
   wireThesisEvents();
 
@@ -179,6 +246,7 @@ function wireEvents() {
   });
   $("year-select").addEventListener("change", (e) => {
     state.year = e.target.value;
+    state.taxYear = state.year;
     syncHashState();
     refreshAll();
   });

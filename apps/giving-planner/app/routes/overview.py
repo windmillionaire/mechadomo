@@ -169,6 +169,7 @@ def api_clear_sample(
 def api_export(
     request: Request,
     format: str = Query(default="json"),
+    year: int | None = Query(default=None),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> Response:
     db = get_db(request)
@@ -177,6 +178,116 @@ def api_export(
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     }
+    if fmt == "tax_csv":
+        date_from = f"{year}-01-01" if year is not None else ""
+        date_to = f"{year}-12-31" if year is not None else ""
+        st = db.get_user_settings(user["id"])
+        sponsor = str(st.get("daf_provider") or "Donor-Advised Fund").strip()
+        contribs = [
+            c
+            for c in db.list_contributions(user["id"], date_from=date_from, date_to=date_to)
+            if "cancel" not in str(c.get("status") or "").lower()
+        ]
+        direct_grants = [
+            g
+            for g in db.list_grants(user["id"], date_from=date_from, date_to=date_to, channel="direct")
+            if g.get("status") != "cancelled"
+        ]
+        contribs.sort(key=lambda c: (str(c.get("contrib_date") or ""), str(c.get("id") or "")))
+        direct_grants.sort(key=lambda g: (str(g.get("grant_date") or ""), str(g.get("id") or "")))
+
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(
+            [
+                "tax_year",
+                "section",
+                "date",
+                "date_estimated",
+                "recipient_or_sponsor",
+                "ein",
+                "security_or_designation",
+                "asset_kind",
+                "shares",
+                "cost_basis_usd",
+                "fmv_or_amount_usd",
+                "avoided_gain_usd",
+                "valuation_method",
+                "cwa_required_250_plus",
+                "cwa_confirmed",
+                "deductible",
+                "memo",
+            ]
+        )
+        for c in contribs:
+            ak = str(c.get("asset_kind") or "stock")
+            is_noncash = ak in {"stock", "etf_fund"}
+            sec = "form_8283_daf_noncash" if is_noncash else "daf_cash_contribution"
+            val_method = "Mean market price on transfer date" if is_noncash else "Cash transfer"
+            sym = str(c.get("symbol") or "").strip()
+            desc = str(c.get("asset_description") or "").strip()
+            sec_label = " - ".join(p for p in (sym, desc) if p) or ak
+            basis = c.get("cost_basis_usd")
+            gain = c.get("avoided_gain_usd")
+            w.writerow(
+                sanitize_csv_row(
+                    [
+                        str(c.get("contrib_date") or "")[:4],
+                        sec,
+                        c.get("contrib_date") or "",
+                        "yes" if c.get("date_estimated") else "no",
+                        sponsor,
+                        "",
+                        sec_label,
+                        ak,
+                        f"{float(c['shares']):g}" if c.get("shares") is not None else "",
+                        f"{float(basis):.2f}" if basis is not None else "",
+                        f"{float(c['fmv_usd']):.2f}",
+                        f"{float(gain):.2f}" if gain is not None else "",
+                        val_method,
+                        "yes" if float(c.get("fmv_usd") or 0.0) >= 250.0 else "no",
+                        "sponsor_receipt",
+                        "yes",
+                        c.get("memo") or "",
+                    ]
+                )
+            )
+        for g in direct_grants:
+            amt = float(g.get("amount_usd") or 0.0)
+            req_cwa = amt >= 250.0
+            cwa_status = ("yes" if g.get("cwa_received") else "no") if req_cwa else "n/a"
+            w.writerow(
+                sanitize_csv_row(
+                    [
+                        str(g.get("grant_date") or "")[:4],
+                        "schedule_a_direct_gift",
+                        g.get("grant_date") or "",
+                        "no",
+                        g.get("org_name") or "",
+                        g.get("org_ein_formatted") or "",
+                        g.get("designation") or "",
+                        "direct_gift",
+                        "",
+                        "",
+                        f"{amt:.2f}",
+                        "",
+                        "Cash / direct transfer",
+                        "yes" if req_cwa else "no",
+                        cwa_status,
+                        "yes",
+                        g.get("memo") or "",
+                    ]
+                )
+            )
+        fname = f"giving-tax-summary-{year}.csv" if year is not None else "giving-tax-summary.csv"
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                **base_headers,
+                "Content-Disposition": f'attachment; filename="{fname}"',
+            },
+        )
     if fmt == "csv":
         grants = db.list_grants(user["id"])
         buf = io.StringIO()

@@ -73,6 +73,7 @@ def api_create_grant(
         status=body.status,
         designation=body.designation,
         is_recurring=body.is_recurring,
+        cwa_received=body.cwa_received,
         memo=body.memo,
         raw_org_name=body.org_name,
     )

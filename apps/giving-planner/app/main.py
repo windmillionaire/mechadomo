@@ -285,8 +285,9 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             "exports": [
                 {"label": "Export JSON", "url": "/api/export?format=json"},
                 {"label": "Export Grants CSV", "url": "/api/export?format=csv"},
+                {"label": "Export Tax Summary CSV", "url": "/api/export?format=tax_csv"},
             ],
-            "print": False,
+            "print": True,
             "sample": {
                 "active": has_sample,
                 "seed_url": "" if has_any else "/api/sample/seed",

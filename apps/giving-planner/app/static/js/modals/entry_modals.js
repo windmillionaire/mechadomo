@@ -128,43 +128,69 @@ export function openContribModal(contrib = null, { initialMode = "", autofillBan
 }
 
 export function appendSlateItemRow(host, item = {}) {
+  const isRecorded = Boolean(item.submitted_grant_id);
   const row = document.createElement("div");
-  row.className = "preview-file-card slate-item-row";
+  row.className = `preview-file-card slate-item-row${isRecorded ? " slate-item-recorded" : ""}`;
+  row.dataset.itemId = item.id || "";
+  row.dataset.submittedGrantId = item.submitted_grant_id || "";
+
   const top = document.createElement("div");
   top.className = "slate-item-top";
 
   const orgSel = document.createElement("select");
   orgSel.className = "sl-org";
+  orgSel.setAttribute("aria-label", "Organization");
   orgSel.append(new Option("Select organization…", ""));
   for (const o of state.overview?.organizations || []) {
     orgSel.append(new Option(o.name, o.id));
   }
   orgSel.value = item.org_id || "";
+  if (isRecorded) orgSel.disabled = true;
 
   const amtIn = applyNoAutofill(document.createElement("input"));
   amtIn.type = "number";
   amtIn.min = "1";
   amtIn.step = "1";
   amtIn.placeholder = "Amount ($)";
+  amtIn.setAttribute("aria-label", "Grant amount in dollars");
   amtIn.className = "sl-amt num";
   amtIn.value = item.amount_usd ?? "";
+  if (isRecorded) amtIn.disabled = true;
 
-  const rmBtn = document.createElement("button");
-  rmBtn.type = "button";
-  rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-  rmBtn.setAttribute("aria-label", "Remove slate item");
-  rmBtn.append(tbIcon("close"));
-  rmBtn.addEventListener("click", () => row.remove());
+  if (isRecorded) {
+    const recPill = document.createElement("span");
+    recPill.className = "tb-badge tb-badge-ok";
+    recPill.textContent = "Recorded";
+    top.append(orgSel, amtIn, recPill);
+  } else {
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    rmBtn.setAttribute("aria-label", "Remove slate item");
+    rmBtn.append(tbIcon("close"));
+    rmBtn.addEventListener("click", () => row.remove());
+    top.append(orgSel, amtIn, rmBtn);
+  }
 
-  top.append(orgSel, amtIn, rmBtn);
+  const metaGrid = document.createElement("div");
+  metaGrid.className = "slate-item-meta-grid";
+
+  const desIn = applyNoAutofill(document.createElement("input"));
+  desIn.type = "text";
+  desIn.placeholder = "Designation (to charity)";
+  desIn.setAttribute("aria-label", "Designation sent to charity");
+  desIn.className = "sl-des";
+  desIn.value = item.designation || "";
 
   const ratIn = applyNoAutofill(document.createElement("input"));
   ratIn.type = "text";
-  ratIn.placeholder = "Rationale (optional)";
+  ratIn.placeholder = "Internal rationale";
+  ratIn.setAttribute("aria-label", "Internal rationale");
   ratIn.className = "sl-rat";
-  ratIn.value = item.rationale || item.designation || "";
+  ratIn.value = item.rationale || "";
 
-  row.append(top, ratIn);
+  metaGrid.append(desIn, ratIn);
+  row.append(top, metaGrid);
   host.append(row);
 }
 
@@ -179,6 +205,40 @@ export function openSlateModal(slate = null) {
   const items = slate?.items?.length ? slate.items : [{ org_id: "", amount_usd: "", designation: "", rationale: "" }];
   for (const it of items) appendSlateItemRow(host, it);
   openModal($("slate-modal"));
+}
+
+export function addOrgToDraftSlate(org) {
+  if (!org?.id) return;
+  const slates = state.overview?.slates || [];
+  const draft = slates.find((s) => s.status === "draft") || null;
+  if (draft) {
+    const existingItems = (draft.items || []).map((it) => ({ ...it }));
+    const alreadyIn = existingItems.some((it) => it.org_id === org.id && !it.submitted_grant_id);
+    if (!alreadyIn) {
+      existingItems.push({
+        org_id: org.id,
+        amount_usd: org.typical_grant_usd > 0 ? Math.round(org.typical_grant_usd) : 1000,
+        designation: "Where needed most",
+        rationale: "",
+      });
+    }
+    openSlateModal({ ...draft, items: existingItems });
+  } else {
+    openSlateModal({
+      id: "",
+      title: "Draft Grant Slate",
+      target_budget_usd: org.typical_grant_usd > 0 ? Math.round(org.typical_grant_usd) : 1000,
+      notes: "",
+      items: [
+        {
+          org_id: org.id,
+          amount_usd: org.typical_grant_usd > 0 ? Math.round(org.typical_grant_usd) : 1000,
+          designation: "Where needed most",
+          rationale: "",
+        },
+      ],
+    });
+  }
 }
 
 export function wireEntryModalEvents() {
@@ -371,8 +431,12 @@ export function wireEntryModalEvents() {
     $("sl-items-host").querySelectorAll(".slate-item-row").forEach((row) => {
       const oid = row.querySelector(".sl-org").value;
       const amt = Number(row.querySelector(".sl-amt").value || 0);
-      const rat = row.querySelector(".sl-rat").value.trim();
-      if (oid && amt > 0) items.push({ org_id: oid, amount_usd: amt, rationale: rat, designation: "" });
+      const des = (row.querySelector(".sl-des")?.value || "").trim();
+      const rat = (row.querySelector(".sl-rat")?.value || "").trim();
+      const itemId = row.dataset.itemId || undefined;
+      if (oid && amt > 0) {
+        items.push({ item_id: itemId, org_id: oid, amount_usd: amt, designation: des, rationale: rat });
+      }
     });
     const body = {
       title: $("sl-title").value.trim(),

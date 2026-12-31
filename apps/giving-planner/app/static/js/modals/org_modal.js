@@ -1,10 +1,11 @@
 /* Giving Planner — Organization Add/Edit/Audit Modal & ProPublica 990 Picker */
 
-import { attachAutofillPane, closeDialog, flashAutofilled, swapPanel } from "toolbox-ui";
+import { attachAutofillPane, closeDialog, flashAutofilled, getEffectiveTimezone, swapPanel, tbIcon } from "toolbox-ui";
 import { fmtCompactUsd, renderOrg990MiniChart } from "../../charts.js";
 import { apiFetch } from "../api.js";
 import {
   $,
+  applyNoAutofill,
   confirmAction,
   isModifiedLinkClick,
   openModal,
@@ -13,7 +14,7 @@ import {
   showToast,
 } from "../dom.js";
 import { orgDossierUrl, switchTab } from "../routing.js";
-import { appHooks, state } from "../state.js";
+import { appHooks, EXTERNAL_RATING_LABELS, state } from "../state.js";
 import {
   enrichSingleOrg,
   renderAuditEntryCard,
@@ -23,6 +24,91 @@ import {
 } from "../views/org_shared.js";
 
 let orgAutofillCtrl = null;
+
+function _todayLocalIso() {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: getEffectiveTimezone(state.suitePrefs),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function appendAuditRatingRow(host, rawKey = "", rawValue = "") {
+  const row = document.createElement("div");
+  row.className = "audit-rating-row";
+
+  const knownKeys = Object.keys(EXTERNAL_RATING_LABELS);
+  const normKey = String(rawKey || "").trim().toLowerCase().replace(/\s+/g, "_");
+  const isKnown = Boolean(normKey && knownKeys.includes(normKey));
+  const isCustom = Boolean(rawKey && !isKnown);
+
+  const keySel = document.createElement("select");
+  keySel.className = "audit-rating-key-sel select-sm";
+  keySel.setAttribute("aria-label", "External evaluator");
+  for (const [k, label] of Object.entries(EXTERNAL_RATING_LABELS)) {
+    keySel.append(new Option(label, k));
+  }
+  keySel.append(new Option("Custom evaluator…", "__custom__"));
+  keySel.value = isKnown ? normKey : isCustom ? "__custom__" : "givewell";
+
+  const customIn = applyNoAutofill(document.createElement("input"));
+  customIn.type = "text";
+  customIn.className = "audit-rating-custom-key";
+  customIn.placeholder = "Evaluator name";
+  customIn.setAttribute("aria-label", "Custom evaluator name");
+  customIn.value = isCustom ? String(rawKey) : "";
+  customIn.hidden = !isCustom;
+
+  keySel.addEventListener("change", () => {
+    customIn.hidden = keySel.value !== "__custom__";
+  });
+
+  const valIn = applyNoAutofill(document.createElement("input"));
+  valIn.type = "text";
+  valIn.className = "audit-rating-val";
+  valIn.placeholder = "e.g. Top Charity, 96/100";
+  valIn.setAttribute("aria-label", "External evaluator rating");
+  valIn.value = rawValue !== null && rawValue !== undefined ? String(rawValue) : "";
+
+  const rmBtn = document.createElement("button");
+  rmBtn.type = "button";
+  rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+  rmBtn.setAttribute("aria-label", "Remove external rating");
+  rmBtn.append(tbIcon("close"));
+  rmBtn.addEventListener("click", () => row.remove());
+
+  row.append(keySel, customIn, valIn, rmBtn);
+  host.append(row);
+}
+
+function collectAuditExternalRatings() {
+  const host = $("audit-external-ratings-host");
+  /** @type {Record<string, string>} */
+  const out = {};
+  if (!host) return out;
+  host.querySelectorAll(".audit-rating-row").forEach((row) => {
+    const sel = /** @type {HTMLSelectElement | null} */ (row.querySelector(".audit-rating-key-sel"));
+    const customIn = /** @type {HTMLInputElement | null} */ (row.querySelector(".audit-rating-custom-key"));
+    const valIn = /** @type {HTMLInputElement | null} */ (row.querySelector(".audit-rating-val"));
+    const val = (valIn?.value || "").trim();
+    if (!val) return;
+    let key = sel?.value || "";
+    if (key === "__custom__") {
+      key = (customIn?.value || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    }
+    if (key) out[key] = val;
+  });
+  return out;
+}
 
 export function setOrgModalEditChromeVisible(isEdit) {
   $("org-modal-tabs").hidden = !isEdit;
@@ -135,6 +221,7 @@ export function populateOrgModal(org) {
 
   // Pre-fill latest audit values if present
   const la = org.latest_audit || {};
+  $("audit-reviewed-at").value = la.reviewed_at || _todayLocalIso();
   $("audit-verdict").value = org.verdict && org.verdict !== "unreviewed" ? org.verdict : "keep";
   $("audit-evidence").value = la.score_evidence ?? "";
   $("audit-cost-eff").value = la.score_cost_effectiveness ?? "";
@@ -142,6 +229,17 @@ export function populateOrgModal(org) {
   $("audit-transparency").value = la.score_transparency ?? "";
   $("audit-alignment").value = la.score_alignment ?? "";
   $("audit-rationale").value = la.rationale_md || org.summary_notes || "";
+
+  const ratingsHost = $("audit-external-ratings-host");
+  if (ratingsHost) {
+    ratingsHost.replaceChildren();
+    const entries = Object.entries(la.external_ratings || {}).filter(
+      ([, v]) => v !== null && v !== undefined && String(v).trim() !== "",
+    );
+    for (const [k, v] of entries) {
+      appendAuditRatingRow(ratingsHost, k, v);
+    }
+  }
 
   // Uploaded PDFs
   renderOrgDocumentsList($("org-docs-list"), org, {
@@ -370,21 +468,28 @@ export function wireOrgModalEvents() {
     }
   });
 
+  $("audit-add-rating-btn").addEventListener("click", () => {
+    appendAuditRatingRow($("audit-external-ratings-host"));
+  });
+
   $("org-audit-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const numOrNull = (id) => {
       const v = $(id).value;
       return v === "" ? null : Number(v);
     };
+    const extRatings = collectAuditExternalRatings();
     await apiFetch(`/api/orgs/${state.activeOrgId}/audits`, {
       method: "POST",
       body: {
         verdict: $("audit-verdict").value,
+        reviewed_at: $("audit-reviewed-at").value || "",
         score_evidence: numOrNull("audit-evidence"),
         score_cost_effectiveness: numOrNull("audit-cost-eff"),
         score_room_for_funding: numOrNull("audit-room"),
         score_transparency: numOrNull("audit-transparency"),
         score_alignment: numOrNull("audit-alignment"),
+        external_ratings: extRatings,
         rationale_md: $("audit-rationale").value.trim(),
       },
     });

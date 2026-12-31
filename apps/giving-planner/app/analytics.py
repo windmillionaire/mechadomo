@@ -274,6 +274,14 @@ def compute_overview(
             if latest_990.get("officer_comp_usd") is not None:
                 off_pct = round(float(latest_990["officer_comp_usd"]) / exp_v * 100.0, 2)
 
+        yoy_rev_pct = None
+        filings_990 = org.get("filings_990") or []
+        if len(filings_990) >= 2:
+            r0 = filings_990[0].get("total_revenue_usd")
+            r1 = filings_990[1].get("total_revenue_usd")
+            if r0 is not None and r1 is not None and float(r1) > 0:
+                yoy_rev_pct = round((float(r0) - float(r1)) / float(r1) * 100.0, 1)
+
         enriched_orgs.append(
             {
                 **org,
@@ -292,16 +300,28 @@ def compute_overview(
                 "flags": audit_meta["flags"],
                 "program_expense_pct": prog_pct,
                 "officer_comp_pct": off_pct,
+                "yoy_revenue_pct": yoy_rev_pct,
             }
         )
 
     enriched_orgs.sort(key=lambda o: (-float(o["window_granted_usd"]), -float(o["all_time_granted_usd"]), o["name"].lower()))
     attention_items.sort(key=lambda a: (0 if a["severity"] == "danger" else 1, -float(a.get("trailing_12m_usd") or 0.0)))
 
-    # Grant KPIs
+    # Grant KPIs (strictly distinguish DAF, Direct, and Employer Match for IRS deductibility)
     total_granted = round(sum(float(g["amount_usd"]) for g in valid_grants), 2)
     daf_granted = round(sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "daf"), 2)
-    direct_granted = round(sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") != "daf"), 2)
+    direct_granted = round(sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "direct"), 2)
+    employer_match_granted = round(
+        sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "employer_match"), 2
+    )
+    recurring_monthly_daf = round(
+        sum(
+            float(o.get("typical_grant_usd") or 0.0)
+            for o in enriched_orgs
+            if o.get("cadence") == "monthly" and float(o.get("trailing_12m_usd") or 0.0) > 0
+        ),
+        2,
+    )
     unique_orgs_granted = len({g["org_id"] for g in valid_grants})
     annualized_granted = round((total_granted / active_months) * 12.0, 2) if total_granted > 0 else 0.0
 
@@ -499,7 +519,15 @@ def compute_overview(
         avail_years.insert(0, today.year)
 
     draft_slates = [s for s in slates if s.get("status") == "draft"]
-    draft_slate_total = round(sum(float(s.get("total_planned_usd") or 0.0) for s in draft_slates), 2)
+    draft_slate_total = round(
+        sum(
+            float(it.get("amount_usd") or 0.0)
+            for s in draft_slates
+            for it in (s.get("items") or [])
+            if not it.get("submitted_grant_id")
+        ),
+        2,
+    )
 
     return {
         "timeframe": timeframe,
@@ -514,6 +542,8 @@ def compute_overview(
             "total_granted_usd": total_granted,
             "daf_granted_usd": daf_granted,
             "direct_granted_usd": direct_granted,
+            "employer_match_granted_usd": employer_match_granted,
+            "recurring_monthly_daf_usd": recurring_monthly_daf,
             "annualized_granted_usd": annualized_granted,
             "grant_count": len(valid_grants),
             "org_count_granted": unique_orgs_granted,

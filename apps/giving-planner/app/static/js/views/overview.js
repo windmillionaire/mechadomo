@@ -103,17 +103,84 @@ export function renderOverview() {
     grid.append(el);
   }
 
+  const draftTotal = Number(kpis.draft_slate_total_usd || 0);
+  const pfToggle = $("overview-proforma-toggle");
+  const pfLabel = $("overview-proforma-label");
+  const pfSummary = $("cause-proforma-summary");
+  if (pfToggle && pfLabel) {
+    pfToggle.hidden = draftTotal <= 0;
+    pfLabel.textContent = `Include draft slate (+${fmtUsd(draftTotal)})`;
+    if (draftTotal <= 0) state.includeDraftSlateProForma = false;
+    pfToggle.setAttribute("aria-pressed", String(state.includeDraftSlateProForma));
+  }
+
+  let proFormaOpts = {};
+  if (state.includeDraftSlateProForma && draftTotal > 0) {
+    const byCause = new Map();
+    let totalAdded = 0;
+    for (const sl of ov.slates || []) {
+      if (sl.status !== "draft") continue;
+      for (const it of sl.items || []) {
+        if (it.submitted_grant_id) continue;
+        const amt = Math.max(0, Number(it.amount_usd || 0));
+        if (amt <= 0) continue;
+        const cid = it.cause_bucket_id || "unassigned";
+        byCause.set(cid, (byCause.get(cid) || 0) + amt);
+        totalAdded += amt;
+      }
+    }
+    proFormaOpts = { proFormaByCause: byCause, proFormaTotalUsd: totalAdded };
+
+    if (pfSummary) {
+      const baseTot = (ov.cause_allocation || []).reduce((s, c) => s + Number(c.actual_usd || 0), 0);
+      const afterTot = baseTot + totalAdded;
+      let maxBefore = 0;
+      let maxAfter = 0;
+      for (const c of ov.cause_allocation || []) {
+        const key = c.id || "unassigned";
+        const tgt = Number(c.target_pct || 0);
+        const beforePct = Number(c.actual_pct || 0);
+        const afterPct = afterTot > 0 ? ((Number(c.actual_usd || 0) + (byCause.get(key) || 0)) / afterTot) * 100 : 0;
+        maxBefore = Math.max(maxBefore, Math.abs(beforePct - tgt));
+        maxAfter = Math.max(maxAfter, Math.abs(afterPct - tgt));
+      }
+      pfSummary.hidden = false;
+      pfSummary.replaceChildren();
+      const noteSpan = document.createElement("span");
+      noteSpan.className = "meta-inline";
+      noteSpan.style.marginTop = "0";
+      noteSpan.textContent = `Pro-forma preview adds ${fmtUsd(totalAdded)} of unrecorded draft slate grants.`;
+      const deltaBadge = document.createElement("span");
+      deltaBadge.className =
+        maxAfter < maxBefore - 0.05
+          ? "tb-delta-pos"
+          : maxAfter > maxBefore + 0.05
+            ? "tb-delta-neg"
+            : "tb-delta-flat";
+      deltaBadge.textContent = `Max drift: ${maxBefore.toFixed(1)} pp → ${maxAfter.toFixed(1)} pp`;
+      pfSummary.append(noteSpan, deltaBadge);
+    }
+  } else if (pfSummary) {
+    pfSummary.hidden = true;
+    pfSummary.replaceChildren();
+  }
+
   $("cause-alloc-sub").textContent =
     ov.target_pct_sum && Math.abs(ov.target_pct_sum - 100) > 0.5
       ? `Cause targets currently sum to ${ov.target_pct_sum.toFixed(1)}% (adjust in Thesis).`
       : "Vertical ticks mark target weights.";
 
-  renderCauseAllocationBars($("cause-bars-host"), ov.cause_allocation, (causeId) => {
-    state.orgCauseFilter = causeId;
-    $("org-cause-filter").value = causeId;
-    switchTab("orgs");
-    appHooks.renderOrgsTable();
-  });
+  renderCauseAllocationBars(
+    $("cause-bars-host"),
+    ov.cause_allocation,
+    (causeId) => {
+      state.orgCauseFilter = causeId;
+      $("org-cause-filter").value = causeId;
+      switchTab("orgs");
+      appHooks.renderOrgsTable();
+    },
+    proFormaOpts,
+  );
 
   renderCauseDonut($("cause-donut-host"), ov.cause_allocation);
 
@@ -229,4 +296,11 @@ export function populateDatalistsAndSelects() {
     opt.value = o.name;
     dl.append(opt);
   }
+}
+
+export function wireOverviewEvents() {
+  $("overview-proforma-toggle")?.addEventListener("click", () => {
+    state.includeDraftSlateProForma = !state.includeDraftSlateProForma;
+    renderOverview();
+  });
 }

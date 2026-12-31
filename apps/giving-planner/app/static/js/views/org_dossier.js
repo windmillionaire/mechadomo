@@ -119,15 +119,20 @@ function renderOrg990Table(container, filings) {
     tdExp.dataset.label = "Expenses";
     tdExp.className = "num";
     tdExp.textContent = fmtCompactUsd(f.total_expenses_usd);
-    if (
-      f.program_expenses_usd !== null &&
-      f.program_expenses_usd !== undefined &&
-      Number(f.total_expenses_usd) > 0
-    ) {
-      const pSub = document.createElement("div");
-      pSub.className = "meta-inline";
-      pSub.textContent = `${((Number(f.program_expenses_usd) / Number(f.total_expenses_usd)) * 100).toFixed(1)}% prog`;
-      tdExp.append(pSub);
+    if (Number(f.total_expenses_usd) > 0) {
+      const expParts = [];
+      if (f.program_expenses_usd !== null && f.program_expenses_usd !== undefined) {
+        expParts.push(`${((Number(f.program_expenses_usd) / Number(f.total_expenses_usd)) * 100).toFixed(1)}% prog`);
+      }
+      if (f.officer_comp_usd !== null && f.officer_comp_usd !== undefined) {
+        expParts.push(`${((Number(f.officer_comp_usd) / Number(f.total_expenses_usd)) * 100).toFixed(2)}% comp`);
+      }
+      if (expParts.length) {
+        const pSub = document.createElement("div");
+        pSub.className = "meta-inline";
+        pSub.textContent = expParts.join(" · ");
+        tdExp.append(pSub);
+      }
     }
 
     const tdNet = document.createElement("td");
@@ -284,6 +289,21 @@ export function renderOrgDossier(org) {
   const backHref = `/${buildFilterHashParams({ includeTab: true }) ? `#${buildFilterHashParams({ includeTab: true })}` : "#tab=orgs"}`;
   $("dossier-back-btn").href = backHref;
   $("dossier-not-found-back").href = backHref;
+
+  // Compare in Cause action button
+  const allOrgs = state.overview?.organizations || [];
+  const cmpBtn = $("dossier-compare-btn");
+  if (cmpBtn) {
+    if (allOrgs.length >= 2) {
+      const causePeers = merged.cause_bucket_id
+        ? allOrgs.filter((o) => o.id !== merged.id && o.cause_bucket_id === merged.cause_bucket_id)
+        : [];
+      cmpBtn.hidden = false;
+      cmpBtn.textContent = causePeers.length ? "Compare in Cause" : "Compare";
+    } else {
+      cmpBtn.hidden = true;
+    }
+  }
 
   // Hero Header
   $("dossier-org-name").textContent = merged.name;
@@ -595,6 +615,18 @@ export function wireDossierEvents() {
   $("dossier-next-btn").addEventListener("click", () => stepOrgDossier(1));
   $("dossier-org-jump").addEventListener("change", (e) => {
     if (e.target.value) openOrgDossier(e.target.value, { pushHistory: true });
+  });
+  $("dossier-compare-btn").addEventListener("click", () => {
+    const org =
+      state.selectedOrgDetail || (state.overview?.organizations || []).find((o) => o.id === state.selectedOrgId);
+    if (!org) return;
+    const allOrgs = state.overview?.organizations || [];
+    const peers = org.cause_bucket_id
+      ? allOrgs.filter((o) => o.id !== org.id && o.cause_bucket_id === org.cause_bucket_id)
+      : [];
+    const fallbackPeers = allOrgs.filter((o) => o.id !== org.id && !peers.some((p) => p.id === o.id));
+    const chosen = [org.id, ...peers.map((p) => p.id), ...fallbackPeers.map((p) => p.id)].slice(0, 4);
+    appHooks.openCompareModal(chosen);
   });
   $("dossier-copy-link-btn").addEventListener("click", async () => {
     if (!state.selectedOrgId) return;

@@ -7,6 +7,9 @@ import { appHooks, mobileMedia, state } from "./state.js";
 export function buildFilterHashParams({ includeTab = true } = {}) {
   const params = new URLSearchParams();
   if (includeTab && state.activeTab !== "overview") params.set("tab", state.activeTab);
+  if (includeTab && state.activeTab === "ledger" && state.ledgerSubview !== "grants") {
+    params.set("sub", state.ledgerSubview);
+  }
   if (state.timeframe !== "12m") params.set("tf", state.timeframe);
   if (state.timeframe === "full_year" && state.year) params.set("yr", state.year);
   if (state.channel !== "all") params.set("ch", state.channel);
@@ -85,15 +88,28 @@ export function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHist
   if (updateHash) syncHashState({ push: pushHistory || wasViewingOrg });
 }
 
-export function switchLedgerSubview(subKey) {
-  state.ledgerSubview = subKey;
+export function switchLedgerSubview(subKey, { updateHash = true } = {}) {
+  const valid = ["grants", "contributions", "slates", "checkpoints", "tax"];
+  const nextSub = valid.includes(subKey) ? subKey : "grants";
+  state.ledgerSubview = nextSub;
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-subview-segmented button")).forEach((b) => {
-    b.setAttribute("aria-pressed", b.dataset.subview === subKey ? "true" : "false");
+    b.setAttribute("aria-pressed", b.dataset.subview === nextSub ? "true" : "false");
   });
-  ["grants", "contributions", "slates", "checkpoints"].forEach((k) => {
-    $(`subview-${k}`).hidden = k !== subKey;
+  valid.forEach((k) => {
+    $(`subview-${k}`).hidden = k !== nextSub;
   });
-  $("new-slate-btn").hidden = subKey !== "slates";
+  $("new-slate-btn").hidden = nextSub !== "slates";
+  $("ledger-search-input").hidden = nextSub === "tax" || nextSub === "slates";
+  const scopeNote = $("ledger-scope-note");
+  if (scopeNote) {
+    scopeNote.hidden = !(nextSub === "grants" || nextSub === "contributions");
+  }
+  if (updateHash && state.activeTab === "ledger") {
+    syncHashState({ push: false });
+  }
+  if (nextSub === "tax") {
+    appHooks.refreshTaxSheet();
+  }
 }
 
 export function applyHashState({ resetDefaults = true } = {}) {
@@ -115,6 +131,12 @@ export function applyHashState({ resetDefaults = true } = {}) {
 
   const t = params.get("tab");
   if (t && ["overview", "orgs", "ledger", "thesis"].includes(t)) state.activeTab = t;
+  const sub = params.get("sub");
+  if (sub && ["grants", "contributions", "slates", "checkpoints", "tax"].includes(sub)) {
+    state.ledgerSubview = sub;
+  } else if (resetDefaults) {
+    state.ledgerSubview = "grants";
+  }
   const tf = params.get("tf");
   if (tf && ["12m", "ytd", "full_year", "3y", "all", "custom"].includes(tf)) state.timeframe = tf;
   if (params.get("yr")) state.year = params.get("yr");
@@ -134,6 +156,7 @@ export function applyHashState({ resetDefaults = true } = {}) {
   updateTimeframeInputsVisibility();
   updateChannelButtons();
   switchTab(state.activeTab, { updateHash: false, clearOrg: !state.selectedOrgId });
+  switchLedgerSubview(state.ledgerSubview, { updateHash: false });
   if (hashOrgId && !pathOrgId) {
     syncHashState({ push: false });
   }

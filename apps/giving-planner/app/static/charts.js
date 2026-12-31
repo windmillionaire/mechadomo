@@ -133,13 +133,21 @@ function attachChartTooltip(container, triggers) {
 }
 
 /**
- * Target vs. Actual Cause Allocation Horizontal Bars (Portfolio Planner aesthetic for philanthropy)
+ * Target vs. Actual Cause Allocation Horizontal Bars (with optional Pro-Forma Draft Slate overlay)
  */
-export function renderCauseAllocationBars(container, causes, onSelectCause) {
+export function renderCauseAllocationBars(container, causes, onSelectCause, opts = {}) {
   container.replaceChildren();
-  const visible = (causes || []).filter(
-    (c) => Number(c.actual_usd || 0) > 0 || Number(c.target_pct || 0) > 0,
-  );
+  const proMap = opts.proFormaByCause || null;
+  const proTotalAdded = Number(opts.proFormaTotalUsd || 0);
+  const showProForma = Boolean(proMap && proTotalAdded > 0);
+  const baseTotal = (causes || []).reduce((s, c) => s + Number(c.actual_usd || 0), 0);
+  const proTotal = baseTotal + (showProForma ? proTotalAdded : 0);
+
+  const visible = (causes || []).filter((c) => {
+    const key = c.id || "unassigned";
+    const added = showProForma ? Number(proMap.get(key) || 0) : 0;
+    return Number(c.actual_usd || 0) > 0 || Number(c.target_pct || 0) > 0 || added > 0;
+  });
   if (!visible.length) {
     const p = document.createElement("p");
     p.className = "muted";
@@ -148,14 +156,26 @@ export function renderCauseAllocationBars(container, causes, onSelectCause) {
     return;
   }
 
+  const rows = visible.map((c) => {
+    const key = c.id || "unassigned";
+    const baseUsd = Number(c.actual_usd || 0);
+    const addedUsd = showProForma ? Number(proMap.get(key) || 0) : 0;
+    const beforePct = Number(c.actual_pct || 0);
+    const afterPct = showProForma && proTotal > 0 ? ((baseUsd + addedUsd) / proTotal) * 100 : beforePct;
+    const targetPct = Number(c.target_pct || 0);
+    const driftPct = showProForma ? afterPct - targetPct : Number(c.drift_pct || 0);
+    return { c, baseUsd, addedUsd, beforePct, afterPct, targetPct, driftPct };
+  });
+
   const maxPct = Math.max(
     40,
-    ...visible.map((c) => Math.max(Number(c.actual_pct || 0), Number(c.target_pct || 0))),
+    ...rows.map((r) => Math.max(r.beforePct, r.afterPct, r.targetPct)),
   );
   const list = document.createElement("div");
   list.className = "cause-bars";
 
-  for (const c of visible) {
+  for (const r of rows) {
+    const { c, baseUsd, addedUsd, beforePct, afterPct, targetPct, driftPct } = r;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "cause-bar-row";
@@ -177,22 +197,23 @@ export function renderCauseAllocationBars(container, causes, onSelectCause) {
     titleWrap.append(sw, nm);
     left.append(titleWrap);
 
-    const drift = Number(c.drift_pct || 0);
-    if (Math.abs(drift) >= 3) {
+    if (Math.abs(driftPct) >= 3) {
       const badge = document.createElement("span");
-      const cls = Math.abs(drift) >= 12 ? "pill-warn" : "pill-muted";
+      const cls = Math.abs(driftPct) >= 12 ? "pill-warn" : "pill-muted";
       badge.className = `pill ${cls} num`;
-      badge.textContent = `${drift > 0 ? "+" : ""}${drift.toFixed(1)} pp`;
+      badge.textContent = `${driftPct > 0 ? "+" : ""}${driftPct.toFixed(1)} pp`;
       left.append(badge);
     }
 
     const right = document.createElement("div");
     right.className = "cause-bar-right num";
     const amt = document.createElement("strong");
-    amt.textContent = fmtUsd(c.actual_usd);
+    amt.textContent = showProForma && addedUsd > 0 ? fmtUsd(baseUsd + addedUsd) : fmtUsd(baseUsd);
     const meta = document.createElement("span");
     meta.className = "muted";
-    meta.textContent = `${Number(c.actual_pct || 0).toFixed(1)}% / target ${Number(c.target_pct || 0).toFixed(0)}%`;
+    meta.textContent = showProForma
+      ? `${beforePct.toFixed(1)}% → ${afterPct.toFixed(1)}% / target ${targetPct.toFixed(0)}%`
+      : `${beforePct.toFixed(1)}% / target ${targetPct.toFixed(0)}%`;
     right.append(amt, meta);
     head.append(left, right);
 
@@ -200,16 +221,26 @@ export function renderCauseAllocationBars(container, causes, onSelectCause) {
     track.className = "cause-bar-track";
     const fill = document.createElement("div");
     fill.className = "cause-bar-fill";
-    const ratio = Math.max(0, Math.min(1, Number(c.actual_pct || 0) / maxPct));
+    const solidPct = showProForma ? Math.min(beforePct, afterPct) : beforePct;
+    const ratio = Math.max(0, Math.min(1, solidPct / maxPct));
     fill.style.setProperty("--bar-scale", String(ratio));
     fill.style.background = c.color || "var(--accent)";
     track.append(fill);
 
-    if (Number(c.target_pct || 0) > 0) {
+    if (showProForma && afterPct > beforePct) {
+      const addedBar = document.createElement("div");
+      addedBar.className = "cause-bar-added";
+      addedBar.style.left = `${Math.min(100, (beforePct / maxPct) * 100)}%`;
+      addedBar.style.width = `${Math.min(100, ((afterPct - beforePct) / maxPct) * 100)}%`;
+      addedBar.style.backgroundColor = c.color || "var(--accent)";
+      track.append(addedBar);
+    }
+
+    if (targetPct > 0) {
       const marker = document.createElement("div");
       marker.className = "cause-target-marker";
-      marker.style.left = `${Math.min(99, (Number(c.target_pct) / maxPct) * 100)}%`;
-      marker.title = `Target ${Number(c.target_pct).toFixed(1)}%`;
+      marker.style.left = `${Math.min(99, (targetPct / maxPct) * 100)}%`;
+      marker.title = `Target ${targetPct.toFixed(1)}%`;
       track.append(marker);
     }
 

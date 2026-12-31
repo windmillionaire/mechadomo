@@ -1,12 +1,75 @@
-/* Giving Planner — Organizations Roster Table & Toolbar Controls */
+/* Giving Planner — Organizations Roster Table, Sortable Headers & Compare Selection Bar */
 
-import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { preserveViewportState, sortRows, tbIcon, wireSortableTable } from "toolbox-ui";
 import { fmtCompactUsd, fmtUsd } from "../../charts.js";
 import { apiFetch } from "../api.js";
-import { $, showToast, verdictLabel, verdictPillClass } from "../dom.js";
+import { $, applyNoAutofill, showToast, verdictLabel, verdictPillClass } from "../dom.js";
 import { createOrgLink, getFilteredOrgs } from "../routing.js";
 import { appHooks, state } from "../state.js";
 import { enrichSingleOrg } from "./org_shared.js";
+
+const MAX_COMPARE_SELECTION = 4;
+let _orgsSortCtrl = null;
+
+function _sortValueForOrg(org, key) {
+  if (key === "name") return org.name || "";
+  if (key === "cause") return org.cause_name || "";
+  if (key === "trailing_12m") return Number(org.trailing_12m_usd || 0);
+  if (key === "cadence") return org.cadence_label || "";
+  if (key === "reserves") {
+    const r = org.latest_990?.months_reserves;
+    return r !== null && r !== undefined ? Number(r) : null;
+  }
+  if (key === "score") {
+    return org.avg_score !== null && org.avg_score !== undefined ? Number(org.avg_score) : null;
+  }
+  return null;
+}
+
+export function renderOrgCompareBar() {
+  const bar = $("org-compare-bar");
+  if (!bar) return;
+  const allOrgs = state.overview?.organizations || [];
+  const orgMap = new Map(allOrgs.map((o) => [o.id, o]));
+  state.compareOrgIds = state.compareOrgIds.filter((id) => orgMap.has(id)).slice(0, MAX_COMPARE_SELECTION);
+
+  const count = state.compareOrgIds.length;
+  bar.hidden = count === 0;
+  if (count === 0) return;
+
+  $("org-compare-count").textContent =
+    count === 1 ? "1 selected · pick 1–3 more" : `${count} of ${MAX_COMPARE_SELECTION} selected`;
+
+  const chipsHost = $("org-compare-chips");
+  chipsHost.replaceChildren();
+  for (const id of state.compareOrgIds) {
+    const org = orgMap.get(id);
+    if (!org) continue;
+    const chip = document.createElement("span");
+    chip.className = "compare-selected-chip";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = org.cause_color || "var(--accent)";
+    sw.style.marginTop = "0";
+    const lbl = document.createElement("span");
+    lbl.textContent = org.name;
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn-chip-close";
+    rmBtn.setAttribute("aria-label", `Remove ${org.name} from comparison`);
+    rmBtn.append(tbIcon("close", "sm"));
+    rmBtn.addEventListener("click", () => {
+      state.compareOrgIds = state.compareOrgIds.filter((x) => x !== id);
+      renderOrgsTable();
+    });
+    chip.append(sw, lbl, rmBtn);
+    chipsHost.append(chip);
+  }
+
+  const openBtn = $("org-compare-open-btn");
+  openBtn.disabled = count < 2;
+  openBtn.textContent = count >= 2 ? `Compare (${count})` : "Compare";
+}
 
 function _renderOrgsTableInner() {
   const tbody = $("orgs-tbody");
@@ -26,12 +89,23 @@ function _renderOrgsTableInner() {
       );
     }
   }
-  const filtered = getFilteredOrgs();
+
+  renderOrgCompareBar();
+
+  let filtered = getFilteredOrgs();
+  if (state.orgSort?.key && (state.orgSort.direction === "ascending" || state.orgSort.direction === "descending")) {
+    const sortType = ["trailing_12m", "reserves", "score"].includes(state.orgSort.key) ? "number" : "text";
+    filtered = sortRows(filtered, {
+      type: sortType,
+      direction: state.orgSort.direction,
+      getValue: (o) => _sortValueForOrg(o, state.orgSort.key),
+    });
+  }
 
   if (!filtered.length) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 7;
+    td.colSpan = 8;
     td.className = "muted";
     td.textContent = orgs.length
       ? "No organizations match the current filter."
@@ -43,10 +117,42 @@ function _renderOrgsTableInner() {
 
   for (const o of filtered) {
     const tr = document.createElement("tr");
+    const isChecked = state.compareOrgIds.includes(o.id);
+    if (isChecked) tr.classList.add("row-compare-selected");
+
+    // Compare checkbox cell
+    const tdCmp = document.createElement("td");
+    tdCmp.className = "compare-cell";
+    tdCmp.dataset.label = "Compare";
+    const cmpLbl = document.createElement("label");
+    cmpLbl.className = "compare-check-lbl";
+    const cmpIn = applyNoAutofill(document.createElement("input"));
+    cmpIn.type = "checkbox";
+    cmpIn.checked = isChecked;
+    cmpIn.setAttribute("aria-label", `Select ${o.name} to compare`);
+    cmpIn.addEventListener("change", () => {
+      if (cmpIn.checked) {
+        if (state.compareOrgIds.length >= MAX_COMPARE_SELECTION) {
+          cmpIn.checked = false;
+          showToast({ message: "Select up to 4 organizations to compare.", tone: "warm" });
+          return;
+        }
+        if (!state.compareOrgIds.includes(o.id)) {
+          state.compareOrgIds = [...state.compareOrgIds, o.id];
+        }
+      } else {
+        state.compareOrgIds = state.compareOrgIds.filter((id) => id !== o.id);
+      }
+      tr.classList.toggle("row-compare-selected", cmpIn.checked);
+      renderOrgCompareBar();
+    });
+    cmpLbl.append(cmpIn);
+    tdCmp.append(cmpLbl);
 
     // Th: Organization (real /orgs/<id> URL link — supports Cmd/middle-click in new tab)
     const th = document.createElement("th");
     th.scope = "row";
+    th.dataset.sortValue = o.name || "";
     const nmLink = createOrgLink(o.id, o.name);
     const sub = document.createElement("div");
     sub.className = "meta-inline num";
@@ -57,6 +163,7 @@ function _renderOrgsTableInner() {
     // Cause
     const tdCause = document.createElement("td");
     tdCause.dataset.label = "Cause";
+    tdCause.dataset.sortValue = o.cause_name || "";
     if (o.cause_name) {
       const wrap = document.createElement("span");
       wrap.className = "swatch-label";
@@ -77,6 +184,7 @@ function _renderOrgsTableInner() {
     // Trailing 12M
     const tdAmt = document.createElement("td");
     tdAmt.dataset.label = "Trailing 12M";
+    tdAmt.dataset.sortValue = String(Number(o.trailing_12m_usd || 0));
     tdAmt.className = "num";
     const aMain = document.createElement("div");
     aMain.className = "strong";
@@ -89,6 +197,7 @@ function _renderOrgsTableInner() {
     // Cadence
     const tdCad = document.createElement("td");
     tdCad.dataset.label = "Cadence";
+    tdCad.dataset.sortValue = o.cadence_label || "";
     const cadMain = document.createElement("div");
     cadMain.textContent = o.cadence_label || "—";
     const cadSub = document.createElement("div");
@@ -101,6 +210,9 @@ function _renderOrgsTableInner() {
     td990.dataset.label = "Form 990";
     if (o.latest_990) {
       const f = o.latest_990;
+      if (f.months_reserves !== null && f.months_reserves !== undefined) {
+        td990.dataset.sortValue = String(Number(f.months_reserves));
+      }
       const line1 = document.createElement("div");
       line1.className = "num";
       line1.textContent = `FY${f.tax_year}: ${fmtCompactUsd(f.total_revenue_usd)} rev`;
@@ -112,6 +224,9 @@ function _renderOrgsTableInner() {
       }
       if (o.program_expense_pct !== null && o.program_expense_pct !== undefined) {
         parts.push(`${o.program_expense_pct}% prog`);
+      }
+      if (o.officer_comp_pct !== null && o.officer_comp_pct !== undefined) {
+        parts.push(`${o.officer_comp_pct}% comp`);
       }
       line2.textContent = parts.join(" · ") || `Form ${f.form_type}`;
       td990.append(line1, line2);
@@ -134,6 +249,9 @@ function _renderOrgsTableInner() {
     // Verdict & Audit
     const tdAud = document.createElement("td");
     tdAud.dataset.label = "Verdict";
+    if (o.avg_score !== null && o.avg_score !== undefined) {
+      tdAud.dataset.sortValue = String(Number(o.avg_score));
+    }
     const rowTop = document.createElement("div");
     rowTop.className = "row-inline";
     const vPill = document.createElement("span");
@@ -179,7 +297,7 @@ function _renderOrgsTableInner() {
     acts.append(reviewLink, aiBtn);
     tdAct.append(acts);
 
-    tr.append(th, tdCause, tdAmt, tdCad, td990, tdAud, tdAct);
+    tr.append(tdCmp, th, tdCause, tdAmt, tdCad, td990, tdAud, tdAct);
     tbody.append(tr);
   }
 }
@@ -193,6 +311,23 @@ export function renderOrgsTable() {
 }
 
 export function wireOrgsEvents() {
+  if (!_orgsSortCtrl) {
+    _orgsSortCtrl = wireSortableTable($("orgs-table"), {
+      domSort: true,
+      onSort: ({ key, direction }) => {
+        state.orgSort = { key, direction };
+      },
+    });
+  }
+
+  $("org-compare-clear-btn").addEventListener("click", () => {
+    state.compareOrgIds = [];
+    renderOrgsTable();
+  });
+  $("org-compare-open-btn").addEventListener("click", () => {
+    appHooks.openCompareModal(state.compareOrgIds);
+  });
+
   $("org-search-input").addEventListener("input", (e) => {
     state.orgSearch = e.target.value;
     renderOrgsTable();

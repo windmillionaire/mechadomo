@@ -26,7 +26,8 @@ def test_giving_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+    assert "cwa_received" in _table_cols(db, "grants")
 
     with db._conn() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -105,12 +106,56 @@ def test_giving_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path)
         assert "is_sample" in _table_cols(db, table)
 
     with db._conn() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+    assert "cwa_received" in _table_cols(db, "grants")
 
     # Re-instantiate and verify idempotent fast-path + data preserved.
     db2 = Database(db_path)
     contribs = db2.list_contributions("u1")
     assert len(contribs) == 1 and contribs[0]["id"] == "c_old" and contribs[0]["fmv_usd"] == 1000.0
+
+
+def test_giving_v1_to_v2_migration_adds_cwa_received_and_preserves_rows(tmp_path: Path) -> None:
+    from app.db import SCHEMA_SQL, _migrate_v1_legacy_columns
+
+    db_path = tmp_path / "v1_giving.db"
+    v1_schema = SCHEMA_SQL.replace("cwa_received INTEGER NOT NULL DEFAULT 0,\n", "")
+    assert "cwa_received" not in v1_schema
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(v1_schema)
+        _migrate_v1_legacy_columns(conn)
+        conn.executescript(
+            """
+            PRAGMA user_version = 1;
+            INSERT INTO users VALUES ('u1', 'u1@example.com', 'U1', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO organizations (id, user_id, name, canonical_key, ein, created_at, updated_at)
+            VALUES ('o1', 'u1', 'Local Food Bank', 'local food bank', '123456789', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO grants (id, user_id, org_id, grant_date, amount_usd, channel, created_at)
+            VALUES ('g1', 'u1', 'o1', '2026-03-10', 400.0, 'direct', '2026-03-10T00:00:00Z');
+            """
+        )
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = Database(db_path)
+    assert "cwa_received" in _table_cols(db, "grants")
+    with db._conn() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+
+    grants = db.list_grants("u1")
+    assert len(grants) == 1
+    assert grants[0]["id"] == "g1"
+    assert grants[0]["amount_usd"] == 400.0
+    assert grants[0]["cwa_received"] is False
+
+    # Re-open idempotently and verify update persists
+    updated = db.update_grant("u1", "g1", {"cwa_received": True})
+    assert updated is not None and updated["cwa_received"] is True
+    db2 = Database(db_path)
+    assert db2.list_grants("u1")[0]["cwa_received"] is True
 
 
 def test_giving_advisor_store_contract(tmp_path: Path) -> None:

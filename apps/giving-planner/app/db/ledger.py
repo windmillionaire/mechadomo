@@ -73,6 +73,7 @@ class LedgerMixin(OrgsMixin):
             for r in rows:
                 d = dict(r)
                 d["is_recurring"] = bool(d.get("is_recurring"))
+                d["cwa_received"] = bool(d.get("cwa_received"))
                 d["org_ein_formatted"] = format_ein(d.get("org_ein"))
                 out.append(d)
             return out
@@ -89,6 +90,7 @@ class LedgerMixin(OrgsMixin):
         paid_date: str = "",
         designation: str = "",
         is_recurring: bool = False,
+        cwa_received: bool = False,
         external_ref: str = "",
         fingerprint: str = "",
         memo: str = "",
@@ -104,9 +106,9 @@ class LedgerMixin(OrgsMixin):
                 """
                 INSERT INTO grants
                 (id, user_id, org_id, import_batch_id, grant_date, paid_date, amount_usd,
-                 channel, status, designation, is_recurring, external_ref, fingerprint,
+                 channel, status, designation, is_recurring, cwa_received, external_ref, fingerprint,
                  memo, raw_org_name, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     gid,
@@ -120,6 +122,7 @@ class LedgerMixin(OrgsMixin):
                     st,
                     designation.strip()[:300],
                     1 if is_recurring else 0,
+                    1 if cwa_received else 0,
                     external_ref.strip()[:80],
                     fingerprint.strip()[:64],
                     memo.strip()[:500],
@@ -140,6 +143,8 @@ class LedgerMixin(OrgsMixin):
             ).fetchone()
             out = dict(row)
             out["is_recurring"] = bool(out["is_recurring"])
+            out["cwa_received"] = bool(out.get("cwa_received"))
+            out["org_ein_formatted"] = format_ein(out.get("org_ein"))
             return out
 
     def update_grant(self, user_id: str, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
@@ -152,6 +157,7 @@ class LedgerMixin(OrgsMixin):
             "status",
             "designation",
             "is_recurring",
+            "cwa_received",
             "memo",
         }
         clean: dict[str, Any] = {}
@@ -164,7 +170,7 @@ class LedgerMixin(OrgsMixin):
                 clean[k] = str(v)
             elif k == "status" and str(v) in VALID_GRANT_STATUSES:
                 clean[k] = str(v)
-            elif k == "is_recurring":
+            elif k in {"is_recurring", "cwa_received"}:
                 clean[k] = 1 if v else 0
             elif k in {"grant_date", "paid_date"}:
                 clean[k] = str(v)[:10]
@@ -193,12 +199,47 @@ class LedgerMixin(OrgsMixin):
             ).fetchone()
             out = dict(row)
             out["is_recurring"] = bool(out["is_recurring"])
+            out["cwa_received"] = bool(out.get("cwa_received"))
+            out["org_ein_formatted"] = format_ein(out.get("org_ein"))
             return out
 
     def delete_grant(self, user_id: str, grant_id: str) -> bool:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM grants WHERE id = ? AND user_id = ?", (grant_id, user_id))
-            return cur.rowcount > 0
+            if cur.rowcount <= 0:
+                return False
+            affected_slates = [
+                r["slate_id"]
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT si.slate_id
+                    FROM grant_slate_items si
+                    JOIN grant_slates gs ON gs.id = si.slate_id
+                    WHERE gs.user_id = ? AND si.submitted_grant_id = ?
+                    """,
+                    (user_id, grant_id),
+                ).fetchall()
+            ]
+            if affected_slates:
+                now = utc_now_iso()
+                placeholders = ", ".join("?" for _ in affected_slates)
+                conn.execute(
+                    f"""
+                    UPDATE grant_slate_items
+                    SET submitted_grant_id = ''
+                    WHERE submitted_grant_id = ? AND slate_id IN ({placeholders})
+                    """,
+                    [grant_id, *affected_slates],
+                )
+                conn.execute(
+                    f"""
+                    UPDATE grant_slates
+                    SET status = 'draft', updated_at = ?
+                    WHERE user_id = ? AND status = 'executed' AND id IN ({placeholders})
+                    """,
+                    [now, user_id, *affected_slates],
+                )
+            return True
 
     def existing_grant_fingerprints(self, user_id: str) -> set[str]:
         with self._conn() as conn:
@@ -549,7 +590,7 @@ class LedgerMixin(OrgsMixin):
             ]
             for s in slates:
                 items = [
-                    dict(i)
+                    {**dict(i), "org_ein_formatted": format_ein(i["org_ein"])}
                     for i in conn.execute(
                         """
                         SELECT si.*, o.name AS org_name, o.ein AS org_ein, o.verdict AS org_verdict,
@@ -565,6 +606,8 @@ class LedgerMixin(OrgsMixin):
                 ]
                 s["items"] = items
                 s["total_planned_usd"] = round(sum(float(i["amount_usd"] or 0.0) for i in items), 2)
+                s["recorded_count"] = sum(1 for i in items if i.get("submitted_grant_id"))
+                s["total_items_count"] = len(items)
             return slates
 
     def create_or_replace_slate(
@@ -579,6 +622,8 @@ class LedgerMixin(OrgsMixin):
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self._conn() as conn:
+            existing_by_id: dict[str, dict[str, Any]] = {}
+            recorded_by_org: dict[str, list[dict[str, Any]]] = {}
             if slate_id:
                 row = conn.execute(
                     "SELECT id FROM grant_slates WHERE id = ? AND user_id = ?", (slate_id, user_id)
@@ -591,6 +636,17 @@ class LedgerMixin(OrgsMixin):
                     (title.strip()[:140], max(0.0, float(target_budget_usd)), notes.strip()[:1000], now, sid),
                 )
                 if items is not None:
+                    prev_rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT id, org_id, submitted_grant_id FROM grant_slate_items WHERE slate_id = ? ORDER BY sort_order ASC",
+                            (sid,),
+                        ).fetchall()
+                    ]
+                    for pr in prev_rows:
+                        existing_by_id[str(pr["id"])] = pr
+                        if pr.get("submitted_grant_id"):
+                            recorded_by_org.setdefault(str(pr["org_id"]), []).append(pr)
                     conn.execute("DELETE FROM grant_slate_items WHERE slate_id = ?", (sid,))
             else:
                 sid = new_id("slt")
@@ -609,26 +665,50 @@ class LedgerMixin(OrgsMixin):
                         now,
                     ),
                 )
+            used_ids: set[str] = set()
+            inserted_count = 0
+            recorded_count = 0
             for idx, it in enumerate(items or []):
                 oid = str(it.get("org_id") or "").strip()
                 amt = float(it.get("amount_usd") or 0.0)
                 if not oid or amt <= 0:
                     continue
+                req_item_id = str(it.get("item_id") or it.get("id") or "").strip()
+                matched_prev: dict[str, Any] | None = None
+                if req_item_id and req_item_id in existing_by_id and req_item_id not in used_ids:
+                    cand = existing_by_id[req_item_id]
+                    if cand["org_id"] == oid or not cand.get("submitted_grant_id"):
+                        matched_prev = cand
+                elif not req_item_id and oid in recorded_by_org:
+                    for cand in recorded_by_org[oid]:
+                        if cand["id"] not in used_ids:
+                            matched_prev = cand
+                            break
+                item_pk = str(matched_prev["id"]) if matched_prev is not None else new_id("sli")
+                submitted_gid = str(matched_prev.get("submitted_grant_id") or "") if matched_prev is not None else ""
+                used_ids.add(item_pk)
+                inserted_count += 1
+                if submitted_gid:
+                    recorded_count += 1
                 conn.execute(
                     """
                     INSERT INTO grant_slate_items (id, slate_id, org_id, amount_usd, designation, rationale, submitted_grant_id, sort_order)
-                    VALUES (?, ?, ?, ?, ?, ?, '', ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        new_id("sli"),
+                        item_pk,
                         sid,
                         oid,
                         round(amt, 2),
                         str(it.get("designation") or "").strip()[:240],
                         str(it.get("rationale") or "").strip()[:600],
+                        submitted_gid,
                         idx,
                     ),
                 )
+            if slate_id and items is not None:
+                next_status = "executed" if inserted_count > 0 and recorded_count == inserted_count else "draft"
+                conn.execute("UPDATE grant_slates SET status = ?, updated_at = ? WHERE id = ?", (next_status, now, sid))
         return next(s for s in self.list_slates(user_id) if s["id"] == sid)
 
     def delete_slate(self, user_id: str, slate_id: str) -> bool:
@@ -658,7 +738,8 @@ class LedgerMixin(OrgsMixin):
                 "SELECT * FROM grant_slate_items WHERE slate_id = ? ORDER BY sort_order ASC",
                 (slate_id,),
             ).fetchall()
-            selected = set(item_ids) if item_ids else None
+            selected = set(item_ids) if item_ids is not None else None
+            eff_channel = channel if channel in VALID_CHANNELS else "daf"
             for it in rows:
                 if it["submitted_grant_id"]:
                     continue
@@ -677,7 +758,7 @@ class LedgerMixin(OrgsMixin):
                         it["org_id"],
                         gdate,
                         round(float(it["amount_usd"]), 2),
-                        channel if channel in VALID_CHANNELS else "daf",
+                        eff_channel,
                         it["designation"] or "",
                         f"Executed from grant slate: {slate['title']}"[:500],
                         now,
@@ -687,14 +768,37 @@ class LedgerMixin(OrgsMixin):
                     "UPDATE grant_slate_items SET submitted_grant_id = ? WHERE id = ?",
                     (gid, it["id"]),
                 )
-                created_grants.append({"id": gid, "org_id": it["org_id"], "amount_usd": float(it["amount_usd"])})
-            remaining = conn.execute(
-                "SELECT COUNT(*) FROM grant_slate_items WHERE slate_id = ? AND submitted_grant_id = ''",
-                (slate_id,),
-            ).fetchone()[0]
-            if remaining == 0:
+                created_grants.append(
+                    {
+                        "id": gid,
+                        "item_id": it["id"],
+                        "org_id": it["org_id"],
+                        "amount_usd": float(it["amount_usd"]),
+                        "channel": eff_channel,
+                        "grant_date": gdate,
+                    }
+                )
+            total_items = len(rows)
+            remaining = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM grant_slate_items WHERE slate_id = ? AND submitted_grant_id = ''",
+                    (slate_id,),
+                ).fetchone()[0]
+            )
+            next_status = "executed" if total_items > 0 and remaining == 0 else "draft"
+            if next_status == "executed":
                 conn.execute(
                     "UPDATE grant_slates SET status = 'executed', updated_at = ? WHERE id = ?",
                     (now, slate_id),
                 )
-        return {"created_grants": created_grants, "slate_id": slate_id}
+            elif created_grants:
+                conn.execute(
+                    "UPDATE grant_slates SET updated_at = ? WHERE id = ?",
+                    (now, slate_id),
+                )
+        return {
+            "created_grants": created_grants,
+            "slate_id": slate_id,
+            "remaining_count": remaining,
+            "status": next_status,
+        }

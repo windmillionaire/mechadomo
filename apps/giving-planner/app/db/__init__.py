@@ -33,8 +33,13 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
         ensure_columns(conn, table, (("is_sample", "INTEGER NOT NULL DEFAULT 0"),))
 
 
+def _migrate_v2_grant_cwa_received(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "grants", (("cwa_received", "INTEGER NOT NULL DEFAULT 0"),))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "grant_cwa_received", _migrate_v2_grant_cwa_received),
 )
 
 

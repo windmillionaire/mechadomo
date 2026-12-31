@@ -198,11 +198,17 @@
                   <h2 class="card-title">Cause Allocation (Target vs. Actual)</h2>
                   <p id="cause-alloc-sub" class="card-sub">Select a cause to filter organizations.</p>
                 </div>
-                <button id="rebalance-advisor-btn" type="button" class="btn btn-ai btn-sm">
-                  <tb-icon name="robot"></tb-icon>
-                  <span>Draft Rebalance Slate</span>
-                </button>
+                <div class="row-inline">
+                  <button id="overview-proforma-toggle" type="button" class="tb-chip" aria-pressed="false" hidden>
+                    <span id="overview-proforma-label">Include draft slate</span>
+                  </button>
+                  <button id="rebalance-advisor-btn" type="button" class="btn btn-ai btn-sm">
+                    <tb-icon name="robot"></tb-icon>
+                    <span>Draft Rebalance Slate</span>
+                  </button>
+                </div>
               </div>
+              <div id="cause-proforma-summary" class="row-inline" hidden></div>
               <div id="cause-bars-host"></div>
             </div>
 
@@ -288,16 +294,52 @@
 
           <div id="enrich-status-banner" class="card" hidden></div>
 
-          <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Organizations and audit status">
-            <table>
+          <div id="org-compare-bar" class="compare-bar no-print" role="region" aria-label="Selected organizations to compare" hidden>
+            <div class="row-inline compare-bar-left">
+              <span id="org-compare-count" class="strong num">0 selected</span>
+              <div id="org-compare-chips" class="row-inline"></div>
+            </div>
+            <div class="row-inline">
+              <button id="org-compare-clear-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+              <button id="org-compare-open-btn" type="button" class="btn btn-primary btn-sm" disabled>Compare</button>
+            </div>
+          </div>
+
+          <div class="table-wrapper tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Organizations and audit status">
+            <table id="orgs-table">
               <thead>
                 <tr>
-                  <th scope="col">Organization</th>
-                  <th scope="col">Cause</th>
-                  <th scope="col" class="num">Trailing 12M</th>
-                  <th scope="col">Cadence</th>
-                  <th scope="col">Form 990 Snapshot</th>
-                  <th scope="col">Verdict &amp; Audit</th>
+                  <th scope="col" class="compare-col"><span class="visually-hidden">Compare</span></th>
+                  <th scope="col" data-sort-key="name" data-sort-type="text">
+                    <button type="button" class="tb-sort-btn" command="--sort" commandfor="orgs-table" data-sort-key="name">
+                      <span>Organization</span>
+                    </button>
+                  </th>
+                  <th scope="col" data-sort-key="cause" data-sort-type="text">
+                    <button type="button" class="tb-sort-btn" command="--sort" commandfor="orgs-table" data-sort-key="cause">
+                      <span>Cause</span>
+                    </button>
+                  </th>
+                  <th scope="col" class="num" data-sort-key="trailing_12m" data-sort-type="number" data-sort-default="descending">
+                    <button type="button" class="tb-sort-btn" command="--sort" commandfor="orgs-table" data-sort-key="trailing_12m">
+                      <span>Trailing 12M</span>
+                    </button>
+                  </th>
+                  <th scope="col" data-sort-key="cadence" data-sort-type="text">
+                    <button type="button" class="tb-sort-btn" command="--sort" commandfor="orgs-table" data-sort-key="cadence">
+                      <span>Cadence</span>
+                    </button>
+                  </th>
+                  <th scope="col" data-sort-key="reserves" data-sort-type="number" data-sort-default="descending">
+                    <button type="button" class="tb-sort-btn" command="--sort" commandfor="orgs-table" data-sort-key="reserves">
+                      <span>Form 990 Snapshot</span>
+                    </button>
+                  </th>
+                  <th scope="col" data-sort-key="score" data-sort-type="number" data-sort-default="descending">
+                    <button type="button" class="tb-sort-btn" command="--sort" commandfor="orgs-table" data-sort-key="score">
+                      <span>Verdict &amp; Audit</span>
+                    </button>
+                  </th>
                   <th scope="col" class="num">Actions</th>
                 </tr>
               </thead>
@@ -328,6 +370,7 @@
               <span id="dossier-position-label" class="meta-inline num"></span>
             </div>
             <div class="dossier-nav-actions">
+              <button id="dossier-compare-btn" type="button" class="btn btn-sm" hidden>Compare in Cause</button>
               <button id="dossier-copy-link-btn" type="button" class="btn btn-sm">Copy Link</button>
               <button id="dossier-edit-btn" type="button" class="btn btn-sm">Edit / Score</button>
               <button id="dossier-ai-audit-btn" type="button" class="btn btn-ai btn-sm">
@@ -436,7 +479,7 @@
 
         <!-- TAB 3: GRANTS -->
         <section id="panel-ledger" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ledger" hidden>
-          <div class="card">
+          <div class="card tb-no-print">
             <div class="card-head">
               <div>
                 <h2 class="card-title">Drop Schwab DAF / Brokerage CSVs or Receipts</h2>
@@ -469,12 +512,13 @@
             <div id="import-preview-host" hidden></div>
           </div>
 
-          <div class="toolbar">
+          <div class="toolbar tb-no-print">
             <div id="ledger-subview-segmented" class="tb-segmented" role="group" aria-label="Ledger section">
               <button type="button" data-subview="grants" aria-pressed="true"><span>Grants Ledger</span></button>
               <button type="button" data-subview="contributions" aria-pressed="false"><span>DAF Contributions</span></button>
               <button type="button" data-subview="slates" aria-pressed="false"><span>Grant Slates</span></button>
               <button type="button" data-subview="checkpoints" aria-pressed="false"><span>Balance History</span></button>
+              <button type="button" data-subview="tax" aria-pressed="false"><span>Tax Sheet</span></button>
             </div>
             <div class="row-inline">
               <input
@@ -494,6 +538,8 @@
               </button>
             </div>
           </div>
+
+          <div id="ledger-scope-note" class="ledger-scope-note meta-inline num tb-no-print" hidden></div>
 
           <div id="subview-grants">
             <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Grants ledger">
@@ -550,6 +596,117 @@
                 <tbody id="checkpoints-tbody"></tbody>
               </table>
             </div>
+          </div>
+
+          <div id="subview-tax" hidden>
+            <section id="tax-sheet-printable" class="card tb-print-sheet" aria-label="Tax-year substantiation worksheet">
+              <div class="tb-print-header tb-print-only">
+                <div>
+                  <h2 id="tax-print-heading" class="card-title">Charitable Tax Substantiation Worksheet</h2>
+                  <div id="tax-print-meta" class="meta-inline num"></div>
+                </div>
+                <span class="meta-inline">Personal record summary — not tax advice</span>
+              </div>
+
+              <div class="card-head">
+                <div>
+                  <div class="row-inline">
+                    <h2 id="tax-sheet-title" class="card-title">Tax-Year Substantiation Worksheet</h2>
+                    <span id="tax-readiness-pill" class="tb-badge tb-badge-warm">Checking…</span>
+                  </div>
+                  <p class="card-sub">
+                    Form 8283 Sec. A stock lots &amp; direct gifts (synced read-only to Tax Checkup).
+                  </p>
+                </div>
+                <div class="row-inline tb-no-print">
+                  <select id="tax-year-select" class="select-sm" aria-label="Tax year"></select>
+                  <button id="tax-print-btn" type="button" class="btn btn-sm">Print CPA Sheet</button>
+                  <a id="tax-export-csv-btn" class="btn btn-primary btn-sm" href="/api/export?format=tax_csv" download>
+                    <tb-icon name="download" size="sm"></tb-icon>
+                    <span>Export Tax CSV</span>
+                  </a>
+                </div>
+              </div>
+
+              <div id="tax-kpi-grid" class="tax-kpi-grid tb-print-keep">
+                <div class="tax-kpi primary-deduct">
+                  <span class="tax-kpi-lbl">Total Deductible Giving</span>
+                  <span id="tax-k-deductible" class="tax-kpi-val num">$0</span>
+                  <span id="tax-k-deductible-sub" class="tax-kpi-sub">DAF inflows + direct gifts</span>
+                </div>
+                <div class="tax-kpi">
+                  <span class="tax-kpi-lbl">Noncash Stock to DAF</span>
+                  <span id="tax-k-stock-fmv" class="tax-kpi-val num">$0</span>
+                  <span id="tax-k-stock-sub" class="tax-kpi-sub">Form 8283 Sec. A (&gt;$500)</span>
+                </div>
+                <div class="tax-kpi">
+                  <span class="tax-kpi-lbl">Avoided Capital Gains</span>
+                  <span id="tax-k-avoided-gain" class="tax-kpi-val num text-ok">$0</span>
+                  <span id="tax-k-ltcg-saved" class="tax-kpi-sub">Est. $0 LTCG saved</span>
+                </div>
+                <div class="tax-kpi nondeduct">
+                  <span class="tax-kpi-lbl">DAF Grants Disbursed</span>
+                  <span id="tax-k-daf-grants" class="tax-kpi-val num muted">$0</span>
+                  <span id="tax-k-daf-grants-sub" class="tax-kpi-sub">Not deductible (deducted on inflow)</span>
+                </div>
+              </div>
+
+              <div class="checklist-box tb-print-keep" aria-label="Pre-filing substantiation checklist">
+                <div class="row-inline" style="justify-content:space-between;">
+                  <strong style="font-size:0.82rem;">Substantiation Binder Checklist</strong>
+                  <span class="meta-inline" style="margin-top:0;">Personal record summary — not tax advice</span>
+                </div>
+                <div id="tax-checklist-rows"></div>
+              </div>
+
+              <div class="tax-schedule-section">
+                <div class="card-head tb-print-keep">
+                  <div>
+                    <h3 class="tax-schedule-title">1. Appreciated Securities &amp; Cash Contributed to DAF (IRS Form 8283, Section A)</h3>
+                    <p id="tax-sponsor-sub" class="card-sub"></p>
+                  </div>
+                  <span id="tax-noncash-badge" class="tb-badge">Publicly traded stock — no appraisal needed</span>
+                </div>
+                <div class="tb-table-wrapper table-wrapper stackable" tabindex="0" role="region" aria-label="Form 8283 noncash stock lots">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Transfer Date</th>
+                        <th scope="col">Security</th>
+                        <th scope="col" class="num">Shares</th>
+                        <th scope="col" class="num">Cost Basis</th>
+                        <th scope="col" class="num">Fair Market Value</th>
+                        <th scope="col" class="num">Gain Avoided</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tax-lots-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="tax-schedule-section">
+                <div class="card-head tb-print-keep">
+                  <div>
+                    <h3 class="tax-schedule-title">2. Direct Charitable Gifts Outside DAF (Schedule A Cash)</h3>
+                    <p class="card-sub">Gifts &ge; $250 require a contemporaneous written acknowledgment (IRC &sect;170(f)(8)).</p>
+                  </div>
+                </div>
+                <div class="tb-table-wrapper table-wrapper stackable" tabindex="0" role="region" aria-label="Direct charitable gifts">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Date</th>
+                        <th scope="col">Recipient &amp; EIN</th>
+                        <th scope="col">Designation</th>
+                        <th scope="col" class="num">Amount</th>
+                        <th scope="col" class="num">CWA Receipt</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tax-direct-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
           </div>
         </section>
 
@@ -660,13 +817,16 @@
               <div>
                 <strong style="font-size:0.92rem;">Record Effectiveness Audit (1–5 Rubric)</strong>
               </div>
-              <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
-                <option value="core">Core / Increase</option>
-                <option value="keep" selected>Keep</option>
-                <option value="watch">Watch / Re-evaluate</option>
-                <option value="trim">Trim</option>
-                <option value="sunset">Sunset</option>
-              </select>
+              <div class="row-inline">
+                <input id="audit-reviewed-at" type="date" class="select-sm num" aria-label="Audit date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
+                  <option value="core">Core / Increase</option>
+                  <option value="keep" selected>Keep</option>
+                  <option value="watch">Watch / Re-evaluate</option>
+                  <option value="trim">Trim</option>
+                  <option value="sunset">Sunset</option>
+                </select>
+              </div>
             </div>
             <div class="score-grid">
               <div class="field">
@@ -689,6 +849,16 @@
                 <label for="audit-alignment">Values Alignment (1–5)</label>
                 <input id="audit-alignment" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
+            </div>
+            <div class="field">
+              <div class="row-inline" style="justify-content:space-between;">
+                <label>External Evaluator Ratings <span class="muted">(optional)</span></label>
+                <button id="audit-add-rating-btn" type="button" class="btn btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add Rating</span>
+                </button>
+              </div>
+              <div id="audit-external-ratings-host" class="audit-ratings-editor"></div>
             </div>
             <div class="field">
               <label for="audit-rationale">Audit Notes &amp; Evidence Summary (Markdown supported)</label>
@@ -1099,6 +1269,52 @@
         <button type="submit" class="btn btn-primary btn-sm">Save Grant Slate</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- MODAL: Side-by-Side Charity Due-Diligence Matrix -->
+  <dialog id="compare-modal" class="tb-dialog tb-dialog-xl modal-dialog" closedby="any" aria-labelledby="compare-modal-title">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div class="modal-head-info">
+          <h3 id="compare-modal-title" class="modal-title">Charity Due-Diligence Matrix</h3>
+          <div class="meta-inline">Compare 2–4 charities across 5-axis rubrics, Form 990 signals, and external ratings.</div>
+        </div>
+        <div class="row-inline" style="flex-shrink:0;">
+          <button id="compare-ai-btn" type="button" class="btn btn-ai btn-sm">
+            <tb-icon name="robot"></tb-icon>
+            <span>Compare with AI</span>
+          </button>
+          <button type="button" class="btn-icon btn-icon-ghost modal-close-x" aria-label="Close">
+            <tb-icon name="close"></tb-icon>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="compare-picker-bar">
+          <div class="row-inline" style="justify-content:space-between;width:100%;">
+            <select id="compare-cause-filter" class="select-sm" aria-label="Filter charities by cause">
+              <option value="">All Causes</option>
+            </select>
+            <span id="compare-count-lbl" class="meta-inline num" style="margin-top:0;">0 of 4 max selected</span>
+          </div>
+          <div id="compare-chips-host" class="tb-chip-bar"></div>
+        </div>
+
+        <div id="compare-matrix-wrap" class="tb-compare-matrix" tabindex="0" role="region" aria-label="Charity due-diligence comparison matrix">
+          <div class="tb-compare-pair-bar" aria-label="Select two organizations to compare on narrow screens">
+            <select id="compare-mobile-a" aria-label="First organization"></select>
+            <select id="compare-mobile-b" aria-label="Second organization"></select>
+          </div>
+          <table id="compare-matrix-table">
+            <thead id="compare-matrix-thead"></thead>
+            <tbody id="compare-matrix-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm modal-close-x">Close</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- MODAL: Keyboard Shortcuts (populated by initShortcutsDialog from toolbox-ui) -->

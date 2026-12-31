@@ -236,6 +236,7 @@ CREATE TABLE IF NOT EXISTS grants (
     status TEXT NOT NULL DEFAULT 'approved',
     designation TEXT NOT NULL DEFAULT '',
     is_recurring INTEGER NOT NULL DEFAULT 0,
+    cwa_received INTEGER NOT NULL DEFAULT 0,
     external_ref TEXT NOT NULL DEFAULT '',
     fingerprint TEXT NOT NULL DEFAULT '',
     memo TEXT NOT NULL DEFAULT '',

@@ -96,6 +96,7 @@ class GrantCreateRequest(BaseModel):
     status: str = "approved"
     designation: str = ""
     is_recurring: bool = False
+    cwa_received: bool = False
     memo: str = ""
 
 
@@ -108,6 +109,7 @@ class GrantUpdateRequest(BaseModel):
     status: str | None = None
     designation: str | None = None
     is_recurring: bool | None = None
+    cwa_received: bool | None = None
     memo: str | None = None
 
 
@@ -145,6 +147,8 @@ class DafCheckpointRequest(BaseModel):
 
 
 class SlateItemInput(BaseModel):
+    id: str | None = None
+    item_id: str | None = None
     org_id: str
     amount_usd: float
     designation: str = ""

@@ -372,6 +372,19 @@
     transform: scaleX(var(--bar-scale, 0));
   }
 
+  .cause-bar-added {
+    position: absolute;
+    inset-block: 0;
+    border-radius: 0 6px 6px 0;
+    opacity: 0.48;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      transparent 0 4px,
+      rgb(255 255 255 / 0.42) 4px 7px
+    );
+    pointer-events: none;
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .cause-bar-fill {
       transition: transform 220ms var(--ease-standard);
@@ -626,6 +639,561 @@
   .slate-item-top input {
     min-inline-size: 0;
     inline-size: 100%;
+  }
+
+  .slate-item-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  .slate-item-meta-grid input {
+    min-inline-size: 0;
+    inline-size: 100%;
+  }
+
+  .slate-item-recorded {
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+  }
+
+  @media (max-width: 560px) {
+    .slate-item-meta-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* ── GIVING-1: Interactive Grant Docket & Pro-Forma Cause Rebalancer ── */
+  .slate-docket-card {
+    gap: 0.85rem;
+  }
+
+  .docket-progress-fill {
+    background: var(--ok);
+  }
+
+  .proforma-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  @container main-pane (max-width: 620px) {
+    .proforma-strip {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .metric-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    min-inline-size: 0;
+  }
+
+  .metric-label {
+    font-size: 0.7rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+  }
+
+  .metric-val {
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .metric-sub {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .docket-proforma-well {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .proforma-causes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 1rem;
+  }
+
+  @container main-pane (max-width: 580px) {
+    .proforma-causes {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .docket-cause-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    min-inline-size: 0;
+  }
+
+  .docket-cause-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-size: 0.79rem;
+  }
+
+  .exec-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    padding: 0.55rem 0.75rem;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .exec-bar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .docket-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .docket-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.75rem 0.85rem;
+    background: var(--surface);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.65rem 0.85rem;
+    align-items: start;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  .docket-item.recorded {
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+  }
+
+  .docket-item-left {
+    min-inline-size: 0;
+  }
+
+  .docket-org-head {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .docket-org-name {
+    font-size: 0.92rem;
+  }
+
+  .portal-chips {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    margin-top: 0.42rem;
+  }
+
+  .docket-copy-chip {
+    font-family: var(--font-sans);
+    font-weight: 500;
+    background: var(--bg);
+  }
+
+  .docket-copy-chip .chip-lbl {
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .docket-copy-chip code {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 600;
+  }
+
+  .docket-rationale {
+    font-size: 0.78rem;
+    color: var(--muted);
+    margin-top: 0.38rem;
+  }
+
+  .docket-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.45rem;
+  }
+
+  .amt-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .amt-input {
+    inline-size: 102px;
+    text-align: right;
+    font-weight: 600;
+    padding: 0.32rem 0.52rem;
+    min-block-size: max(32px, var(--target-size));
+  }
+
+  @media (pointer: fine) {
+    .amt-input {
+      font-size: 0.84rem;
+    }
+  }
+
+  .btn-ok {
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+    color: var(--ok);
+  }
+
+  @container main-pane (max-width: 560px) {
+    .docket-item {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .docket-right {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid var(--border);
+      padding-top: 0.55rem;
+    }
+  }
+
+  /* ── GIVING-2: Charity Compare Selection Bar, Matrix & Audit Form Ratings ── */
+  .compare-bar {
+    position: sticky;
+    inset-block-start: 0.5rem;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.55rem 0.75rem;
+    padding: 0.55rem 0.8rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
+  }
+
+  .compare-bar-left {
+    flex: 1 1 240px;
+    min-inline-size: 0;
+  }
+
+  .compare-selected-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.16rem 0.32rem 0.16rem 0.5rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 0.78rem;
+    font-weight: 550;
+    max-inline-size: 220px;
+  }
+
+  .compare-selected-chip > span:not(.swatch) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .compare-col,
+  .compare-cell {
+    inline-size: 44px;
+    text-align: center;
+    padding-inline: 0.35rem;
+  }
+
+  .compare-check-lbl {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: max(32px, var(--target-size));
+    min-block-size: max(32px, var(--target-size));
+    cursor: pointer;
+  }
+
+  .row-compare-selected {
+    background: color-mix(in oklab, var(--accent) 5%, var(--surface));
+  }
+
+  #compare-modal .modal-body {
+    container-type: inline-size;
+    container-name: compare-body;
+  }
+
+  .compare-picker-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 0.65rem 0.75rem;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  @container compare-body (max-width: 560px) {
+    .compare-picker-bar {
+      display: none;
+    }
+  }
+
+  @container (width < 560px) {
+    .tb-table-wrapper.stackable #orgs-table tbody tr {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .tb-table-wrapper.stackable #orgs-table tbody th {
+      order: -1;
+    }
+
+    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell {
+      inline-size: auto;
+      padding-inline: 0.72rem;
+    }
+  }
+
+  .compare-org-link {
+    appearance: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 700;
+    text-align: start;
+    cursor: pointer;
+    line-height: 1.25;
+  }
+
+  @media (hover: hover) {
+    .compare-org-link:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+  }
+
+  .compare-axis-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+  }
+
+  .compare-axis-val {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+  }
+
+  .compare-ratings-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .audit-ratings-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .audit-rating-row {
+    display: grid;
+    grid-template-columns: minmax(140px, 0.9fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .audit-rating-row:has(.audit-rating-custom-key:not([hidden])) {
+    grid-template-columns: minmax(130px, 0.8fr) minmax(110px, 0.8fr) minmax(0, 1fr) auto;
+  }
+
+  .audit-rating-row :where(input, select) {
+    min-inline-size: 0;
+    inline-size: 100%;
+    padding: 0.35rem 0.55rem;
+    min-block-size: max(32px, var(--target-size));
+  }
+
+  @media (max-width: 560px) {
+    .audit-rating-row,
+    .audit-rating-row:has(.audit-rating-custom-key:not([hidden])) {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .audit-rating-row .audit-rating-key-sel,
+    .audit-rating-row .audit-rating-custom-key {
+      grid-column: 1 / -1;
+    }
+  }
+
+  /* ── GIVING-3: Scope Note, Inline Basis & Year-End Tax Substantiation Worksheet ── */
+  .ledger-scope-note {
+    margin-top: -0.35rem;
+  }
+
+  .inline-basis {
+    inline-size: 112px;
+    text-align: right;
+    border-color: var(--warm-border);
+    background: var(--warm-tint);
+    padding: 0.28rem 0.48rem;
+    min-block-size: max(30px, var(--target-size));
+  }
+
+  .inline-date {
+    border-color: var(--warm-border);
+    background: var(--warm-tint);
+  }
+
+  @media (pointer: fine) {
+    .inline-basis {
+      font-size: 0.8125rem;
+    }
+  }
+
+  .tax-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  @container main-pane (max-width: 720px) {
+    .tax-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container main-pane (max-width: 400px) {
+    .tax-kpi-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .tax-kpi {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.65rem 0.78rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.16rem;
+    min-inline-size: 0;
+  }
+
+  .tax-kpi.primary-deduct {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .tax-kpi.nondeduct {
+    border-style: dashed;
+  }
+
+  .tax-kpi-lbl {
+    font-size: 0.7rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+  }
+
+  .tax-kpi-val {
+    font-size: 1.18rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .tax-kpi-sub {
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+
+  .checklist-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    padding: 0.65rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.82rem;
+    padding: 0.3rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .check-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+
+  .check-dot {
+    inline-size: 20px;
+    block-size: 20px;
+    border-radius: 5px;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .dot-ok {
+    background: var(--ok-tint);
+    border: 1px solid var(--ok-border);
+    color: var(--ok);
+  }
+
+  .dot-warn {
+    background: var(--warm-tint);
+    border: 1px solid var(--warm-border);
+    color: var(--warm);
+  }
+
+  .tax-schedule-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .tax-schedule-title {
+    font-size: 0.88rem;
+    font-weight: 700;
   }
 
   @container main-pane (max-width: 460px) {
@@ -1154,8 +1722,62 @@
     .sample-banner,
     .dropzone,
     .row-actions,
+    .compare-bar,
     button {
       display: none !important;
+    }
+
+    .tax-kpi-grid {
+      display: grid !important;
+      grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+      gap: 0.5rem !important;
+    }
+
+    .tax-kpi {
+      border-color: #bbbbbb;
+      background: #ffffff;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable table,
+    .tb-print-sheet .table-wrapper.stackable table {
+      display: table !important;
+      inline-size: 100% !important;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable thead,
+    .tb-print-sheet .table-wrapper.stackable thead {
+      display: table-header-group !important;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable tbody,
+    .tb-print-sheet .table-wrapper.stackable tbody {
+      display: table-row-group !important;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable tr,
+    .tb-print-sheet .table-wrapper.stackable tr {
+      display: table-row !important;
+      border: 0 !important;
+      margin: 0 !important;
+      background: transparent !important;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable :is(th, td),
+    .tb-print-sheet .table-wrapper.stackable :is(th, td) {
+      display: table-cell !important;
+      text-align: start;
+      border-bottom: 1px solid #cccccc !important;
+      background: transparent !important;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable :is(th.num, td.num),
+    .tb-print-sheet .table-wrapper.stackable :is(th.num, td.num) {
+      text-align: end;
+    }
+
+    .tb-print-sheet .tb-table-wrapper.stackable td::before,
+    .tb-print-sheet .table-wrapper.stackable td::before {
+      content: none !important;
     }
   }
 }
