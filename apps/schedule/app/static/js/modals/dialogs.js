@@ -1,14 +1,17 @@
-/* Schedule — Task Modal (attachAutofillPane), Move Modal & Day Adjust Modal */
+/* Schedule — Task Modal (attachAutofillPane + Chunk Split & Rollup), Move Modal & Day Adjust Modal */
 
 import {
   ariaNotify,
   attachAutofillPane,
   closeDialog,
+  disableAutofill,
   getTimezoneHeaders,
   openDialog,
   showToast,
+  tbIcon,
 } from "toolbox-ui";
 import { apiFetch } from "../api.js";
+import { formatChunkProgressLabel, resolveParentTask, resolveSubtaskObj } from "../chunks.js";
 import {
   $,
   addDaysIso,
@@ -20,7 +23,14 @@ import {
 } from "../dom.js";
 import { loadBoard, runtime, state } from "../state.js";
 import { collectKnownTags, createTagChipInput } from "../tag_input.js";
-import { moveTaskToDate } from "../tasks.js";
+import { moveTaskToDate, toggleTaskDone } from "../tasks.js";
+
+/** @type {{ taskId: string, rows: Array<{ title: string, est_minutes: number, scheduled_date: string }>, keepParent: boolean }} */
+const splitDraft = {
+  taskId: "",
+  rows: [],
+  keepParent: true,
+};
 
 export function initTaskTagInput() {
   if (runtime.taskTagInput) return runtime.taskTagInput;
@@ -110,6 +120,355 @@ export function initTaskAutofillController() {
   });
 }
 
+function defaultChunkRowsForTask(task) {
+  const total = Math.max(15, Number(task?.est_minutes) || 45);
+  const firstMins = Math.max(10, Math.min(45, Math.round((total * 0.4) / 5) * 5));
+  const secondMins = Math.max(10, total - firstMins);
+  const firstDate = task?.scheduled_date || state.today || "";
+  const secondDate = firstDate ? addDaysIso(firstDate, 1) : "";
+  return [
+    { title: `${task.title}: part 1`, est_minutes: firstMins, scheduled_date: firstDate },
+    { title: `${task.title}: part 2`, est_minutes: secondMins, scheduled_date: secondDate },
+  ];
+}
+
+function renderTaskSplitRows() {
+  const rowsWrap = $("td-split-rows");
+  if (!rowsWrap) return;
+  rowsWrap.replaceChildren();
+
+  const todayIso = state.today || "";
+  const tmrwIso = todayIso ? addDaysIso(todayIso, 1) : "";
+
+  splitDraft.rows.forEach((row, idx) => {
+    const line = document.createElement("div");
+    line.className = "td-split-row";
+
+    const titleInp = disableAutofill(document.createElement("input"));
+    titleInp.type = "text";
+    titleInp.className = "tb-input td-split-title-input";
+    titleInp.value = row.title;
+    titleInp.placeholder = "Chunk title";
+    titleInp.maxLength = 240;
+    titleInp.setAttribute("aria-label", `Chunk ${idx + 1} title`);
+    titleInp.addEventListener("input", () => {
+      row.title = titleInp.value;
+    });
+
+    const minsInp = disableAutofill(document.createElement("input"));
+    minsInp.type = "number";
+    minsInp.className = "tb-input td-split-mins-input";
+    minsInp.min = "5";
+    minsInp.max = "240";
+    minsInp.step = "5";
+    minsInp.value = String(row.est_minutes || 20);
+    minsInp.setAttribute("aria-label", `Chunk ${idx + 1} minutes`);
+    minsInp.addEventListener("input", () => {
+      row.est_minutes = Math.max(5, Math.min(240, Number(minsInp.value) || 20));
+    });
+
+    const daySel = document.createElement("select");
+    daySel.className = "compact-select td-split-day-select";
+    daySel.setAttribute("aria-label", `Chunk ${idx + 1} day`);
+    const dayOptions = [
+      ["", "Backlog"],
+      ...(todayIso ? [[todayIso, "Today"]] : []),
+      ...(tmrwIso ? [[tmrwIso, "Tomorrow"]] : []),
+    ];
+    for (const d of state.days.slice(2, 5)) {
+      if (d.date && d.date !== todayIso && d.date !== tmrwIso) {
+        dayOptions.push([d.date, formatShortDay(d.date, todayIso)]);
+      }
+    }
+    if (row.scheduled_date && !dayOptions.some(([v]) => v === row.scheduled_date)) {
+      dayOptions.push([row.scheduled_date, formatShortDay(row.scheduled_date, todayIso)]);
+    }
+    for (const [val, lbl] of dayOptions) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      daySel.append(opt);
+    }
+    daySel.value = row.scheduled_date || "";
+    daySel.addEventListener("change", () => {
+      row.scheduled_date = daySel.value;
+    });
+
+    line.append(titleInp, minsInp, daySel);
+
+    if (splitDraft.rows.length > 2) {
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn-icon btn-icon-danger";
+      rmBtn.append(tbIcon("close", "sm"));
+      rmBtn.setAttribute("aria-label", `Remove chunk ${idx + 1}`);
+      rmBtn.addEventListener("click", () => {
+        splitDraft.rows.splice(idx, 1);
+        renderTaskSplitRows();
+      });
+      line.append(rmBtn);
+    }
+
+    rowsWrap.append(line);
+  });
+
+  const keepCb = $("td-split-keep-parent");
+  if (keepCb) keepCb.checked = splitDraft.keepParent;
+}
+
+export function openTaskSplitPanel() {
+  const id = $("td-id").value.trim();
+  const task = allLoadedTasks().get(id);
+  const panel = $("td-split-panel");
+  if (!task || !panel) return;
+  splitDraft.taskId = task.id;
+  splitDraft.rows = defaultChunkRowsForTask(task);
+  splitDraft.keepParent = true;
+  renderTaskSplitRows();
+  panel.hidden = false;
+}
+
+export function addTaskSplitRow() {
+  const id = $("td-id").value.trim();
+  const task = allLoadedTasks().get(id);
+  if (!task || splitDraft.rows.length >= 6) return;
+  splitDraft.rows.push({
+    title: `${task.title}: part ${splitDraft.rows.length + 1}`,
+    est_minutes: 25,
+    scheduled_date: "",
+  });
+  renderTaskSplitRows();
+}
+
+export async function applyTaskSplitPanel() {
+  const id = splitDraft.taskId || $("td-id").value.trim();
+  const task = allLoadedTasks().get(id);
+  if (!task) return;
+  const keepParent = Boolean($("td-split-keep-parent")?.checked);
+  const chunks = splitDraft.rows
+    .map((r) => ({
+      title: String(r.title || "").trim(),
+      est_minutes: Math.max(5, Math.min(240, Number(r.est_minutes) || 20)),
+      scheduled_date: String(r.scheduled_date || "").trim(),
+      tier: task.tier,
+      tag: task.tag,
+      effort: task.effort,
+      due_date: task.due_date || "",
+    }))
+    .filter((c) => c.title);
+
+  if (!chunks.length) {
+    showToast("Add at least one chunk title.", { tone: "warn" });
+    return;
+  }
+
+  const applyBtn = $("td-split-apply-btn");
+  setButtonLoading(applyBtn, true);
+  try {
+    await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/split`, {
+      method: "POST",
+      body: {
+        chunks,
+        replace_original: !keepParent,
+      },
+    });
+    const panel = $("td-split-panel");
+    if (panel) panel.hidden = true;
+    await loadBoard({ silent: true });
+    if (keepParent) {
+      const refreshedParent = resolveParentTask(task.id) || allLoadedTasks().get(task.id);
+      if (refreshedParent) {
+        renderTaskDialogChunkSections(refreshedParent);
+      }
+      showToast(`Created ${chunks.length} linked chunks under "${task.title}".`, { tone: "ok" });
+    } else {
+      closeDialog($("task-dialog"));
+      showToast(`Split "${task.title}" into ${chunks.length} chunks.`, { tone: "ok" });
+    }
+  } catch (err) {
+    showToast(err.message || "Could not split task.", { tone: "danger" });
+  } finally {
+    setButtonLoading(applyBtn, false);
+  }
+}
+
+function renderTaskDialogChunkSections(task) {
+  const parentBanner = $("td-parent-banner");
+  const chunksSec = $("td-chunks-section");
+  const splitPanel = $("td-split-panel");
+  const splitBtn = $("td-split-btn");
+
+  if (splitPanel) splitPanel.hidden = true;
+
+  // 1. Parent linkage banner when editing a sub-chunk
+  if (parentBanner) {
+    parentBanner.replaceChildren();
+    if (task?.parent_summary?.id) {
+      const ps = task.parent_summary;
+      parentBanner.hidden = false;
+
+      const copy = document.createElement("div");
+      copy.className = "td-parent-banner-copy";
+      const lbl = document.createElement("span");
+      lbl.className = "eyebrow";
+      lbl.textContent = "Linked Parent Task";
+      const titleRow = document.createElement("div");
+      titleRow.className = "td-parent-banner-title";
+      const strong = document.createElement("strong");
+      strong.textContent = ps.title;
+      const badge = document.createElement("span");
+      badge.className = `badge ${ps.done >= ps.total ? "badge-ok" : "badge-must"} num`;
+      badge.textContent = formatChunkProgressLabel(ps);
+      titleRow.append(strong, badge);
+      copy.append(lbl, titleRow);
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn btn-secondary btn-sm";
+      const openSpan = document.createElement("span");
+      openSpan.textContent = "Open parent";
+      openBtn.append(openSpan);
+      openBtn.addEventListener("click", () => {
+        const parent = resolveParentTask(ps.id);
+        if (parent) openTaskDialog(parent);
+      });
+
+      parentBanner.append(copy, openBtn);
+    } else {
+      parentBanner.hidden = true;
+    }
+  }
+
+  // 2. Sub-chunk progress rollup when editing a parent task
+  if (chunksSec) {
+    chunksSec.replaceChildren();
+    const prog = task?.chunk_progress;
+    const subtasks = Array.isArray(task?.subtasks) ? task.subtasks : [];
+    if (task && prog && prog.total > 0 && subtasks.length > 0) {
+      chunksSec.hidden = false;
+
+      const head = document.createElement("div");
+      head.className = "td-chunks-head";
+      const lbl = document.createElement("span");
+      lbl.className = "eyebrow";
+      lbl.textContent = "Sub-Chunks Progress";
+      const badge = document.createElement("span");
+      badge.className = `badge ${prog.done >= prog.total ? "badge-ok" : "badge-must"} num`;
+      badge.textContent = `${formatChunkProgressLabel(prog)} · ${formatMins(prog.done_mins)} / ${formatMins(prog.total_mins)}`;
+      head.append(lbl, badge);
+
+      const bar = document.createElement("progress");
+      bar.className = "chunk-progress-bar td-chunks-progress";
+      bar.value = Math.max(0, Number(prog.done) || 0);
+      bar.max = Math.max(1, Number(prog.total) || 1);
+      bar.setAttribute("aria-label", `${task.title}: ${formatChunkProgressLabel(prog)}`);
+
+      const list = document.createElement("ul");
+      list.className = "chunk-rollup-list";
+      for (const sub of subtasks) {
+        const li = document.createElement("li");
+        li.className = `chunk-rollup-row${sub.status === "done" ? " is-done" : ""}`;
+
+        const checkWrap = document.createElement("label");
+        checkWrap.className = "chunk-check-wrap";
+        const cb = disableAutofill(document.createElement("input"));
+        cb.type = "checkbox";
+        cb.checked = sub.status === "done";
+        cb.setAttribute(
+          "aria-label",
+          `Mark chunk "${sub.title}" ${sub.status === "done" ? "not done" : "done"}`,
+        );
+        cb.addEventListener("change", async () => {
+          await toggleTaskDone(resolveSubtaskObj(sub));
+          const refreshed = resolveParentTask(task.id) || allLoadedTasks().get(task.id);
+          if (refreshed) renderTaskDialogChunkSections(refreshed);
+        });
+        checkWrap.append(cb);
+
+        const titleBtn = document.createElement("button");
+        titleBtn.type = "button";
+        titleBtn.className = "chunk-row-title-btn";
+        titleBtn.textContent = sub.title;
+        titleBtn.addEventListener("click", () => openTaskDialog(resolveSubtaskObj(sub)));
+
+        const meta = document.createElement("span");
+        meta.className = "chunk-row-meta tiny muted num";
+        meta.textContent = `${formatShortDay(sub.scheduled_date, state.today)} · ${formatMins(sub.est_minutes)}`;
+
+        li.append(checkWrap, titleBtn, meta);
+        list.append(li);
+      }
+
+      // Quick inline add sub-chunk row
+      const addRow = document.createElement("div");
+      addRow.className = "td-add-chunk-row";
+      const addTitle = disableAutofill(document.createElement("input"));
+      addTitle.type = "text";
+      addTitle.className = "tb-input td-split-title-input";
+      addTitle.placeholder = "Add sub-chunk...";
+      addTitle.maxLength = 240;
+      addTitle.setAttribute("aria-label", "New sub-chunk title");
+
+      const addMins = disableAutofill(document.createElement("input"));
+      addMins.type = "number";
+      addMins.className = "tb-input td-split-mins-input";
+      addMins.min = "5";
+      addMins.max = "240";
+      addMins.step = "5";
+      addMins.value = "25";
+      addMins.setAttribute("aria-label", "New sub-chunk minutes");
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-secondary btn-sm";
+      const addSpan = document.createElement("span");
+      addSpan.textContent = "Add";
+      addBtn.append(tbIcon("plus", "sm"), addSpan);
+      addBtn.addEventListener("click", async () => {
+        const cleanTitle = addTitle.value.trim();
+        if (!cleanTitle) {
+          addTitle.focus();
+          return;
+        }
+        try {
+          await apiFetch("/api/tasks", {
+            method: "POST",
+            body: {
+              title: cleanTitle,
+              parent_id: task.id,
+              est_minutes: Math.max(5, Math.min(240, Number(addMins.value) || 25)),
+              tier: task.tier,
+              tag: task.tag,
+              effort: task.effort,
+              due_date: task.due_date || "",
+              scheduled_date: "",
+              time_slot: "anytime",
+            },
+          });
+          await loadBoard({ silent: true });
+          const refreshed = resolveParentTask(task.id) || allLoadedTasks().get(task.id);
+          if (refreshed) renderTaskDialogChunkSections(refreshed);
+          showToast(`Added chunk "${cleanTitle}".`, { tone: "ok" });
+        } catch (err) {
+          showToast(err.message || "Could not add sub-chunk.", { tone: "danger" });
+        }
+      });
+
+      addRow.append(addTitle, addMins, addBtn);
+      chunksSec.append(head, bar, list, addRow);
+    } else {
+      chunksSec.hidden = true;
+    }
+  }
+
+  if (splitBtn) {
+    const canSplit = Boolean(
+      task && task.status === "todo" && !task.parent_id && !(task.chunk_progress?.total > 0),
+    );
+    splitBtn.hidden = !canSplit;
+  }
+}
+
 export function openTaskDialog(task = null, defaultDate = "") {
   refreshTaskTagSuggestions();
   const dialog = $("task-dialog");
@@ -126,6 +485,8 @@ export function openTaskDialog(task = null, defaultDate = "") {
   $("td-notes").value = task ? (task.notes || "") : "";
   $("td-delete-btn").hidden = !task;
   $("td-split-ai-btn").hidden = !task || task.status !== "todo";
+
+  renderTaskDialogChunkSections(task);
 
   if (runtime.taskAutofill) {
     runtime.taskAutofill.reset();

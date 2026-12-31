@@ -1,9 +1,11 @@
-/* Schedule — Tab 1: Today View & Calm Carryover Strip */
+/* Schedule — Tab 1: Today View, Slot Reassignment, Chunk Rollups & Calm Carryover Strip */
 
-import { tbIcon } from "toolbox-ui";
+import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { buildParentLinkChip, buildParentRollupDisclosure } from "../chunks.js";
 import {
   $,
   addDaysIso,
+  allLoadedTasks,
   applyCapacityBar,
   formatDayLabel,
   formatMins,
@@ -11,7 +13,14 @@ import {
   statusBadgeMeta,
 } from "../dom.js";
 import { SLOT_LABELS, SLOT_ORDER, TIER_LABELS, appHooks, state } from "../state.js";
-import { moveTaskInOrder, moveTaskToDate, performRollover, toggleTaskDone } from "../tasks.js";
+import {
+  moveTaskInOrder,
+  moveTaskToDate,
+  moveTaskToSlot,
+  performRollover,
+  toggleTaskDone,
+} from "../tasks.js";
+import { syncTodayPrintSheet } from "./print_card.js";
 
 export function renderCarryoverStrip() {
   const strip = $("carryover-strip");
@@ -63,6 +72,61 @@ export function renderCarryoverStrip() {
     row.append(info, actions);
     list.append(row);
   }
+}
+
+function setTodayDragDockVisible(visible) {
+  const dock = $("today-slot-dock");
+  if (!dock) return;
+  dock.hidden = !visible;
+  if (!visible) {
+    for (const z of dock.querySelectorAll(".drag-over")) {
+      z.classList.remove("drag-over");
+    }
+  }
+}
+
+function renderTodaySlotDock(dateIso) {
+  const dock = $("today-slot-dock");
+  if (!dock) return;
+  dock.replaceChildren();
+
+  const label = document.createElement("span");
+  label.className = "eyebrow today-slot-dock-label";
+  label.textContent = "Drop into time of day";
+
+  const targets = document.createElement("div");
+  targets.className = "today-slot-dock-targets";
+
+  for (const slot of SLOT_ORDER) {
+    const zone = document.createElement("div");
+    zone.className = "today-slot-dropzone";
+    zone.dataset.slotDrop = slot;
+    zone.textContent = SLOT_LABELS[slot];
+    zone.addEventListener("dragover", (e) => {
+      if (!state.todayDragTaskId) return;
+      e.preventDefault();
+      zone.classList.add("drag-over");
+    });
+    zone.addEventListener("dragleave", (e) => {
+      if (!zone.contains(e.relatedTarget)) zone.classList.remove("drag-over");
+    });
+    zone.addEventListener("drop", async (e) => {
+      if (!state.todayDragTaskId) return;
+      e.preventDefault();
+      zone.classList.remove("drag-over");
+      const taskObj = allLoadedTasks().get(state.todayDragTaskId);
+      state.todayDragTaskId = "";
+      state.todayDragSourceSlot = "";
+      setTodayDragDockVisible(false);
+      if (taskObj) {
+        await moveTaskToSlot(taskObj, slot, { dateIso });
+      }
+    });
+    targets.append(zone);
+  }
+
+  dock.append(label, targets);
+  dock.hidden = !state.todayDragTaskId;
 }
 
 export function renderTodayView() {
@@ -149,6 +213,10 @@ export function renderTodayView() {
   const openTasks = allTasks.filter((t) => t.status === "todo");
   const doneTasks = allTasks.filter((t) => t.status === "done");
 
+  if (state.expandedSlotTaskId && !openTasks.some((t) => t.id === state.expandedSlotTaskId)) {
+    state.expandedSlotTaskId = "";
+  }
+
   const wrapupBtn = $("today-wrapup-btn");
   const wrapupLabel = $("today-wrapup-label");
   if (wrapupLabel) {
@@ -159,45 +227,77 @@ export function renderTodayView() {
     wrapupBtn.classList.toggle("btn-accent-soft", openTasks.length > 0);
   }
 
+  renderTodaySlotDock(todayObj.date);
+
   const groupsWrap = $("today-task-groups");
-  groupsWrap.replaceChildren();
-  $("today-empty").hidden = openTasks.length > 0 || doneTasks.length > 0;
+  preserveViewportState(
+    $("workspace-main"),
+    () => {
+      groupsWrap.replaceChildren();
+      $("today-empty").hidden = openTasks.length > 0 || doneTasks.length > 0;
 
-  if (openTasks.length > 0) {
-    const grouped = new Map();
-    for (const s of SLOT_ORDER) grouped.set(s, []);
-    for (const t of openTasks) {
-      const slot = SLOT_ORDER.includes(t.time_slot) ? t.time_slot : "anytime";
-      grouped.get(slot).push(t);
-    }
-    const nonEmptySlots = SLOT_ORDER.filter((s) => grouped.get(s).length > 0);
-    const showHeaders = nonEmptySlots.length > 1 || (nonEmptySlots.length === 1 && nonEmptySlots[0] !== "anytime");
+      if (openTasks.length > 0) {
+        const grouped = new Map();
+        for (const s of SLOT_ORDER) grouped.set(s, []);
+        for (const t of openTasks) {
+          const slot = SLOT_ORDER.includes(t.time_slot) ? t.time_slot : "anytime";
+          grouped.get(slot).push(t);
+        }
+        const nonEmptySlots = SLOT_ORDER.filter((s) => grouped.get(s).length > 0);
+        const showHeaders =
+          nonEmptySlots.length > 1 || (nonEmptySlots.length === 1 && nonEmptySlots[0] !== "anytime");
 
-    for (const slot of nonEmptySlots) {
-      const groupTasks = grouped.get(slot);
-      const sec = document.createElement("section");
-      sec.className = "slot-group";
-      if (showHeaders) {
-        const head = document.createElement("div");
-        head.className = "slot-group-head";
-        const lbl = document.createElement("span");
-        lbl.className = "eyebrow";
-        lbl.textContent = SLOT_LABELS[slot];
-        const mins = document.createElement("span");
-        mins.className = "muted tiny num";
-        mins.textContent = formatMins(groupTasks.reduce((a, t) => a + t.est_minutes, 0));
-        head.append(lbl, mins);
-        sec.append(head);
+        for (const slot of nonEmptySlots) {
+          const groupTasks = grouped.get(slot);
+          const sec = document.createElement("section");
+          sec.className = "slot-group";
+          sec.dataset.slotGroup = slot;
+
+          sec.addEventListener("dragover", (e) => {
+            if (!state.todayDragTaskId) return;
+            e.preventDefault();
+            sec.classList.add("drag-over");
+          });
+          sec.addEventListener("dragleave", (e) => {
+            if (!sec.contains(e.relatedTarget)) sec.classList.remove("drag-over");
+          });
+          sec.addEventListener("drop", async (e) => {
+            if (!state.todayDragTaskId) return;
+            e.preventDefault();
+            sec.classList.remove("drag-over");
+            const taskObj = allLoadedTasks().get(state.todayDragTaskId);
+            state.todayDragTaskId = "";
+            state.todayDragSourceSlot = "";
+            setTodayDragDockVisible(false);
+            if (taskObj) {
+              await moveTaskToSlot(taskObj, slot, { dateIso: todayObj.date });
+            }
+          });
+
+          if (showHeaders) {
+            const head = document.createElement("div");
+            head.className = "slot-group-head";
+            const lbl = document.createElement("span");
+            lbl.className = "eyebrow";
+            lbl.textContent = SLOT_LABELS[slot];
+            const mins = document.createElement("span");
+            mins.className = "muted tiny num";
+            mins.textContent = formatMins(groupTasks.reduce((a, t) => a + t.est_minutes, 0));
+            head.append(lbl, mins);
+            sec.append(head);
+          }
+          const list = document.createElement("div");
+          list.className = "task-list";
+          groupTasks.forEach((task, idx) => {
+            list.append(buildTodayTaskCard(task, idx, groupTasks, todayObj.date));
+          });
+          sec.append(list);
+          groupsWrap.append(sec);
+        }
       }
-      const list = document.createElement("div");
-      list.className = "task-list";
-      groupTasks.forEach((task, idx) => {
-        list.append(buildTodayTaskCard(task, idx, groupTasks, todayObj.date));
-      });
-      sec.append(list);
-      groupsWrap.append(sec);
-    }
-  }
+    },
+    { focusContainer: groupsWrap },
+  );
 
   const doneDetails = $("today-done-details");
   const doneSummary = $("today-done-summary");
@@ -212,17 +312,73 @@ export function renderTodayView() {
   } else {
     doneDetails.hidden = true;
   }
+
+  syncTodayPrintSheet();
 }
 
 export function buildTodayTaskCard(task, idx, siblings, dateIso) {
+  const isTodo = task.status === "todo";
+  const currentSlot = SLOT_ORDER.includes(task.time_slot) ? task.time_slot : "anytime";
   const card = document.createElement("article");
-  card.className = `task-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}`;
+  card.className = `task-card today-task-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}`;
+  card.dataset.taskId = task.id;
+  card.dataset.slot = currentSlot;
+
+  if (isTodo) {
+    card.draggable = true;
+    card.addEventListener("dragstart", (e) => {
+      state.todayDragTaskId = task.id;
+      state.todayDragSourceSlot = currentSlot;
+      card.classList.add("dragging");
+      setTodayDragDockVisible(true);
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", task.id);
+      }
+    });
+    card.addEventListener("dragend", () => {
+      card.classList.remove("dragging");
+      for (const el of document.querySelectorAll(".drag-over, .drop-before")) {
+        el.classList.remove("drag-over", "drop-before");
+      }
+      state.todayDragTaskId = "";
+      state.todayDragSourceSlot = "";
+      setTodayDragDockVisible(false);
+    });
+    card.addEventListener("dragover", (e) => {
+      if (!state.todayDragTaskId || state.todayDragTaskId === task.id) return;
+      e.preventDefault();
+      card.classList.add("drop-before");
+    });
+    card.addEventListener("dragleave", () => {
+      card.classList.remove("drop-before");
+    });
+    card.addEventListener("drop", async (e) => {
+      if (!state.todayDragTaskId || state.todayDragTaskId === task.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.remove("drop-before");
+      const dragged = allLoadedTasks().get(state.todayDragTaskId);
+      state.todayDragTaskId = "";
+      state.todayDragSourceSlot = "";
+      setTodayDragDockVisible(false);
+      if (dragged) {
+        await moveTaskToSlot(dragged, currentSlot, { beforeTaskId: task.id, dateIso });
+      }
+    });
+  }
+
+  const handle = document.createElement("span");
+  handle.className = "drag-handle today-drag-handle";
+  handle.setAttribute("aria-hidden", "true");
+  if (isTodo) handle.append(tbIcon("more", "sm"));
 
   const checkLabel = document.createElement("label");
   checkLabel.className = "task-check-wrap";
   const cb = document.createElement("input");
   cb.type = "checkbox";
   cb.checked = task.status === "done";
+  cb.dataset.focusKey = `today-check:${task.id}`;
   cb.setAttribute("aria-label", `Mark "${task.title}" ${task.status === "done" ? "not done" : "done"}`);
   cb.addEventListener("change", () => toggleTaskDone(task));
   checkLabel.append(cb);
@@ -233,6 +389,7 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   const titleBtn = document.createElement("button");
   titleBtn.type = "button";
   titleBtn.className = "task-title-btn task-title";
+  titleBtn.dataset.focusKey = `today-title:${task.id}`;
   titleBtn.textContent = task.title;
   titleBtn.addEventListener("click", () => appHooks.openTaskDialog(task));
   main.append(titleBtn);
@@ -253,7 +410,12 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   infoText.textContent = infoParts.join(" · ");
   meta.append(infoText);
 
-  if (task.status === "todo" && Number(task.rollover_count || 0) >= 2) {
+  const parentChip = buildParentLinkChip(task, {
+    onOpenParent: (parent) => appHooks.openTaskDialog(parent),
+  });
+  if (parentChip) meta.append(parentChip);
+
+  if (isTodo && Number(task.rollover_count || 0) >= 2) {
     const splitBtn = document.createElement("button");
     splitBtn.type = "button";
     splitBtn.className = "stuck-split-btn";
@@ -269,9 +431,63 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   }
   main.append(meta);
 
+  const rollupEl = buildParentRollupDisclosure(task, {
+    onToggleSubtask: (sub) => toggleTaskDone(sub),
+    onOpenTask: (sub) => appHooks.openTaskDialog(sub),
+  });
+  if (rollupEl) main.append(rollupEl);
+
+  if (isTodo && state.expandedSlotTaskId === task.id) {
+    const slotBar = document.createElement("div");
+    slotBar.className = "today-slot-bar";
+    slotBar.setAttribute("role", "group");
+    slotBar.setAttribute("aria-label", `Move "${task.title}" to time of day`);
+
+    for (const slotKey of SLOT_ORDER) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "today-slot-choice-btn";
+      btn.dataset.slotTarget = slotKey;
+      btn.dataset.focusKey = `today-slot-choice:${task.id}:${slotKey}`;
+      btn.setAttribute("aria-pressed", String(currentSlot === slotKey));
+      const sp = document.createElement("span");
+      sp.textContent = SLOT_LABELS[slotKey];
+      btn.append(sp);
+      btn.addEventListener("click", () => {
+        if (currentSlot === slotKey) {
+          state.expandedSlotTaskId = "";
+          renderTodayView();
+          return;
+        }
+        moveTaskToSlot(task, slotKey, { dateIso });
+      });
+      slotBar.append(btn);
+    }
+    main.append(slotBar);
+  }
+
   const actions = document.createElement("div");
   actions.className = "task-actions";
-  if (task.status === "todo") {
+  if (isTodo) {
+    const slotOpen = state.expandedSlotTaskId === task.id;
+    const slotBtn = document.createElement("button");
+    slotBtn.type = "button";
+    slotBtn.className = "task-mini-btn today-slot-toggle-btn";
+    slotBtn.dataset.todaySlotToggle = task.id;
+    slotBtn.dataset.focusKey = `today-slot-toggle:${task.id}`;
+    slotBtn.setAttribute("aria-expanded", String(slotOpen));
+    slotBtn.setAttribute(
+      "aria-label",
+      `Change time of day for "${task.title}" (currently ${SLOT_LABELS[currentSlot]})`,
+    );
+    const slotTxt = document.createElement("span");
+    slotTxt.textContent = SLOT_LABELS[currentSlot];
+    slotBtn.append(slotTxt, tbIcon("chevron-down", "sm"));
+    slotBtn.addEventListener("click", () => {
+      state.expandedSlotTaskId = slotOpen ? "" : task.id;
+      renderTodayView();
+    });
+
     const tmrwBtn = document.createElement("button");
     tmrwBtn.type = "button";
     tmrwBtn.className = "task-mini-btn";
@@ -293,7 +509,7 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
     upBtn.append(tbIcon("chevron-down", { className: "ui-icon-up" }));
     upBtn.setAttribute("aria-label", `Move "${task.title}" up`);
     upBtn.disabled = idx === 0;
-    upBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, -1));
+    upBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, -1, currentSlot));
 
     const downBtn = document.createElement("button");
     downBtn.type = "button";
@@ -301,10 +517,10 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
     downBtn.append(tbIcon("chevron-down"));
     downBtn.setAttribute("aria-label", `Move "${task.title}" down`);
     downBtn.disabled = idx >= siblings.length - 1;
-    downBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, 1));
+    downBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, 1, currentSlot));
 
-    actions.append(tmrwBtn, moveBtn, upBtn, downBtn);
+    actions.append(slotBtn, tmrwBtn, moveBtn, upBtn, downBtn);
   }
-  card.append(checkLabel, main, actions);
+  card.append(handle, checkLabel, main, actions);
   return card;
 }

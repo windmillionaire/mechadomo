@@ -25,10 +25,13 @@ import {
   setCountBadge,
 } from "./dom.js";
 import {
+  addTaskSplitRow,
+  applyTaskSplitPanel,
   highlightDayMinsChip,
   initTaskAutofillController,
   openDayDialog,
   openTaskDialog,
+  openTaskSplitPanel,
   refreshTaskTagSuggestions,
   saveDayDialog,
   saveTaskDialog,
@@ -65,6 +68,11 @@ import {
   saveProfileForm,
   updatePresetDialogNetPreviews,
 } from "./views/routine.js";
+import {
+  openFocusCardDialog,
+  printTodayFocusCard,
+  renderPrintCardPreview,
+} from "./views/print_card.js";
 import { renderTodayView } from "./views/today.js";
 
 // ── Tab & URL Hash Routing ───────────────────────────────────────────────────
@@ -180,6 +188,7 @@ export async function loadBoardImpl({ silent = false } = {}) {
     state.todayDay = data.today_day || null;
     state.days = data.days || [];
     state.backlog = data.backlog || [];
+    state.taskParents = data.task_parents || {};
     if (
       !state.mobileSelectedDate ||
       (state.mobileSelectedDate !== "__backlog__" && !state.days.some((d) => d.date === state.mobileSelectedDate))
@@ -300,6 +309,15 @@ export function wireEvents() {
     const todayObj = state.todayDay || state.days.find((d) => d.date === state.today);
     if (todayObj) openDayDialog(todayObj);
   });
+  $("today-print-btn")?.addEventListener("click", () => openFocusCardDialog());
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-print-card-size]"))) {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.printCardSize === "index-3x5" ? "index-3x5" : "half-page";
+      state.printCardSize = next;
+      renderPrintCardPreview();
+    });
+  }
+  $("print-card-confirm-btn")?.addEventListener("click", () => printTodayFocusCard());
   $("today-wrapup-btn")?.addEventListener("click", () => openWrapUpDialog());
   $("today-rebalance-btn").addEventListener("click", () => {
     openAdvisorWithPrompt(
@@ -484,6 +502,13 @@ export function wireEvents() {
 
   // Task Modal
   $("task-dialog-form").addEventListener("submit", saveTaskDialog);
+  $("td-split-btn")?.addEventListener("click", () => openTaskSplitPanel());
+  $("td-split-add-row-btn")?.addEventListener("click", () => addTaskSplitRow());
+  $("td-split-cancel-btn")?.addEventListener("click", () => {
+    const panel = $("td-split-panel");
+    if (panel) panel.hidden = true;
+  });
+  $("td-split-apply-btn")?.addEventListener("click", () => applyTaskSplitPanel());
   $("td-delete-btn").addEventListener("click", () => {
     const id = $("td-id").value;
     const task = allLoadedTasks().get(id);

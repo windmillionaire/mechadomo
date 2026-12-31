@@ -221,7 +221,7 @@ def create_schedule_app(
         usage_builder=_schedule_usage_builder,
         data_actions={
             "exports": [{"label": "Export JSON", "url": "/api/export?format=json"}],
-            "print": False,
+            "print": True,
         },
         allow_admin_prompt_edit=True,
         root_dir=cfg.root_dir,

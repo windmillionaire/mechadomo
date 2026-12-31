@@ -45,8 +45,11 @@ export const state = {
   todayDay: null,
   days: [],
   backlog: [],
+  taskParents: {},
   quickAddMins: 30,
   quickAddTier: "should",
+  expandedSlotTaskId: "",
+  printCardSize: "half-page",
   offlineMode: false,
   pendingOfflineCount: 0,
   // Guided planner
@@ -77,6 +80,8 @@ export const state = {
   movingTaskId: "",
   dragTaskId: "",
   dragSourceDate: "",
+  todayDragTaskId: "",
+  todayDragSourceSlot: "",
 };
 
 export const runtime = {

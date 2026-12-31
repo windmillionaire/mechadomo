@@ -127,6 +127,7 @@ export function openWrapUpDialog() {
       choice: defaultChoice,
       splitOpen: false,
       splitApplied: false,
+      keepParent: !task.parent_id,
       chunk1Title: `${task.title}: starter step`,
       chunk1Mins: c1m,
       chunk2Title: `${task.title}: follow-up`,
@@ -468,7 +469,19 @@ export function renderWrapUpDialog() {
       });
       panelActions.append(cancelSplit, applySplit);
 
-      panel.append(intro, chunksGrid, panelActions);
+      const keepRow = document.createElement("label");
+      keepRow.className = "wrapup-keep-parent-row tiny";
+      const keepCb = disableAutofill(document.createElement("input"));
+      keepCb.type = "checkbox";
+      keepCb.checked = Boolean(item.keepParent);
+      keepCb.addEventListener("change", () => {
+        item.keepParent = keepCb.checked;
+      });
+      const keepTxt = document.createElement("span");
+      keepTxt.textContent = "Keep parent task in Backlog for chunk progress tracking";
+      keepRow.append(keepCb, keepTxt);
+
+      panel.append(intro, chunksGrid, keepRow, panelActions);
       card.append(panel);
     }
 
@@ -536,7 +549,7 @@ export async function commitWrapUpDialog(e) {
       time_slot: i.task.time_slot || "anytime",
       status: i.task.status || "todo",
     }));
-  /** @type {Array<{ origId: string, createdIds: string[] }>} */
+  /** @type {Array<{ origId: string, origSlot: string, createdIds: string[] }>} */
   const splitUndoRecords = [];
 
   try {
@@ -544,7 +557,7 @@ export async function commitWrapUpDialog(e) {
       const res = await apiFetch(`/api/tasks/${encodeURIComponent(item.task.id)}/split`, {
         method: "POST",
         body: {
-          replace_original: true,
+          replace_original: !item.keepParent,
           chunks: [
             {
               title: item.chunk1Title,
@@ -569,6 +582,7 @@ export async function commitWrapUpDialog(e) {
       });
       splitUndoRecords.push({
         origId: item.task.id,
+        origSlot: item.task.time_slot || "anytime",
         createdIds: (res?.tasks || []).map((t) => t.id),
       });
     }
@@ -620,7 +634,11 @@ export async function commitWrapUpDialog(e) {
             }
             await apiFetch(`/api/tasks/${encodeURIComponent(rec.origId)}`, {
               method: "PATCH",
-              body: { status: "todo", scheduled_date: wrapupState.todayIso },
+              body: {
+                status: "todo",
+                scheduled_date: wrapupState.todayIso,
+                time_slot: rec.origSlot || "anytime",
+              },
             });
           }
           for (const snap of movedSnapshots) {

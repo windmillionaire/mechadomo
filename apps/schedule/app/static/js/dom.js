@@ -82,6 +82,14 @@ export function setButtonLoading(btn, loading) {
 
 export function allLoadedTasks() {
   const map = new Map();
+  if (state.taskParents && typeof state.taskParents === "object") {
+    for (const parent of Object.values(state.taskParents)) {
+      if (parent && parent.id) map.set(parent.id, parent);
+      for (const sub of parent?.subtasks || []) {
+        if (sub && sub.id && !map.has(sub.id)) map.set(sub.id, sub);
+      }
+    }
+  }
   for (const t of state.carryover) map.set(t.id, t);
   if (state.todayDay) {
     for (const t of state.todayDay.tasks || []) map.set(t.id, t);

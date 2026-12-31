@@ -138,6 +138,61 @@ def build_board_payload(
     day_settings = db.list_day_settings(user_id, start_date=dates[0], end_date=dates[-1])
     all_tasks = db.list_tasks(user_id, statuses=("todo", "done"))
 
+    # Enrich parent / sub-chunk progress rollups across all todo & done tasks (regardless of date window).
+    tasks_by_id: dict[str, dict[str, Any]] = {t["id"]: t for t in all_tasks}
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    for t in all_tasks:
+        pid = t.get("parent_id")
+        if pid and pid in tasks_by_id:
+            children_by_parent.setdefault(pid, []).append(t)
+
+    task_parents: dict[str, dict[str, Any]] = {}
+    for pid, kids in children_by_parent.items():
+        kids.sort(key=lambda k: (int(k.get("sort_order") or 0), str(k.get("created_at") or "")))
+        parent = tasks_by_id[pid]
+        total = len(kids)
+        done = sum(1 for k in kids if k["status"] == "done")
+        total_mins = sum(max(0, int(k.get("est_minutes") or 0)) for k in kids)
+        done_mins = sum(max(0, int(k.get("est_minutes") or 0)) for k in kids if k["status"] == "done")
+        pct = int(round((done / total) * 100)) if total > 0 else 0
+        progress = {
+            "done": done,
+            "total": total,
+            "done_mins": done_mins,
+            "total_mins": total_mins,
+            "pct": pct,
+        }
+        parent["chunk_progress"] = progress
+        parent_summary = {
+            "id": parent["id"],
+            "title": parent["title"],
+            "status": parent["status"],
+            "scheduled_date": parent["scheduled_date"],
+            **progress,
+        }
+        parent["subtasks"] = [
+            {
+                "id": k["id"],
+                "parent_id": k["parent_id"],
+                "title": k["title"],
+                "notes": k["notes"],
+                "status": k["status"],
+                "est_minutes": int(k["est_minutes"]),
+                "scheduled_date": k["scheduled_date"],
+                "time_slot": k["time_slot"],
+                "tier": k["tier"],
+                "tag": k["tag"],
+                "effort": k["effort"],
+                "due_date": k["due_date"],
+                "rollover_count": int(k["rollover_count"]),
+                "parent_summary": parent_summary,
+            }
+            for k in kids
+        ]
+        for k in kids:
+            k["parent_summary"] = parent_summary
+        task_parents[pid] = parent
+
     carryover: list[dict[str, Any]] = []
     backlog: list[dict[str, Any]] = []
     tasks_by_date: dict[str, list[dict[str, Any]]] = {d: [] for d in dates}
@@ -206,6 +261,7 @@ def build_board_payload(
         "carryover": carryover,
         "days": days_out,
         "backlog": backlog,
+        "task_parents": task_parents,
     }
 
 

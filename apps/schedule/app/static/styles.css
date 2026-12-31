@@ -399,6 +399,347 @@
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
+    border-radius: var(--radius-sm);
+    transition: background-color var(--dur-fast) ease, outline-color var(--dur-fast) ease;
+  }
+
+  .slot-group.drag-over {
+    background: color-mix(in oklab, var(--accent) 6%, transparent);
+    outline: 1px dashed var(--accent);
+    outline-offset: 4px;
+  }
+
+  .today-slot-dock {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.55rem 0.7rem;
+    border: 1px dashed var(--accent-border);
+    border-radius: var(--radius-sm);
+    background: var(--accent-tint);
+  }
+
+  .today-slot-dock-targets {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+
+  .today-slot-dropzone {
+    min-block-size: 44px;
+    padding: 0.35rem 0.5rem;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .today-slot-dropzone.drag-over {
+    border-color: var(--accent);
+    border-style: solid;
+    background: var(--accent-tint);
+    color: var(--accent);
+  }
+
+  .today-task-card {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+  }
+
+  .today-task-card.is-done {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .today-task-card.is-done .today-drag-handle {
+    display: none;
+  }
+
+  .today-slot-toggle-btn[aria-expanded="true"] {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .today-slot-toggle-btn[aria-expanded="true"] svg {
+    rotate: 180deg;
+  }
+
+  .today-slot-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.35rem;
+    margin-top: 0.4rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .today-slot-choice-btn {
+    min-block-size: 44px;
+    padding: 0.3rem 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    background: var(--bg);
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .today-slot-choice-btn:hover {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+  }
+
+  .today-slot-choice-btn[aria-pressed="true"] {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  /* ── Parent / Sub-Chunk Progress Rollup (POLISH-SCHEDULE-4) ── */
+  .parent-link-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    max-inline-size: 100%;
+    padding: 0.14rem 0.45rem;
+    min-block-size: max(26px, var(--target-size));
+    border: 1px solid var(--accent-border);
+    border-radius: 6px;
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .parent-link-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-inline-size: 14rem;
+  }
+
+  .parent-link-count {
+    flex-shrink: 0;
+  }
+
+  .chunk-progress-bar {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    inline-size: 72px;
+    block-size: 6px;
+    border-radius: 999px;
+    background: var(--tb-viz-track);
+    flex-shrink: 0;
+  }
+
+  .chunk-progress-bar::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .chunk-progress-bar::-webkit-progress-value {
+    background: var(--tb-viz-done);
+    border-radius: 999px;
+  }
+
+  .chunk-progress-bar::-moz-progress-bar {
+    background: var(--tb-viz-done);
+    border-radius: 999px;
+  }
+
+  .chunk-progress-mini {
+    inline-size: 36px;
+    block-size: 5px;
+  }
+
+  .chunk-rollup-details {
+    margin-top: 0.38rem;
+    background: var(--bg);
+  }
+
+  .chunk-rollup-summary {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.32rem 0.55rem;
+    min-block-size: max(30px, var(--target-size));
+    font-size: 0.78rem;
+  }
+
+  .chunk-rollup-list {
+    list-style: none;
+    margin: 0;
+    padding: 0.35rem 0.55rem 0.45rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .chunk-rollup-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.38rem;
+    font-size: 0.8rem;
+  }
+
+  .chunk-rollup-row.is-done .chunk-row-title-btn {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+
+  .chunk-check-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: var(--target-size);
+    min-block-size: var(--target-size);
+    cursor: pointer;
+  }
+
+  .chunk-check-wrap input[type="checkbox"] {
+    inline-size: 16px;
+    block-size: 16px;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  .chunk-row-title-btn {
+    border: 0;
+    background: transparent;
+    padding: 0.18rem 0;
+    min-block-size: max(28px, var(--target-size));
+    text-align: start;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+    overflow-wrap: break-word;
+  }
+
+  @media (hover: hover) {
+    .chunk-row-title-btn:hover {
+      color: var(--accent);
+    }
+  }
+
+  .chunk-row-meta {
+    white-space: nowrap;
+  }
+
+  /* Task Dialog Parent Banner, Chunk Rollup & Split Builder */
+  .td-parent-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-xs);
+    background: var(--accent-tint);
+  }
+
+  .td-parent-banner-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    min-inline-size: 0;
+  }
+
+  .td-parent-banner-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.86rem;
+  }
+
+  .td-chunks-section,
+  .td-split-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+  }
+
+  .td-chunks-head,
+  .td-split-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+  }
+
+  .td-chunks-progress {
+    inline-size: 100%;
+    block-size: 8px;
+  }
+
+  .td-split-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .td-split-row,
+  .td-add-chunk-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.38rem;
+  }
+
+  .td-split-title-input {
+    flex: 1 1 160px;
+    min-inline-size: 0;
+    font-size: 1rem;
+  }
+
+  .td-split-mins-input {
+    inline-size: 4.8rem;
+    flex-shrink: 0;
+    font-size: 1rem;
+  }
+
+  .td-split-day-select {
+    flex-shrink: 0;
+  }
+
+  .td-split-keep-row,
+  .wrapup-keep-parent-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-block-size: var(--target-size);
+    cursor: pointer;
+    color: var(--text);
+  }
+
+  .td-split-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.4rem;
   }
 
   .slot-group-head {
@@ -1488,11 +1829,140 @@
   }
 
   .plan-day-hints {
-    padding: 0.55rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.65rem 0.75rem;
     border-radius: var(--radius-sm);
     background: var(--accent-tint);
     border: 1px solid var(--accent-border);
     font-size: 0.83rem;
+  }
+
+  .plan-hints-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+  }
+
+  .plan-hints-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.38rem;
+  }
+
+  .plan-hint-btn {
+    inline-size: 100%;
+    min-block-size: 44px;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.82rem;
+    text-align: start;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .plan-hint-btn:hover {
+      background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+    }
+  }
+
+  .plan-hint-btn.is-applied {
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+  }
+
+  .plan-hint-copy {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .plan-hint-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-weight: 600;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .plan-hint-btn.is-applied .plan-hint-action {
+    color: var(--ok);
+  }
+
+  .plan-reality-warnings {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .plan-warning-card {
+    padding: 0.6rem 0.75rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 0.84rem;
+  }
+
+  .plan-warning-card.is-deadline {
+    background: var(--danger-tint);
+    border-color: var(--danger-border);
+  }
+
+  .plan-warning-card.is-big {
+    background: var(--warm-tint);
+    border-color: var(--warm-border);
+  }
+
+  .plan-warning-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.82rem;
+  }
+
+  .plan-warning-card.is-deadline .plan-warning-head {
+    color: var(--danger);
+  }
+
+  .plan-warning-card.is-big .plan-warning-head {
+    color: var(--warm);
+  }
+
+  .plan-warning-list {
+    list-style: none;
+    margin: 0.45rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .plan-warning-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    border: 1px solid var(--border);
   }
 
   .plan-candidates-list,
@@ -2570,8 +3040,287 @@
     .anchor-title-input,
     .anchor-time-input,
     .wrapup-split-inputs > input[type="text"],
-    .wrapup-split-mins {
+    .wrapup-split-mins,
+    .td-split-title-input,
+    .td-split-mins-input {
       font-size: 0.84rem;
+    }
+  }
+
+  /* ── Printable Daily Focus Card & Emergent Task Sheet (POLISH-SCHEDULE-1 / CORE-1) ── */
+  .print-card-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .print-card-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .print-card-preview-stage {
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    overflow-x: auto;
+  }
+
+  .focus-card-preview {
+    color-scheme: light;
+    background: #ffffff;
+    color: #16181a;
+    border: 1px dashed #9ca3af;
+    border-radius: 6px;
+    padding: 0.9rem 1rem;
+    margin-inline: auto;
+  }
+
+  .focus-card-preview[data-card-size="index-3x5"] {
+    max-inline-size: 440px;
+    padding: 0.75rem 0.85rem;
+  }
+
+  .focus-card-header {
+    align-items: flex-start;
+    border-bottom-color: #1f2937;
+    padding-bottom: 0.45rem;
+  }
+
+  .focus-card-head-left {
+    display: flex;
+    flex-direction: column;
+    gap: 0.14rem;
+    min-inline-size: 0;
+  }
+
+  .focus-card-title {
+    font-size: 1.05rem;
+    color: #111827;
+  }
+
+  .focus-card-anchors {
+    font-size: 0.74rem;
+    color: #4b5563;
+  }
+
+  .focus-card-head-right {
+    text-align: end;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.18rem;
+    font-size: 0.76rem;
+    color: #374151;
+    flex-shrink: 0;
+  }
+
+  .focus-card-cap {
+    font-weight: 600;
+    color: #111827;
+  }
+
+  .focus-card-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.7rem;
+    color: #4b5563;
+  }
+
+  .focus-card-body.is-compact {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .focus-card-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .focus-card-sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.4rem;
+    border-bottom: 1px solid #d1d5db;
+    padding-bottom: 0.22rem;
+  }
+
+  .focus-card-sec-head .eyebrow {
+    color: #374151;
+  }
+
+  .focus-card-sec-meta {
+    font-size: 0.72rem;
+    color: #4b5563;
+  }
+
+  .fc-task-list,
+  .fc-emerged-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.36rem;
+  }
+
+  .fc-task-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 0.45rem;
+    padding: 0.24rem 0 0.24rem 0.42rem;
+    border-inline-start: 2.5px solid #9ca3af;
+  }
+
+  .fc-task-row.tier-must {
+    border-inline-start-color: #1d4ed8;
+  }
+
+  .fc-task-row.tier-want {
+    border-inline-start-color: #7c2d8f;
+  }
+
+  .fc-check {
+    display: inline-block;
+    inline-size: 13px;
+    block-size: 13px;
+    margin-top: 0.14rem;
+    border: 1.5px solid #374151;
+    border-radius: 2.5px;
+    background: #ffffff;
+    flex-shrink: 0;
+  }
+
+  .fc-task-copy {
+    min-inline-size: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.08rem;
+  }
+
+  .fc-task-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: #111827;
+    overflow-wrap: break-word;
+  }
+
+  .fc-task-meta {
+    font-size: 0.7rem;
+    color: #4b5563;
+  }
+
+  .fc-bubbles {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    max-inline-size: 7.2rem;
+    padding-top: 0.18rem;
+  }
+
+  .fc-bubble {
+    display: inline-block;
+    inline-size: 10px;
+    block-size: 10px;
+    border-radius: 999px;
+    border: 1.25px solid #374151;
+    background: #ffffff;
+    flex-shrink: 0;
+  }
+
+  .fc-bubble-more {
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: #4b5563;
+  }
+
+  .fc-overflow-note,
+  .fc-done-strip {
+    font-size: 0.72rem;
+    color: #4b5563;
+    padding-top: 0.25rem;
+    border-top: 1px dotted #d1d5db;
+  }
+
+  .fc-emerged-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.42rem;
+    min-block-size: 1.35rem;
+  }
+
+  .fc-rule-line {
+    flex: 1 1 80px;
+    min-inline-size: 50px;
+    block-size: 1.1rem;
+    border-bottom: 1px solid #9ca3af;
+  }
+
+  .fc-footer-note {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.45rem;
+    margin-top: 0.3rem;
+    padding-top: 0.3rem;
+  }
+
+  .fc-footer-note .eyebrow {
+    color: #4b5563;
+    white-space: nowrap;
+  }
+
+  @media print {
+    dialog#print-card-dialog {
+      display: none !important;
+    }
+
+    .focus-card-sheet {
+      color-scheme: light;
+      background: #ffffff;
+      color: #111827;
+      border: 1px dashed #6b7280;
+      border-radius: 4px;
+      padding: 0.18in;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .focus-card-sheet[data-card-size="half-page"] {
+      max-inline-size: 7.5in;
+    }
+
+    .focus-card-sheet[data-card-size="index-3x5"] {
+      max-inline-size: 5in;
+      min-block-size: 3in;
+      padding: 0.14in;
+    }
+
+    .focus-card-sheet[data-card-size="index-3x5"] .focus-card-title {
+      font-size: 0.95rem;
+    }
+
+    .focus-card-sheet[data-card-size="index-3x5"] .fc-task-title {
+      font-size: 0.78rem;
+    }
+
+    .fc-check,
+    .fc-bubble,
+    .fc-task-row {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
   }
 
@@ -2611,6 +3360,10 @@
       grid-template-columns: auto minmax(0, 1fr);
     }
 
+    .today-task-card {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+
     .form-grid-2,
     .form-grid-3 {
       grid-template-columns: minmax(0, 1fr);
@@ -2618,8 +3371,17 @@
   }
 
   @media (max-width: 640px) {
-    .task-card {
+    .task-card,
+    .today-task-card {
       grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .today-slot-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .today-slot-dock-targets {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .task-card .task-actions {

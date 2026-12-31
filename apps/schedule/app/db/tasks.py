@@ -419,6 +419,14 @@ class TasksMixin(BaseScheduleDB):
             )
         if created and replace_original:
             self.update_task(user_id, task_id, {"status": "dropped"}, count_rollover=False)
+        elif created and not replace_original and orig["scheduled_date"]:
+            # Park parent container in Backlog so scheduled sub-chunks do not double-count day capacity.
+            self.update_task(
+                user_id,
+                task_id,
+                {"scheduled_date": "", "time_slot": "anytime"},
+                count_rollover=False,
+            )
         return created
 
     def get_rhythm_summary(

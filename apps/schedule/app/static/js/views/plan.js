@@ -1,6 +1,6 @@
 /* Schedule — Tab 3: Guided 4-Step Planning Flow */
 
-import { disableAutofill, showToast, tbIcon } from "toolbox-ui";
+import { ariaNotify, disableAutofill, showToast, tbIcon } from "toolbox-ui";
 import { apiFetch } from "../api.js";
 import {
   $,
@@ -92,21 +92,220 @@ export function planHorizonDates() {
   return out;
 }
 
+/**
+ * Resolve routine default open minutes (before buffer) for a date when no explicit override applies.
+ * @param {string} dateIso
+ * @returns {number}
+ */
+export function defaultPlanDayRawMins(dateIso) {
+  const boardDay = state.days.find((d) => d.date === dateIso);
+  if (boardDay && !boardDay.capacity?.is_override) {
+    return Math.max(0, Number(boardDay.capacity.raw_mins) || 0);
+  }
+  const parts = String(dateIso || "").split("-").map(Number);
+  if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+    const jsWd = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay();
+    const pyWd = (jsWd + 6) % 7;
+    const wdVal = state.activePreset?.weekday_mins?.[String(pyWd)];
+    if (wdVal !== undefined && wdVal !== null) {
+      return Math.max(0, Number(wdVal) || 0);
+    }
+  }
+  return Math.max(0, Number(state.profile?.default_daily_mins ?? 240));
+}
+
 export function effectivePlanDayRawMins(dateIso) {
   const ov = state.plan.dayOverrides[dateIso];
   if (ov && ov.available_mins !== undefined && ov.available_mins !== null) {
-    return Number(ov.available_mins);
+    return Math.max(0, Number(ov.available_mins) || 0);
   }
   const boardDay = state.days.find((d) => d.date === dateIso);
-  if (boardDay) return boardDay.capacity.raw_mins;
-  return state.profile?.default_daily_mins || 240;
+  if (boardDay) return Math.max(0, Number(boardDay.capacity.raw_mins) || 0);
+  return defaultPlanDayRawMins(dateIso);
 }
 
+export function effectivePlanDayEnergy(dateIso) {
+  const ov = state.plan.dayOverrides[dateIso];
+  if (ov && ov.energy) return String(ov.energy);
+  const boardDay = state.days.find((d) => d.date === dateIso);
+  return String(boardDay?.capacity?.energy || "normal");
+}
+
+export function isPlanDayMinsOverride(dateIso) {
+  const ov = state.plan.dayOverrides[dateIso];
+  if (ov && ov.available_mins !== undefined && ov.available_mins !== null) {
+    return true;
+  }
+  const boardDay = state.days.find((d) => d.date === dateIso);
+  return Boolean(boardDay?.capacity?.is_override);
+}
+
+/**
+ * Mirror `app/planner.py:compute_day_capacity()` including light (0.75x) and high (1.15x)
+ * energy pace multipliers when open minutes are not explicitly overridden.
+ * @param {string} dateIso
+ * @returns {number}
+ */
 export function effectivePlanDayUsableMins(dateIso) {
   const raw = effectivePlanDayRawMins(dateIso);
   if (raw <= 0) return 0;
-  const buf = state.activePreset?.buffer_pct ?? state.profile?.buffer_pct ?? 20;
-  return Math.max(15, Math.round((raw * (100 - buf)) / 100));
+  const isOverride = isPlanDayMinsOverride(dateIso);
+  const energy = effectivePlanDayEnergy(dateIso);
+  const rawBuf = state.activePreset?.buffer_pct ?? state.profile?.buffer_pct ?? 20;
+  const buf = Math.max(0, Math.min(50, Number(rawBuf) || 0));
+  let effectiveRaw = raw;
+  if (!isOverride && energy === "light") {
+    effectiveRaw = Math.max(30, Math.round(raw * 0.75));
+  } else if (!isOverride && energy === "high") {
+    effectiveRaw = Math.min(600, Math.round(raw * 1.15));
+  }
+  return Math.max(15, Math.round((effectiveRaw * (100 - buf)) / 100));
+}
+
+function existingAnchorsForDate(dateIso, dayOverrides, boardDays) {
+  const ov = dayOverrides?.[dateIso];
+  if (ov && Array.isArray(ov.anchors)) return [...ov.anchors];
+  const boardDay = (boardDays || []).find((d) => d.date === dateIso);
+  return Array.isArray(boardDay?.setting?.anchors) ? [...boardDay.setting.anchors] : [];
+}
+
+/**
+ * Check whether a parsed `day_hints` item is currently applied to `dayOverrides`.
+ * @param {{ date?: string, anchor?: string, suggested_energy?: string }} hint
+ * @param {Record<string, any>} dayOverrides
+ * @param {Array<Record<string, any>>} [boardDays]
+ * @returns {boolean}
+ */
+export function isPlanDayHintApplied(hint, dayOverrides, boardDays = []) {
+  const dIso = String(hint?.date || "").trim();
+  const anchor = String(hint?.anchor || "").trim();
+  if (!dIso || !anchor) return false;
+  const anchors = existingAnchorsForDate(dIso, dayOverrides, boardDays);
+  const hasAnchor = anchors.some((a) => String(a || "").trim().toLowerCase() === anchor.toLowerCase());
+  if (!hasAnchor) return false;
+  const sugg = String(hint?.suggested_energy || "normal").trim().toLowerCase();
+  if (sugg === "light" || sugg === "high") {
+    const ov = dayOverrides?.[dIso];
+    const boardDay = (boardDays || []).find((d) => d.date === dIso);
+    const curEnergy = String(ov?.energy || boardDay?.capacity?.energy || "normal").toLowerCase();
+    return curEnergy === sugg;
+  }
+  return true;
+}
+
+/**
+ * Apply or remove a single parsed `day_hints` entry on `dayOverrides` (mutating `dayOverrides` cleanly).
+ * @param {{ date?: string, anchor?: string, suggested_energy?: string }} hint
+ * @param {Record<string, any>} dayOverrides
+ * @param {Array<Record<string, any>>} [boardDays]
+ * @param {{ forceApply?: boolean }} [opts]
+ * @returns {{ applied: boolean, date: string }}
+ */
+export function togglePlanDayHint(hint, dayOverrides, boardDays = [], { forceApply = false } = {}) {
+  const dIso = String(hint?.date || "").trim();
+  const anchor = String(hint?.anchor || "").trim();
+  if (!dIso || !anchor || !dayOverrides) return { applied: false, date: dIso };
+
+  const already = isPlanDayHintApplied(hint, dayOverrides, boardDays);
+  const shouldApply = forceApply ? true : !already;
+  const prev = { ...(dayOverrides[dIso] || {}) };
+  const anchors = existingAnchorsForDate(dIso, dayOverrides, boardDays);
+  const lowAnchor = anchor.toLowerCase();
+  const sugg = String(hint?.suggested_energy || "normal").trim().toLowerCase();
+
+  if (shouldApply) {
+    if (!anchors.some((a) => String(a || "").trim().toLowerCase() === lowAnchor)) {
+      anchors.push(anchor);
+    }
+    prev.anchors = anchors;
+    if (sugg === "light" || sugg === "high") {
+      prev.energy = sugg;
+    }
+    dayOverrides[dIso] = prev;
+    return { applied: true, date: dIso };
+  }
+
+  prev.anchors = anchors.filter((a) => String(a || "").trim().toLowerCase() !== lowAnchor);
+  if ((sugg === "light" || sugg === "high") && prev.energy === sugg) {
+    const boardDay = (boardDays || []).find((d) => d.date === dIso);
+    const baseEnergy = String(boardDay?.capacity?.energy || "normal");
+    if (baseEnergy === "normal") {
+      delete prev.energy;
+    } else {
+      prev.energy = baseEnergy;
+    }
+  }
+  dayOverrides[dIso] = prev;
+  return { applied: false, date: dIso };
+}
+
+/**
+ * Derive live Step 3 `tight_deadlines` and `big_tasks` warnings from `analyze_horizon()`
+ * and current included candidate tasks so unchecking or splitting tasks updates warnings live.
+ * @param {Record<string, any> | null | undefined} analysis
+ * @param {Array<Record<string, any>>} tasks
+ * @param {string[]} [horizonDates]
+ */
+export function computeStep3Warnings(analysis, tasks = [], horizonDates = []) {
+  const analysisDays = Array.isArray(analysis?.days) ? analysis.days : [];
+  const horizonEnd =
+    (analysisDays.length ? analysisDays[analysisDays.length - 1].date : "") ||
+    (horizonDates.length ? horizonDates[horizonDates.length - 1] : "");
+
+  if (Array.isArray(tasks) && tasks.length > 0) {
+    const active = tasks.filter((t) => t.included !== false);
+    const tightDeadlines = active
+      .filter((t) => t.due_date && horizonEnd && String(t.due_date) <= horizonEnd)
+      .map((t) => ({
+        draft_id: t.draft_id || "",
+        title: t.title || "Untitled",
+        due_date: String(t.due_date),
+        est_minutes: Math.max(5, Number(t.est_minutes) || 30),
+      }))
+      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+    const bigTasks = active
+      .filter((t) => (Number(t.est_minutes) || 30) >= 75)
+      .map((t) => ({
+        draft_id: t.draft_id || "",
+        title: t.title || "Untitled",
+        est_minutes: Math.max(5, Number(t.est_minutes) || 30),
+        split_suggestion: Array.isArray(t.split_suggestion) ? t.split_suggestion : [],
+      }))
+      .sort((a, b) => b.est_minutes - a.est_minutes);
+
+    return { tightDeadlines, bigTasks, horizonEnd };
+  }
+
+  return {
+    tightDeadlines: Array.isArray(analysis?.tight_deadlines) ? analysis.tight_deadlines : [],
+    bigTasks: Array.isArray(analysis?.big_tasks) ? analysis.big_tasks : [],
+    horizonEnd,
+  };
+}
+
+function splitCandidateInPlan(taskRef) {
+  const idx = state.plan.tasks.indexOf(taskRef);
+  if (idx < 0 || !Array.isArray(taskRef.split_suggestion) || taskRef.split_suggestion.length < 2) {
+    return false;
+  }
+  const chunks = taskRef.split_suggestion.map((ch, cIdx) => ({
+    draft_id: `${taskRef.draft_id}_s${cIdx + 1}`,
+    title: ch.title,
+    tier: taskRef.tier,
+    tag: taskRef.tag,
+    effort: ch.effort || taskRef.effort || "medium",
+    est_minutes: ch.est_minutes || 30,
+    due_date: taskRef.due_date || "",
+    preferred_date: "",
+    preferred_slot: "anytime",
+    estimate_note: "",
+    split_suggestion: [],
+    included: true,
+    source: "split",
+  }));
+  state.plan.tasks.splice(idx, 1, ...chunks);
+  return true;
 }
 
 export function renderPlanView() {
@@ -127,6 +326,17 @@ export function renderPlanView() {
   if (step === 4) renderPlanStep4();
 }
 
+function formatPlanDayBadgeText(dateIso) {
+  const rawMins = effectivePlanDayRawMins(dateIso);
+  if (rawMins === 0) return "Day Off";
+  const usable = effectivePlanDayUsableMins(dateIso);
+  const energy = effectivePlanDayEnergy(dateIso);
+  const isOv = isPlanDayMinsOverride(dateIso);
+  if (!isOv && energy === "light") return `${formatMins(usable)} usable · Light`;
+  if (!isOv && energy === "high") return `${formatMins(usable)} usable · High`;
+  return `${formatMins(usable)} usable`;
+}
+
 export function renderPlanStep1() {
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-horizon-days]"))) {
     btn.setAttribute("aria-pressed", String(Number(btn.dataset.horizonDays) === Number(state.plan.horizonDays)));
@@ -135,17 +345,21 @@ export function renderPlanStep1() {
 
   const container = $("plan-day-cards");
   container.replaceChildren();
-  let totalUsable = 0;
   const dates = planHorizonDates();
+
+  const updateTotalText = () => {
+    const totalUsable = dates.reduce((acc, d) => acc + effectivePlanDayUsableMins(d), 0);
+    $("plan-step1-total").textContent = `Total buffered room: ${formatMins(totalUsable)} across ${dates.length} day${dates.length === 1 ? "" : "s"}`;
+  };
 
   for (const dIso of dates) {
     const rawMins = effectivePlanDayRawMins(dIso);
-    const usable = effectivePlanDayUsableMins(dIso);
-    totalUsable += usable;
+    const defaultRaw = defaultPlanDayRawMins(dIso);
     const ov = state.plan.dayOverrides[dIso] || {};
     const boardDay = state.days.find((d) => d.date === dIso);
-    const energy = ov.energy || boardDay?.capacity.energy || "normal";
+    const energy = effectivePlanDayEnergy(dIso);
     const note = ov.note !== undefined ? ov.note : (boardDay?.setting?.note || "");
+    const anchors = existingAnchorsForDate(dIso, state.plan.dayOverrides, state.days);
 
     const row = document.createElement("div");
     row.className = "plan-day-row";
@@ -156,7 +370,7 @@ export function renderPlanStep1() {
     title.textContent = formatDayLabel(dIso, state.today);
     const usableLbl = document.createElement("span");
     usableLbl.className = "badge num";
-    usableLbl.textContent = rawMins === 0 ? "Day Off" : `${formatMins(usable)} usable`;
+    usableLbl.textContent = formatPlanDayBadgeText(dIso);
     top.append(title, usableLbl);
 
     const controls = document.createElement("div");
@@ -173,7 +387,13 @@ export function renderPlanStep1() {
       sp.textContent = mins === 0 ? "Off" : `${mins / 60}h`;
       c.append(sp);
       c.addEventListener("click", () => {
-        state.plan.dayOverrides[dIso] = { ...state.plan.dayOverrides[dIso], available_mins: mins };
+        const nextOv = { ...state.plan.dayOverrides[dIso] };
+        if (!boardDay?.capacity?.is_override && mins === defaultRaw) {
+          delete nextOv.available_mins;
+        } else {
+          nextOv.available_mins = mins;
+        }
+        state.plan.dayOverrides[dIso] = nextOv;
         renderPlanStep1();
       });
       chips.append(c);
@@ -191,6 +411,8 @@ export function renderPlanStep1() {
     energySel.value = energy;
     energySel.addEventListener("change", () => {
       state.plan.dayOverrides[dIso] = { ...state.plan.dayOverrides[dIso], energy: energySel.value };
+      usableLbl.textContent = formatPlanDayBadgeText(dIso);
+      updateTotalText();
     });
 
     const noteInput = disableAutofill(document.createElement("input"));
@@ -205,10 +427,18 @@ export function renderPlanStep1() {
 
     controls.append(chips, energySel, noteInput);
     row.append(top, controls);
+
+    if (anchors.length > 0) {
+      const ancLine = document.createElement("div");
+      ancLine.className = "muted tiny";
+      ancLine.textContent = `Fixed: ${anchors.join(" · ")}`;
+      row.append(ancLine);
+    }
+
     container.append(row);
   }
 
-  $("plan-step1-total").textContent = `Total buffered room: ${formatMins(totalUsable)} across ${dates.length} day${dates.length === 1 ? "" : "s"}`;
+  updateTotalText();
 }
 
 export function renderPlanStep2() {
@@ -244,11 +474,100 @@ export function renderPlanStep2() {
   const hintsEl = $("plan-day-hints");
   if (state.plan.dayHints.length > 0) {
     hintsEl.hidden = false;
-    hintsEl.textContent =
-      "Noted commitments: " +
-      state.plan.dayHints.map((h) => `${formatShortDay(h.date, state.today)}: ${h.anchor}`).join(" · ");
+    hintsEl.replaceChildren();
+
+    const unappliedCount = state.plan.dayHints.filter(
+      (h) => !isPlanDayHintApplied(h, state.plan.dayOverrides, state.days),
+    ).length;
+
+    const head = document.createElement("div");
+    head.className = "plan-hints-head";
+    const headTitle = document.createElement("span");
+    headTitle.className = "eyebrow";
+    headTitle.textContent = "Detected commitments & pace";
+    head.append(headTitle);
+
+    if (unappliedCount >= 2) {
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "btn btn-secondary btn-sm plan-hint-all-btn";
+      const allSpan = document.createElement("span");
+      allSpan.textContent = `Apply all (${unappliedCount})`;
+      allBtn.append(allSpan);
+      allBtn.addEventListener("click", () => {
+        for (const h of state.plan.dayHints) {
+          togglePlanDayHint(h, state.plan.dayOverrides, state.days, { forceApply: true });
+        }
+        ariaNotify(`Applied ${unappliedCount} day commitments.`);
+        renderPlanStep2();
+      });
+      head.append(allBtn);
+    }
+    hintsEl.append(head);
+
+    const hintList = document.createElement("div");
+    hintList.className = "plan-hints-list";
+    for (const h of state.plan.dayHints) {
+      const applied = isPlanDayHintApplied(h, state.plan.dayOverrides, state.days);
+      const sugg = String(h.suggested_energy || "normal").toLowerCase();
+      const paceText =
+        sugg === "light" ? "Light pace" : sugg === "high" ? "High focus" : "";
+      const dayLabel = formatShortDay(h.date, state.today);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `plan-hint-btn${applied ? " is-applied" : ""}`;
+      btn.dataset.hintDate = h.date || "";
+      btn.setAttribute("aria-pressed", String(applied));
+      btn.setAttribute(
+        "aria-label",
+        `${applied ? "Remove" : "Apply"} ${dayLabel}: ${h.anchor}${paceText ? ` (${paceText})` : ""}`,
+      );
+
+      const copy = document.createElement("span");
+      copy.className = "plan-hint-copy";
+      const dayStrong = document.createElement("strong");
+      dayStrong.textContent = dayLabel;
+      const anchorTxt = document.createElement("span");
+      anchorTxt.textContent = h.anchor;
+      copy.append(dayStrong, anchorTxt);
+      if (paceText) {
+        const paceBadge = document.createElement("span");
+        paceBadge.className = "badge";
+        paceBadge.textContent = paceText;
+        copy.append(paceBadge);
+      }
+
+      const actionTag = document.createElement("span");
+      actionTag.className = "plan-hint-action";
+      if (applied) {
+        actionTag.append(tbIcon("check", "sm"));
+        const lbl = document.createElement("span");
+        lbl.textContent = "Applied";
+        actionTag.append(lbl);
+      } else {
+        actionTag.append(tbIcon("plus", "sm"));
+        const lbl = document.createElement("span");
+        lbl.textContent = "Apply";
+        actionTag.append(lbl);
+      }
+
+      btn.append(copy, actionTag);
+      btn.addEventListener("click", () => {
+        const res = togglePlanDayHint(h, state.plan.dayOverrides, state.days);
+        ariaNotify(
+          res.applied
+            ? `Applied ${h.anchor} to ${dayLabel}.`
+            : `Removed ${h.anchor} from ${dayLabel}.`,
+        );
+        renderPlanStep2();
+      });
+      hintList.append(btn);
+    }
+    hintsEl.append(hintList);
   } else {
     hintsEl.hidden = true;
+    hintsEl.replaceChildren();
   }
 
   const list = $("plan-candidates-list");
@@ -350,23 +669,9 @@ export function renderPlanStep2() {
       spBtn.className = "btn btn-secondary btn-sm";
       spBtn.textContent = `Split (${task.split_suggestion.length})`;
       spBtn.addEventListener("click", () => {
-        const chunks = task.split_suggestion.map((ch, cIdx) => ({
-          draft_id: `${task.draft_id}_s${cIdx + 1}`,
-          title: ch.title,
-          tier: task.tier,
-          tag: task.tag,
-          effort: ch.effort || task.effort || "medium",
-          est_minutes: ch.est_minutes || 30,
-          due_date: task.due_date || "",
-          preferred_date: "",
-          preferred_slot: "anytime",
-          estimate_note: "",
-          split_suggestion: [],
-          included: true,
-          source: "split",
-        }));
-        state.plan.tasks.splice(idx, 1, ...chunks);
-        renderPlanStep2();
+        if (splitCandidateInPlan(task)) {
+          renderPlanStep2();
+        }
       });
       spBox.append(spTxt, spBtn);
       card.append(spBox);
@@ -422,6 +727,99 @@ export function renderPlanStep3() {
     const li = document.createElement("li");
     li.textContent = s;
     suggEl.append(li);
+  }
+
+  // Render analyze_horizon() tight_deadlines & big_tasks warnings
+  const warningsWrap = $("plan-reality-warnings");
+  if (warningsWrap) {
+    warningsWrap.replaceChildren();
+    const { tightDeadlines, bigTasks } = computeStep3Warnings(
+      analysis,
+      state.plan.tasks,
+      planHorizonDates(),
+    );
+
+    if (tightDeadlines.length > 0) {
+      const card = document.createElement("div");
+      card.className = "plan-warning-card is-deadline";
+
+      const head = document.createElement("div");
+      head.className = "plan-warning-head";
+      const lbl = document.createElement("strong");
+      lbl.textContent = `Tight deadlines in this window (${tightDeadlines.length})`;
+      head.append(tbIcon("alert", "sm"), lbl);
+      card.append(head);
+
+      const ul = document.createElement("ul");
+      ul.className = "plan-warning-list";
+      for (const item of tightDeadlines) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = item.title;
+        const meta = document.createElement("span");
+        meta.className = "badge badge-danger num";
+        meta.textContent = `Due ${formatShortDay(item.due_date, state.today)} · ${formatMins(item.est_minutes)}`;
+        li.append(name, meta);
+        ul.append(li);
+      }
+      card.append(ul);
+      warningsWrap.append(card);
+    }
+
+    if (bigTasks.length > 0) {
+      const card = document.createElement("div");
+      card.className = "plan-warning-card is-big";
+
+      const head = document.createElement("div");
+      head.className = "plan-warning-head";
+      const lbl = document.createElement("strong");
+      lbl.textContent = `Large blocks >= 75m (${bigTasks.length})`;
+      head.append(tbIcon("info", "sm"), lbl);
+      card.append(head);
+
+      const ul = document.createElement("ul");
+      ul.className = "plan-warning-list";
+      for (const item of bigTasks) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = item.title;
+
+        const right = document.createElement("div");
+        right.className = "inline-row";
+        const minsBadge = document.createElement("span");
+        minsBadge.className = "badge badge-warn num";
+        minsBadge.textContent = formatMins(item.est_minutes);
+        right.append(minsBadge);
+
+        const matchingTask = state.plan.tasks.find(
+          (t) =>
+            (item.draft_id && t.draft_id === item.draft_id) ||
+            (!item.draft_id && t.title === item.title),
+        );
+        if (matchingTask && Array.isArray(matchingTask.split_suggestion) && matchingTask.split_suggestion.length >= 2) {
+          const spBtn = document.createElement("button");
+          spBtn.type = "button";
+          spBtn.className = "btn btn-secondary btn-sm";
+          const spSpan = document.createElement("span");
+          spSpan.textContent = `Split (${matchingTask.split_suggestion.length})`;
+          spBtn.append(spSpan);
+          spBtn.addEventListener("click", () => {
+            if (splitCandidateInPlan(matchingTask)) {
+              ariaNotify(`Split "${matchingTask.title}" into shorter chunks.`);
+              renderPlanStep3();
+            }
+          });
+          right.append(spBtn);
+        }
+
+        li.append(name, right);
+        ul.append(li);
+      }
+      card.append(ul);
+      warningsWrap.append(card);
+    }
+
+    warningsWrap.hidden = tightDeadlines.length === 0 && bigTasks.length === 0;
   }
 
   const list = $("plan-reality-list");

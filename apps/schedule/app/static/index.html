@@ -144,7 +144,7 @@
 
         <!-- Tab 1: Today (Phone-First Focus View) -->
         <section id="tab-today" class="tab-panel" aria-label="Today">
-          <div class="panel-container">
+          <div class="panel-container tb-no-print">
             <!-- Initial Semantic Loading Skeleton -->
             <div id="today-skeleton" class="today-skeleton" aria-hidden="true">
               <div class="card tb-skeleton" aria-busy="true">
@@ -190,6 +190,9 @@
                   <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm">
                     <tb-icon name="settings" size="sm"></tb-icon>
                     <span>Adjust Day</span>
+                  </button>
+                  <button type="button" id="today-print-btn" class="btn btn-secondary btn-sm" title="Print 3x5 or half-page Daily Focus Card">
+                    <span>Focus Card</span>
                   </button>
                   <button type="button" id="today-wrapup-btn" class="btn btn-secondary btn-sm">
                     <tb-icon name="check" size="sm"></tb-icon>
@@ -263,6 +266,9 @@
               </div>
             </form>
 
+            <!-- Slot Drop Dock (shown while dragging a Today task on pointer devices) -->
+            <div id="today-slot-dock" class="today-slot-dock no-print" hidden></div>
+
             <!-- Today Tasks (Grouped by Non-Empty Slots) -->
             <div id="today-task-groups" class="today-task-groups"></div>
 
@@ -282,6 +288,9 @@
               <div id="today-done-list" class="task-list"></div>
             </details>
           </div>
+
+          <!-- Printable Daily Focus Card & Emergent Task Sheet (CORE-1 print-only target) -->
+          <article id="today-print-card" class="tb-print-sheet tb-print-only focus-card-sheet" aria-label="Printable daily focus card"></article>
         </section>
 
         <!-- Tab 2: Upcoming (Alastair Matrix + Rolling Multi-Day Board + Backlog) -->
@@ -546,6 +555,7 @@
 
               <p id="plan-reality-observation" class="reality-obs"></p>
               <ul id="plan-reality-suggestions" class="reality-suggestions"></ul>
+              <div id="plan-reality-warnings" class="plan-reality-warnings" hidden></div>
 
               <div class="reality-tweak-head">
                 <h4>Quick trim or keep</h4>
@@ -788,6 +798,7 @@
 
         <!-- Manual Fields Pane -->
         <div id="td-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
+          <div id="td-parent-banner" class="td-parent-banner" hidden></div>
           <div class="field">
             <label for="td-title">Title</label>
             <input
@@ -920,10 +931,46 @@
               data-form-type="other"
             ></textarea>
           </div>
+
+          <section id="td-chunks-section" class="td-chunks-section" aria-label="Sub-chunks progress" hidden></section>
+
+          <section id="td-split-panel" class="td-split-panel" aria-label="Split task into chunks" hidden>
+            <div class="td-split-head">
+              <span class="eyebrow">Split Into Sub-Chunks</span>
+              <button type="button" id="td-split-add-row-btn" class="btn btn-secondary btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add chunk</span>
+              </button>
+            </div>
+            <div id="td-split-rows" class="td-split-rows"></div>
+            <label class="td-split-keep-row tiny">
+              <input
+                type="checkbox"
+                id="td-split-keep-parent"
+                checked
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+              <span>Keep parent task for progress tracking (parks parent in Backlog)</span>
+            </label>
+            <div class="td-split-actions">
+              <button type="button" id="td-split-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+              <button type="button" id="td-split-apply-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
+                <span class="btn-content"><span>Create Chunks</span></span>
+                <progress class="tb-spinner tb-spinner-sm" aria-label="Creating chunks"></progress>
+              </button>
+            </div>
+          </section>
         </div>
       </div>
       <div class="tb-dialog-foot tb-dialog-foot-split">
         <div class="modal-foot-left">
+          <button type="button" id="td-split-btn" class="btn btn-secondary btn-sm" hidden>
+            <span>Split</span>
+          </button>
           <button type="button" id="td-split-ai-btn" class="btn btn-ai btn-sm" hidden>
             <tb-icon name="robot"></tb-icon>
             <span>Ask AI to Split</span>
@@ -1258,6 +1305,37 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <!-- Printable Daily Focus Card Dialog (POLISH-SCHEDULE-1 / CORE-1) -->
+  <dialog id="print-card-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="print-card-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="print-card-dialog-title" class="tb-dialog-title">Daily Focus Card</h2>
+        <button type="button" id="print-card-dialog-close" class="btn-icon" commandfor="print-card-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body print-card-dialog-body">
+        <div class="print-card-controls">
+          <div class="tb-segmented" role="group" aria-label="Card size">
+            <button type="button" data-print-card-size="half-page" aria-pressed="true"><span>Half-Page</span></button>
+            <button type="button" data-print-card-size="index-3x5" aria-pressed="false"><span>3x5 Card</span></button>
+          </div>
+          <span class="muted tiny">15-minute bubbles + Emerged Today capture zone</span>
+        </div>
+        <div class="print-card-preview-stage">
+          <article id="print-card-preview" class="tb-print-sheet focus-card-sheet focus-card-preview" aria-label="Focus card preview"></article>
+        </div>
+      </div>
+      <div class="tb-dialog-foot tb-dialog-foot-split">
+        <span class="muted tiny">Prints cleanly without app chrome</span>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-ghost" commandfor="print-card-dialog" command="close"><span>Close</span></button>
+          <button type="button" id="print-card-confirm-btn" class="btn btn-primary"><span>Print Card</span></button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <tb-settings-modal id="settings-modal"></tb-settings-modal>

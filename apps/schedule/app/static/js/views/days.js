@@ -1,6 +1,7 @@
 /* Schedule — Tab 2: Upcoming Alastair Matrix, Rolling Multi-Day Board, Backlog & Drag-and-Drop */
 
 import { preserveViewportState, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
+import { buildParentLinkChip, buildParentRollupDisclosure } from "../chunks.js";
 import { $, buildStackedCapacityBar, formatMins, formatShortDay, statusBadgeMeta } from "../dom.js";
 import { SLOT_LABELS, TIER_LABELS, appHooks, state } from "../state.js";
 import { handleDropTaskOnDate, moveTaskInOrder, toggleTaskDone } from "../tasks.js";
@@ -378,7 +379,17 @@ export function buildBoardTaskCard(task, idx, siblings, dateIso, cutoffIso = "")
     dueBadge.textContent = `Due ${formatShortDay(task.due_date, state.today)}`;
     meta.append(dueBadge);
   }
+  const parentChip = buildParentLinkChip(task, {
+    onOpenParent: (parent) => appHooks.openTaskDialog(parent),
+  });
+  if (parentChip) meta.append(parentChip);
   main.append(meta);
+
+  const rollupEl = buildParentRollupDisclosure(task, {
+    onToggleSubtask: (sub) => toggleTaskDone(sub),
+    onOpenTask: (sub) => appHooks.openTaskDialog(sub),
+  });
+  if (rollupEl) main.append(rollupEl);
 
   if (task.notes && state.expandedNoteTaskId === task.id) {
     const preview = document.createElement("div");

@@ -4,7 +4,7 @@ import { ariaNotify, showToast, showUndoToast } from "toolbox-ui";
 import { apiFetch } from "./api.js";
 import { $, allLoadedTasks, formatDayLabel } from "./dom.js";
 import { queueHttpOp } from "./offline.js";
-import { loadBoard, renderAllViews, state } from "./state.js";
+import { SLOT_LABELS, loadBoard, renderAllViews, state } from "./state.js";
 
 export function scheduleTaskDelete(task) {
   state.carryover = state.carryover.filter((t) => t.id !== task.id);
@@ -54,16 +54,60 @@ export async function handleDropTaskOnDate(taskId, targetDate, beforeTaskId) {
   }
 }
 
-export async function moveTaskInOrder(dateIso, siblings, idx, delta) {
+export function buildSlotReorderPayload(dateIso, dayTasks, taskId, targetSlot, beforeTaskId = null) {
+  const slot = SLOT_LABELS[targetSlot] ? targetSlot : "anytime";
+  const ids = (dayTasks || [])
+    .filter((t) => t.status === "todo" && (t.time_slot || "anytime") === slot && t.id !== taskId)
+    .map((t) => t.id);
+  if (beforeTaskId && ids.includes(beforeTaskId)) {
+    ids.splice(ids.indexOf(beforeTaskId), 0, taskId);
+  } else {
+    ids.push(taskId);
+  }
+  return { scheduled_date: dateIso, time_slot: slot, ordered_ids: ids };
+}
+
+export async function moveTaskToSlot(task, targetSlot, { beforeTaskId = null, dateIso = "" } = {}) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
+  const effDate = dateIso || task.scheduled_date || state.today;
+  const dayObj =
+    (state.todayDay && state.todayDay.date === effDate ? state.todayDay : null) ||
+    state.days.find((d) => d.date === effDate);
+  const body = buildSlotReorderPayload(effDate, dayObj?.tasks || [], task.id, targetSlot, beforeTaskId);
+  const slotLabel = SLOT_LABELS[body.time_slot] || body.time_slot;
+  state.expandedSlotTaskId = "";
+
+  try {
+    await apiFetch("/api/tasks/reorder", { method: "POST", headers, body });
+    ariaNotify(`Moved "${task.title}" to ${slotLabel}.`);
+    await loadBoard({ silent: true });
+  } catch (err) {
+    if (err.offline) {
+      await queueHttpOp("POST", "/api/tasks/reorder", body, owner);
+      task.time_slot = body.time_slot;
+      renderAllViews();
+      showToast("Slot change queued offline — will sync automatically.", { tone: "warn" });
+    } else {
+      showToast(err.message || "Could not move task to slot.", { tone: "danger" });
+    }
+  }
+}
+
+export async function moveTaskInOrder(dateIso, siblings, idx, delta, timeSlot = null) {
   const nextIdx = idx + delta;
   if (nextIdx < 0 || nextIdx >= siblings.length) return;
   const ids = siblings.map((t) => t.id);
   const [moved] = ids.splice(idx, 1);
   ids.splice(nextIdx, 0, moved);
+  const body = { scheduled_date: dateIso, ordered_ids: ids };
+  if (timeSlot && SLOT_LABELS[timeSlot]) {
+    body.time_slot = timeSlot;
+  }
   try {
     await apiFetch("/api/tasks/reorder", {
       method: "POST",
-      body: { scheduled_date: dateIso, ordered_ids: ids },
+      body,
     });
     ariaNotify(`Reordered ${siblings[idx].title}.`);
     await loadBoard({ silent: true });

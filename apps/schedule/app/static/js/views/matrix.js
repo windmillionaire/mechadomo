@@ -1,6 +1,7 @@
 /* Schedule — Tab 2 (SCHEDULE-1): Alastair Week Matrix, Tag/Urgency Filters & Deadline Guardrails */
 
 import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { buildParentLinkChip, buildParentRollupDisclosure } from "../chunks.js";
 import {
   $,
   addDaysIso,
@@ -557,7 +558,17 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
           meta.append(dueSpan);
         }
 
+        const parentChip = buildParentLinkChip(task, {
+          onOpenParent: (parent) => appHooks.openTaskDialog(parent),
+        });
+        if (parentChip) meta.append(parentChip);
+
         th.append(top, meta);
+        const rollupEl = buildParentRollupDisclosure(task, {
+          onToggleSubtask: (sub) => toggleTaskDone(sub),
+          onOpenTask: (sub) => appHooks.openTaskDialog(sub),
+        });
+        if (rollupEl) th.append(rollupEl);
         if (task.notes && state.expandedNoteTaskId === task.id) {
           const preview = document.createElement("div");
           preview.className = "task-note-preview";

@@ -192,7 +192,7 @@ def _apply_break_down_task(payload: BreakDownTaskPayload, ctx: ScheduleProposalC
         summary=f"Created {len(created)} breakdown chunk{'s' if len(created) != 1 else ''}.",
         undo_payload={
             "created_ids": [t["id"] for t in created],
-            "original_snapshot": orig_snapshot if (orig_snapshot and payload.replace_original) else None,
+            "original_snapshot": orig_snapshot,
         },
         data={"source_task_id": tid, "created_count": len(created), "tasks": created},
         refresh_hints=["board"],
