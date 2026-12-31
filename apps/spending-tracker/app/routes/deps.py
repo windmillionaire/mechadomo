@@ -161,6 +161,8 @@ def reapply_rules_to_user_transactions(db: Database, user_id: str, *, include_lo
     txs = db.list_transactions(user_id, limit=25000)
     updated = 0
     for t in txs:
+        if t.get("is_split") or t.get("splits"):
+            continue
         if t.get("manual_lock") and not include_locked:
             continue
         acct = accounts_by_id.get(t["account_id"])
@@ -178,6 +180,7 @@ def reapply_rules_to_user_transactions(db: Database, user_id: str, *, include_lo
             rules=rules,
             cat_by_slug=cat_by_slug,
             cat_by_id=cat_by_id,
+            current_is_one_off=bool(t.get("is_one_off")),
         )
         if t.get("categorized_by") == "transfer_match" and res["categorized_by"] != "rule":
             continue
@@ -229,6 +232,8 @@ def collect_uncategorized_merchant_groups(db: Database, user_id: str) -> list[di
     txs = db.list_transactions(user_id, only_uncategorized=True, limit=10000)
     groups: dict[tuple[str, str], _MerchantGroupEntry] = {}
     for t in txs:
+        if t.get("is_split") or t.get("splits"):
+            continue
         mkey = str(t.get("merchant_key") or t.get("merchant_name") or "UNKNOWN")
         scope = str(t.get("entity_scope") or "personal")
         gkey = (mkey, scope)

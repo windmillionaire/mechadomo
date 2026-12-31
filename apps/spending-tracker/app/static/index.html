@@ -252,19 +252,78 @@
             </div>
           </div>
 
-          <div class="card">
+          <div id="monthly-trend-card" class="card">
             <div class="card-header">
               <div>
-                <h2>Monthly Spend Trend</h2>
+                <h2 id="trend-card-title">Monthly Spend Trend</h2>
                 <p class="muted" id="trend-caption">Select a month to inspect top categories</p>
               </div>
-              <div class="tb-segmented tb-segmented-sm" role="group" aria-label="Trend stacking">
-                <button type="button" data-trend-mode="baseline" aria-pressed="true"><span>Baseline vs. One-off</span></button>
-                <button type="button" id="trend-entity-btn" data-trend-mode="entity" aria-pressed="false"><span>Personal vs. LLC</span></button>
+              <div class="trend-header-controls tb-no-print">
+                <div class="tb-segmented tb-segmented-sm" role="group" aria-label="Monthly spend view">
+                  <button type="button" data-trend-view="chart" aria-pressed="true"><span>Chart</span></button>
+                  <button type="button" data-trend-view="sheet" aria-pressed="false"><span>Ledger Sheet</span></button>
+                </div>
+                <div id="trend-stack-toggle" class="tb-segmented tb-segmented-sm" role="group" aria-label="Trend stacking">
+                  <button type="button" data-trend-mode="baseline" aria-pressed="true"><span>Baseline vs. One-off</span></button>
+                  <button type="button" id="trend-entity-btn" data-trend-mode="entity" aria-pressed="false"><span>Personal vs. LLC</span></button>
+                </div>
               </div>
             </div>
             <div id="monthly-trend-container"></div>
             <div id="monthly-drilldown" class="month-drilldown" hidden></div>
+
+            <div id="monthly-ledger-section" class="ledger-sheet-section tb-print-sheet" hidden>
+              <div class="tb-print-only tb-print-header">
+                <h3>Columnar Monthly Analysis Sheet</h3>
+                <p id="ledger-print-meta" class="muted"></p>
+              </div>
+
+              <div class="sheet-toolbar tb-no-print">
+                <div class="sheet-toolbar-group">
+                  <div class="tb-segmented tb-segmented-sm" role="group" aria-label="Ledger sheet basis">
+                    <button type="button" data-ledger-basis="baseline" aria-pressed="false"><span>Baseline</span></button>
+                    <button type="button" data-ledger-basis="total" aria-pressed="true"><span>Incl. One-offs</span></button>
+                  </div>
+                  <button type="button" id="ledger-outliers-toggle" class="tb-chip is-active" aria-pressed="true">
+                    <span>Outliers ≥ +35%</span>
+                  </button>
+                </div>
+                <div class="sheet-toolbar-group sheet-toolbar-right">
+                  <span id="ledger-crossfoot-badge" class="pill pill-ok num" hidden></span>
+                  <div id="ledger-window-pager" class="ledger-window-pager" hidden>
+                    <button type="button" id="ledger-win-prev" class="btn btn-sm" aria-label="Earlier months">
+                      <tb-icon name="arrow-left" size="sm"></tb-icon>
+                      <span>Earlier</span>
+                    </button>
+                    <span id="ledger-win-range" class="muted num"></span>
+                    <button type="button" id="ledger-win-next" class="btn btn-sm" aria-label="Later months">
+                      <span>Later</span>
+                      <tb-icon name="arrow-right" size="sm"></tb-icon>
+                    </button>
+                    <button type="button" id="ledger-win-all" class="tb-chip" aria-pressed="false"><span>All Months</span></button>
+                  </div>
+                  <button type="button" id="ledger-print-btn" class="btn btn-sm"><span>Print Sheet</span></button>
+                </div>
+              </div>
+
+              <div id="ledger-mobile-pager" class="ledger-mob-pager tb-no-print" hidden>
+                <button type="button" id="ledger-mob-prev" class="btn btn-sm" aria-label="Previous 3 months">
+                  <tb-icon name="arrow-left" size="sm"></tb-icon>
+                  <span>Prev 3M</span>
+                </button>
+                <span id="ledger-mob-range" class="muted num"></span>
+                <button type="button" id="ledger-mob-next" class="btn btn-sm" aria-label="Next 3 months">
+                  <span>Next 3M</span>
+                  <tb-icon name="arrow-right" size="sm"></tb-icon>
+                </button>
+              </div>
+
+              <div id="monthly-ledger-wrap" class="sheet-wrap" tabindex="0" role="region" aria-label="Columnar monthly category spending sheet">
+                <table id="monthly-ledger-table" class="sheet-table"></table>
+              </div>
+
+              <div id="ledger-cell-drilldown" class="ledger-cell-drilldown tb-no-print" hidden></div>
+            </div>
           </div>
 
           <div id="overview-merchants-grid" class="two-col-grid">
@@ -837,61 +896,173 @@
     </form>
   </dialog>
 
-  <!-- MODAL: Add / Edit Rule -->
-  <dialog id="rule-dialog" class="tb-dialog" closedby="any" aria-labelledby="rule-dialog-title">
+  <!-- MODAL: Add / Edit Rule Workbench (with Live Dry-Run Preview) -->
+  <dialog id="rule-dialog" class="tb-dialog tb-dialog-xl" closedby="any" aria-labelledby="rule-dialog-title">
     <form id="rule-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
       <input id="rule-id-input" type="hidden" value="">
       <div class="tb-dialog-head">
-        <h2 id="rule-dialog-title" class="tb-dialog-title">Add Merchant Rule</h2>
+        <div>
+          <h2 id="rule-dialog-title" class="tb-dialog-title">Add Merchant Rule</h2>
+          <p class="muted rule-dialog-sub">Test pattern matching against your ledger before saving.</p>
+        </div>
         <button type="button" class="btn-icon dialog-close-btn" commandfor="rule-dialog" command="close" aria-label="Close dialog">
           <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="tb-dialog-body">
-        <div class="stack-form">
-          <label class="field">
-            <span>Match Substring (case-insensitive)</span>
-            <input id="rule-pattern-input" required placeholder="e.g. WHOLEFDS or ANTHROPIC" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-          <div class="two-col-grid">
-            <label class="field">
-              <span>Clean Display Name (Optional)</span>
-              <input id="rule-clean-input" placeholder="e.g. Whole Foods" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </label>
-            <label class="field">
-              <span>Applies To Account Scope</span>
-              <select id="rule-acct-scope-input">
-                <option value="any">Any Account</option>
-                <option value="personal">Personal Only</option>
-                <option id="rule-acct-scope-llc-opt" value="llc">LLC Only</option>
-              </select>
-            </label>
-          </div>
-          <div class="two-col-grid">
-            <label class="field">
-              <span>Flow Kind</span>
-              <select id="rule-flow-input">
-                <option value="expense">Expense</option>
-                <option value="tax">Tax</option>
-                <option value="transfer">Transfer (Excluded)</option>
-                <option value="income">Income</option>
-                <option value="refund">Refund</option>
-              </select>
-            </label>
+      <div class="tb-dialog-body rule-workbench-body">
+        <div class="rule-workbench-grid">
+          <div class="rule-form-pane stack-form">
             <div class="field">
-              <span>Category</span>
-              <div id="rule-category-picker-slot"></div>
+              <div class="row-between rule-pattern-head">
+                <label for="rule-pattern-input"><span>Match Pattern</span></label>
+                <div id="rule-match-type-group" class="tb-segmented tb-segmented-sm" role="group" aria-label="Pattern match type">
+                  <button type="button" data-rule-match-type="contains" aria-pressed="true"><span>Contains</span></button>
+                  <button type="button" data-rule-match-type="exact" aria-pressed="false"><span>Exact</span></button>
+                  <button type="button" data-rule-match-type="regex" aria-pressed="false"><span>Regex</span></button>
+                </div>
+              </div>
+              <input id="rule-pattern-input" required placeholder="e.g. WHOLEFDS or ANTHROPIC" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span id="rule-pattern-help" class="muted rule-field-hint">Case-insensitive substring match against bank description or merchant.</span>
             </div>
+
+            <div class="two-col-grid">
+              <label class="field">
+                <span>Clean Display Name (Optional)</span>
+                <input id="rule-clean-input" placeholder="e.g. Whole Foods" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="field">
+                <span>Applies To Account Scope</span>
+                <select id="rule-acct-scope-input">
+                  <option value="any">Any Account</option>
+                  <option value="personal">Personal Only</option>
+                  <option id="rule-acct-scope-llc-opt" value="llc">LLC Only</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="two-col-grid">
+              <label class="field">
+                <span>Flow Kind</span>
+                <select id="rule-flow-input">
+                  <option value="expense">Expense</option>
+                  <option value="tax">Tax</option>
+                  <option value="transfer">Transfer (Excluded)</option>
+                  <option value="income">Income</option>
+                  <option value="refund">Refund</option>
+                </select>
+              </label>
+              <div class="field">
+                <span>Category</span>
+                <div id="rule-category-picker-slot"></div>
+              </div>
+            </div>
+
+            <details id="rule-overrides-disclosure" class="tb-disclosure rule-overrides-box">
+              <summary>
+                <span class="rule-overrides-title">Overrides &amp; Precedence</span>
+                <span id="rule-overrides-summary" class="muted num">Default</span>
+              </summary>
+              <div class="rule-overrides-body">
+                <div class="two-col-grid">
+                  <label class="field">
+                    <span>Force Entity Scope</span>
+                    <select id="rule-entity-scope-input">
+                      <option value="">Keep Account Scope</option>
+                      <option value="personal">Force Personal</option>
+                      <option id="rule-entity-scope-llc-opt" value="llc">Force LLC</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>One-off Override</span>
+                    <select id="rule-oneoff-input">
+                      <option value="">Leave Unchanged</option>
+                      <option value="true">Flag as One-off</option>
+                      <option value="false">Clear One-off (Baseline)</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Priority (1–999)</span>
+                  <input id="rule-priority-input" type="number" min="1" max="999" step="1" value="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <span class="muted rule-field-hint">Higher priority rules run first on match ties. Default is 100.</span>
+                </label>
+              </div>
+            </details>
+
+            <label class="row-inline tb-switch-inline">
+              <input id="rule-apply-existing" type="checkbox" role="switch" checked>
+              <span>Retroactively apply to unlocked existing transactions</span>
+            </label>
           </div>
-          <label class="row-inline tb-switch-inline">
-            <input id="rule-apply-existing" type="checkbox" role="switch" checked>
-            <span>Retroactively apply to unlocked existing transactions</span>
-          </label>
+
+          <section class="rule-preview-pane" aria-label="Live dry-run match preview">
+            <div class="rule-preview-head">
+              <h3>Live Dry-Run Preview</h3>
+              <span id="rule-preview-total" class="muted num"></span>
+            </div>
+            <div id="rule-preview-error" class="rule-preview-error" role="alert" hidden></div>
+            <div id="rule-preview-pills" class="rule-preview-pills" aria-live="polite"></div>
+            <div id="rule-preview-list" class="rule-preview-list"></div>
+          </section>
         </div>
       </div>
       <div class="tb-dialog-foot">
+        <span id="rule-preview-status" class="muted rule-foot-status"></span>
         <button type="button" class="btn btn-ghost dialog-close-btn" commandfor="rule-dialog" command="close"><span>Cancel</span></button>
-        <button type="submit" class="btn btn-primary"><span>Save Rule</span></button>
+        <button id="rule-submit-btn" type="submit" class="btn btn-primary"><span>Save Rule</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Zero-Sum Split Transaction -->
+  <dialog id="split-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="split-dialog-title">
+    <form id="split-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="split-dialog-title" class="tb-dialog-title">Split Transaction</h2>
+          <p class="muted split-dialog-sub">Allocate across categories or scopes while keeping the parent bank row intact for CSV deduplication.</p>
+        </div>
+        <div class="row-inline">
+          <button type="button" id="split-add-line-btn" class="btn btn-sm">
+            <tb-icon name="plus" size="sm"></tb-icon>
+            <span>Add Line</span>
+          </button>
+          <button type="button" id="split-even-btn" class="btn btn-sm"><span>Split Evenly</span></button>
+          <button type="button" id="split-prorate-tax-btn" class="btn btn-sm" title="Distribute unallocated remainder proportionally across entered lines"><span>Pro-rate Remainder</span></button>
+          <button type="button" class="btn-icon dialog-close-btn" commandfor="split-dialog" command="close" aria-label="Close dialog">
+            <tb-icon name="close"></tb-icon>
+          </button>
+        </div>
+      </div>
+      <div class="tb-dialog-body split-dialog-body">
+        <div id="split-anchor-card" class="split-anchor-card">
+          <div class="split-anchor-info">
+            <strong id="split-anchor-merchant"></strong>
+            <div id="split-anchor-meta" class="muted"></div>
+          </div>
+          <div class="split-anchor-total">
+            <span class="muted">Bank Clearing Total</span>
+            <strong id="split-anchor-amount" class="num"></strong>
+          </div>
+        </div>
+        <div id="split-legs-list" class="split-legs-list"></div>
+      </div>
+      <div class="tb-dialog-foot split-dialog-foot">
+        <div class="split-balance-bar">
+          <div id="split-progress" class="tb-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Split allocation progress">
+            <div id="split-progress-fill" class="tb-progress-fill"></div>
+          </div>
+          <div class="split-balance-meta">
+            <span id="split-allocated-text" class="num"></span>
+            <span id="split-balance-badge" class="pill num"></span>
+            <button type="button" id="split-fill-remaining-btn" class="btn btn-sm" hidden><span>Fill Remaining</span></button>
+          </div>
+        </div>
+        <div class="split-foot-actions">
+          <button type="button" id="split-remove-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Remove Split</span></button>
+          <button type="button" class="btn btn-ghost dialog-close-btn" commandfor="split-dialog" command="close"><span>Cancel</span></button>
+          <button type="submit" id="split-save-btn" class="btn btn-primary" disabled><span>Save Split</span></button>
+        </div>
       </div>
     </form>
   </dialog>

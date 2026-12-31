@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
-from app.analytics import compute_overview
+from app.analytics import compute_overview, expand_split_transactions
 from app.parsers import scrub_text
 from app.portfolio_bridge import fetch_portfolio_context
 from app.routes.deps import AppDeps, request_tz
@@ -118,7 +118,8 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
         next_yr_prefix = f"{yr + 1}-"
         user_id = user["id"]
         all_txs = db.list_transactions(user_id, limit=25000)
-        yr_txs = [t for t in all_txs if str(t.get("tx_date") or "").startswith(yr_prefix)]
+        expanded_txs = expand_split_transactions(all_txs)
+        yr_txs = [t for t in expanded_txs if str(t.get("tx_date") or "").startswith(yr_prefix)]
         user_settings = db.get_settings(user_id)
 
         tax_payments: list[dict[str, Any]] = []
@@ -131,6 +132,16 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
         llc_tx_count = 0
         ca_800_paid = False
         ca_800_paid_date = ""
+
+        def _is_property_tax_slice(tx: dict[str, Any], cat_slug: str, cat_name: str, haystack: str) -> bool:
+            if "property_tax" in cat_slug:
+                return True
+            if tx.get("is_split_child"):
+                leg_haystack = f"{cat_name} {tx.get('memo') or ''}".lower()
+                if "property tax" in leg_haystack:
+                    return True
+                return str(tx.get("flow_kind") or "") == "tax" and "property tax" in haystack.lower()
+            return "property tax" in haystack.lower()
 
         for t in yr_txs:
             amt = float(t.get("amount_usd") or 0.0)
@@ -153,7 +164,7 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
                     ca_800_paid = True
                     ca_800_paid_date = str(t.get("tx_date") or "")[:10]
 
-            is_prop_tax = "property_tax" in cat_slug or "property tax" in haystack.lower()
+            is_prop_tax = _is_property_tax_slice(t, cat_slug, cat_name, haystack)
             if is_prop_tax and amt < 0:
                 property_tax_usd += abs(amt)
             elif flow == "expense" and amt < 0 and (
@@ -161,7 +172,7 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
             ):
                 charitable_cash_usd += abs(amt)
 
-        for t in all_txs:
+        for t in expanded_txs:
             tx_dt = str(t.get("tx_date") or "")
             if not (tx_dt.startswith(yr_prefix) or tx_dt.startswith(next_yr_prefix)):
                 continue
@@ -173,7 +184,7 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
             merchant = scrub_text(str(t.get("merchant_name") or t.get("raw_description") or ""))[:120]
             haystack = f"{merchant} {cat_name} {t.get('memo') or ''}"
 
-            is_prop_tax = "property_tax" in cat_slug or "property tax" in haystack.lower()
+            is_prop_tax = _is_property_tax_slice(t, cat_slug, cat_name, haystack)
             if flow != "tax" and not is_prop_tax:
                 continue
             jurisdiction = "property" if is_prop_tax else _infer_tax_jurisdiction(haystack)

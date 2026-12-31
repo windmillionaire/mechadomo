@@ -895,6 +895,7 @@ def classify_transaction(
     rules: list[dict[str, Any]],
     cat_by_slug: dict[str, dict[str, Any]],
     cat_by_id: dict[str, dict[str, Any]],
+    current_is_one_off: bool = False,
 ) -> dict[str, Any]:
     account_scope = "llc" if account.get("entity_scope") == "llc" else "personal"
     account_type = account.get("account_type") or "checking"
@@ -928,7 +929,7 @@ def classify_transaction(
                 "transfer_subtype": "internal_transfer" if out_flow == "transfer" else "",
                 "entity_scope": out_scope,
                 "category_id": cat_id,
-                "is_one_off": bool(rule["is_one_off"]) if rule.get("is_one_off") is not None else False,
+                "is_one_off": bool(rule["is_one_off"]) if rule.get("is_one_off") is not None else bool(current_is_one_off),
                 "is_opaque": is_opaque,
                 "triage_reviewed": not is_opaque,
                 "categorized_by": "rule",

@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 
-from app.analytics import compute_overview
+from app.analytics import compute_overview, expand_split_transactions
 from app.db import new_id
 from app.parsers import scrub_text
 from app.portfolio_bridge import fetch_portfolio_context
@@ -66,7 +66,7 @@ def write_sanitized_advisor_workspace(
             "raw_description",
         ]
     )
-    for t in all_transactions:
+    for t in expand_split_transactions(all_transactions):
         writer.writerow(
             [
                 t["id"],

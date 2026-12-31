@@ -1,4 +1,4 @@
-import { tbIcon } from "toolbox-ui";
+import { tbIcon, wireSortableTable } from "toolbox-ui";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -908,4 +908,383 @@ export function renderMonthlyTrendChart(
   }
 
   container.append(svg, legend);
+}
+
+function medianOf(values) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function fmtSheetUsd(value) {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num) || Math.abs(num) < 0.005) return "—";
+  const abs = Math.abs(num);
+  const formatted = abs.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: abs >= 100 ? 0 : 2,
+  });
+  return num < 0 ? `-${formatted}` : formatted;
+}
+
+/**
+ * SPENDING-1: Columnar Monthly Analysis Sheet (Category x Month Cross-Foot Grid).
+ * Uses CORE-2 `wireSortableTable` (.tb-sort-btn + command="--sort") on every column.
+ */
+export function renderColumnarLedgerSheet(
+  tableEl,
+  monthlySeries,
+  {
+    basis = "total",
+    showOutliers = true,
+    llcLabel = "LLC",
+    selectedCell = null,
+    sortState = { key: "total", direction: "descending" },
+    onSelectCell = null,
+    onDrilldown = null,
+    onSortChange = null,
+  } = {},
+) {
+  tableEl.replaceChildren();
+  const months = Array.isArray(monthlySeries) ? monthlySeries : [];
+  const multiYear = new Set(months.map((m) => String(m.month || "").slice(0, 4))).size > 1;
+
+  if (!months.length) {
+    const tbody = document.createElement("tbody");
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.className = "muted sheet-empty-cell";
+    td.textContent = "Monthly category spending will appear here once transactions are imported.";
+    tr.append(td);
+    tbody.append(tr);
+    tableEl.append(tbody);
+    return {
+      sortCtrl: { sortBy: () => false, getState: () => ({ key: "", colIndex: -1, direction: "none" }), destroy: () => {} },
+      grandTotal: 0,
+      crossFootOk: true,
+      rowCount: 0,
+      selectedCellDetail: null,
+    };
+  }
+
+  // Pivot monthly_trend[].top_categories into Category x Month matrix
+  const catMap = new Map();
+  const colTotals = months.map(() => 0);
+  const seriesExpectedTotal = months.reduce(
+    (acc, m) => acc + Number(basis === "baseline" ? (m.baseline_usd || 0) : (m.total_usd || 0)),
+    0,
+  );
+
+  months.forEach((m, colIdx) => {
+    for (const c of m.top_categories || []) {
+      const val = Number(basis === "baseline" ? (c.baseline_usd || 0) : (c.total_usd || 0));
+      const baseVal = Number(c.baseline_usd || 0);
+      const oneOffVal = Number(c.one_off_usd || 0);
+      const cid = c.category_id || "__uncategorized__";
+      if (!catMap.has(cid)) {
+        catMap.set(cid, {
+          category_id: cid,
+          name: c.name || "Uncategorized",
+          color: c.color || "var(--muted)",
+          entity_scope: c.entity_scope || "personal",
+          cells: months.map(() => ({ value: 0, baseline: 0, oneOff: 0, total: 0 })),
+          rowTotal: 0,
+          rowAvg: 0,
+          rowMedian: 0,
+        });
+      }
+      const entry = catMap.get(cid);
+      entry.cells[colIdx].value += val;
+      entry.cells[colIdx].baseline += baseVal;
+      entry.cells[colIdx].oneOff += oneOffVal;
+      entry.cells[colIdx].total += Number(c.total_usd || 0);
+      colTotals[colIdx] += val;
+    }
+  });
+
+  const rows = [];
+  for (const row of catMap.values()) {
+    row.rowTotal = row.cells.reduce((acc, cell) => acc + cell.value, 0);
+    if (Math.abs(row.rowTotal) < 0.005) continue;
+    row.rowAvg = row.rowTotal / months.length;
+    const positiveVals = row.cells.map((cell) => cell.value).filter((v) => v > 0);
+    row.rowMedian = positiveVals.length >= 2 ? medianOf(positiveVals) : 0;
+    rows.push(row);
+  }
+
+  // Apply active sort deterministically prior to DOM build (avoids redundant live-region announcements)
+  const activeKey = sortState?.key || "total";
+  const activeDir = sortState?.direction === "ascending" ? "ascending" : "descending";
+  const dirMul = activeDir === "ascending" ? 1 : -1;
+  const monthIdxByKey = new Map(months.map((m, idx) => [m.month, idx]));
+
+  rows.sort((a, b) => {
+    if (activeKey === "category") {
+      return dirMul * a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+    if (activeKey === "avg") {
+      const diff = a.rowAvg - b.rowAvg;
+      return diff !== 0 ? dirMul * diff : a.name.localeCompare(b.name);
+    }
+    if (monthIdxByKey.has(activeKey)) {
+      const idx = monthIdxByKey.get(activeKey);
+      const diff = a.cells[idx].value - b.cells[idx].value;
+      return diff !== 0 ? dirMul * diff : b.rowTotal - a.rowTotal;
+    }
+    const diff = a.rowTotal - b.rowTotal;
+    return diff !== 0 ? dirMul * diff : a.name.localeCompare(b.name);
+  });
+
+  const grandTotalRows = rows.reduce((acc, r) => acc + r.rowTotal, 0);
+  const grandTotalCols = colTotals.reduce((acc, v) => acc + v, 0);
+  const crossFootOk =
+    Math.abs(grandTotalRows - grandTotalCols) < 0.05 &&
+    Math.abs(grandTotalRows - seriesExpectedTotal) < 0.05;
+
+  const tableId = tableEl.id || "monthly-ledger-table";
+
+  const caption = document.createElement("caption");
+  caption.className = "visually-hidden";
+  caption.textContent = `Columnar monthly spending sheet (${basis === "baseline" ? "baseline spend" : "total spend including one-offs"}) across ${months.length} months.`;
+  tableEl.append(caption);
+
+  const thead = document.createElement("thead");
+  const headTr = document.createElement("tr");
+
+  const makeSortableTh = ({ label, sortKey, type, defaultDir, extraClass = "" }) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.className = extraClass;
+    th.dataset.sortKey = sortKey;
+    th.dataset.type = type;
+    th.dataset.sortDefault = defaultDir;
+    const isSorted = activeKey === sortKey;
+    th.setAttribute("aria-sort", isSorted ? activeDir : "none");
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tb-sort-btn";
+    btn.dataset.sortKey = sortKey;
+    btn.dataset.sortDefault = defaultDir;
+    btn.setAttribute("command", "--sort");
+    btn.setAttribute("commandfor", tableId);
+
+    const span = document.createElement("span");
+    span.textContent = label;
+    btn.append(span, tbIcon("chevron-down", { size: "sm", className: "tb-sort-icon" }));
+    th.append(btn);
+    return th;
+  };
+
+  headTr.append(
+    makeSortableTh({
+      label: "Category",
+      sortKey: "category",
+      type: "text",
+      defaultDir: "ascending",
+      extraClass: "sheet-col-stub",
+    }),
+  );
+
+  months.forEach((m, idx) => {
+    const prevYr = idx > 0 ? String(months[idx - 1].month || "").slice(0, 4) : "";
+    const curYr = String(m.month || "").slice(0, 4);
+    const showYr = idx === 0 || (multiYear && curYr !== prevYr);
+    headTr.append(
+      makeSortableTh({
+        label: formatShortMonth(m.month, showYr),
+        sortKey: m.month,
+        type: "number",
+        defaultDir: "descending",
+        extraClass: "num sheet-col-month",
+      }),
+    );
+  });
+
+  headTr.append(
+    makeSortableTh({
+      label: "Mo Avg",
+      sortKey: "avg",
+      type: "number",
+      defaultDir: "descending",
+      extraClass: "num sheet-col-avg",
+    }),
+    makeSortableTh({
+      label: "Total",
+      sortKey: "total",
+      type: "number",
+      defaultDir: "descending",
+      extraClass: "num sheet-col-total",
+    }),
+  );
+
+  thead.append(headTr);
+  tableEl.append(thead);
+
+  const tbody = document.createElement("tbody");
+  let selectedCellDetail = null;
+
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+
+    const stubTh = document.createElement("th");
+    stubTh.scope = "row";
+    stubTh.className = "sheet-col-stub";
+    stubTh.dataset.sortValue = row.name;
+
+    const stubWrap = document.createElement("div");
+    stubWrap.className = "sheet-stub-inner";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = row.color;
+    const nm = document.createElement("span");
+    nm.className = "sheet-stub-name";
+    nm.textContent = row.name;
+    nm.title = row.name;
+    stubWrap.append(sw, nm);
+    if (row.entity_scope === "llc") {
+      const tag = document.createElement("span");
+      tag.className = "pill pill-llc sheet-llc-tag";
+      tag.textContent = llcLabel;
+      stubWrap.append(tag);
+    }
+    stubTh.append(stubWrap);
+    tr.append(stubTh);
+
+    months.forEach((m, colIdx) => {
+      const cell = row.cells[colIdx];
+      const td = document.createElement("td");
+      td.className = "num sheet-col-month";
+      td.dataset.sortValue = String(Math.round(cell.value * 100) / 100);
+
+      const isOutlier =
+        showOutliers &&
+        row.rowMedian >= 100 &&
+        cell.value >= row.rowMedian * 1.35;
+      const hasOneOffPip = basis === "total" && cell.oneOff > 0.005;
+      const isSelected =
+        Boolean(selectedCell) &&
+        selectedCell.category_id === row.category_id &&
+        selectedCell.month === m.month;
+
+      if (isOutlier) td.classList.add("is-outlier");
+      if (isSelected) {
+        td.classList.add("is-selected");
+        selectedCellDetail = {
+          month: m.month,
+          category_id: row.category_id,
+          category_name: row.name,
+          entity_scope: row.entity_scope,
+          value: cell.value,
+          baseline: cell.baseline,
+          oneOff: cell.oneOff,
+          rowMedian: row.rowMedian,
+          isOutlier,
+        };
+      }
+
+      if (Math.abs(cell.value) < 0.005) {
+        const dash = document.createElement("span");
+        dash.className = "sheet-zero muted";
+        dash.textContent = "—";
+        td.append(dash);
+      } else {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sheet-cell-btn num";
+        btn.setAttribute("aria-pressed", String(isSelected));
+        const pctOver = row.rowMedian > 0 ? Math.round(((cell.value - row.rowMedian) / row.rowMedian) * 100) : null;
+        const outlierNote = isOutlier && pctOver !== null ? ` (+${pctOver}% vs median)` : "";
+        const oneOffNote = hasOneOffPip ? ` · incl. ${fmtExactUsd(cell.oneOff)} one-off` : "";
+        btn.title = `${row.name} · ${m.month}: ${fmtExactUsd(cell.value)}${outlierNote}${oneOffNote} — click to inspect`;
+
+        const valSpan = document.createElement("span");
+        valSpan.textContent = fmtSheetUsd(cell.value);
+        btn.append(valSpan);
+
+        if (hasOneOffPip) {
+          const pip = document.createElement("span");
+          pip.className = "ledger-oneoff-pip";
+          pip.setAttribute("aria-hidden", "true");
+          btn.append(pip);
+        }
+
+        btn.addEventListener("click", () => {
+          if (isSelected && typeof onDrilldown === "function") {
+            onDrilldown(m.month, row.category_id);
+          } else if (typeof onSelectCell === "function") {
+            onSelectCell({ month: m.month, category_id: row.category_id });
+          }
+        });
+        td.append(btn);
+      }
+      tr.append(td);
+    });
+
+    const avgTd = document.createElement("td");
+    avgTd.className = "num sheet-col-avg muted";
+    avgTd.dataset.sortValue = String(Math.round(row.rowAvg * 100) / 100);
+    avgTd.textContent = fmtSheetUsd(row.rowAvg);
+
+    const totTd = document.createElement("td");
+    totTd.className = "num sheet-col-total strong";
+    totTd.dataset.sortValue = String(Math.round(row.rowTotal * 100) / 100);
+    totTd.textContent = fmtSheetUsd(row.rowTotal);
+
+    tr.append(avgTd, totTd);
+    tbody.append(tr);
+  }
+
+  tableEl.append(tbody);
+
+  // Double-ruled Monthly Footing & Cross-Foot Grand Total in <tfoot>
+  const tfoot = document.createElement("tfoot");
+  const footTr = document.createElement("tr");
+  footTr.className = "sheet-foot-row";
+
+  const footStub = document.createElement("th");
+  footStub.scope = "row";
+  footStub.className = "sheet-col-stub";
+  footStub.textContent = "Monthly Footing";
+  footTr.append(footStub);
+
+  colTotals.forEach((colSum) => {
+    const td = document.createElement("td");
+    td.className = "num sheet-col-month strong";
+    td.textContent = fmtSheetUsd(colSum);
+    footTr.append(td);
+  });
+
+  const avgFoot = document.createElement("td");
+  avgFoot.className = "num sheet-col-avg strong";
+  avgFoot.textContent = fmtSheetUsd(grandTotalCols / months.length);
+
+  const grandFoot = document.createElement("td");
+  grandFoot.className = "num sheet-col-total sheet-grand-total";
+  grandFoot.textContent = fmtSheetUsd(grandTotalRows);
+  grandFoot.title = crossFootOk
+    ? `Cross-footed exact total: ${fmtExactUsd(grandTotalRows)}`
+    : `Row sum ${fmtExactUsd(grandTotalRows)} vs column sum ${fmtExactUsd(grandTotalCols)}`;
+
+  footTr.append(avgFoot, grandFoot);
+  tfoot.append(footTr);
+  tableEl.append(tfoot);
+
+  const sortCtrl = wireSortableTable(tableEl, {
+    domSort: true,
+    announce: true,
+    onSort: (detail) => {
+      onSortChange?.({ key: detail.key, direction: detail.direction });
+    },
+  });
+
+  return {
+    sortCtrl,
+    grandTotal: Math.round(grandTotalRows * 100) / 100,
+    crossFootOk,
+    rowCount: rows.length,
+    selectedCellDetail,
+  };
 }

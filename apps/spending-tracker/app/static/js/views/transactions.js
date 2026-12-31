@@ -318,6 +318,10 @@ export function renderTransactionsTable() {
 
   for (const tx of rows) {
     const tr = document.createElement("tr");
+    const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+    const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+    const isExpanded = isSplit && state.expandedSplitTxIds.has(tx.id);
+    if (isSplit) tr.classList.add("tx-row-split-parent");
 
     // Bulk select checkbox
     const tdSel = document.createElement("td");
@@ -355,13 +359,41 @@ export function renderTransactionsTable() {
     mTitle.title = `Inspect full history for ${tx.merchant_name || tx.raw_description}`;
     mTitle.addEventListener("click", () => actions.openMerchantDrilldown(tx));
 
+    mHead.append(mTitle);
+
+    if (isSplit) {
+      const splitPill = document.createElement("button");
+      splitPill.type = "button";
+      splitPill.className = "pill pill-accent tx-split-toggle";
+      splitPill.setAttribute("aria-expanded", String(isExpanded));
+      splitPill.title = isExpanded ? "Hide split allocations" : "Expand split allocations";
+      const spTxt = document.createElement("span");
+      spTxt.textContent = `Split · ${txSplits.length}`;
+      splitPill.append(spTxt, tbIcon(isExpanded ? "chevron-down" : "chevron-right", "sm"));
+      splitPill.addEventListener("click", () => {
+        if (state.expandedSplitTxIds.has(tx.id)) {
+          state.expandedSplitTxIds.delete(tx.id);
+        } else {
+          state.expandedSplitTxIds.add(tx.id);
+        }
+        renderTransactionsTable();
+      });
+      mHead.append(splitPill);
+    } else if (tx.manual_lock) {
+      const lockBadge = document.createElement("span");
+      lockBadge.className = "pill tx-lock-pill";
+      lockBadge.textContent = "Locked";
+      lockBadge.title = "Manually edited — merchant rules will not overwrite until released in Inspect or Rule preview";
+      mHead.append(lockBadge);
+    }
+
     const noteBtn = document.createElement("button");
     noteBtn.type = "button";
     noteBtn.className = "tx-note-trigger";
     noteBtn.textContent = "+ Note";
     noteBtn.hidden = Boolean(tx.memo);
 
-    mHead.append(mTitle, noteBtn);
+    mHead.append(noteBtn);
 
     const mRaw = document.createElement("span");
     mRaw.className = "tx-raw";
@@ -423,7 +455,35 @@ export function renderTransactionsTable() {
     // Category
     const tdCat = document.createElement("td");
     tdCat.dataset.label = "Category";
-    if (tx.flow_kind === "expense" || tx.flow_kind === "refund") {
+    if (isSplit) {
+      const sumBtn = document.createElement("button");
+      sumBtn.type = "button";
+      sumBtn.className = "tx-split-cat-summary";
+      sumBtn.title = "Edit split allocations";
+      const dots = document.createElement("span");
+      dots.className = "tx-split-dots";
+      const labels = [];
+      for (const sp of txSplits) {
+        const dot = document.createElement("span");
+        dot.className = "swatch";
+        dot.style.background = sp.category_color || "var(--muted)";
+        dots.append(dot);
+        labels.push(
+          sp.category_name ||
+            (sp.flow_kind && sp.flow_kind !== "expense" ? formatBadgeLabel(sp.flow_kind) : "Uncategorized"),
+        );
+      }
+      const uniqueLabels = [...new Set(labels)];
+      const lblSpan = document.createElement("span");
+      lblSpan.className = "tx-split-cat-text";
+      lblSpan.textContent =
+        uniqueLabels.length <= 2
+          ? uniqueLabels.join(", ")
+          : `${uniqueLabels.slice(0, 2).join(", ")} +${uniqueLabels.length - 2}`;
+      sumBtn.append(dots, lblSpan);
+      sumBtn.addEventListener("click", () => actions.openSplitDialog(tx));
+      tdCat.append(sumBtn);
+    } else if (tx.flow_kind === "expense" || tx.flow_kind === "refund") {
       const picker = createCategoryPicker({
         options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
         value: tx.category_id || "",
@@ -467,92 +527,108 @@ export function renderTransactionsTable() {
     const flowWrap = document.createElement("div");
     flowWrap.className = "tx-flow-row";
 
-    const flowSel = document.createElement("select");
-    flowSel.className = "inline-select";
-    flowSel.setAttribute("aria-label", `Flow kind for ${tx.merchant_name}`);
-    for (const [val, lbl] of [
-      ["expense", "Expense"],
-      ["tax", "Tax"],
-      ["transfer", "Transfer"],
-      ["income", "Income"],
-      ["refund", "Refund"],
-    ]) {
-      const opt = new Option(lbl, val);
-      if (tx.flow_kind === val) opt.selected = true;
-      flowSel.append(opt);
+    if (isSplit) {
+      const scopes = [...new Set(txSplits.map((sp) => sp.entity_scope || "personal"))];
+      const scPill = document.createElement("span");
+      if (scopes.length > 1) {
+        scPill.className = "pill pill-llc";
+        scPill.textContent = `Personal + ${llcLabel()}`;
+      } else {
+        scPill.className = `pill ${scopes[0] === "llc" ? "pill-llc" : ""}`;
+        scPill.textContent = scopeLabel(scopes[0]);
+      }
+      const allocNote = document.createElement("span");
+      allocNote.className = "muted tx-split-alloc-note";
+      allocNote.textContent = "Allocated by line";
+      flowWrap.append(scPill, allocNote);
+    } else {
+      const flowSel = document.createElement("select");
+      flowSel.className = "inline-select";
+      flowSel.setAttribute("aria-label", `Flow kind for ${tx.merchant_name}`);
+      for (const [val, lbl] of [
+        ["expense", "Expense"],
+        ["tax", "Tax"],
+        ["transfer", "Transfer"],
+        ["income", "Income"],
+        ["refund", "Refund"],
+      ]) {
+        const opt = new Option(lbl, val);
+        if (tx.flow_kind === val) opt.selected = true;
+        flowSel.append(opt);
+      }
+      flowSel.addEventListener("change", async () => {
+        const prevFlow = tx.flow_kind;
+        const prevCat = tx.category_id || null;
+        const nextFlow = flowSel.value;
+        try {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: nextFlow } });
+          await actions.refreshAll({ preserveTxScroll: true });
+          showToast(`Flow changed to ${nextFlow}.`, {
+            onUndo: async () => {
+              await api(`/api/transactions/${tx.id}`, {
+                method: "PATCH",
+                body: { flow_kind: prevFlow, category_id: prevCat },
+              });
+              await actions.refreshAll({ preserveTxScroll: true });
+            },
+          });
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      });
+
+      const scopeBtn = document.createElement("button");
+      scopeBtn.type = "button";
+      scopeBtn.className = `pill ${tx.entity_scope === "llc" ? "pill-llc" : ""}`;
+      scopeBtn.style.cursor = "pointer";
+      scopeBtn.title = `Click to toggle Personal vs. ${llcLabel()}`;
+      scopeBtn.textContent = scopeLabel(tx.entity_scope);
+      scopeBtn.addEventListener("click", async () => {
+        const prevScope = tx.entity_scope;
+        const prevCat = tx.category_id || null;
+        const next = tx.entity_scope === "llc" ? "personal" : "llc";
+        try {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { entity_scope: next } });
+          await actions.refreshAll({ preserveTxScroll: true });
+          showToast(`Moved to ${scopeLabel(next)}.`, {
+            onUndo: async () => {
+              await api(`/api/transactions/${tx.id}`, {
+                method: "PATCH",
+                body: { entity_scope: prevScope, category_id: prevCat },
+              });
+              await actions.refreshAll({ preserveTxScroll: true });
+            },
+          });
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      });
+
+      const oneOffBtn = document.createElement("button");
+      oneOffBtn.type = "button";
+      oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+      oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
+      oneOffBtn.style.cursor = "pointer";
+      oneOffBtn.title = "Flag as One-off / Extraordinary expense";
+      oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+      oneOffBtn.addEventListener("click", async () => {
+        const prevOneOff = Boolean(tx.is_one_off);
+        try {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
+          await actions.refreshAll({ preserveTxScroll: true });
+          showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
+            onUndo: async () => {
+              await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
+              await actions.refreshAll({ preserveTxScroll: true });
+            },
+          });
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      });
+
+      flowWrap.append(flowSel, scopeBtn, oneOffBtn);
     }
-    flowSel.addEventListener("change", async () => {
-      const prevFlow = tx.flow_kind;
-      const prevCat = tx.category_id || null;
-      const nextFlow = flowSel.value;
-      try {
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: nextFlow } });
-        await actions.refreshAll({ preserveTxScroll: true });
-        showToast(`Flow changed to ${nextFlow}.`, {
-          onUndo: async () => {
-            await api(`/api/transactions/${tx.id}`, {
-              method: "PATCH",
-              body: { flow_kind: prevFlow, category_id: prevCat },
-            });
-            await actions.refreshAll({ preserveTxScroll: true });
-          },
-        });
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
-
-    const scopeBtn = document.createElement("button");
-    scopeBtn.type = "button";
-    scopeBtn.className = `pill ${tx.entity_scope === "llc" ? "pill-llc" : ""}`;
-    scopeBtn.style.cursor = "pointer";
-    scopeBtn.title = `Click to toggle Personal vs. ${llcLabel()}`;
-    scopeBtn.textContent = scopeLabel(tx.entity_scope);
-    scopeBtn.addEventListener("click", async () => {
-      const prevScope = tx.entity_scope;
-      const prevCat = tx.category_id || null;
-      const next = tx.entity_scope === "llc" ? "personal" : "llc";
-      try {
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { entity_scope: next } });
-        await actions.refreshAll({ preserveTxScroll: true });
-        showToast(`Moved to ${scopeLabel(next)}.`, {
-          onUndo: async () => {
-            await api(`/api/transactions/${tx.id}`, {
-              method: "PATCH",
-              body: { entity_scope: prevScope, category_id: prevCat },
-            });
-            await actions.refreshAll({ preserveTxScroll: true });
-          },
-        });
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
-
-    const oneOffBtn = document.createElement("button");
-    oneOffBtn.type = "button";
-    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
-    oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
-    oneOffBtn.style.cursor = "pointer";
-    oneOffBtn.title = "Flag as One-off / Extraordinary expense";
-    oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
-    oneOffBtn.addEventListener("click", async () => {
-      const prevOneOff = Boolean(tx.is_one_off);
-      try {
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
-        await actions.refreshAll({ preserveTxScroll: true });
-        showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
-          onUndo: async () => {
-            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
-            await actions.refreshAll({ preserveTxScroll: true });
-          },
-        });
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
-
-    flowWrap.append(flowSel, scopeBtn, oneOffBtn);
     tdFlow.append(flowWrap);
 
     // Amount
@@ -566,6 +642,17 @@ export function renderTransactionsTable() {
     tdAct.dataset.label = "Actions";
     const actWrap = document.createElement("div");
     actWrap.className = "tx-act-row";
+
+    if (Math.abs(Number(tx.amount_usd || 0)) >= 0.01) {
+      const splitBtn = document.createElement("button");
+      splitBtn.type = "button";
+      splitBtn.className = "btn btn-sm";
+      splitBtn.title = isSplit ? "Edit split lines for this transaction" : "Split this transaction across categories or scopes";
+      splitBtn.textContent = isSplit ? "Edit Split" : "Split";
+      splitBtn.addEventListener("click", () => actions.openSplitDialog(tx));
+      actWrap.append(splitBtn);
+    }
+
     const ruleBtn = document.createElement("button");
     ruleBtn.type = "button";
     ruleBtn.className = "btn btn-sm";
@@ -599,14 +686,31 @@ export function renderTransactionsTable() {
         is_one_off: Boolean(tx.is_one_off),
         memo: tx.memo || "",
       };
+      const prevSplits = isSplit
+        ? txSplits.map((sp) => ({
+            category_id: sp.category_id || null,
+            entity_scope: sp.entity_scope || "personal",
+            flow_kind: sp.flow_kind || "expense",
+            is_one_off: Boolean(sp.is_one_off),
+            amount_usd: Number(sp.amount_usd),
+            memo: sp.memo || "",
+          }))
+        : [];
       try {
         await api(`/api/transactions/${tx.id}`, { method: "DELETE" });
         state.selectedTxIds.delete(tx.id);
+        state.expandedSplitTxIds.delete(tx.id);
         await actions.refreshAll({ preserveTxScroll: true });
         showToast(`Deleted "${snapshot.merchant_name}".`, {
           tone: "warm",
           onUndo: async () => {
-            await api("/api/transactions", { method: "POST", body: snapshot });
+            const restored = await api("/api/transactions", { method: "POST", body: snapshot });
+            if (prevSplits.length >= 2 && restored?.transaction?.id) {
+              await api(`/api/transactions/${restored.transaction.id}/splits`, {
+                method: "PUT",
+                body: { splits: prevSplits },
+              });
+            }
             await actions.refreshAll({ preserveTxScroll: true });
             showToast(`Restored "${snapshot.merchant_name}".`, { tone: "ok" });
           },
@@ -620,6 +724,88 @@ export function renderTransactionsTable() {
 
     tr.append(tdSel, tdDate, tdMerch, tdAcct, tdCat, tdFlow, tdAmt, tdAct);
     tbody.append(tr);
+
+    // SPENDING-2: Expandable split child allocation sub-rows
+    if (isExpanded) {
+      txSplits.forEach((sp, spIdx) => {
+        const subTr = document.createElement("tr");
+        subTr.className = "tx-split-subrow";
+
+        const sSel = document.createElement("td");
+        sSel.className = "col-sel tx-split-sub-gutter";
+        sSel.dataset.label = "";
+
+        const sDate = document.createElement("td");
+        sDate.className = "num tx-date-td tx-split-sub-idx";
+        sDate.dataset.label = "Leg";
+        sDate.textContent = `Leg ${spIdx + 1}`;
+
+        const sMerch = document.createElement("td");
+        sMerch.dataset.label = "Allocation";
+        const sMemoWrap = document.createElement("div");
+        sMemoWrap.className = "tx-split-sub-memo";
+        const treeBar = document.createElement("span");
+        treeBar.className = "tx-split-tree-branch";
+        treeBar.setAttribute("aria-hidden", "true");
+        const sMemoTxt = document.createElement("span");
+        sMemoTxt.textContent = sp.memo || tx.merchant_name || tx.raw_description;
+        sMemoWrap.append(treeBar, sMemoTxt);
+        sMerch.append(sMemoWrap);
+
+        const sAcct = document.createElement("td");
+        sAcct.className = "tx-acct-td muted";
+        sAcct.dataset.label = "Parent";
+        sAcct.textContent = "Split leg";
+
+        const sCat = document.createElement("td");
+        sCat.dataset.label = "Category";
+        const catPill = document.createElement("span");
+        catPill.className = "pill";
+        if (sp.category_color) {
+          const dot = document.createElement("span");
+          dot.className = "badge-dot";
+          dot.style.background = sp.category_color;
+          catPill.append(dot);
+        }
+        const cTxt = document.createElement("span");
+        cTxt.textContent =
+          sp.category_name ||
+          (sp.flow_kind && sp.flow_kind !== "expense" ? formatBadgeLabel(sp.flow_kind) : "Uncategorized");
+        catPill.append(cTxt);
+        sCat.append(catPill);
+
+        const sFlow = document.createElement("td");
+        sFlow.dataset.label = "Flow & Scope";
+        const sfWrap = document.createElement("div");
+        sfWrap.className = "tx-flow-row";
+        const sfFlow = document.createElement("span");
+        sfFlow.className = "pill muted";
+        sfFlow.textContent = formatBadgeLabel(sp.flow_kind || "expense");
+        const sfScope = document.createElement("span");
+        sfScope.className = `pill ${sp.entity_scope === "llc" ? "pill-llc" : ""}`;
+        sfScope.textContent = scopeLabel(sp.entity_scope);
+        sfWrap.append(sfFlow, sfScope);
+        if (sp.is_one_off) {
+          const sfOne = document.createElement("span");
+          sfOne.className = "pill pill-warm";
+          sfOne.textContent = "One-off";
+          sfWrap.append(sfOne);
+        }
+        sFlow.append(sfWrap);
+
+        const sAmt = document.createElement("td");
+        sAmt.dataset.label = "Amount";
+        sAmt.className = `num tx-amt-td ${sp.amount_usd > 0 ? "text-ok" : ""}`;
+        sAmt.textContent = fmtExactUsd(sp.amount_usd, sp.amount_usd > 0);
+
+        const sAct = document.createElement("td");
+        sAct.dataset.label = "";
+        sAct.className = "col-act";
+
+        subTr.append(sSel, sDate, sMerch, sAcct, sCat, sFlow, sAmt, sAct);
+        tbody.append(subTr);
+      });
+    }
   }
   syncTxBulkBar();
 }

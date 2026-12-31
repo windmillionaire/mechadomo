@@ -732,6 +732,48 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
     return duplicates
 
 
+def expand_split_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand any split parent transactions into their child allocations while excluding the parent row.
+
+    Non-split rows pass through unchanged. Split parent rows are NEVER emitted alongside their
+    children so KPIs, category/month matrices, exports, advisor workspaces, and the localhost
+    ``spending_context`` bridge to Tax Checkup never double-count.
+    """
+    expanded: list[dict[str, Any]] = []
+    for t in transactions:
+        splits = t.get("splits") or []
+        if not splits:
+            expanded.append(t)
+            continue
+        parent_flow = str(t.get("flow_kind") or "expense")
+        parent_scope = str(t.get("entity_scope") or "personal")
+        for s in splits:
+            child_flow = str(s.get("flow_kind") or parent_flow or "expense")
+            child_scope = str(s.get("entity_scope") or parent_scope or "personal")
+            expanded.append(
+                {
+                    **t,
+                    "id": f"{t['id']}::split:{s['id']}",
+                    "parent_tx_id": t["id"],
+                    "split_id": s["id"],
+                    "is_split": False,
+                    "is_split_child": True,
+                    "splits": [],
+                    "amount_usd": round(float(s.get("amount_usd") or 0.0), 2),
+                    "category_id": s.get("category_id"),
+                    "category_name": s.get("category_name"),
+                    "category_slug": s.get("category_slug"),
+                    "category_color": s.get("category_color"),
+                    "entity_scope": child_scope,
+                    "flow_kind": child_flow,
+                    "transfer_subtype": (t.get("transfer_subtype") or "") if child_flow == "transfer" else "",
+                    "is_one_off": bool(s.get("is_one_off")),
+                    "memo": str(s.get("memo") or ""),
+                }
+            )
+    return expanded
+
+
 def compute_overview(
     *,
     all_transactions: list[dict[str, Any]],
@@ -760,7 +802,8 @@ def compute_overview(
         today=ref_today,
     )
 
-    in_window_all = [t for t in all_transactions if start_iso <= t["tx_date"] <= end_iso]
+    expanded_all = expand_split_transactions(all_transactions)
+    in_window_all = [t for t in expanded_all if start_iso <= t["tx_date"] <= end_iso]
     scoped_txs = (
         [t for t in in_window_all if t.get("entity_scope") == scope]
         if scope in {"personal", "llc"}
@@ -924,7 +967,7 @@ def compute_overview(
     # Full-history per-month category spend (scoped only, not window-clipped) for prior 3M drift baseline
     all_monthly_cat_spend: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     all_active_months_set: set[str] = set()
-    for t in all_transactions:
+    for t in expanded_all:
         if scope in {"personal", "llc"} and t.get("entity_scope") != scope:
             continue
         fk = t.get("flow_kind") or "expense"
@@ -1032,8 +1075,15 @@ def compute_overview(
     global_uncategorized = 0
     global_opaque_pending = 0
     for t in all_transactions:
-        fk = t.get("flow_kind") or "expense"
-        is_uncat = (fk in {"expense", "refund"}) and not t.get("category_id")
+        splits = t.get("splits") or []
+        if splits:
+            is_uncat = any(
+                (str(s.get("flow_kind") or "expense") in {"expense", "refund"}) and not s.get("category_id")
+                for s in splits
+            )
+        else:
+            fk = t.get("flow_kind") or "expense"
+            is_uncat = (fk in {"expense", "refund"}) and not t.get("category_id")
         is_big_opaque = bool(t.get("is_opaque")) and not t.get("triage_reviewed") and abs(float(t.get("amount_usd") or 0.0)) >= opaque_thresh
         if is_uncat:
             global_uncategorized += 1

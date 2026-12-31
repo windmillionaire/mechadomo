@@ -1,5 +1,12 @@
-import { preserveViewportState, tbIcon } from "toolbox-ui";
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "../../charts.js";
+import { preserveViewportState, printSection, rafThrottle, tbIcon } from "toolbox-ui";
+import {
+  fmtExactUsd,
+  fmtUsd,
+  renderCategoryBars,
+  renderCategoryDonut,
+  renderColumnarLedgerSheet,
+  renderMonthlyTrendChart,
+} from "../../charts.js";
 import { $, formatMonthLabel, llcLabel, scopeLabel } from "../dom.js";
 import { actions, controllers, state } from "../state.js";
 
@@ -574,12 +581,48 @@ export function renderMonthlyTrendSection() {
   if (!ov) return;
   const series = ov.monthly_trend || [];
   const lbl = llcLabel();
+  const isSheet = state.trendView === "sheet";
+
+  const chartWrap = $("monthly-trend-container");
+  const chartDrill = $("monthly-drilldown");
+  const sheetSec = $("monthly-ledger-section");
+  const stackToggle = $("trend-stack-toggle");
+  const titleEl = $("trend-card-title");
+  const captionEl = $("trend-caption");
+
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-trend-view]")).forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.trendView === state.trendView));
+  });
+
+  if (stackToggle) stackToggle.hidden = isSheet;
+  if (chartWrap) chartWrap.hidden = isSheet;
+  if (sheetSec) sheetSec.hidden = !isSheet;
+
+  if (titleEl) {
+    titleEl.textContent = isSheet ? "Columnar Monthly Analysis Sheet" : "Monthly Spend Trend";
+  }
+
+  if (isSheet) {
+    if (chartDrill) {
+      chartDrill.hidden = true;
+      chartDrill.replaceChildren();
+    }
+    if (captionEl) {
+      captionEl.textContent = "Category × month cross-foot grid · Click column headers to sort or any cell to inspect";
+    }
+    renderMonthlyLedgerSheet(ov, series, lbl);
+    return;
+  }
+
+  if (captionEl) {
+    captionEl.textContent = "Select a month to inspect top categories";
+  }
 
   if (state.selectedTrendMonth && !series.some((m) => m.month === state.selectedTrendMonth)) {
     state.selectedTrendMonth = "";
   }
 
-  renderMonthlyTrendChart($("monthly-trend-container"), series, state.trendMode, {
+  renderMonthlyTrendChart(chartWrap, series, state.trendMode, {
     llcLabel: lbl,
     selectedMonth: state.selectedTrendMonth,
     onSelectMonth: (ym) => {
@@ -588,7 +631,7 @@ export function renderMonthlyTrendSection() {
     },
   });
 
-  const panel = $("monthly-drilldown");
+  const panel = chartDrill;
   const entry = series.find((m) => m.month === state.selectedTrendMonth);
   if (!entry) {
     panel.hidden = true;
@@ -658,11 +701,226 @@ export function renderMonthlyTrendSection() {
   panel.append(head, barsWrap);
 }
 
+function getVisibleLedgerSlice(series) {
+  const n = series.length;
+  const isNarrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 560px)")?.matches;
+  if (isNarrow && n > 3) {
+    const maxStart = Math.max(0, n - 3);
+    if (state.ledgerMobOffset < 0 || state.ledgerMobOffset > maxStart) {
+      state.ledgerMobOffset = maxStart;
+    }
+    return {
+      slice: series.slice(state.ledgerMobOffset, state.ledgerMobOffset + 3),
+      mode: "mobile",
+      start: state.ledgerMobOffset,
+      end: Math.min(n, state.ledgerMobOffset + 3),
+      maxStart,
+    };
+  }
+  if (!state.ledgerShowAllMonths && n > 6) {
+    const maxStart = Math.max(0, n - 6);
+    if (state.ledgerPageStart < 0 || state.ledgerPageStart > maxStart) {
+      state.ledgerPageStart = maxStart;
+    }
+    return {
+      slice: series.slice(state.ledgerPageStart, state.ledgerPageStart + 6),
+      mode: "desktop-window",
+      start: state.ledgerPageStart,
+      end: Math.min(n, state.ledgerPageStart + 6),
+      maxStart,
+    };
+  }
+  return { slice: series, mode: "all", start: 0, end: n, maxStart: 0 };
+}
+
+function renderMonthlyLedgerSheet(ov, series, lbl) {
+  const tableEl = $("monthly-ledger-table");
+  if (!tableEl) return;
+
+  if (controllers.ledgerSortCtrl) {
+    controllers.ledgerSortCtrl.destroy();
+    controllers.ledgerSortCtrl = null;
+  }
+
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-ledger-basis]")).forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.ledgerBasis === state.ledgerBasis));
+  });
+  const outBtn = $("ledger-outliers-toggle");
+  if (outBtn) {
+    outBtn.classList.toggle("is-active", Boolean(state.ledgerOutliers));
+    outBtn.setAttribute("aria-pressed", String(Boolean(state.ledgerOutliers)));
+  }
+
+  const win = getVisibleLedgerSlice(series);
+  const visibleSeries = win.slice;
+
+  // Desktop 6-month / All pager
+  const winPager = $("ledger-window-pager");
+  if (winPager) {
+    const showDesktopPager = series.length > 6 && win.mode !== "mobile";
+    winPager.hidden = !showDesktopPager;
+    if (showDesktopPager) {
+      const prevBtn = $("ledger-win-prev");
+      const nextBtn = $("ledger-win-next");
+      const allBtn = $("ledger-win-all");
+      const rangeEl = $("ledger-win-range");
+      if (prevBtn) prevBtn.disabled = state.ledgerShowAllMonths || win.start <= 0;
+      if (nextBtn) nextBtn.disabled = state.ledgerShowAllMonths || win.start >= win.maxStart;
+      if (allBtn) {
+        allBtn.classList.toggle("is-active", state.ledgerShowAllMonths);
+        allBtn.setAttribute("aria-pressed", String(state.ledgerShowAllMonths));
+      }
+      if (rangeEl && visibleSeries.length) {
+        rangeEl.textContent = `${visibleSeries[0].month} – ${visibleSeries[visibleSeries.length - 1].month}`;
+      }
+    }
+  }
+
+  // Mobile 3-month pager (<= 560px)
+  const mobPager = $("ledger-mobile-pager");
+  if (mobPager) {
+    const showMob = win.mode === "mobile";
+    mobPager.hidden = !showMob;
+    if (showMob && visibleSeries.length) {
+      const prevBtn = $("ledger-mob-prev");
+      const nextBtn = $("ledger-mob-next");
+      const rangeEl = $("ledger-mob-range");
+      if (prevBtn) prevBtn.disabled = win.start <= 0;
+      if (nextBtn) nextBtn.disabled = win.start >= win.maxStart;
+      if (rangeEl) {
+        rangeEl.textContent = `${visibleSeries[0].month} – ${visibleSeries[visibleSeries.length - 1].month}`;
+      }
+    }
+  }
+
+  // Keep selectedCell only if its month is visible
+  if (
+    state.ledgerSelectedCell &&
+    !visibleSeries.some((m) => m.month === state.ledgerSelectedCell.month)
+  ) {
+    state.ledgerSelectedCell = null;
+  }
+
+  const result = renderColumnarLedgerSheet(tableEl, visibleSeries, {
+    basis: state.ledgerBasis,
+    showOutliers: state.ledgerOutliers,
+    llcLabel: lbl,
+    selectedCell: state.ledgerSelectedCell,
+    sortState: state.ledgerSort,
+    onSelectCell: (sel) => {
+      state.ledgerSelectedCell = sel;
+      renderMonthlyLedgerSheet(ov, series, lbl);
+    },
+    onDrilldown: (ym, catId) => {
+      jumpToMonthTransactions(ym, catId);
+    },
+    onSortChange: (nextSort) => {
+      state.ledgerSort = nextSort;
+    },
+  });
+  controllers.ledgerSortCtrl = result.sortCtrl;
+
+  // Cross-foot badge
+  const cfBadge = $("ledger-crossfoot-badge");
+  if (cfBadge) {
+    if (visibleSeries.length && result.rowCount > 0) {
+      cfBadge.hidden = false;
+      cfBadge.className = `pill ${result.crossFootOk ? "pill-ok" : "pill-warm"} num`;
+      cfBadge.textContent = result.crossFootOk
+        ? `Cross-footed · ${fmtUsd(result.grandTotal)}`
+        : `Total · ${fmtUsd(result.grandTotal)}`;
+    } else {
+      cfBadge.hidden = true;
+    }
+  }
+
+  // Print header metadata
+  const printMeta = $("ledger-print-meta");
+  if (printMeta) {
+    const scopeTitle = state.scope === "combined" ? `Combined (Personal + ${lbl})` : scopeLabel(state.scope);
+    const basisTitle = state.ledgerBasis === "baseline" ? "Baseline Spend" : "Total Spend (incl. One-offs)";
+    const spanText = visibleSeries.length
+      ? `${visibleSeries[0].month} to ${visibleSeries[visibleSeries.length - 1].month}`
+      : ov.timeframe_label;
+    printMeta.textContent = `${scopeTitle} · ${basisTitle} · ${spanText} · Grand Total ${fmtExactUsd(result.grandTotal)} · Printed ${new Date().toLocaleDateString("en-US")}`;
+  }
+
+  // Cell drilldown inspector bar
+  const drill = $("ledger-cell-drilldown");
+  if (drill) {
+    const d = result.selectedCellDetail;
+    if (!d) {
+      drill.hidden = true;
+      drill.replaceChildren();
+    } else {
+      drill.hidden = false;
+      drill.replaceChildren();
+
+      const info = document.createElement("div");
+      info.className = "ledger-drill-info";
+
+      const titleRow = document.createElement("div");
+      titleRow.className = "row-inline";
+      const strong = document.createElement("strong");
+      strong.textContent = `${d.category_name} · ${formatMonthLabel(d.month)}`;
+      const amtPill = document.createElement("span");
+      amtPill.className = "pill pill-accent num";
+      amtPill.textContent = fmtExactUsd(d.value);
+      titleRow.append(strong, amtPill);
+
+      if (d.isOutlier && d.rowMedian > 0) {
+        const pct = Math.round(((d.value - d.rowMedian) / d.rowMedian) * 100);
+        const outPill = document.createElement("span");
+        outPill.className = "pill pill-warm num";
+        outPill.textContent = `+${pct}% vs ${fmtUsd(d.rowMedian)} median`;
+        titleRow.append(outPill);
+      }
+
+      const subParts = [`Baseline ${fmtExactUsd(d.baseline)}`];
+      if (d.oneOff > 0.005) subParts.push(`One-offs ${fmtExactUsd(d.oneOff)}`);
+      const sub = document.createElement("div");
+      sub.className = "muted num";
+      sub.textContent = subParts.join(" · ");
+      info.append(titleRow, sub);
+
+      const drillActs = document.createElement("div");
+      drillActs.className = "row-inline";
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "btn btn-primary btn-sm";
+      const viewLbl = document.createElement("span");
+      viewLbl.textContent = "View in Transactions";
+      viewBtn.append(viewLbl, tbIcon("arrow-right", "sm"));
+      viewBtn.addEventListener("click", () => jumpToMonthTransactions(d.month, d.category_id));
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "btn-icon btn-icon-ghost";
+      closeBtn.setAttribute("aria-label", "Clear cell selection");
+      closeBtn.append(tbIcon("close"));
+      closeBtn.addEventListener("click", () => {
+        state.ledgerSelectedCell = null;
+        renderMonthlyLedgerSheet(ov, series, lbl);
+      });
+
+      drillActs.append(viewBtn, closeBtn);
+      drill.append(info, drillActs);
+    }
+  }
+}
+
 export function wireOverviewEvents() {
   $("portfolio-runway-ask-btn")?.addEventListener("click", () => {
     actions.openAdvisorWithPrefill(
       `Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without ${llcLabel()} spend.`,
     );
+  });
+
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-trend-view]")).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.trendView = btn.dataset.trendView === "sheet" ? "sheet" : "chart";
+      renderMonthlyTrendSection();
+    });
   });
 
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-trend-mode]")).forEach((btn) => {
@@ -672,4 +930,70 @@ export function wireOverviewEvents() {
       renderMonthlyTrendSection();
     });
   });
+
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-ledger-basis]")).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.ledgerBasis = btn.dataset.ledgerBasis === "baseline" ? "baseline" : "total";
+      renderMonthlyTrendSection();
+    });
+  });
+
+  $("ledger-outliers-toggle")?.addEventListener("click", () => {
+    state.ledgerOutliers = !state.ledgerOutliers;
+    renderMonthlyTrendSection();
+  });
+
+  $("ledger-win-prev")?.addEventListener("click", () => {
+    const n = (state.overview?.monthly_trend || []).length;
+    const maxStart = Math.max(0, n - 6);
+    const cur = state.ledgerPageStart < 0 ? maxStart : state.ledgerPageStart;
+    state.ledgerShowAllMonths = false;
+    state.ledgerPageStart = Math.max(0, cur - 6);
+    renderMonthlyTrendSection();
+  });
+  $("ledger-win-next")?.addEventListener("click", () => {
+    const n = (state.overview?.monthly_trend || []).length;
+    const maxStart = Math.max(0, n - 6);
+    const cur = state.ledgerPageStart < 0 ? maxStart : state.ledgerPageStart;
+    state.ledgerShowAllMonths = false;
+    state.ledgerPageStart = Math.min(maxStart, cur + 6);
+    renderMonthlyTrendSection();
+  });
+  $("ledger-win-all")?.addEventListener("click", () => {
+    state.ledgerShowAllMonths = !state.ledgerShowAllMonths;
+    renderMonthlyTrendSection();
+  });
+
+  $("ledger-mob-prev")?.addEventListener("click", () => {
+    const n = (state.overview?.monthly_trend || []).length;
+    const maxStart = Math.max(0, n - 3);
+    const cur = state.ledgerMobOffset < 0 ? maxStart : state.ledgerMobOffset;
+    state.ledgerMobOffset = Math.max(0, cur - 3);
+    renderMonthlyTrendSection();
+  });
+  $("ledger-mob-next")?.addEventListener("click", () => {
+    const n = (state.overview?.monthly_trend || []).length;
+    const maxStart = Math.max(0, n - 3);
+    const cur = state.ledgerMobOffset < 0 ? maxStart : state.ledgerMobOffset;
+    state.ledgerMobOffset = Math.min(maxStart, cur + 3);
+    renderMonthlyTrendSection();
+  });
+
+  $("ledger-print-btn")?.addEventListener("click", () => {
+    printSection("#monthly-ledger-section", {
+      title: "Spending Tracker — Columnar Monthly Analysis Sheet",
+    });
+  });
+
+  let lastNarrow = typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 560px)")?.matches);
+  const onResize = rafThrottle(() => {
+    const nowNarrow = Boolean(window.matchMedia?.("(max-width: 560px)")?.matches);
+    if (nowNarrow !== lastNarrow) {
+      lastNarrow = nowNarrow;
+      if (state.trendView === "sheet" && state.overview) {
+        renderMonthlyTrendSection();
+      }
+    }
+  });
+  window.addEventListener("resize", onResize, { passive: true });
 }

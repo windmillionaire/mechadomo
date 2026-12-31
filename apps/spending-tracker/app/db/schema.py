@@ -153,6 +153,23 @@ CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, tx_date DES
 CREATE INDEX IF NOT EXISTS idx_tx_user_account ON transactions(user_id, account_id, tx_date DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_user_merchant ON transactions(user_id, merchant_key);
 
+CREATE TABLE IF NOT EXISTS transaction_splits (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    parent_tx_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+    entity_scope TEXT NOT NULL DEFAULT 'personal',
+    flow_kind TEXT NOT NULL DEFAULT 'expense',
+    is_one_off INTEGER NOT NULL DEFAULT 0,
+    amount_usd REAL NOT NULL,
+    memo TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tx_splits_parent ON transaction_splits(user_id, parent_tx_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_tx_splits_user_cat ON transaction_splits(user_id, category_id);
+
 CREATE TABLE IF NOT EXISTS chat_threads (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -295,8 +312,32 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
     ensure_columns(conn, "usage_logs", (("cost_usd", "REAL NOT NULL DEFAULT 0.0"),))
 
 
+def _migrate_v2_transaction_splits(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS transaction_splits (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            parent_tx_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+            entity_scope TEXT NOT NULL DEFAULT 'personal',
+            flow_kind TEXT NOT NULL DEFAULT 'expense',
+            is_one_off INTEGER NOT NULL DEFAULT 0,
+            amount_usd REAL NOT NULL,
+            memo TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tx_splits_parent ON transaction_splits(user_id, parent_tx_id, sort_order);
+        CREATE INDEX IF NOT EXISTS idx_tx_splits_user_cat ON transaction_splits(user_id, category_id);
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "add_transaction_splits", _migrate_v2_transaction_splits),
 )
 
 

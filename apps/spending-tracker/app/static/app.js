@@ -22,6 +22,7 @@ import {
   wireDialogEvents,
 } from "./js/modals/dialogs.js";
 import { openInspectRowsDialog, openMerchantDrilldown, wireInspectEvents } from "./js/modals/inspect.js";
+import { openSplitDialog, wireSplitDialogEvents } from "./js/modals/split.js";
 import { offlineQueue, syncOfflineQueue, updateOfflineUi } from "./js/offline.js";
 import {
   TAB_ORDER,
@@ -154,6 +155,7 @@ Object.assign(actions, {
   openRuleDialogFromRule,
   openRuleDialogFromTx,
   openAddTransactionDialog,
+  openSplitDialog,
   openMerchantDrilldown,
   openInspectRowsDialog,
 });
@@ -370,6 +372,7 @@ function wireEvents() {
   wireImportEvents();
   wireSettingsEvents();
   wireDialogEvents();
+  wireSplitDialogEvents();
   wireInspectEvents();
   wireAdvisorEvents();
 }

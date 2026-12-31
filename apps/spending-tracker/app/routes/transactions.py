@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from app.analytics import compute_overview
+from app.analytics import compute_overview, expand_split_transactions
 from app.duplicate_reviewer import DuplicateReviewError
 from app.extractor import HELIUM_MODEL, MAX_EXTRACT_BYTES, ExtractionError
 from app.parsers import is_generic_rule_pattern, normalize_merchant
@@ -49,9 +49,23 @@ class TransactionUpdateRequest(BaseModel):
     entity_scope: str | None = None
     is_one_off: bool | None = None
     triage_reviewed: bool | None = None
+    manual_lock: bool | None = None
     memo: str | None = None
     save_as_rule: bool = False
     rule_pattern: str = ""
+
+
+class TransactionSplitItem(BaseModel):
+    category_id: str | None = None
+    entity_scope: str = Field(default="")
+    flow_kind: str = Field(default="")
+    is_one_off: bool = False
+    amount_usd: float
+    memo: str = Field(default="", max_length=400)
+
+
+class TransactionSplitsPutRequest(BaseModel):
+    splits: list[TransactionSplitItem] = Field(..., min_length=2, max_length=25)
 
 
 class TransactionBulkUpdateRequest(BaseModel):
@@ -296,6 +310,39 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         db.prune_resolved_ai_suggestions(user["id"])
         return {"transaction": tx, "rule": created_rule, "reapplied_count": reapplied}
 
+    @router.get("/api/transactions/{tx_id}/splits")
+    def get_transaction_splits(tx_id: str, user: dict[str, Any] = user_dep) -> dict[str, Any]:
+        tx = db.get_transaction(user["id"], tx_id)
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found.")
+        return {"transaction": tx, "splits": tx.get("splits") or []}
+
+    @router.put("/api/transactions/{tx_id}/splits")
+    def put_transaction_splits(
+        tx_id: str,
+        body: TransactionSplitsPutRequest,
+        user: dict[str, Any] = user_dep,
+    ) -> dict[str, Any]:
+        try:
+            tx = db.replace_transaction_splits(
+                user["id"],
+                tx_id,
+                [item.model_dump() for item in body.splits],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found.")
+        db.prune_resolved_ai_suggestions(user["id"])
+        return {"transaction": tx, "splits": tx.get("splits") or []}
+
+    @router.delete("/api/transactions/{tx_id}/splits")
+    def delete_transaction_splits(tx_id: str, user: dict[str, Any] = user_dep) -> dict[str, Any]:
+        tx, deleted_count = db.delete_transaction_splits(user["id"], tx_id)
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found.")
+        return {"transaction": tx, "deleted_count": deleted_count}
+
     @router.post("/api/transactions/bulk-update")
     def bulk_update_transactions(
         body: TransactionBulkUpdateRequest,
@@ -373,6 +420,29 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
                 max_amount=max_amount,
                 limit=25000,
             )
+            expanded_rows = expand_split_transactions(rows)
+            q_low = search.strip().lower()
+            filtered_export: list[dict[str, Any]] = []
+            for t in expanded_rows:
+                if scope in {"personal", "llc"} and t.get("entity_scope") != scope:
+                    continue
+                if category_id == "__uncategorized__":
+                    if t.get("category_id") is not None or t.get("flow_kind") not in {"expense", "refund"}:
+                        continue
+                elif category_id and t.get("category_id") != category_id:
+                    continue
+                if flow_kind and t.get("flow_kind") != flow_kind:
+                    continue
+                if only_uncategorized and (t.get("category_id") is not None or t.get("flow_kind") not in {"expense", "refund"}):
+                    continue
+                if only_one_off and not t.get("is_one_off"):
+                    continue
+                if q_low and t.get("is_split_child"):
+                    hay = f"{t.get('merchant_name') or ''} {t.get('raw_description') or ''} {t.get('memo') or ''} {t.get('category_name') or ''}".lower()
+                    if q_low not in hay:
+                        continue
+                filtered_export.append(t)
+
             buf = io.StringIO()
             writer = csv.writer(buf)
             writer.writerow(
@@ -389,7 +459,7 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
                     "Raw Description",
                 ]
             )
-            for t in rows:
+            for t in filtered_export:
                 writer.writerow(
                     sanitize_csv_row(
                         [
@@ -435,9 +505,10 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
         win_from = ov.get("date_from") or ""
         win_to = ov.get("date_to") or ""
+        expanded_all = expand_split_transactions(all_txs)
         in_win = [
             t
-            for t in all_txs
+            for t in expanded_all
             if (not win_from or t["tx_date"] >= win_from) and (not win_to or t["tx_date"] <= win_to)
         ]
         tax_rows = [t for t in in_win if t.get("flow_kind") == "tax"]

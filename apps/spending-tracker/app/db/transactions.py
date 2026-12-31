@@ -83,7 +83,51 @@ class TransactionsMixin(BaseDatabase):
         d["triage_dismissed"] = isinstance(raw_tr, int) and not isinstance(raw_tr, bool) and raw_tr >= 2
         d["triage_reviewed"] = bool(raw_tr)
         d["manual_lock"] = bool(d.get("manual_lock"))
+        d.setdefault("splits", [])
+        d["is_split"] = bool(d["splits"])
         return d
+
+    @staticmethod
+    def _hydrate_split(d: dict[str, Any]) -> dict[str, Any]:
+        d["is_one_off"] = bool(d.get("is_one_off"))
+        d["amount_usd"] = round(float(d.get("amount_usd") or 0.0), 2)
+        d["sort_order"] = int(d.get("sort_order") or 0)
+        return d
+
+    def _attach_splits_in_conn(
+        self,
+        conn: Any,
+        user_id: str,
+        txs: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not txs:
+            return txs
+        tx_ids = [str(t["id"]) for t in txs if t.get("id")]
+        by_parent: dict[str, list[dict[str, Any]]] = {}
+        for idx in range(0, len(tx_ids), 400):
+            chunk = tx_ids[idx : idx + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT s.*,
+                       c.name AS category_name,
+                       c.slug AS category_slug,
+                       c.color AS category_color
+                FROM transaction_splits s
+                LEFT JOIN categories c ON c.id = s.category_id
+                WHERE s.user_id = ? AND s.parent_tx_id IN ({placeholders})
+                ORDER BY s.sort_order ASC, s.created_at ASC
+                """,
+                [user_id, *chunk],
+            ).fetchall()
+            for r in rows:
+                item = self._hydrate_split(dict(r))
+                by_parent.setdefault(str(item["parent_tx_id"]), []).append(item)
+        for t in txs:
+            splits = by_parent.get(str(t["id"]), [])
+            t["splits"] = splits
+            t["is_split"] = bool(splits)
+        return txs
 
     def create_import_and_insert_transactions(
         self,
@@ -209,7 +253,71 @@ class TransactionsMixin(BaseDatabase):
             return {"deleted_imports": imp_cur.rowcount, "deleted_transactions": tx_cur.rowcount}
 
     @staticmethod
+    def _build_split_level_clauses(
+        alias: str,
+        *,
+        scope: str = "combined",
+        category_id: str = "",
+        flow_kind: str = "",
+        only_uncategorized: bool = False,
+        only_one_off: bool = False,
+    ) -> tuple[list[str], list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope in {"personal", "llc"}:
+            clauses.append(f"{alias}.entity_scope = ?")
+            params.append(scope)
+        if category_id == "__uncategorized__":
+            clauses.append(f"{alias}.category_id IS NULL AND {alias}.flow_kind IN ('expense', 'refund')")
+        elif category_id:
+            clauses.append(f"{alias}.category_id = ?")
+            params.append(category_id)
+        if flow_kind:
+            clauses.append(f"{alias}.flow_kind = ?")
+            params.append(flow_kind)
+        if only_uncategorized:
+            clauses.append(f"{alias}.category_id IS NULL AND {alias}.flow_kind IN ('expense', 'refund')")
+        if only_one_off:
+            clauses.append(f"{alias}.is_one_off = 1")
+        return clauses, params
+
+    @classmethod
+    def _build_parent_only_filters(
+        cls,
+        user_id: str,
+        *,
+        account_id: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        merchant_key: str = "",
+        min_amount: float | None = None,
+        max_amount: float | None = None,
+    ) -> tuple[str, list[Any]]:
+        where = " WHERE t.user_id = ?"
+        params: list[Any] = [user_id]
+        if account_id:
+            where += " AND t.account_id = ?"
+            params.append(account_id)
+        if date_from:
+            where += " AND t.tx_date >= ?"
+            params.append(date_from)
+        if date_to:
+            where += " AND t.tx_date <= ?"
+            params.append(date_to)
+        if merchant_key:
+            where += " AND t.merchant_key = ?"
+            params.append(merchant_key)
+        if min_amount is not None:
+            where += " AND ABS(t.amount_usd) >= ?"
+            params.append(float(min_amount))
+        if max_amount is not None:
+            where += " AND ABS(t.amount_usd) <= ?"
+            params.append(float(max_amount))
+        return where, params
+
+    @classmethod
     def _build_tx_filters(
+        cls,
         user_id: str,
         *,
         scope: str = "combined",
@@ -225,45 +333,56 @@ class TransactionsMixin(BaseDatabase):
         min_amount: float | None = None,
         max_amount: float | None = None,
     ) -> tuple[str, list[Any]]:
-        where = " WHERE t.user_id = ?"
-        params: list[Any] = [user_id]
-        if scope in {"personal", "llc"}:
-            where += " AND t.entity_scope = ?"
-            params.append(scope)
-        if account_id:
-            where += " AND t.account_id = ?"
-            params.append(account_id)
-        if category_id == "__uncategorized__":
-            where += " AND t.category_id IS NULL AND t.flow_kind IN ('expense', 'refund')"
-        elif category_id:
-            where += " AND t.category_id = ?"
-            params.append(category_id)
-        if flow_kind:
-            where += " AND t.flow_kind = ?"
-            params.append(flow_kind)
-        if date_from:
-            where += " AND t.tx_date >= ?"
-            params.append(date_from)
-        if date_to:
-            where += " AND t.tx_date <= ?"
-            params.append(date_to)
-        if only_uncategorized:
-            where += " AND t.category_id IS NULL AND t.flow_kind IN ('expense', 'refund')"
-        if merchant_key:
-            where += " AND t.merchant_key = ?"
-            params.append(merchant_key)
-        if only_one_off:
-            where += " AND t.is_one_off = 1"
-        if min_amount is not None:
-            where += " AND ABS(t.amount_usd) >= ?"
-            params.append(float(min_amount))
-        if max_amount is not None:
-            where += " AND ABS(t.amount_usd) <= ?"
-            params.append(float(max_amount))
+        where, params = cls._build_parent_only_filters(
+            user_id,
+            account_id=account_id,
+            date_from=date_from,
+            date_to=date_to,
+            merchant_key=merchant_key,
+            min_amount=min_amount,
+            max_amount=max_amount,
+        )
+        parent_split_clauses, parent_split_params = cls._build_split_level_clauses(
+            "t",
+            scope=scope,
+            category_id=category_id,
+            flow_kind=flow_kind,
+            only_uncategorized=only_uncategorized,
+            only_one_off=only_one_off,
+        )
+        if parent_split_clauses:
+            child_clauses, child_params = cls._build_split_level_clauses(
+                "sp",
+                scope=scope,
+                category_id=category_id,
+                flow_kind=flow_kind,
+                only_uncategorized=only_uncategorized,
+                only_one_off=only_one_off,
+            )
+            parent_expr = " AND ".join(parent_split_clauses)
+            child_expr = " AND ".join(child_clauses)
+            where += (
+                " AND ("
+                f"(NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.user_id = t.user_id AND sp.parent_tx_id = t.id) AND {parent_expr})"
+                f" OR EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.user_id = t.user_id AND sp.parent_tx_id = t.id AND {child_expr})"
+                ")"
+            )
+            params.extend(parent_split_params)
+            params.extend(child_params)
         if search.strip():
             like = f"%{search.strip()}%"
-            where += " AND (t.merchant_name LIKE ? OR t.raw_description LIKE ? OR t.memo LIKE ? OR COALESCE(c.name, '') LIKE ?)"
-            params.extend([like, like, like, like])
+            where += (
+                " AND ("
+                "t.merchant_name LIKE ? OR t.raw_description LIKE ? OR t.memo LIKE ?"
+                " OR (NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.user_id = t.user_id AND sp.parent_tx_id = t.id) AND COALESCE(c.name, '') LIKE ?)"
+                " OR EXISTS ("
+                "SELECT 1 FROM transaction_splits sp LEFT JOIN categories sc ON sc.id = sp.category_id "
+                "WHERE sp.user_id = t.user_id AND sp.parent_tx_id = t.id "
+                "AND (sp.memo LIKE ? OR COALESCE(sc.name, '') LIKE ?)"
+                ")"
+                ")"
+            )
+            params.extend([like, like, like, like, like, like])
         return where, params
 
     @staticmethod
@@ -298,7 +417,7 @@ class TransactionsMixin(BaseDatabase):
         min_amount: float | None = None,
         max_amount: float | None = None,
     ) -> dict[str, Any]:
-        where, params = self._build_tx_filters(
+        count_where, count_params = self._build_tx_filters(
             user_id,
             scope=scope,
             account_id=account_id,
@@ -313,26 +432,95 @@ class TransactionsMixin(BaseDatabase):
             min_amount=min_amount,
             max_amount=max_amount,
         )
+        parent_base_where, parent_base_params = self._build_parent_only_filters(
+            user_id,
+            account_id=account_id,
+            date_from=date_from,
+            date_to=date_to,
+            merchant_key=merchant_key,
+            min_amount=min_amount,
+            max_amount=max_amount,
+        )
+        # Branch 1: unsplit parent rows
+        unsplit_where = parent_base_where + " AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.user_id = t.user_id AND sp.parent_tx_id = t.id)"
+        unsplit_params = list(parent_base_params)
+        p_clauses, p_params = self._build_split_level_clauses(
+            "t",
+            scope=scope,
+            category_id=category_id,
+            flow_kind=flow_kind,
+            only_uncategorized=only_uncategorized,
+            only_one_off=only_one_off,
+        )
+        if p_clauses:
+            unsplit_where += " AND " + " AND ".join(p_clauses)
+            unsplit_params.extend(p_params)
+        if search.strip():
+            like = f"%{search.strip()}%"
+            unsplit_where += " AND (t.merchant_name LIKE ? OR t.raw_description LIKE ? OR t.memo LIKE ? OR COALESCE(c.name, '') LIKE ?)"
+            unsplit_params.extend([like, like, like, like])
+
+        # Branch 2: split child slices (parent row excluded to prevent double-counting)
+        split_where = parent_base_where
+        split_params = list(parent_base_params)
+        s_clauses, s_params = self._build_split_level_clauses(
+            "sp",
+            scope=scope,
+            category_id=category_id,
+            flow_kind=flow_kind,
+            only_uncategorized=only_uncategorized,
+            only_one_off=only_one_off,
+        )
+        if s_clauses:
+            split_where += " AND " + " AND ".join(s_clauses)
+            split_params.extend(s_params)
+        if search.strip():
+            like = f"%{search.strip()}%"
+            split_where += " AND (t.merchant_name LIKE ? OR t.raw_description LIKE ? OR t.memo LIKE ? OR sp.memo LIKE ? OR COALESCE(sc.name, '') LIKE ?)"
+            split_params.extend([like, like, like, like, like])
+
         with self._conn() as conn:
-            row = conn.execute(
+            cnt_row = conn.execute(
                 f"""
-                SELECT COUNT(*) AS cnt,
-                       COALESCE(SUM(CASE WHEN t.flow_kind IN ('expense', 'refund') THEN -t.amount_usd ELSE 0.0 END), 0.0) AS net_spend_usd,
-                       COALESCE(SUM(CASE WHEN t.amount_usd < 0 THEN -t.amount_usd ELSE 0.0 END), 0.0) AS outflows_usd,
-                       COALESCE(SUM(CASE WHEN t.amount_usd > 0 THEN t.amount_usd ELSE 0.0 END), 0.0) AS inflows_usd,
-                       COALESCE(AVG(CASE WHEN t.flow_kind = 'expense' AND t.amount_usd < 0 THEN -t.amount_usd END), 0.0) AS avg_expense_usd,
-                       COALESCE(SUM(CASE WHEN t.flow_kind = 'expense' AND t.amount_usd < 0 THEN 1 ELSE 0 END), 0) AS expense_count,
-                       COALESCE(SUM(t.amount_usd), 0.0) AS net_cashflow_usd
+                SELECT COUNT(*) AS cnt
                 FROM transactions t
                 JOIN accounts a ON a.id = t.account_id
                 LEFT JOIN categories c ON c.id = t.category_id
-                {where}
+                {count_where}
                 """,
-                params,
+                count_params,
+            ).fetchone()
+            total_count = int(cnt_row["cnt"] or 0) if cnt_row else 0
+
+            row = conn.execute(
+                f"""
+                WITH eff AS (
+                    SELECT t.amount_usd AS amount_usd, t.flow_kind AS flow_kind
+                    FROM transactions t
+                    JOIN accounts a ON a.id = t.account_id
+                    LEFT JOIN categories c ON c.id = t.category_id
+                    {unsplit_where}
+                    UNION ALL
+                    SELECT sp.amount_usd AS amount_usd, sp.flow_kind AS flow_kind
+                    FROM transaction_splits sp
+                    JOIN transactions t ON t.id = sp.parent_tx_id AND t.user_id = sp.user_id
+                    JOIN accounts a ON a.id = t.account_id
+                    LEFT JOIN categories sc ON sc.id = sp.category_id
+                    {split_where}
+                )
+                SELECT COALESCE(SUM(CASE WHEN flow_kind IN ('expense', 'refund') THEN -amount_usd ELSE 0.0 END), 0.0) AS net_spend_usd,
+                       COALESCE(SUM(CASE WHEN amount_usd < 0 THEN -amount_usd ELSE 0.0 END), 0.0) AS outflows_usd,
+                       COALESCE(SUM(CASE WHEN amount_usd > 0 THEN amount_usd ELSE 0.0 END), 0.0) AS inflows_usd,
+                       COALESCE(AVG(CASE WHEN flow_kind = 'expense' AND amount_usd < 0 THEN -amount_usd END), 0.0) AS avg_expense_usd,
+                       COALESCE(SUM(CASE WHEN flow_kind = 'expense' AND amount_usd < 0 THEN 1 ELSE 0 END), 0) AS expense_count,
+                       COALESCE(SUM(amount_usd), 0.0) AS net_cashflow_usd
+                FROM eff
+                """,
+                [*unsplit_params, *split_params],
             ).fetchone()
             if not row:
                 return {
-                    "total_count": 0,
+                    "total_count": total_count,
                     "net_spend_usd": 0.0,
                     "outflows_usd": 0.0,
                     "inflows_usd": 0.0,
@@ -341,7 +529,7 @@ class TransactionsMixin(BaseDatabase):
                     "net_cashflow_usd": 0.0,
                 }
             return {
-                "total_count": int(row["cnt"] or 0),
+                "total_count": total_count,
                 "net_spend_usd": round(float(row["net_spend_usd"] or 0.0), 2),
                 "outflows_usd": round(float(row["outflows_usd"] or 0.0), 2),
                 "inflows_usd": round(float(row["inflows_usd"] or 0.0), 2),
@@ -438,7 +626,8 @@ class TransactionsMixin(BaseDatabase):
                 LIMIT ? OFFSET ?
             """
             params.extend([limit, offset])
-            return [self._hydrate_tx(dict(r)) for r in conn.execute(sql, params).fetchall()]
+            txs = [self._hydrate_tx(dict(r)) for r in conn.execute(sql, params).fetchall()]
+            return self._attach_splits_in_conn(conn, user_id, txs)
 
     def create_manual_transaction(
         self,
@@ -534,7 +723,152 @@ class TransactionsMixin(BaseDatabase):
                 """,
                 (tx_id, user_id),
             ).fetchone()
-            return self._hydrate_tx(dict(row)) if row else None
+            if not row:
+                return None
+            tx = self._hydrate_tx(dict(row))
+            self._attach_splits_in_conn(conn, user_id, [tx])
+            return tx
+
+    def get_transaction_splits(self, user_id: str, tx_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*,
+                       c.name AS category_name,
+                       c.slug AS category_slug,
+                       c.color AS category_color
+                FROM transaction_splits s
+                LEFT JOIN categories c ON c.id = s.category_id
+                WHERE s.user_id = ? AND s.parent_tx_id = ?
+                ORDER BY s.sort_order ASC, s.created_at ASC
+                """,
+                (user_id, tx_id),
+            ).fetchall()
+            return [self._hydrate_split(dict(r)) for r in rows]
+
+    def replace_transaction_splits(
+        self,
+        user_id: str,
+        tx_id: str,
+        splits: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if len(splits) < 2:
+            raise ValueError("A split transaction requires at least 2 lines.")
+        if len(splits) > 25:
+            raise ValueError("A transaction can have at most 25 split lines.")
+        now = utc_now()
+        with self.transaction() as conn:
+            parent = conn.execute(
+                "SELECT id, amount_usd, flow_kind, entity_scope FROM transactions WHERE id = ? AND user_id = ?",
+                (tx_id, user_id),
+            ).fetchone()
+            if not parent:
+                return None
+            parent_cents = int(round(float(parent["amount_usd"]) * 100))
+            if parent_cents == 0:
+                raise ValueError("Cannot split a $0.00 transaction.")
+
+            cat_rows = conn.execute(
+                "SELECT id, entity_scope FROM categories WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            cat_scope_by_id = {str(r["id"]): str(r["entity_scope"] or "personal") for r in cat_rows}
+
+            prepared: list[tuple[Any, ...]] = []
+            sum_cents = 0
+            for idx, leg in enumerate(splits):
+                raw_amt = float(leg.get("amount_usd") or 0.0)
+                leg_cents = int(round(raw_amt * 100))
+                if leg_cents == 0:
+                    raise ValueError(f"Split line {idx + 1} must have a non-zero amount.")
+                if (leg_cents > 0) != (parent_cents > 0):
+                    raise ValueError(
+                        f"Split line {idx + 1} amount must have the same sign as the parent bank transaction."
+                    )
+                sum_cents += leg_cents
+
+                fkind_raw = str(leg.get("flow_kind") or parent["flow_kind"] or "expense").strip().lower()
+                fkind = fkind_raw if fkind_raw in {"expense", "tax", "transfer", "income", "refund"} else "expense"
+
+                raw_cat = leg.get("category_id")
+                cat_id = None if (fkind in {"transfer", "tax", "income"} or raw_cat in (None, "")) else str(raw_cat)
+                if cat_id and cat_id not in cat_scope_by_id:
+                    raise ValueError(f"Category '{cat_id}' not found.")
+
+                escope_raw = str(leg.get("entity_scope") or "").strip().lower()
+                if escope_raw in {"personal", "llc"}:
+                    escope = escope_raw
+                elif cat_id and cat_scope_by_id.get(cat_id) in {"personal", "llc"}:
+                    escope = cat_scope_by_id[cat_id]
+                else:
+                    escope = "llc" if parent["entity_scope"] == "llc" else "personal"
+
+                is_one_off = 1 if leg.get("is_one_off") else 0
+                memo = str(leg.get("memo") or "").strip()[:400]
+                prepared.append(
+                    (
+                        new_id("spl"),
+                        user_id,
+                        tx_id,
+                        cat_id,
+                        escope,
+                        fkind,
+                        is_one_off,
+                        round(leg_cents / 100.0, 2),
+                        memo,
+                        idx,
+                        now,
+                        now,
+                    )
+                )
+
+            if sum_cents != parent_cents:
+                diff_usd = (parent_cents - sum_cents) / 100.0
+                raise ValueError(
+                    f"Split lines must sum exactly to {parent_cents / 100.0:.2f} "
+                    f"(got {sum_cents / 100.0:.2f}, off by {diff_usd:+.2f})."
+                )
+
+            conn.execute(
+                "DELETE FROM transaction_splits WHERE user_id = ? AND parent_tx_id = ?",
+                (user_id, tx_id),
+            )
+            conn.executemany(
+                """
+                INSERT INTO transaction_splits (
+                    id, user_id, parent_tx_id, category_id, entity_scope,
+                    flow_kind, is_one_off, amount_usd, memo, sort_order,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                prepared,
+            )
+            # Lock and mark parent reviewed while preserving immutable CSV dedup fingerprint & bank total
+            conn.execute(
+                "UPDATE transactions SET manual_lock = 1, triage_reviewed = 1, updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, tx_id, user_id),
+            )
+        return self.get_transaction(user_id, tx_id)
+
+    def delete_transaction_splits(self, user_id: str, tx_id: str) -> tuple[dict[str, Any] | None, int]:
+        now = utc_now()
+        with self.transaction() as conn:
+            parent = conn.execute(
+                "SELECT id FROM transactions WHERE id = ? AND user_id = ?",
+                (tx_id, user_id),
+            ).fetchone()
+            if not parent:
+                return None, 0
+            cur = conn.execute(
+                "DELETE FROM transaction_splits WHERE user_id = ? AND parent_tx_id = ?",
+                (user_id, tx_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute(
+                    "UPDATE transactions SET updated_at = ? WHERE id = ? AND user_id = ?",
+                    (now, tx_id, user_id),
+                )
+        return self.get_transaction(user_id, tx_id), int(cur.rowcount)
 
     def update_transaction(
         self,
@@ -571,9 +905,12 @@ class TransactionsMixin(BaseDatabase):
             filtered["memo"] = str(patch["memo"]).strip()[:400]
             if filtered["memo"] and mark_manual:
                 filtered["triage_reviewed"] = 1
+        explicit_lock = patch["manual_lock"] if ("manual_lock" in patch and patch["manual_lock"] is not None) else None
+        if explicit_lock is not None:
+            filtered["manual_lock"] = 1 if explicit_lock else 0
         if not filtered:
             return self.get_transaction(user_id, tx_id)
-        if mark_manual:
+        if mark_manual and explicit_lock is None:
             filtered["manual_lock"] = 1
         filtered["updated_at"] = utc_now()
         with self._conn() as conn:

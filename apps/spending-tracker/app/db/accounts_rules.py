@@ -185,6 +185,10 @@ class AccountsRulesMixin(BaseDatabase):
                         (reassign_to_id, user_id, category_id),
                     )
                     conn.execute(
+                        "UPDATE transaction_splits SET category_id = ? WHERE user_id = ? AND category_id = ?",
+                        (reassign_to_id, user_id, category_id),
+                    )
+                    conn.execute(
                         "UPDATE merchant_rules SET category_id = ? WHERE user_id = ? AND category_id = ?",
                         (reassign_to_id, user_id, category_id),
                     )
@@ -212,6 +216,19 @@ class AccountsRulesMixin(BaseDatabase):
                 (user_id,),
             ).fetchall()
             return [self._hydrate_rule(dict(r)) for r in rows]
+
+    def get_rule(self, user_id: str, rule_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT r.*, c.name AS category_name, c.slug AS category_slug, c.color AS category_color
+                FROM merchant_rules r
+                LEFT JOIN categories c ON c.id = r.category_id
+                WHERE r.id = ? AND r.user_id = ?
+                """,
+                (rule_id, user_id),
+            ).fetchone()
+            return self._hydrate_rule(dict(row)) if row else None
 
     def upsert_rule(
         self,

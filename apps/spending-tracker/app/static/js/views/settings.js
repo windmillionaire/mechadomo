@@ -250,7 +250,7 @@ function _renderRulesManagerBody() {
       return false;
     }
     if (q) {
-      const hay = `${r.pattern || ""} ${r.clean_merchant || ""} ${r.category_name || ""} ${r.flow_kind || ""}`.toLowerCase();
+      const hay = `${r.pattern || ""} ${r.clean_merchant || ""} ${r.category_name || ""} ${r.flow_kind || ""} ${r.match_type || ""} ${r.entity_scope || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -325,9 +325,26 @@ function _renderRulesManagerBody() {
     tdPat.dataset.label = "Pattern";
     const pCell = document.createElement("div");
     pCell.className = "rule-pat-cell";
+    const patHead = document.createElement("div");
+    patHead.className = "rule-pat-head";
     const code = document.createElement("code");
     code.textContent = r.pattern;
-    pCell.append(code);
+    patHead.append(code);
+    if (r.match_type && r.match_type !== "contains") {
+      const mtPill = document.createElement("span");
+      mtPill.className = "pill pill-accent";
+      mtPill.textContent = r.match_type === "regex" ? "Regex" : "Exact";
+      patHead.append(mtPill);
+    }
+    const prio = Number(r.priority ?? 100);
+    if (Number.isFinite(prio) && prio !== 100) {
+      const prPill = document.createElement("span");
+      prPill.className = "pill num";
+      prPill.textContent = `P${prio}`;
+      prPill.title = `Rule priority ${prio} (default 100)`;
+      patHead.append(prPill);
+    }
+    pCell.append(patHead);
     if (r.clean_merchant && r.clean_merchant.toLowerCase() !== (r.pattern || "").toLowerCase()) {
       const cl = document.createElement("span");
       cl.className = "rule-clean-name";
@@ -353,6 +370,23 @@ function _renderRulesManagerBody() {
     pillLabel.textContent = r.category_name || formatBadgeLabel(r.flow_kind) || "Rule";
     pill.append(pillLabel);
     mCell.append(tbIcon("arrow-right", "sm"), pill);
+    if (r.entity_scope) {
+      const forcePill = document.createElement("span");
+      forcePill.className = `pill ${r.entity_scope === "llc" ? "pill-llc" : ""}`;
+      forcePill.textContent = `Force ${scopeLabel(r.entity_scope)}`;
+      mCell.append(forcePill);
+    }
+    if (r.is_one_off === true) {
+      const ooPill = document.createElement("span");
+      ooPill.className = "pill pill-warm";
+      ooPill.textContent = "One-off";
+      mCell.append(ooPill);
+    } else if (r.is_one_off === false) {
+      const blPill = document.createElement("span");
+      blPill.className = "pill";
+      blPill.textContent = "Baseline";
+      mCell.append(blPill);
+    }
     tdMap.append(mCell);
 
     // Scope

@@ -57,75 +57,142 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
       }
     });
     dBox.append(rawSpan, memoIn);
+
+    const isSplit = Boolean(tx.is_split && Array.isArray(tx.splits) && tx.splits.length >= 2);
+    if (isSplit || tx.manual_lock) {
+      const provRow = document.createElement("div");
+      provRow.className = "inspect-prov-row";
+      if (isSplit) {
+        const spPill = document.createElement("span");
+        spPill.className = "pill pill-accent";
+        spPill.textContent = `Split · ${tx.splits.length}`;
+        provRow.append(spPill);
+      } else if (tx.manual_lock) {
+        const lockPill = document.createElement("span");
+        lockPill.className = "pill pill-warm";
+        lockPill.textContent = "Manual Lock";
+        const unlockBtn = document.createElement("button");
+        unlockBtn.type = "button";
+        unlockBtn.className = "btn btn-sm inspect-release-btn";
+        unlockBtn.textContent = "Release Lock";
+        unlockBtn.title = "Allow merchant rules to update this transaction";
+        unlockBtn.addEventListener("click", async () => {
+          unlockBtn.disabled = true;
+          try {
+            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { manual_lock: false } });
+            tx.manual_lock = false;
+            inspectDirty = true;
+            provRow.remove();
+            statusEl.textContent = "Released manual lock.";
+          } catch (err) {
+            unlockBtn.disabled = false;
+            showToast(err.message, { tone: "danger" });
+          }
+        });
+        provRow.append(lockPill, unlockBtn);
+      }
+      dBox.append(provRow);
+    }
     tdDesc.append(dBox);
 
     const tdCat = document.createElement("td");
     tdCat.dataset.label = "Category";
-    const picker = createCategoryPicker({
-      options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
-      value: tx.category_id || "",
-      ariaLabel: `Category for ${tx.raw_description}`,
-      onChange: async (newVal, _opt, changed) => {
-        if (!changed) return;
-        try {
-          await api(`/api/transactions/${tx.id}`, {
-            method: "PATCH",
-            body: { category_id: newVal || null },
-          });
-          inspectDirty = true;
-          statusEl.textContent = "Saved category.";
-        } catch (err) {
-          showToast(err.message);
-        }
-      },
-    });
-    tdCat.append(picker);
+    if (isSplit) {
+      const editSplitBtn = document.createElement("button");
+      editSplitBtn.type = "button";
+      editSplitBtn.className = "btn btn-sm";
+      editSplitBtn.textContent = `Edit ${tx.splits.length}-way Split`;
+      editSplitBtn.addEventListener("click", () => {
+        closeDialog($("inspect-rows-dialog"));
+        actions.openSplitDialog(tx);
+      });
+      tdCat.append(editSplitBtn);
+    } else {
+      const picker = createCategoryPicker({
+        options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
+        value: tx.category_id || "",
+        ariaLabel: `Category for ${tx.raw_description}`,
+        onChange: async (newVal, _opt, changed) => {
+          if (!changed) return;
+          try {
+            await api(`/api/transactions/${tx.id}`, {
+              method: "PATCH",
+              body: { category_id: newVal || null },
+            });
+            inspectDirty = true;
+            statusEl.textContent = "Saved category.";
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      });
+      tdCat.append(picker);
+    }
 
     const tdFlow = document.createElement("td");
     tdFlow.dataset.label = "Flow";
     const fWrap = document.createElement("div");
     fWrap.className = "tx-flow-row";
-    const flowSel = document.createElement("select");
-    flowSel.className = "inline-select";
-    flowSel.setAttribute("aria-label", `Flow for ${tx.raw_description}`);
-    for (const [val, lbl] of [
-      ["expense", "Expense"],
-      ["tax", "Tax"],
-      ["transfer", "Transfer"],
-      ["income", "Income"],
-      ["refund", "Refund"],
-    ]) {
-      const opt = new Option(lbl, val);
-      if (tx.flow_kind === val) opt.selected = true;
-      flowSel.append(opt);
-    }
-    flowSel.addEventListener("change", async () => {
-      try {
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: flowSel.value } });
-        inspectDirty = true;
-        statusEl.textContent = `Updated flow to ${flowSel.value}.`;
-      } catch (err) {
-        showToast(err.message);
+    if (!isSplit) {
+      const flowSel = document.createElement("select");
+      flowSel.className = "inline-select";
+      flowSel.setAttribute("aria-label", `Flow for ${tx.raw_description}`);
+      for (const [val, lbl] of [
+        ["expense", "Expense"],
+        ["tax", "Tax"],
+        ["transfer", "Transfer"],
+        ["income", "Income"],
+        ["refund", "Refund"],
+      ]) {
+        const opt = new Option(lbl, val);
+        if (tx.flow_kind === val) opt.selected = true;
+        flowSel.append(opt);
       }
-    });
+      flowSel.addEventListener("change", async () => {
+        try {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: flowSel.value } });
+          inspectDirty = true;
+          statusEl.textContent = `Updated flow to ${flowSel.value}.`;
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
 
-    const oneOffBtn = document.createElement("button");
-    oneOffBtn.type = "button";
-    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
-    oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
-    oneOffBtn.style.cursor = "pointer";
-    oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
-    oneOffBtn.addEventListener("click", async () => {
-      tx.is_one_off = !tx.is_one_off;
+      const oneOffBtn = document.createElement("button");
+      oneOffBtn.type = "button";
       oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
       oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
+      oneOffBtn.style.cursor = "pointer";
       oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
-      await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: tx.is_one_off } });
-      inspectDirty = true;
-      statusEl.textContent = tx.is_one_off ? "Flagged as one-off." : "Cleared one-off flag.";
-    });
+      oneOffBtn.addEventListener("click", async () => {
+        tx.is_one_off = !tx.is_one_off;
+        oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+        oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
+        oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: tx.is_one_off } });
+        inspectDirty = true;
+        statusEl.textContent = tx.is_one_off ? "Flagged as one-off." : "Cleared one-off flag.";
+      });
 
-    fWrap.append(flowSel, oneOffBtn);
+      fWrap.append(flowSel, oneOffBtn);
+
+      if (Math.abs(Number(tx.amount_usd || 0)) >= 0.01) {
+        const spBtn = document.createElement("button");
+        spBtn.type = "button";
+        spBtn.className = "btn btn-sm";
+        spBtn.textContent = "Split";
+        spBtn.addEventListener("click", () => {
+          closeDialog($("inspect-rows-dialog"));
+          actions.openSplitDialog(tx);
+        });
+        fWrap.append(spBtn);
+      }
+    } else {
+      const note = document.createElement("span");
+      note.className = "muted";
+      note.textContent = "Allocated by split lines";
+      fWrap.append(note);
+    }
     tdFlow.append(fWrap);
 
     const tdAmt = document.createElement("td");

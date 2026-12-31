@@ -65,6 +65,8 @@ export function syncEntityLabels() {
   if (catScopeOpt) catScopeOpt.textContent = lbl;
   const ruleScopeOpt = $("rule-acct-scope-llc-opt");
   if (ruleScopeOpt) ruleScopeOpt.textContent = `${lbl} Only`;
+  const ruleEntityScopeOpt = $("rule-entity-scope-llc-opt");
+  if (ruleEntityScopeOpt) ruleEntityScopeOpt.textContent = `Force ${lbl}`;
   const txAddLlcOpt = $("tx-add-scope-llc-opt");
   if (txAddLlcOpt) txAddLlcOpt.textContent = lbl;
   const bulkLlcBtn = $("tx-bulk-scope-llc-btn");

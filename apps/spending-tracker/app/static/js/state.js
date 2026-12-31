@@ -15,7 +15,18 @@ export const state = {
   customFrom: "",
   customTo: "",
   trendMode: "baseline",
+  trendView: "chart",
   selectedTrendMonth: "",
+  ledgerBasis: "total",
+  ledgerOutliers: true,
+  ledgerPageStart: -1,
+  ledgerShowAllMonths: false,
+  ledgerMobOffset: -1,
+  ledgerSelectedCell: null,
+  ledgerSort: {
+    key: "total",
+    direction: "descending",
+  },
   overview: null,
   portfolio: null,
   accounts: [],
@@ -26,6 +37,7 @@ export const state = {
   txTotalCount: 0,
   txSummary: null,
   selectedTxIds: new Set(),
+  expandedSplitTxIds: new Set(),
   pendingCsvRoutes: [],
   txSort: {
     by: "date",
@@ -77,6 +89,7 @@ export const controllers = {
   txBulkCategoryPicker: null,
   ruleCategoryPicker: null,
   txAddCategoryPicker: null,
+  ledgerSortCtrl: null,
 };
 
 // Late-bound cross-module action hooks wired in app.js to keep the ES module graph acyclic.
@@ -106,6 +119,7 @@ export const actions = {
   openRuleDialogFromRule: () => {},
   openRuleDialogFromTx: () => {},
   openAddTransactionDialog: () => {},
+  openSplitDialog: () => {},
   openMerchantDrilldown: async () => {},
   openInspectRowsDialog: async () => {},
 };

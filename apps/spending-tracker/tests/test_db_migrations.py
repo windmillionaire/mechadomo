@@ -26,7 +26,12 @@ def test_spending_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> No
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {
+            str(r["name"])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert "transaction_splits" in tables
 
     with db._conn() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -150,18 +155,75 @@ def test_spending_legacy_user_version_zero_upgrade_backfill_and_idempotency(tmp_
     assert "cost_usd" in _table_cols(db, "usage_logs")
 
     with db._conn() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {
+            str(r["name"])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert "transaction_splits" in tables
         acc_flags = {r["id"]: int(r["is_sample"]) for r in conn.execute("SELECT id, is_sample FROM accounts").fetchall()}
         imp_flags = {r["id"]: int(r["is_sample"]) for r in conn.execute("SELECT id, is_sample FROM imports").fetchall()}
     assert acc_flags == {"acc_s": 1, "acc_r": 0}
     assert imp_flags == {"imp_s": 1, "imp_r": 0}
 
-    # Fast-path idempotency: once at v1, manual changes must not be overwritten by one-time backfill.
+    # Fast-path idempotency: once at v2, manual changes must not be overwritten by one-time backfill.
     with db._conn() as conn:
         conn.execute("UPDATE imports SET is_sample = 0 WHERE id = 'imp_s'")
     db2 = Database(db_path)
     with db2._conn() as conn:
         assert int(conn.execute("SELECT is_sample FROM imports WHERE id = 'imp_s'").fetchone()[0]) == 0
+
+
+def test_spending_v1_to_v2_migration_and_split_cascade(tmp_path: Path) -> None:
+    """Upgrading a pre-existing v1 DB adds transaction_splits idempotently with ON DELETE CASCADE."""
+    db_path = tmp_path / "v1_spending.db"
+    db_seed = Database(db_path)
+    user = db_seed.upsert_user(email="mig@example.com", name="Mig", picture="", role="admin")
+    acc = db_seed.create_account(user["id"], name="Chase Checking", entity_scope="personal")
+    cats = db_seed.list_categories(user["id"])
+    cat_a = cats[0]["id"]
+    cat_b = cats[1]["id"]
+    tx = db_seed.create_manual_transaction(
+        user["id"],
+        account_id=acc["id"],
+        tx_date="2026-04-10",
+        merchant_name="Costco",
+        merchant_key="COSTCO",
+        amount_usd=-200.0,
+        flow_kind="expense",
+        entity_scope="personal",
+        category_id=cat_a,
+    )
+
+    # Simulate a pre-v2 database at PRAGMA user_version = 1 with no transaction_splits table
+    with db_seed._conn() as conn:
+        conn.execute("DROP TABLE transaction_splits")
+        conn.execute("PRAGMA user_version = 1;")
+
+    upgraded = Database(db_path)
+    with upgraded._conn() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        cols = _table_cols(upgraded, "transaction_splits")
+        assert {"id", "user_id", "parent_tx_id", "category_id", "entity_scope", "flow_kind", "is_one_off", "amount_usd", "memo", "sort_order"} <= cols
+
+    # Re-opening is idempotent and supports split inserts + parent delete cascade
+    upgraded_again = Database(db_path)
+    split_tx = upgraded_again.replace_transaction_splits(
+        user["id"],
+        tx["id"],
+        [
+            {"category_id": cat_a, "entity_scope": "personal", "flow_kind": "expense", "is_one_off": False, "amount_usd": -120.0, "memo": "Groceries"},
+            {"category_id": cat_b, "entity_scope": "personal", "flow_kind": "expense", "is_one_off": False, "amount_usd": -80.0, "memo": "Supplies"},
+        ],
+    )
+    assert split_tx is not None and split_tx["is_split"] is True
+    assert len(split_tx["splits"]) == 2
+    assert len(upgraded_again.get_transaction_splits(user["id"], tx["id"])) == 2
+
+    assert upgraded_again.delete_transaction(user["id"], tx["id"]) is True
+    with upgraded_again._conn() as conn:
+        rem = conn.execute("SELECT COUNT(*) FROM transaction_splits WHERE parent_tx_id = ?", (tx["id"],)).fetchone()[0]
+    assert int(rem) == 0
 
 
 def test_spending_advisor_store_contract(tmp_path: Path) -> None:
