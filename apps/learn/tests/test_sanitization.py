@@ -255,7 +255,7 @@ globalThis.window = {{
 }};
 globalThis.CSS = {{ supports: () => false }};
 
-const {{ renderSafeSvg, safeExternalUrl }} = await import({json.dumps(dom_uri)});
+const {{ renderSafeSvg, safeExternalUrl, safeThumbnailUrl }} = await import({json.dumps(dom_uri)});
 
 function walkElements(node, out = []) {{
   if (!node || node.nodeType !== 1) return out;
@@ -448,6 +448,17 @@ assert.equal(safeExternalUrl("data:text/html,hi"), "");
 assert.equal(safeExternalUrl("//evil.example/foo"), "");
 assert.equal(safeExternalUrl("/relative/path"), "");
 assert.equal(safeExternalUrl("https://en.wikipedia.org/wiki/SVG"), "https://en.wikipedia.org/wiki/SVG");
+
+// 10. safeThumbnailUrl accepts http(s) and same-origin "/" paths, rejecting unsafe schemes & protocol-relative
+assert.equal(safeThumbnailUrl("https://covers.openlibrary.org/b/id/1-M.jpg"), "https://covers.openlibrary.org/b/id/1-M.jpg");
+assert.equal(safeThumbnailUrl("http://example.com/thumb.png"), "http://example.com/thumb.png");
+assert.equal(safeThumbnailUrl("/api/lessons/lsn_1/media/med_1"), "/api/lessons/lsn_1/media/med_1");
+assert.equal(safeThumbnailUrl("//evil.example/cover.png"), "");
+assert.equal(safeThumbnailUrl("/\\\\evil.example/cover.png"), "");
+assert.equal(safeThumbnailUrl("javascript:alert(1)"), "");
+assert.equal(safeThumbnailUrl("data:image/png;base64,abc"), "");
+assert.equal(safeThumbnailUrl("relative/without-slash.png"), "");
+assert.equal(safeThumbnailUrl("/bad\\npath.png"), "");
 """
 
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)

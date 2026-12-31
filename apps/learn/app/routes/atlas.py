@@ -122,6 +122,8 @@ def api_add_shelf(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    if not body.title.strip():
+        raise HTTPException(status_code=400, detail="Title is required.")
     db = get_db(request)
     item = db.add_shelf_item(
         user["id"],

@@ -341,3 +341,95 @@ def test_section_targeted_share_and_copy_on_open_study_margin_isolation(tmp_path
     assert len(member_refreshed["sections"][1]["expansions"]) == 2
     assert all(e["prompt_focus"] != "Owner follow-up" for e in member_refreshed["sections"][1]["expansions"])
     assert [c["id"] for c in member_refreshed["cards"]] == [mem_card["id"]]
+
+
+def test_polish_learn2_sent_shares_status_opened_at_and_revocation(tmp_path: Path) -> None:
+    """POLISH-LEARN-2: Sent shares endpoint exposes opened_at/dismissed_at/open-link accepts and clean revocation."""
+    settings = replace(
+        make_settings(tmp_path),
+        member_emails=frozenset({"kid1@example.com", "kid2@example.com"}),
+    )
+    app = create_learn_app(settings)
+    signer = LearnTokenSigner(settings.app_secret_key)
+    db = Database(settings.db_path)
+
+    owner = TestClient(app, base_url="http://127.0.0.1:8190")
+    assert owner.post("/api/auth/dev").status_code == 200
+
+    def _client_for(email: str, name: str) -> TestClient:
+        u = db.upsert_user(email=email, name=name, role="member")
+        c = TestClient(app, base_url="http://127.0.0.1:8190")
+        c.cookies.set(signer.cookie_name, signer.sign({"uid": u["id"], "email": email}))
+        return c
+
+    kid1 = _client_for("kid1@example.com", "Kid One")
+    kid2 = _client_for("kid2@example.com", "Kid Two")
+
+    lsn = owner.post("/api/lessons", json={"topic": "Roman Aqueducts", "domain_key": "history"}).json()["lesson"]
+    sec1 = lsn["sections"][1]
+
+    # Initially zero sent shares; non-owner receives 404
+    assert owner.get(f"/api/lessons/{lsn['id']}/shares").json() == {"shares": []}
+    assert kid1.get(f"/api/lessons/{lsn['id']}/shares").status_code == 404
+
+    # 1. Create targeted share anchored to section 2 for both kids + open link share
+    targeted = owner.post(
+        f"/api/lessons/{lsn['id']}/share",
+        json={
+            "recipient_emails": ["kid1@example.com", "kid2@example.com"],
+            "note": "Look at the gradient math",
+            "target_section_id": sec1["id"],
+        },
+    ).json()["share"]
+    assert targeted["target_section_heading"] == sec1["heading"]
+
+    open_link = owner.post(
+        f"/api/lessons/{lsn['id']}/share",
+        json={"recipient_emails": [], "note": "Open household copy"},
+    ).json()["share"]
+
+    # Before anyone opens, both recipients are pending with empty opened_at
+    sent_before = owner.get(f"/api/lessons/{lsn['id']}/shares").json()["shares"]
+    assert len(sent_before) == 2
+    t_before = next(s for s in sent_before if s["id"] == targeted["id"])
+    assert t_before["target_section_heading"] == sec1["heading"]
+    assert f"#share={targeted['id']}" in t_before["share_url"]
+    assert t_before["opened_count"] == 0
+    assert {r["email"]: r["status"] for r in t_before["recipient_statuses"]} == {
+        "kid1@example.com": "pending",
+        "kid2@example.com": "pending",
+    }
+    assert all(r["opened_at"] == "" for r in t_before["recipient_statuses"])
+
+    # 2. kid1 opens targeted share; kid2 dismisses targeted share and opens the open household link
+    opened_res = kid1.post(f"/api/shares/{targeted['id']}/open")
+    assert opened_res.status_code == 200
+    cloned_kid1_id = opened_res.json()["lesson"]["id"]
+
+    assert kid2.post(f"/api/shares/{targeted['id']}/dismiss").status_code == 200
+    assert kid2.post(f"/api/shares/{open_link['id']}/open").status_code == 200
+
+    # Sent shares now accurately report opened_at, dismissed_at, and open_link_accepts
+    sent_after = owner.get(f"/api/lessons/{lsn['id']}/shares").json()["shares"]
+    t_after = next(s for s in sent_after if s["id"] == targeted["id"])
+    by_email = {r["email"]: r for r in t_after["recipient_statuses"]}
+    assert by_email["kid1@example.com"]["status"] == "opened"
+    assert by_email["kid1@example.com"]["opened_at"] != ""
+    assert by_email["kid1@example.com"]["name"] == "Kid One"
+    assert by_email["kid2@example.com"]["status"] == "dismissed"
+    assert by_email["kid2@example.com"]["dismissed_at"] != ""
+    assert t_after["opened_count"] == 1
+
+    o_after = next(s for s in sent_after if s["id"] == open_link["id"])
+    assert o_after["recipient_statuses"] == []
+    assert len(o_after["open_link_accepts"]) == 1
+    assert o_after["open_link_accepts"][0]["email"] == "kid2@example.com"
+    assert o_after["open_link_accepts"][0]["opened_at"] != ""
+    assert o_after["opened_count"] == 1
+
+    # 3. Revoking targeted share removes it from sent list, blocks future opens, preserves kid1's clone
+    assert owner.delete(f"/api/lessons/{lsn['id']}/shares/{targeted['id']}").status_code == 200
+    remaining = owner.get(f"/api/lessons/{lsn['id']}/shares").json()["shares"]
+    assert [s["id"] for s in remaining] == [open_link["id"]]
+    assert kid2.post(f"/api/shares/{targeted['id']}/open").status_code == 404
+    assert kid1.get(f"/api/lessons/{cloned_kid1_id}").status_code == 200

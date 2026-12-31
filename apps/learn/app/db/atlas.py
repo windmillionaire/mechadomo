@@ -4,10 +4,47 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.db.cards import CardsMixin
 from app.db.lessons import LessonsMixin
 from app.db.schema import new_id, utc_now_iso
+
+
+def _has_control_char(text: str) -> bool:
+    return any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in text)
+
+
+def sanitize_shelf_url(raw: str, *, allow_relative: bool = False) -> str:
+    """Validate shelf link/thumbnail URLs: http(s) only, plus optional same-origin `/` paths."""
+    text = str(raw or "").strip()[:500]
+    if not text or _has_control_char(text):
+        return ""
+    if text.startswith("//") or "\\" in text:
+        return ""
+    if allow_relative and text.startswith("/"):
+        return text
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return text
+
+
+def _sanitize_shelf_meta(meta: dict[str, Any] | None) -> dict[str, str]:
+    if not isinstance(meta, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for k, v in meta.items():
+        key = str(k or "").strip()[:40]
+        if not key or v is None:
+            continue
+        val = str(v).strip()[:120]
+        if val:
+            cleaned[key] = val
+    return cleaned
 
 
 class AtlasShelfMixin(LessonsMixin, CardsMixin):
@@ -91,6 +128,9 @@ class AtlasShelfMixin(LessonsMixin, CardsMixin):
         sid = new_id("shf")
         now = utc_now_iso()
         clean_kind = "video" if kind == "video" else "book"
+        clean_url = sanitize_shelf_url(url, allow_relative=False)
+        clean_thumb = sanitize_shelf_url(thumbnail_url, allow_relative=True)
+        clean_meta = _sanitize_shelf_meta(meta)
         with self.connect() as conn:
             # Avoid exact duplicate on title + kind
             existing = conn.execute(
@@ -125,9 +165,9 @@ class AtlasShelfMixin(LessonsMixin, CardsMixin):
                     title.strip()[:220],
                     creator.strip()[:160],
                     why.strip()[:500],
-                    url.strip()[:500],
-                    thumbnail_url.strip()[:500],
-                    json.dumps(meta or {}, ensure_ascii=False),
+                    clean_url,
+                    clean_thumb,
+                    json.dumps(clean_meta, ensure_ascii=False),
                     domain_key.strip().lower() or "general",
                     domain_name.strip() or "General",
                     lesson_id,

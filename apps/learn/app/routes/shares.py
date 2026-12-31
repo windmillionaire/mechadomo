@@ -78,8 +78,13 @@ def api_create_lesson_share(
             target_slug = ""
 
     target_sec = (body.target_section_id or "").strip()
-    if target_sec and not any(s["id"] == target_sec for s in bundle.get("sections", [])):
-        target_sec = ""
+    target_sec_heading = ""
+    if target_sec:
+        matched_sec = next((s for s in bundle.get("sections", []) if s["id"] == target_sec), None)
+        if matched_sec:
+            target_sec_heading = str(matched_sec.get("heading") or "")
+        else:
+            target_sec = ""
 
     # Filter recipients to allowlisted family accounts (link itself still works for any allowlisted user)
     valid_recips = [
@@ -102,7 +107,29 @@ def api_create_lesson_share(
         raise HTTPException(status_code=404, detail="Lesson not found.")
     share_hash = f"#share={share['id']}"
     share["share_url"] = f"{cfg.app_origin.rstrip('/')}/{share_hash}"
+    share["target_section_heading"] = target_sec_heading
     return {"share": share}
+
+
+@router.get("/api/lessons/{lesson_id}/shares")
+def api_list_lesson_shares(
+    lesson_id: str,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    bundle = db.get_lesson_bundle(user["id"], lesson_id)
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Lesson not found.")
+    sec_headings = {str(s["id"]): str(s.get("heading") or "") for s in bundle.get("sections", [])}
+    shares = db.list_lesson_shares(user["id"], lesson_id)
+    origin = cfg.app_origin.rstrip("/")
+    for sh in shares:
+        sh["share_url"] = f"{origin}/#share={sh['id']}"
+        sid = str(sh.get("target_section_id") or "")
+        sh["target_section_heading"] = sec_headings.get(sid, "") if sid else ""
+    return {"shares": shares}
 
 
 @router.get("/api/shares/inbox")

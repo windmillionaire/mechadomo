@@ -258,6 +258,7 @@
                   <span>Explore</span>
                 </button>
                 <div class="reader-nav-right">
+                  <button type="button" id="lesson-print-btn" class="btn btn-ghost btn-sm" title="Print lesson"><span>Print</span></button>
                   <button type="button" id="lesson-delete-btn" class="btn btn-danger-ghost btn-sm" title="Delete lesson"><span>Delete</span></button>
                 </div>
               </div>
@@ -542,16 +543,153 @@
           <!-- Sub-view 2: Reading & Watch Shelf -->
           <div id="atlas-shelf-view" class="atlas-shelf-view" hidden>
             <div class="shelf-filters-row">
-              <div class="tb-chip-bar" id="shelf-kind-filters" role="group" aria-label="Filter shelf by kind">
-                <button type="button" class="tb-chip" data-shelf-kind="" aria-pressed="true"><span>All</span></button>
-                <button type="button" class="tb-chip" data-shelf-kind="book" aria-pressed="false"><span>Books</span></button>
-                <button type="button" class="tb-chip" data-shelf-kind="video" aria-pressed="false"><span>Videos</span></button>
+              <div class="shelf-filter-groups">
+                <div class="tb-chip-bar" id="shelf-kind-filters" role="group" aria-label="Filter shelf by kind">
+                  <button type="button" class="tb-chip" data-shelf-kind="" aria-pressed="true"><span>All</span></button>
+                  <button type="button" class="tb-chip" data-shelf-kind="book" aria-pressed="false"><span>Books</span></button>
+                  <button type="button" class="tb-chip" data-shelf-kind="video" aria-pressed="false"><span>Videos</span></button>
+                </div>
+                <div class="tb-chip-bar" id="shelf-status-filters" role="group" aria-label="Filter shelf by status">
+                  <button type="button" class="tb-chip" data-shelf-status="" aria-pressed="true"><span>All</span></button>
+                  <button type="button" class="tb-chip" data-shelf-status="saved" aria-pressed="false"><span>To Read / Watch</span></button>
+                  <button type="button" class="tb-chip" data-shelf-status="done" aria-pressed="false"><span>Done</span></button>
+                </div>
               </div>
-              <div class="tb-chip-bar" id="shelf-status-filters" role="group" aria-label="Filter shelf by status">
-                <button type="button" class="tb-chip" data-shelf-status="" aria-pressed="true"><span>All</span></button>
-                <button type="button" class="tb-chip" data-shelf-status="saved" aria-pressed="false"><span>To Read / Watch</span></button>
-                <button type="button" class="tb-chip" data-shelf-status="done" aria-pressed="false"><span>Done</span></button>
-              </div>
+              <button
+                type="button"
+                id="shelf-add-toggle-btn"
+                class="btn btn-secondary btn-sm shelf-add-toggle-btn"
+                aria-expanded="false"
+                aria-controls="shelf-add-panel"
+              >
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add item</span>
+              </button>
+            </div>
+            <div id="shelf-add-panel" class="shelf-add-panel" hidden>
+              <form id="shelf-add-form" class="shelf-add-form form-stack" autocomplete="off" aria-label="Add item to shelf">
+                <div class="shelf-add-top">
+                  <div id="shelf-add-kind-toggle" class="tb-segmented" role="group" aria-label="Shelf item type">
+                    <button type="button" id="shelf-add-kind-book" data-add-kind="book" aria-pressed="true"><span>Book</span></button>
+                    <button type="button" id="shelf-add-kind-video" data-add-kind="video" aria-pressed="false"><span>Video</span></button>
+                  </div>
+                  <div class="shelf-add-domain-field">
+                    <label class="visually-hidden" for="shelf-add-domain">Domain</label>
+                    <select id="shelf-add-domain" aria-label="Domain"></select>
+                  </div>
+                </div>
+                <div class="shelf-add-grid">
+                  <div class="shelf-add-field shelf-add-field-full">
+                    <label class="field-label" for="shelf-add-title">Title</label>
+                    <input
+                      id="shelf-add-title"
+                      type="text"
+                      required
+                      maxlength="220"
+                      placeholder="e.g. Ways of Seeing"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="shelf-add-field">
+                    <label class="field-label" for="shelf-add-creator" id="shelf-add-creator-label">Author</label>
+                    <input
+                      id="shelf-add-creator"
+                      type="text"
+                      maxlength="160"
+                      placeholder="e.g. John Berger"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="shelf-add-field">
+                    <label class="field-label" for="shelf-add-meta-primary" id="shelf-add-meta-primary-label">Year</label>
+                    <input
+                      id="shelf-add-meta-primary"
+                      type="text"
+                      maxlength="40"
+                      placeholder="e.g. 1972"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="shelf-add-field">
+                    <label class="field-label" for="shelf-add-angle">Angle (optional)</label>
+                    <input
+                      id="shelf-add-angle"
+                      type="text"
+                      maxlength="50"
+                      placeholder="e.g. Classic, Deep dive"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="shelf-add-field">
+                    <label class="field-label" for="shelf-add-url">Link URL (optional)</label>
+                    <input
+                      id="shelf-add-url"
+                      type="url"
+                      maxlength="500"
+                      placeholder="https://..."
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="shelf-add-field shelf-add-field-full">
+                    <label class="field-label" for="shelf-add-thumb">Cover or thumbnail URL (optional)</label>
+                    <input
+                      id="shelf-add-thumb"
+                      type="text"
+                      maxlength="500"
+                      placeholder="https://... or /path"
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="shelf-add-field shelf-add-field-full">
+                    <label class="field-label" for="shelf-add-note">Personal note (optional)</label>
+                    <textarea
+                      id="shelf-add-note"
+                      rows="2"
+                      maxlength="500"
+                      placeholder="Capture a thought or takeaway..."
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    ></textarea>
+                  </div>
+                </div>
+                <div class="shelf-add-actions">
+                  <button type="button" id="shelf-add-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+                  <button type="submit" id="shelf-add-submit-btn" class="btn btn-primary btn-sm"><span>Save to Shelf</span></button>
+                </div>
+              </form>
             </div>
             <div id="shelf-list" class="shelf-list"></div>
           </div>
@@ -690,6 +828,9 @@
       <div class="tb-dialog-head artifact-head">
         <h2 id="artifact-dialog-title" class="tb-dialog-title artifact-dialog-title">Interactive visual</h2>
         <div class="artifact-head-actions">
+          <button type="button" id="artifact-print-btn" class="btn btn-ghost btn-sm" title="Print interactive visual">
+            <span>Print</span>
+          </button>
           <button type="button" id="artifact-share-btn" class="btn-icon" aria-label="Share interactive visual" title="Share interactive visual">
             <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
           </button>
@@ -784,6 +925,17 @@
             <button type="button" id="share-copy-btn" class="btn btn-secondary btn-sm"><span>Copy</span></button>
           </div>
         </div>
+
+        <details id="share-sent-disclosure" class="tb-disclosure share-sent-drawer" hidden>
+          <summary class="share-sent-summary">
+            <span class="share-sent-summary-left">
+              <tb-icon name="chevron-right" class="share-sent-chevron"></tb-icon>
+              <span>Sent shares</span>
+            </span>
+            <span id="share-sent-count" class="tb-count"><span>0</span></span>
+          </summary>
+          <div id="share-sent-list" class="share-sent-list"></div>
+        </details>
       </div>
       <div class="tb-dialog-foot">
         <button type="button" id="share-cancel-btn" class="btn btn-ghost" commandfor="share-dialog" command="close"><span>Close</span></button>

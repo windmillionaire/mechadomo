@@ -691,3 +691,227 @@ def test_learn3_fsrs_insights_leech_pause_and_atomic_grade_undo(tmp_path: Path) 
     ins_after = client.get("/api/review/insights").json()
     assert ins_after["counts"]["paused"] == 0
     assert ins_after["counts"]["active"] == 4
+
+
+def test_polish_learn1_commonplace_shelf_metadata_notes_and_url_safety(tmp_path: Path) -> None:
+    """POLISH-LEARN-1: Shelf thumbnails, meta_json, editable notes, manual add, lesson links & URL validation."""
+    import json
+    import shutil
+    import subprocess
+
+    from fastapi.testclient import TestClient
+
+    from app.artifact_auth import LearnTokenSigner
+    from app.db import Database
+
+    client, settings = authed_client(tmp_path)
+    lsn = client.post("/api/lessons", json={"topic": "Ways of Seeing", "domain_key": "art"}).json()["lesson"]
+
+    # Whitespace-only title is rejected cleanly
+    assert client.post("/api/shelf", json={"kind": "book", "title": "   "}).status_code == 400
+
+    # Valid external cover + metadata + note + lesson_id
+    book_res = client.post(
+        "/api/shelf",
+        json={
+            "kind": "book",
+            "title": "Ways of Seeing",
+            "creator": "John Berger",
+            "why": "Sharp framing critique.",
+            "url": "https://example.com/ways-of-seeing",
+            "thumbnail_url": "https://covers.openlibrary.org/b/id/12345-M.jpg",
+            "meta": {"year": "1972", "angle": "Definitive classic"},
+            "domain_key": "art",
+            "domain_name": "Art & Visual Culture",
+            "lesson_id": lsn["id"],
+            "note": "Re-read chapter 1 on oil painting and ownership.",
+        },
+    )
+    assert book_res.status_code == 200
+    book = book_res.json()["item"]
+    assert book["thumbnail_url"] == "https://covers.openlibrary.org/b/id/12345-M.jpg"
+    assert book["meta"] == {"year": "1972", "angle": "Definitive classic"}
+    assert book["lesson_id"] == lsn["id"]
+    assert book["lesson_title"] == "Ways of Seeing"
+    assert book["note"] == "Re-read chapter 1 on oil painting and ownership."
+
+    # Same-origin relative thumbnail_url is preserved; unsafe url/thumbnail schemes are stripped
+    rel_res = client.post(
+        "/api/shelf",
+        json={
+            "kind": "video",
+            "title": "Perspective Lecture",
+            "creator": "Smarthistory",
+            "url": "javascript:alert(1)",
+            "thumbnail_url": f"/api/lessons/{lsn['id']}/media/med_1",
+            "meta": {"duration": "14:20", "angle": "Visual breakdown"},
+        },
+    )
+    assert rel_res.status_code == 200
+    rel_item = rel_res.json()["item"]
+    assert rel_item["url"] == ""
+    assert rel_item["thumbnail_url"] == f"/api/lessons/{lsn['id']}/media/med_1"
+    assert rel_item["meta"] == {"duration": "14:20", "angle": "Visual breakdown"}
+
+    bad_thumb_res = client.post(
+        "/api/shelf",
+        json={
+            "kind": "book",
+            "title": "Unsafe Thumb Test",
+            "url": "//evil.example/book",
+            "thumbnail_url": "//evil.example/cover.png",
+        },
+    )
+    assert bad_thumb_res.status_code == 200
+    assert bad_thumb_res.json()["item"]["url"] == ""
+    assert bad_thumb_res.json()["item"]["thumbnail_url"] == ""
+
+    # PATCH note preserves status; PATCH status preserves note; empty string clears note
+    p1 = client.patch(f"/api/shelf/{book['id']}", json={"note": "Updated commonplace reflection."})
+    assert p1.status_code == 200
+    assert p1.json()["item"]["note"] == "Updated commonplace reflection."
+    assert p1.json()["item"]["status"] == "saved"
+
+    p2 = client.patch(f"/api/shelf/{book['id']}", json={"status": "done"})
+    assert p2.status_code == 200
+    assert p2.json()["item"]["status"] == "done"
+    assert p2.json()["item"]["note"] == "Updated commonplace reflection."
+
+    p3 = client.patch(f"/api/shelf/{book['id']}", json={"note": ""})
+    assert p3.status_code == 200
+    assert p3.json()["item"]["note"] == ""
+    assert p3.json()["item"]["status"] == "done"
+
+    # Cross-user lesson_id cannot link to another user's lesson
+    db = Database(settings.db_path)
+    other = db.upsert_user(email="member@example.com", name="Other", role="member")
+    signer = LearnTokenSigner(settings.app_secret_key)
+    other_client = TestClient(client.app, base_url="http://127.0.0.1:8190")
+    other_client.cookies.set(signer.cookie_name, signer.sign({"uid": other["id"], "email": "member@example.com"}))
+    cross = other_client.post(
+        "/api/shelf",
+        json={"kind": "book", "title": "Cross Link Test", "lesson_id": lsn["id"]},
+    ).json()["item"]
+    assert cross["lesson_id"] is None
+
+    # Verify JS formatShelfMetaParts helper in Node
+    if shutil.which("node"):
+        repo_root = Path(__file__).resolve().parents[3]
+        atlas_js_uri = (Path(__file__).resolve().parents[1] / "app" / "static" / "js" / "views" / "atlas.js").as_uri()
+        ui_entry_uri = (
+            repo_root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
+        ).as_uri()
+        loader_src = (
+            "export async function resolve(specifier, context, nextResolve) {"
+            f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+            "  return nextResolve(specifier, context);"
+            "}"
+        )
+        loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+        script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+register({json.dumps(loader_url)});
+globalThis.document = {{ getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {{}}, removeEventListener: () => {{}} }};
+globalThis.window = {{ location: {{ hash: "", pathname: "/", origin: "http://127.0.0.1:8190" }}, history: {{ pushState() {{}}, replaceState() {{}} }}, matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}), addEventListener: () => {{}}, removeEventListener: () => {{}} }};
+const {{ formatShelfMetaParts }} = await import({json.dumps(atlas_js_uri)});
+assert.deepEqual(
+  formatShelfMetaParts({{ meta: {{ year: " 1972 ", duration: "", angle: "Classic" }} }}),
+  {{ year: "1972", duration: "", angle: "Classic" }},
+);
+assert.deepEqual(formatShelfMetaParts({{ meta: null }}), {{ year: "", duration: "", angle: "" }});
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        assert res.returncode == 0, f"JS shelf meta test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_polish_learn3_section_anchored_media_and_print_wiring(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POLISH-LEARN-3: data_actions.print=True, section-anchored media placement & artifact print bridge."""
+    import json
+    import shutil
+    import subprocess
+
+    import app.learn_ai as learn_ai_mod
+
+    client, _ = authed_client(tmp_path)
+
+    # 1. Settings data_actions.print is enabled
+    settings_res = client.get("/api/suite/settings")
+    assert settings_res.status_code == 200
+    assert settings_res.json()["data_actions"]["print"] is True
+
+    # 2. Section-anchored media persists section_id and falls back to "" for unknown section_id
+    monkeypatch.setattr(
+        learn_ai_mod,
+        "generate_static_illustration",
+        lambda *_a, **_kw: (b"\x89PNG\r\n\x1a\nfake", "image/png", "Section diagram", {}, "gemini-nano-banana-3"),
+    )
+    lsn = client.post("/api/lessons", json={"topic": "Arch Bridges", "domain_key": "architecture"}).json()["lesson"]
+    sec0 = lsn["sections"][0]
+
+    anchored = client.post(
+        f"/api/lessons/{lsn['id']}/media/generate",
+        json={"section_id": sec0["id"], "style": "diagram", "prompt_hint": "Thrust line"},
+    )
+    assert anchored.status_code == 200
+    assert anchored.json()["media"]["section_id"] == sec0["id"]
+
+    orphan = client.post(
+        f"/api/lessons/{lsn['id']}/media/generate",
+        json={"section_id": "sec_nonexistent", "style": "drawing"},
+    )
+    assert orphan.status_code == 200
+    assert orphan.json()["media"]["section_id"] == ""
+
+    # 3. Verify JS partitionLessonMedia (explore.js) and triggerArtifactPrint (media_artifact.js) in Node
+    if shutil.which("node"):
+        repo_root = Path(__file__).resolve().parents[3]
+        explore_uri = (Path(__file__).resolve().parents[1] / "app" / "static" / "js" / "views" / "explore.js").as_uri()
+        media_art_uri = (
+            Path(__file__).resolve().parents[1] / "app" / "static" / "js" / "modals" / "media_artifact.js"
+        ).as_uri()
+        ui_entry_uri = (
+            repo_root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
+        ).as_uri()
+        loader_src = (
+            "export async function resolve(specifier, context, nextResolve) {"
+            f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+            "  return nextResolve(specifier, context);"
+            "}"
+        )
+        loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+        script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+register({json.dumps(loader_url)});
+globalThis.document = {{ getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {{}}, removeEventListener: () => {{}} }};
+globalThis.window = {{ location: {{ hash: "", pathname: "/", origin: "http://127.0.0.1:8190" }}, history: {{ pushState() {{}}, replaceState() {{}} }}, matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}), addEventListener: () => {{}}, removeEventListener: () => {{}} }};
+
+const {{ partitionLessonMedia }} = await import({json.dumps(explore_uri)});
+const sections = [{{ id: "sec_a" }}, {{ id: "sec_b" }}];
+const media = [
+  {{ id: "m1", section_id: "" }},
+  {{ id: "m2", section_id: "sec_b" }},
+  {{ id: "m3", section_id: "sec_deleted" }},
+  {{ id: "m4", section_id: "sec_b" }},
+];
+const {{ topMedia, bySection }} = partitionLessonMedia(media, sections);
+assert.deepEqual(topMedia.map((m) => m.id), ["m1", "m3"]);
+assert.deepEqual((bySection.get("sec_b") || []).map((m) => m.id), ["m2", "m4"]);
+assert.equal(bySection.has("sec_a"), false);
+
+const {{ triggerArtifactPrint }} = await import({json.dumps(media_art_uri)});
+const posted = [];
+const opaqueFrame = {{
+  getAttribute: (name) => (name === "sandbox" ? "allow-scripts allow-forms allow-modals" : null),
+  contentWindow: {{ postMessage: (msg, origin) => posted.push([msg, origin]) }},
+}};
+assert.equal(triggerArtifactPrint(opaqueFrame), true);
+assert.deepEqual(posted, [[{{ type: "learn:print" }}, "*"]]);
+assert.equal(triggerArtifactPrint({{ contentWindow: null }}), false);
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        assert res.returncode == 0, f"JS media/print test failed:\n{res.stderr}\n{res.stdout}"

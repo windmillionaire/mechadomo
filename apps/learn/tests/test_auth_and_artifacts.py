@@ -113,6 +113,7 @@ def test_isolated_artifact_server_path_prefix_and_security(tmp_path: Path) -> No
     assert ok.status_code == 200
     assert "Mannerism" in ok.text
     assert "learn:print" in ok.text
+    assert "e.source===window.parent" in ok.text
     assert ok.headers["x-content-type-options"] == "nosniff"
     assert ok.headers["referrer-policy"] == "no-referrer"
     assert "frame-ancestors http://127.0.0.1:8190" in ok.headers["content-security-policy"]
@@ -190,6 +191,10 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     assert 'id="illustration-replace-check"' in html and 'id="lightbox-delete-btn"' in html and 'id="lightbox-replace-btn"' in html
     assert "openIllustrationDialog" in js and "remove_illustration" in js and "generate_illustration" in js
     assert "renderMathNode" in js and "renderInlineMarkdown" in js
+    assert 'id="shelf-add-form"' in html and "safeThumbnailUrl" in js
+    assert 'id="share-sent-disclosure"' in html and "loadLessonSentShares" in js
+    assert 'id="artifact-print-btn"' in html and 'id="lesson-print-btn"' in html
+    assert "partitionLessonMedia" in js and "triggerArtifactPrint" in js
 
     # Ensure UI stays plain/anodyne with zero model names, gimmicky phrasing, or misaligned Unicode arrows
     combined_ui = (html + "\n" + js).lower()

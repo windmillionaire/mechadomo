@@ -695,6 +695,39 @@
     color: var(--muted);
   }
 
+  /* POLISH-LEARN-3: Section-Anchored Illustrations */
+  .section-content-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    min-inline-size: 0;
+  }
+
+  .section-media-host {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-inline-size: 0;
+  }
+
+  .media-figure.is-anchored .media-img-btn {
+    min-block-size: 150px;
+  }
+
+  @container (min-width: 620px) {
+    .section-content-grid.has-section-media {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(220px, 0.85fr);
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .section-content-grid.has-section-media .section-media-host {
+      position: sticky;
+      top: 3.75rem;
+    }
+  }
+
   /* Structured Lesson Section Cards */
   .lesson-sections {
     display: flex;
@@ -2463,7 +2496,14 @@
   @media (pointer: coarse) {
     .section-study-bar .btn,
     .section-share-btn,
-    .trail-footer .btn {
+    .trail-footer .btn,
+    .shelf-add-toggle-btn,
+    .shelf-row-actions .btn,
+    .shelf-note-edit-btn,
+    .shelf-note-actions .btn,
+    .shelf-source-link,
+    .share-sent-actions .btn,
+    .artifact-head-actions .btn {
       min-block-size: 44px;
     }
 
@@ -2686,9 +2726,92 @@
   .shelf-filters-row {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
     gap: 0.55rem;
     margin-bottom: 0.75rem;
+  }
+
+  .shelf-filter-groups {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+
+  .shelf-add-toggle-btn {
+    flex-shrink: 0;
+  }
+
+  .shelf-add-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 0.95rem 1.05rem;
+    margin-bottom: 0.85rem;
+    container-type: inline-size;
+  }
+
+  .shelf-add-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.55rem;
+  }
+
+  .shelf-add-domain-field {
+    min-inline-size: min(190px, 100%);
+    flex: 0 1 220px;
+  }
+
+  .shelf-add-domain-field select {
+    inline-size: 100%;
+  }
+
+  .shelf-add-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 0.75rem;
+  }
+
+  .shelf-add-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 0;
+  }
+
+  .shelf-add-field-full {
+    grid-column: 1 / -1;
+  }
+
+  .shelf-add-field input,
+  .shelf-add-field textarea {
+    inline-size: 100%;
+  }
+
+  .shelf-add-field textarea {
+    resize: vertical;
+    min-block-size: 4rem;
+  }
+
+  .shelf-add-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.45rem;
+    padding-top: 0.25rem;
+  }
+
+  @container (max-width: 480px) {
+    .shelf-add-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .shelf-add-domain-field {
+      flex: 1 1 100%;
+    }
   }
 
   .shelf-row {
@@ -2700,17 +2823,194 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 0.75rem;
+    container-type: inline-size;
   }
 
   .shelf-row.is-done {
-    opacity: 0.72;
+    opacity: 0.74;
   }
 
   .shelf-row-main {
     display: flex;
     align-items: flex-start;
-    gap: 0.65rem;
+    gap: 0.7rem;
     min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .shelf-row-check {
+    margin-top: 0.22rem;
+    flex-shrink: 0;
+  }
+
+  .shelf-thumb {
+    inline-size: 42px;
+    aspect-ratio: 36 / 52;
+    object-fit: cover;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    flex-shrink: 0;
+    margin-top: 0.08rem;
+  }
+
+  .shelf-thumb.video-thumb {
+    inline-size: 76px;
+    aspect-ratio: 16 / 10;
+    border-radius: 5px;
+  }
+
+  .shelf-row-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .shelf-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.45rem;
+    min-inline-size: 0;
+  }
+
+  .shelf-item-title {
+    overflow-wrap: anywhere;
+  }
+
+  .shelf-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.2rem 0.55rem;
+    line-height: 1.4;
+  }
+
+  .shelf-source-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+    padding: 0.1rem 0.42rem;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-xs);
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    max-inline-size: 100%;
+    text-align: left;
+  }
+
+  .shelf-source-link span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (hover: hover) {
+    .shelf-source-link:hover {
+      background: color-mix(in oklab, var(--accent) 18%, transparent);
+    }
+  }
+
+  .shelf-source-arrow {
+    flex-shrink: 0;
+  }
+
+  .shelf-why {
+    margin: 0;
+    color: var(--text);
+    line-height: 1.45;
+  }
+
+  .shelf-note-block {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.55rem;
+    margin-top: 0.15rem;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-inline-start: 2px solid var(--accent);
+    background: var(--bg);
+  }
+
+  .shelf-note-text {
+    margin: 0;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    color: var(--text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .shelf-note-edit-btn {
+    flex-shrink: 0;
+  }
+
+  .shelf-note-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-top: 0.15rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-border);
+    background: var(--bg);
+  }
+
+  .shelf-note-textarea {
+    inline-size: 100%;
+    resize: vertical;
+    min-block-size: 3.75rem;
+  }
+
+  .shelf-note-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.4rem;
+  }
+
+  .shelf-row-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.35rem;
+    flex-shrink: 0;
+  }
+
+  @container (max-width: 480px) {
+    .shelf-row {
+      flex-direction: column;
+      padding: 0.8rem 0.85rem;
+    }
+
+    .shelf-row-main {
+      inline-size: 100%;
+    }
+
+    .shelf-row-actions {
+      inline-size: 100%;
+      flex-direction: row;
+      justify-content: flex-end;
+      padding-top: 0.45rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .shelf-note-block {
+      flex-direction: column;
+    }
+
+    .shelf-note-edit-btn {
+      align-self: flex-end;
+    }
   }
 
   /* ── Domain Dialog Customizations ──────────────────────────────────────── */
@@ -2877,6 +3177,132 @@
     .share-link-row input {
       font-size: 0.82rem;
     }
+  }
+
+  /* POLISH-LEARN-2: Sent Shares Drawer inside #share-dialog */
+  .share-sent-drawer {
+    margin-top: 0.2rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  .share-sent-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-block-size: max(40px, var(--target-size));
+    padding: 0.45rem 0.75rem;
+    cursor: pointer;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .share-sent-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .share-sent-summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .share-sent-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .share-sent-chevron {
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+
+  .share-sent-drawer[open] .share-sent-chevron {
+    rotate: 90deg;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .share-sent-chevron {
+      transition: rotate var(--dur-fast) var(--ease-standard);
+    }
+  }
+
+  .share-sent-list {
+    border-top: 1px solid var(--border);
+    padding: 0.55rem 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .share-sent-item {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 0.72rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+    container-type: inline-size;
+  }
+
+  .share-sent-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .share-sent-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.45rem;
+    min-inline-size: 0;
+  }
+
+  .share-sent-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+
+  .share-sent-note {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+
+  .share-sent-recipients {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  }
+
+  .share-sent-recip-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+  }
+
+  .share-sent-recip-name {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 550;
   }
 
   .inline-add-form {
@@ -3073,9 +3499,22 @@
 
     .lesson-header,
     .lesson-section-card,
-    .lesson-synthesis {
+    .lesson-synthesis,
+    .media-figure {
       border: 1px solid #d1d5db;
       break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .section-content-grid.has-section-media {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(180px, 0.85fr);
+      gap: 0.85rem;
+      align-items: start;
+    }
+
+    .section-content-grid.has-section-media .section-media-host {
+      position: static;
     }
   }
 }

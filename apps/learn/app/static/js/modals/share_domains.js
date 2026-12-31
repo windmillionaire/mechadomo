@@ -2,10 +2,50 @@
 
 import { openDialog, showToast } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { els, setTileLabel } from "../dom.js";
+import { els, makeUiIcon, openConfirmDialog, setTileLabel } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 // ── Share Dialog ────────────────────────────────────────────────────────────
+
+function formatShortDate(isoStr) {
+  if (!isoStr) return "";
+  const ts = Date.parse(isoStr);
+  if (Number.isNaN(ts)) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(ts));
+  } catch {
+    return isoStr.slice(0, 10);
+  }
+}
+
+function formatFullDateTime(isoStr) {
+  if (!isoStr) return "";
+  const ts = Date.parse(isoStr);
+  if (Number.isNaN(ts)) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(ts));
+  } catch {
+    return isoStr;
+  }
+}
+
+function describeShareScope(sh) {
+  if (sh.target_artifact_slug) {
+    return sh.target_artifact_title ? `Visual: ${sh.target_artifact_title}` : "Interactive visual";
+  }
+  if (sh.target_section_id) {
+    return sh.target_section_heading ? `Section: ${sh.target_section_heading}` : "Targeted section";
+  }
+  if (sh.include_trail && Number(sh.trail_count || 1) > 1) {
+    return `${sh.trail_count}-topic trail`;
+  }
+  return "Lesson";
+}
 
 export async function copyShareUrlText(url) {
   if (navigator.clipboard?.writeText) {
@@ -17,6 +57,8 @@ export async function copyShareUrlText(url) {
     }
   }
   try {
+    els.shareLinkInput.value = url;
+    els.shareLinkBox.hidden = false;
     els.shareLinkInput.focus();
     els.shareLinkInput.select();
     return document.execCommand("copy");
@@ -65,6 +107,192 @@ export function renderShareRecipientChips() {
   }
 }
 
+export function renderSentSharesDrawer() {
+  if (!els.shareSentDisclosure || !els.shareSentList || !els.shareSentCount) return;
+  const shares = Array.isArray(state.shareSentList) ? state.shareSentList : [];
+  const countSpan = els.shareSentCount.querySelector("span");
+  if (countSpan) countSpan.textContent = String(shares.length);
+  else els.shareSentCount.textContent = String(shares.length);
+
+  els.shareSentList.replaceChildren();
+  if (!shares.length) {
+    els.shareSentDisclosure.hidden = true;
+    els.shareSentDisclosure.open = false;
+    return;
+  }
+  els.shareSentDisclosure.hidden = false;
+
+  const lessonId = state.shareContext?.lesson?.id || "";
+
+  for (const sh of shares) {
+    const item = document.createElement("div");
+    item.className = "share-sent-item";
+    item.dataset.shareId = sh.id;
+
+    const head = document.createElement("div");
+    head.className = "share-sent-head";
+
+    const scopeMeta = document.createElement("div");
+    scopeMeta.className = "share-sent-meta";
+    const scopeLabel = describeShareScope(sh);
+    const scopeBadge = document.createElement("span");
+    scopeBadge.className = "badge";
+    scopeBadge.textContent = scopeLabel;
+    scopeMeta.append(scopeBadge);
+
+    const createdLabel = formatShortDate(sh.created_at);
+    if (createdLabel) {
+      const dateEl = document.createElement("span");
+      dateEl.className = "muted tiny num";
+      dateEl.textContent = createdLabel;
+      dateEl.title = formatFullDateTime(sh.created_at);
+      scopeMeta.append(dateEl);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "share-sent-actions";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-ghost btn-sm";
+    copyBtn.setAttribute("aria-label", `Copy link for ${scopeLabel}`);
+    const copySpan = document.createElement("span");
+    copySpan.textContent = "Copy";
+    copyBtn.append(makeUiIcon("copy"), copySpan);
+    copyBtn.addEventListener("click", async () => {
+      const url = `${window.location.origin}/#share=${encodeURIComponent(sh.id)}`;
+      const ok = await copyShareUrlText(url);
+      showToast(ok ? "Share link copied." : "Could not copy share link.", { durationMs: 2200 });
+    });
+
+    const revokeBtn = document.createElement("button");
+    revokeBtn.type = "button";
+    revokeBtn.className = "btn btn-danger-ghost btn-sm";
+    revokeBtn.setAttribute("aria-label", `Revoke ${scopeLabel} share`);
+    const revokeSpan = document.createElement("span");
+    revokeSpan.textContent = "Revoke";
+    revokeBtn.append(revokeSpan);
+    revokeBtn.addEventListener("click", async () => {
+      const ok = await openConfirmDialog({
+        title: "Revoke share?",
+        message: "Recipients will no longer be able to open this link. Copies already opened stay in their Atlas.",
+        confirmLabel: "Revoke",
+      });
+      if (!ok) return;
+      revokeBtn.disabled = true;
+      revokeSpan.textContent = "Revoking...";
+      try {
+        const targetLessonId = sh.lesson_id || lessonId;
+        await apiJson(
+          `/api/lessons/${encodeURIComponent(targetLessonId)}/shares/${encodeURIComponent(sh.id)}`,
+          { method: "DELETE" },
+        );
+        state.shareSentList = (state.shareSentList || []).filter((entry) => entry.id !== sh.id);
+        if (els.shareLinkInput.value.includes(`#share=${encodeURIComponent(sh.id)}`) || els.shareLinkInput.value.includes(`#share=${sh.id}`)) {
+          els.shareLinkInput.value = "";
+          els.shareLinkBox.hidden = true;
+        }
+        renderSentSharesDrawer();
+        showToast("Share revoked.", { durationMs: 2400 });
+      } catch (err) {
+        revokeBtn.disabled = false;
+        revokeSpan.textContent = "Revoke";
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+
+    actions.append(copyBtn, revokeBtn);
+    head.append(scopeMeta, actions);
+    item.append(head);
+
+    if (sh.note) {
+      const noteEl = document.createElement("p");
+      noteEl.className = "share-sent-note tiny";
+      noteEl.textContent = `“${sh.note}”`;
+      item.append(noteEl);
+    }
+
+    const recipList = document.createElement("div");
+    recipList.className = "share-sent-recipients";
+    const targeted = Array.isArray(sh.recipient_statuses) ? sh.recipient_statuses : [];
+    const openAccepts = Array.isArray(sh.open_link_accepts) ? sh.open_link_accepts : [];
+
+    if (targeted.length > 0) {
+      for (const r of targeted) {
+        const row = document.createElement("div");
+        row.className = "share-sent-recip-row";
+        const who = document.createElement("span");
+        who.className = "share-sent-recip-name";
+        who.textContent = r.name || r.email;
+        who.title = r.email || "";
+
+        const pill = document.createElement("span");
+        if (r.opened_at) {
+          pill.className = "pill pill-ok";
+          const shortOpened = formatShortDate(r.opened_at);
+          pill.textContent = shortOpened ? `Opened ${shortOpened}` : "Opened";
+          pill.title = `Opened ${formatFullDateTime(r.opened_at)}`;
+        } else if (r.dismissed_at) {
+          pill.className = "badge";
+          pill.textContent = "Dismissed";
+          pill.title = `Dismissed ${formatFullDateTime(r.dismissed_at)}`;
+        } else {
+          pill.className = "badge";
+          pill.textContent = "Not opened";
+        }
+        row.append(who, pill);
+        recipList.append(row);
+      }
+    } else if (openAccepts.length > 0) {
+      for (const acc of openAccepts) {
+        const row = document.createElement("div");
+        row.className = "share-sent-recip-row";
+        const who = document.createElement("span");
+        who.className = "share-sent-recip-name";
+        who.textContent = acc.name || acc.email;
+        who.title = acc.email || "";
+        const pill = document.createElement("span");
+        pill.className = "pill pill-ok";
+        const shortOpened = formatShortDate(acc.opened_at);
+        pill.textContent = shortOpened ? `Opened ${shortOpened}` : "Opened";
+        pill.title = `Opened ${formatFullDateTime(acc.opened_at)}`;
+        row.append(who, pill);
+        recipList.append(row);
+      }
+    } else {
+      const row = document.createElement("div");
+      row.className = "share-sent-recip-row";
+      const who = document.createElement("span");
+      who.className = "share-sent-recip-name muted";
+      who.textContent = "Anyone signed in";
+      const pill = document.createElement("span");
+      pill.className = "badge";
+      pill.textContent = "Not opened";
+      row.append(who, pill);
+      recipList.append(row);
+    }
+
+    item.append(recipList);
+    els.shareSentList.append(item);
+  }
+}
+
+export async function loadLessonSentShares(lessonId) {
+  if (!lessonId) return;
+  state.shareSentLoading = true;
+  try {
+    const data = await apiJson(`/api/lessons/${encodeURIComponent(lessonId)}/shares`);
+    if (state.shareContext?.lesson?.id !== lessonId) return;
+    state.shareSentList = Array.isArray(data.shares) ? data.shares : [];
+  } catch {
+    if (state.shareContext?.lesson?.id !== lessonId) return;
+    state.shareSentList = [];
+  } finally {
+    state.shareSentLoading = false;
+    renderSentSharesDrawer();
+  }
+}
+
 export async function openShareDialog({
   lesson = null,
   artifact = null,
@@ -76,6 +304,7 @@ export async function openShareDialog({
   if (!lsn) return;
   state.shareContext = { lesson: lsn, artifact, section };
   state.shareSelectedEmails = new Set();
+  state.shareSentList = [];
 
   els.shareDialogTitle.textContent = artifact
     ? "Share Visual"
@@ -90,6 +319,10 @@ export async function openShareDialog({
   els.shareNoteInput.value = "";
   els.shareLinkBox.hidden = true;
   els.shareLinkInput.value = "";
+  if (els.shareSentDisclosure) {
+    els.shareSentDisclosure.hidden = true;
+    els.shareSentDisclosure.open = false;
+  }
 
   const crumbs = Array.isArray(lsn.breadcrumbs) ? lsn.breadcrumbs : [];
   const ancestorCount =
@@ -108,10 +341,13 @@ export async function openShareDialog({
   updateShareSubmitLabel();
   openDialog(els.shareDialog);
 
-  try {
-    const data = await apiJson("/api/share/recipients");
-    state.shareRecipients = data.recipients || [];
-  } catch {
+  const [recipRes] = await Promise.allSettled([
+    apiJson("/api/share/recipients"),
+    loadLessonSentShares(lsn.id),
+  ]);
+  if (recipRes.status === "fulfilled") {
+    state.shareRecipients = recipRes.value.recipients || [];
+  } else {
     state.shareRecipients = state.shareRecipients || [];
   }
   renderShareRecipientChips();
@@ -225,6 +461,7 @@ export function wireShareDomainsEvents() {
       } else {
         showToast(copied ? "Share link copied." : "Share link ready.", { tone: "ok", durationMs: 2500 });
       }
+      await loadLessonSentShares(ctx.lesson.id);
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     } finally {

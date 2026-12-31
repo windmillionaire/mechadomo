@@ -1,6 +1,6 @@
 /* Learn — Explore Home, Topic Suggestions, Shared Inbox & Active Lesson Reader */
 
-import { disableAutofill, focusIfFinePointer, scrollIntoViewSafe, showToast } from "toolbox-ui";
+import { disableAutofill, focusIfFinePointer, printSection, scrollIntoViewSafe, showToast } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   els,
@@ -612,11 +612,11 @@ export function renderActiveLesson() {
   renderFinishButton(lsn.status === "completed");
   els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
 
-  // Media Strip (Wikimedia + generated illustrations)
-  renderLessonMediaStrip(lsn);
-
-  // Structured Sections
+  // Structured Sections (with section-anchored media hosts)
   renderLessonSections(lsn);
+
+  // Media Strip (unanchored Wikimedia + whole-lesson visuals; also syncs section-anchored illustrations)
+  renderLessonMediaStrip(lsn);
 
   // Interactive HTML Artifacts
   renderLessonArtifacts(lsn);
@@ -682,49 +682,95 @@ export function renderActiveLesson() {
   scheduleScrollJumpSync();
 }
 
-export function renderLessonMediaStrip(lsn) {
-  const media = lsn.media || [];
-  els.lessonMediaStrip.replaceChildren();
-  els.lessonMediaStrip.hidden = media.length === 0;
-  for (const m of media) {
-    const fig = document.createElement("figure");
-    fig.className = "media-figure";
-    const imgBtn = document.createElement("button");
-    imgBtn.type = "button";
-    imgBtn.className = "media-img-btn";
-    imgBtn.setAttribute("aria-label", `Inspect image: ${m.title || lsn.title}`);
-    const img = document.createElement("img");
-    img.src = m.url;
-    img.alt = m.caption || m.title || lsn.title;
-    img.loading = "lazy";
-    imgBtn.append(img);
-    imgBtn.addEventListener("click", () => openLightbox(m, lsn));
-
-    const cap = document.createElement("figcaption");
-    cap.className = "media-caption";
-    const cTitle = document.createElement("div");
-    cTitle.className = "media-caption-title";
-    cTitle.textContent = m.caption || m.title;
-    const cAttr = document.createElement("div");
-    cAttr.className = "media-caption-attr";
-    cAttr.textContent = m.attribution || (m.source === "wikimedia" ? "Wikimedia Commons" : "Generated illustration");
-    cap.append(cTitle, cAttr);
-    if (m.source_url) {
-      const href = safeExternalUrl(m.source_url);
-      if (href) {
-        const a = document.createElement("a");
-        a.href = href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.className = "tiny inline-link-icon";
-        const aLbl = document.createElement("span");
-        aLbl.textContent = "Source";
-        a.append(aLbl, makeUiIcon("arrow-up-right"));
-        cap.append(a);
-      }
+export function partitionLessonMedia(mediaList, sections) {
+  const validSectionIds = new Set(
+    (Array.isArray(sections) ? sections : []).map((s) => String(s?.id || "")).filter(Boolean),
+  );
+  const topMedia = [];
+  const bySection = new Map();
+  for (const item of Array.isArray(mediaList) ? mediaList : []) {
+    if (!item) continue;
+    const sid = String(item.section_id || "").trim();
+    if (sid && validSectionIds.has(sid)) {
+      if (!bySection.has(sid)) bySection.set(sid, []);
+      bySection.get(sid).push(item);
+    } else {
+      topMedia.push(item);
     }
-    fig.append(imgBtn, cap);
-    els.lessonMediaStrip.append(fig);
+  }
+  return { topMedia, bySection };
+}
+
+function buildMediaFigure(m, lsn, { anchored = false } = {}) {
+  const fig = document.createElement("figure");
+  fig.className = anchored ? "media-figure is-anchored tb-print-keep" : "media-figure tb-print-keep";
+  if (m.id) fig.dataset.mediaId = m.id;
+  if (m.section_id) fig.dataset.sectionId = m.section_id;
+
+  const imgBtn = document.createElement("button");
+  imgBtn.type = "button";
+  imgBtn.className = "media-img-btn";
+  imgBtn.setAttribute("aria-label", `Inspect image: ${m.title || lsn.title}`);
+  const img = document.createElement("img");
+  img.src = m.url;
+  img.alt = m.caption || m.title || lsn.title;
+  img.loading = "lazy";
+  img.decoding = "async";
+  imgBtn.append(img);
+  imgBtn.addEventListener("click", () => openLightbox(m, lsn));
+
+  const cap = document.createElement("figcaption");
+  cap.className = "media-caption";
+  const cTitle = document.createElement("div");
+  cTitle.className = "media-caption-title";
+  cTitle.textContent = m.caption || m.title;
+  const cAttr = document.createElement("div");
+  cAttr.className = "media-caption-attr";
+  cAttr.textContent = m.attribution || (m.source === "wikimedia" ? "Wikimedia Commons" : "Generated illustration");
+  cap.append(cTitle, cAttr);
+  if (m.source_url) {
+    const href = safeExternalUrl(m.source_url);
+    if (href) {
+      const a = document.createElement("a");
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "tiny inline-link-icon";
+      const aLbl = document.createElement("span");
+      aLbl.textContent = "Source";
+      a.append(aLbl, makeUiIcon("arrow-up-right"));
+      cap.append(a);
+    }
+  }
+  fig.append(imgBtn, cap);
+  return fig;
+}
+
+function renderSectionMediaHost(contentGrid, mediaHost, items, lsn) {
+  mediaHost.replaceChildren();
+  const hasMedia = Array.isArray(items) && items.length > 0;
+  mediaHost.hidden = !hasMedia;
+  contentGrid.classList.toggle("has-section-media", hasMedia);
+  if (!hasMedia) return;
+  for (const m of items) {
+    mediaHost.append(buildMediaFigure(m, lsn, { anchored: true }));
+  }
+}
+
+export function renderLessonMediaStrip(lsn) {
+  const { topMedia, bySection } = partitionLessonMedia(lsn.media || [], lsn.sections || []);
+  els.lessonMediaStrip.replaceChildren();
+  els.lessonMediaStrip.hidden = topMedia.length === 0;
+  for (const m of topMedia) {
+    els.lessonMediaStrip.append(buildMediaFigure(m, lsn, { anchored: false }));
+  }
+
+  for (const host of els.lessonSections.querySelectorAll(".section-media-host[data-section-id]")) {
+    const sid = /** @type {HTMLElement} */ (host).dataset.sectionId || "";
+    const grid = host.closest(".section-content-grid");
+    if (grid) {
+      renderSectionMediaHost(grid, host, bySection.get(sid) || [], lsn);
+    }
   }
 }
 
@@ -763,10 +809,21 @@ function renderLessonSections(lsn) {
     }
     card.append(headRow);
 
+    const contentGrid = document.createElement("div");
+    contentGrid.className = "section-content-grid";
+
     const prose = document.createElement("div");
     prose.className = "prose";
     renderMarkdown(prose, sec.body_md);
-    card.append(prose);
+
+    const mediaHost = document.createElement("aside");
+    mediaHost.className = "section-media-host";
+    mediaHost.dataset.sectionId = sec.id;
+    mediaHost.setAttribute("aria-label", `Illustrations for ${sec.heading}`);
+    mediaHost.hidden = true;
+
+    contentGrid.append(prose, mediaHost);
+    card.append(contentGrid);
 
     if (sec.svg_markup) {
       const svgBox = document.createElement("div");
@@ -1138,6 +1195,12 @@ export function wireExploreEvents() {
 
   // Lesson Reader events
   els.backToExploreBtn.addEventListener("click", () => showExploreHome());
+  if (els.lessonPrintBtn) {
+    els.lessonPrintBtn.addEventListener("click", () => {
+      if (!state.activeLesson) return;
+      printSection(els.lessonReader, { title: state.activeLesson.title || "Learn" });
+    });
+  }
   els.lessonDeleteBtn.addEventListener("click", async () => {
     const lsn = state.activeLesson;
     if (!lsn) return;

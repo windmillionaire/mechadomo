@@ -15,7 +15,7 @@ ALLOWED_TOP_DIRS = frozenset({"artifacts", "media"})
 _BODY_CLOSE_RE = re.compile(r"</body\s*>", re.IGNORECASE)
 _PRINT_BRIDGE = (
     '<script>(function(){window.addEventListener("message",function(e){'
-    'if(e.data&&e.data.type==="learn:print"){window.print();}'
+    'if(e.source===window.parent&&e.data&&e.data.type==="learn:print"){window.print();}'
     "});})();</script>"
 )
 

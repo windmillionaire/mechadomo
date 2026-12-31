@@ -145,6 +145,30 @@ export function openArtifactDialog(lsn, art) {
   openDialog(els.artifactDialog);
 }
 
+export function triggerArtifactPrint(frameEl = els.artifactFrame) {
+  const win = frameEl?.contentWindow;
+  if (!win || typeof win.postMessage !== "function") return false;
+  const sandbox = frameEl.getAttribute?.("sandbox");
+  const isOpaqueSandboxed =
+    sandbox !== null &&
+    sandbox !== undefined &&
+    !String(sandbox).toLowerCase().split(/\s+/).includes("allow-same-origin");
+  let targetOrigin = "*";
+  if (!isOpaqueSandboxed) {
+    const rawExpected = String(
+      state.activeArtifactLesson?.artifact_origin || state.artifactOrigin || "",
+    ).trim();
+    if (!rawExpected) return false;
+    try {
+      targetOrigin = new URL(rawExpected, window.location.origin).origin;
+    } catch {
+      return false;
+    }
+  }
+  win.postMessage({ type: "learn:print" }, targetOrigin);
+  return true;
+}
+
 function isTrustedArtifactMessage(ev) {
   const frame = els.artifactFrame;
   if (!frame?.contentWindow || ev.source !== frame.contentWindow) return false;
@@ -250,7 +274,13 @@ export function wireMediaArtifactEvents() {
       appHooks.renderLessonMediaStrip(lsn);
       scheduleScrollJumpSync();
       closeDialog(els.illustrationDialog, "ok");
-      if (!els.lessonMediaStrip.hidden) {
+      const anchoredSid = res.media?.section_id || "";
+      const anchoredHost = anchoredSid
+        ? els.lessonSections.querySelector(`.section-media-host[data-section-id="${CSS.escape(anchoredSid)}"]`)
+        : null;
+      if (anchoredHost && !anchoredHost.hidden) {
+        scrollIntoViewSafe(anchoredHost, { block: "nearest" });
+      } else if (!els.lessonMediaStrip.hidden) {
         scrollIntoViewSafe(els.lessonMediaStrip, { block: "nearest" });
       }
       showToast(replaceMediaId ? "Replaced illustration." : "Generated illustration.", {
@@ -268,6 +298,13 @@ export function wireMediaArtifactEvents() {
   els.artifactDialog.addEventListener("close", () => {
     els.artifactFrame.src = "about:blank";
   });
+  if (els.artifactPrintBtn) {
+    els.artifactPrintBtn.addEventListener("click", () => {
+      if (!triggerArtifactPrint()) {
+        showToast("Visual is not ready to print yet.", { durationMs: 2200 });
+      }
+    });
+  }
   els.artifactShareBtn.addEventListener("click", () => {
     const lsn = state.activeArtifactLesson || state.activeLesson;
     if (lsn && state.activeArtifact) {

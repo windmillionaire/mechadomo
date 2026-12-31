@@ -140,6 +140,98 @@ class SharesMixin(BaseDatabase):
             )
         return cur.rowcount > 0
 
+    def list_lesson_shares(self, owner_uid: str, lesson_id: str) -> list[dict[str, Any]]:
+        """List active shares created by owner_uid for lesson_id with per-recipient opened_at status."""
+        with self.connect() as conn:
+            share_rows = conn.execute(
+                """SELECT * FROM lesson_shares
+                   WHERE owner_user_id = ? AND lesson_id = ?
+                   ORDER BY created_at DESC
+                   LIMIT 50""",
+                (owner_uid, lesson_id),
+            ).fetchall()
+            if not share_rows:
+                return []
+
+            share_ids = [str(r["id"]) for r in share_rows]
+            placeholders = ",".join("?" for _ in share_ids)
+
+            recip_rows = conn.execute(
+                f"""SELECT r.share_id, r.recipient_email, r.opened_at, r.dismissed_at, r.created_at,
+                           u.name AS user_name
+                    FROM lesson_share_recipients r
+                    LEFT JOIN users u ON LOWER(u.email) = r.recipient_email
+                    WHERE r.share_id IN ({placeholders})
+                    ORDER BY r.created_at ASC, r.recipient_email ASC""",
+                share_ids,
+            ).fetchall()
+
+            accept_rows = conn.execute(
+                f"""SELECT a.share_id, a.accepted_at, u.email AS user_email, u.name AS user_name
+                    FROM lesson_share_accepts a
+                    JOIN users u ON u.id = a.user_id
+                    WHERE a.share_id IN ({placeholders})
+                    ORDER BY a.accepted_at ASC""",
+                share_ids,
+            ).fetchall()
+
+        recips_by_share: dict[str, list[dict[str, Any]]] = {}
+        recip_emails_by_share: dict[str, set[str]] = {}
+        for r in recip_rows:
+            sid = str(r["share_id"])
+            email = str(r["recipient_email"] or "").strip().lower()
+            if not email:
+                continue
+            name = str(r["user_name"] or "").strip() or email.split("@")[0]
+            opened_at = str(r["opened_at"] or "")
+            dismissed_at = str(r["dismissed_at"] or "")
+            status = "opened" if opened_at else ("dismissed" if dismissed_at else "pending")
+            recips_by_share.setdefault(sid, []).append(
+                {
+                    "email": email,
+                    "name": name,
+                    "opened_at": opened_at,
+                    "dismissed_at": dismissed_at,
+                    "status": status,
+                }
+            )
+            recip_emails_by_share.setdefault(sid, set()).add(email)
+
+        accepts_by_share: dict[str, list[dict[str, Any]]] = {}
+        for a in accept_rows:
+            sid = str(a["share_id"])
+            email = str(a["user_email"] or "").strip().lower()
+            if not email:
+                continue
+            name = str(a["user_name"] or "").strip() or email.split("@")[0]
+            accepted_at = str(a["accepted_at"] or "")
+            # Backfill opened_at if targeted recipient accepted via share link
+            if email in recip_emails_by_share.get(sid, set()):
+                for entry in recips_by_share.get(sid, []):
+                    if entry["email"] == email and not entry["opened_at"]:
+                        entry["opened_at"] = accepted_at
+                        entry["status"] = "opened"
+                continue
+            accepts_by_share.setdefault(sid, []).append(
+                {
+                    "email": email,
+                    "name": name,
+                    "opened_at": accepted_at,
+                }
+            )
+
+        out: list[dict[str, Any]] = []
+        for sr in share_rows:
+            sid = str(sr["id"])
+            recip_details = recips_by_share.get(sid, [])
+            open_accepts = accepts_by_share.get(sid, [])
+            item = self._serialize_share(sr, recipients=[r["email"] for r in recip_details])
+            item["recipient_statuses"] = recip_details
+            item["open_link_accepts"] = open_accepts
+            item["opened_count"] = sum(1 for r in recip_details if r["opened_at"]) + len(open_accepts)
+            out.append(item)
+        return out
+
     def clone_shared_lesson_for_user(
         self,
         share_id: str,

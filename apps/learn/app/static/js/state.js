@@ -40,6 +40,8 @@ export const state = {
   shareRecipients: null,
   shareContext: null,
   shareSelectedEmails: new Set(),
+  shareSentList: [],
+  shareSentLoading: false,
   dueCount: 0,
   totalCards: 0,
   reviewDomainFilter: "",
@@ -68,6 +70,9 @@ export const state = {
   atlasDomainRecLoading: false,
   shelfKindFilter: "",
   shelfStatusFilter: "",
+  shelfAddOpen: false,
+  shelfAddKind: "book",
+  shelfEditingNoteId: "",
   // AI Guide drawer
   advisorOpen: false,
   advisorThreads: [],

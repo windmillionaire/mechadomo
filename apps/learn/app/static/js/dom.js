@@ -80,6 +80,7 @@ export const els = {
   lessonReader: $("lesson-reader"),
   backToExploreBtn: $("back-to-explore-btn"),
   lessonBreadcrumbs: $("lesson-breadcrumbs"),
+  lessonPrintBtn: $("lesson-print-btn"),
   lessonDeleteBtn: $("lesson-delete-btn"),
   lessonDomainBadge: $("lesson-domain-badge"),
   lessonCuesBadge: $("lesson-cues-badge"),
@@ -166,6 +167,24 @@ export const els = {
   atlasTopicsList: $("atlas-topics-list"),
   shelfKindFilters: $("shelf-kind-filters"),
   shelfStatusFilters: $("shelf-status-filters"),
+  shelfAddToggleBtn: $("shelf-add-toggle-btn"),
+  shelfAddPanel: $("shelf-add-panel"),
+  shelfAddForm: $("shelf-add-form"),
+  shelfAddKindToggle: $("shelf-add-kind-toggle"),
+  shelfAddKindBook: $("shelf-add-kind-book"),
+  shelfAddKindVideo: $("shelf-add-kind-video"),
+  shelfAddDomain: $("shelf-add-domain"),
+  shelfAddTitle: $("shelf-add-title"),
+  shelfAddCreatorLabel: $("shelf-add-creator-label"),
+  shelfAddCreator: $("shelf-add-creator"),
+  shelfAddMetaPrimaryLabel: $("shelf-add-meta-primary-label"),
+  shelfAddMetaPrimary: $("shelf-add-meta-primary"),
+  shelfAddAngle: $("shelf-add-angle"),
+  shelfAddUrl: $("shelf-add-url"),
+  shelfAddThumb: $("shelf-add-thumb"),
+  shelfAddNote: $("shelf-add-note"),
+  shelfAddCancelBtn: $("shelf-add-cancel-btn"),
+  shelfAddSubmitBtn: $("shelf-add-submit-btn"),
   shelfList: $("shelf-list"),
   mobileBottomNav: $("mobile-bottom-nav"),
   // Dialogs
@@ -193,6 +212,7 @@ export const els = {
   illustrationSubmitBtn: $("illustration-submit-btn"),
   artifactDialog: $("artifact-dialog"),
   artifactDialogTitle: $("artifact-dialog-title"),
+  artifactPrintBtn: $("artifact-print-btn"),
   artifactShareBtn: $("artifact-share-btn"),
   artifactOpenTab: $("artifact-open-tab"),
   artifactDeleteBtn: $("artifact-delete-btn"),
@@ -216,6 +236,9 @@ export const els = {
   shareLinkBox: $("share-link-box"),
   shareLinkInput: $("share-link-input"),
   shareCopyBtn: $("share-copy-btn"),
+  shareSentDisclosure: $("share-sent-disclosure"),
+  shareSentCount: $("share-sent-count"),
+  shareSentList: $("share-sent-list"),
   shareSubmitBtn: $("share-submit-btn"),
   shareCancelBtn: $("share-cancel-btn"),
   domainsDialog: $("domains-dialog"),
@@ -345,6 +368,34 @@ export function renderInlineMarkdown(container, text) {
 
 export function safeExternalUrl(raw) {
   return safeHttpUrl(raw);
+}
+
+export function safeThumbnailUrl(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return "";
+  }
+  if (text.startsWith("//") || text.includes("\\")) return "";
+  if (text.startsWith("/")) {
+    const resolved = safeHttpUrl(text, { allowRelative: true });
+    if (!resolved) return "";
+    try {
+      const baseOrigin =
+        typeof window !== "undefined" &&
+        window.location?.origin &&
+        window.location.origin !== "null"
+          ? window.location.origin
+          : "http://localhost";
+      const parsed = new URL(resolved, baseOrigin);
+      if (parsed.origin !== baseOrigin) return "";
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      return "";
+    }
+  }
+  return safeHttpUrl(text);
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
