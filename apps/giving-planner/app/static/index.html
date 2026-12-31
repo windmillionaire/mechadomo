@@ -191,6 +191,8 @@
 
           <div id="kpi-grid" class="kpi-grid"></div>
 
+          <section id="pacing-runway-strip" class="pacing-strip" aria-label="Portfolio giving pace and recurring DAF runway" hidden></section>
+
           <div class="two-col-grid">
             <div class="card">
               <div class="card-head">
@@ -510,6 +512,29 @@
             </div>
 
             <div id="import-preview-host" hidden></div>
+
+            <details id="import-history-disclosure" class="tb-disclosure import-history-disclosure" hidden>
+              <summary class="import-history-summary">
+                <span class="import-history-title">Import History</span>
+                <span id="import-history-count" class="tb-count"><span>0</span></span>
+                <span id="import-history-latest" class="meta-inline import-history-latest"></span>
+              </summary>
+              <div class="import-history-body">
+                <div class="table-wrapper tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Recent CSV imports">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Imported</th>
+                        <th scope="col">File</th>
+                        <th scope="col">Format</th>
+                        <th scope="col" class="num">Results</th>
+                      </tr>
+                    </thead>
+                    <tbody id="import-history-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
           </div>
 
           <div class="toolbar tb-no-print">
@@ -1055,6 +1080,11 @@
               <input id="gr-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field">
+              <label for="gr-paid-date">Paid Date <span class="muted">(optional)</span></label>
+              <input id="gr-paid-date" type="date" aria-describedby="gr-paid-lag-hint" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span id="gr-paid-lag-hint" class="meta-inline num" role="status" hidden></span>
+            </div>
+            <div class="field">
               <label for="gr-amount">Amount ($)</label>
               <input id="gr-amount" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
@@ -1073,6 +1103,23 @@
                 <option value="paid">Paid</option>
                 <option value="pending">Pending</option>
               </select>
+            </div>
+            <div class="field">
+              <span class="field-lbl">Schedule</span>
+              <label class="tb-switch-row grant-recurring-row" for="gr-recurring">
+                <span class="grant-recurring-label">Recurring grant</span>
+                <input
+                  id="gr-recurring"
+                  type="checkbox"
+                  role="switch"
+                  class="tb-switch"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </label>
             </div>
           </div>
           <div class="field">

@@ -1,6 +1,7 @@
 /* Giving Planner — Overview Dashboard, Topbar Counters & Shared Select/Datalist Population */
 
 import {
+  fmtCompactUsd,
   fmtExactUsd,
   fmtUsd,
   renderCauseAllocationBars,
@@ -102,6 +103,8 @@ export function renderOverview() {
     el.append(lbl, val, sub);
     grid.append(el);
   }
+
+  _renderPacingRunwayStrip(ov, kpis, hasAny);
 
   const draftTotal = Number(kpis.draft_slate_total_usd || 0);
   const pfToggle = $("overview-proforma-toggle");
@@ -273,6 +276,254 @@ export function renderOverview() {
       attnHost.append(row);
     }
   }
+}
+
+function _makePacingCard({ label, badgeText = "", badgeClass = "tb-badge", value, progress = null, subs = [] }) {
+  const card = document.createElement("article");
+  card.className = "pacing-card";
+
+  const head = document.createElement("div");
+  head.className = "pacing-head";
+  const lbl = document.createElement("span");
+  lbl.className = "kpi-label";
+  lbl.textContent = label;
+  head.append(lbl);
+  if (badgeText) {
+    const badge = document.createElement("span");
+    badge.className = badgeClass;
+    badge.textContent = badgeText;
+    head.append(badge);
+  }
+
+  const valEl = document.createElement("div");
+  valEl.className = "pacing-val num";
+  valEl.textContent = value;
+
+  card.append(head, valEl);
+
+  if (progress !== null && progress !== undefined && !Number.isNaN(Number(progress))) {
+    const clamped = Math.max(0, Math.min(1, Number(progress)));
+    const bar = document.createElement("div");
+    bar.className = "tb-progress pacing-progress";
+    bar.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("div");
+    fill.className = "tb-progress-fill";
+    fill.style.setProperty("--progress", String(clamped));
+    bar.append(fill);
+    card.append(bar);
+  }
+
+  for (const s of subs) {
+    if (!s) continue;
+    const sub = document.createElement("div");
+    sub.className = "pacing-sub";
+    sub.textContent = s;
+    card.append(sub);
+  }
+  return card;
+}
+
+function _renderPacingRunwayStrip(ov, kpis, hasAny) {
+  const host = $("pacing-runway-strip");
+  if (!host) return;
+  host.replaceChildren();
+  if (!hasAny) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+
+  const pb = ov.portfolio_bridge || {};
+  const pbConnected = Boolean(pb.found);
+  const targetPct = Number(kpis.target_pct_of_portfolio ?? ov.settings?.target_pct_of_portfolio ?? 0);
+  const annualTarget = Number(kpis.annual_target_usd || 0);
+
+  // 1. Portfolio & Spending Benchmark
+  let pValue = "Portfolio unavailable";
+  let pBadgeText = "Bridge offline";
+  let pBadgeClass = "tb-badge";
+  let pProgress = null;
+  /** @type {string[]} */
+  const pSubs = [];
+
+  if (pbConnected) {
+    const gPctPort = pb.giving_pct_of_portfolio;
+    const gPctSpend = pb.giving_pct_of_spending;
+    const totInv = Number(pb.total_investable_usd || 0);
+    const taxableUsd = Number(pb.taxable_usd || 0);
+    const targetAnnualFromPort =
+      pb.target_annual_usd_from_portfolio ??
+      (totInv > 0 && targetPct > 0 ? totInv * (targetPct / 100) : null);
+
+    pValue = gPctPort !== null && gPctPort !== undefined ? `${Number(gPctPort).toFixed(2)}% of portfolio` : "—";
+    if (targetPct > 0 && gPctPort !== null && gPctPort !== undefined) {
+      const diff = Number(gPctPort) - targetPct;
+      pProgress = Number(gPctPort) / targetPct;
+      if (Math.abs(diff) < 0.05) {
+        pBadgeText = "On target";
+        pBadgeClass = "tb-delta-pos";
+      } else if (diff > 0) {
+        pBadgeText = `+${diff.toFixed(2)} pp vs target`;
+        pBadgeClass = "tb-delta-pos";
+      } else {
+        pBadgeText = `${diff.toFixed(2)} pp vs target`;
+        pBadgeClass = "tb-delta-flat";
+      }
+    } else if (pb.is_sample_portfolio) {
+      pBadgeText = "Sample portfolio";
+      pBadgeClass = "tb-badge";
+    } else {
+      pBadgeText = pb.as_of_date ? `As of ${pb.as_of_date}` : "Connected";
+      pBadgeClass = "tb-badge tb-badge-ok";
+    }
+
+    const line1Parts = [];
+    if (gPctSpend !== null && gPctSpend !== undefined) {
+      line1Parts.push(`${Number(gPctSpend).toFixed(1)}% of annual spending`);
+    }
+    if (targetPct > 0) {
+      line1Parts.push(
+        targetAnnualFromPort ? `Target ${targetPct.toFixed(2)}% (${fmtUsd(targetAnnualFromPort)}/yr)` : `Target ${targetPct.toFixed(2)}%`,
+      );
+    }
+    if (line1Parts.length) pSubs.push(line1Parts.join(" · "));
+
+    const line2Parts = [];
+    if (totInv > 0) line2Parts.push(`Investable ${fmtCompactUsd(totInv)}`);
+    if (taxableUsd > 0) line2Parts.push(`Taxable ${fmtCompactUsd(taxableUsd)}`);
+    if (pb.is_sample_portfolio && targetPct > 0) line2Parts.push("Sample portfolio");
+    if (line2Parts.length) pSubs.push(line2Parts.join(" · "));
+  } else {
+    if (targetPct > 0) {
+      pValue = `Target ${targetPct.toFixed(2)}% of portfolio`;
+      pSubs.push("Connect Portfolio Planner to track live % of portfolio and spending.");
+    } else {
+      pValue = "Portfolio bridge offline";
+      pSubs.push("Connect Portfolio Planner to benchmark giving against portfolio & spending.");
+    }
+    if (annualTarget > 0) {
+      const annPace = Number(kpis.annualized_granted_usd || 0);
+      pProgress = annPace / annualTarget;
+      pSubs.push(`Annualized ${fmtUsd(annPace)} vs ${fmtUsd(annualTarget)} target`);
+    }
+  }
+
+  // 2. Net DAF Accumulation
+  const netAccum = Number(kpis.net_daf_accumulation_usd || 0);
+  const totalContrib = Number(kpis.total_contributed_usd || 0);
+  const dafGranted = Number(kpis.daf_granted_usd || 0);
+  const directGranted = Number(kpis.direct_granted_usd || 0);
+  const payoutPct = kpis.payout_ratio_pct;
+  let accumBadge = "Balanced";
+  let accumBadgeCls = "tb-badge";
+  if (netAccum > 0 && payoutPct !== null && payoutPct !== undefined && Number(payoutPct) < 75) {
+    accumBadge = "Building pool";
+    accumBadgeCls = "tb-badge tb-badge-warm";
+  } else if (netAccum < 0) {
+    accumBadge = "Net drawdown";
+    accumBadgeCls = "tb-badge tb-badge-ok";
+  } else if (netAccum > 0) {
+    accumBadge = "Net inflow";
+    accumBadgeCls = "tb-badge";
+  }
+  const flowParts = [`${fmtUsd(totalContrib)} in`, `${fmtUsd(dafGranted)} DAF out`];
+  if (directGranted > 0) flowParts.push(`${fmtUsd(directGranted)} direct`);
+  const accumSubs = [
+    flowParts.join(" · "),
+    payoutPct !== null && payoutPct !== undefined
+      ? `DAF payout ratio ${Number(payoutPct).toFixed(0)}% in window`
+      : "No DAF inflows in active window",
+  ];
+
+  // 3. Recurring DAF Runway (Total Balance + Liquid Cash Pool)
+  const dafBal = kpis.daf_balance_usd;
+  const dafCash = kpis.daf_cash_usd;
+  const recMonthly = Number(kpis.recurring_monthly_daf_usd || 0);
+  const totalRunwayMo =
+    kpis.recurring_runway_months !== null && kpis.recurring_runway_months !== undefined
+      ? Number(kpis.recurring_runway_months)
+      : dafBal !== null && dafBal !== undefined && recMonthly > 0
+        ? Number(dafBal) / recMonthly
+        : null;
+  const cashRunwayMo =
+    kpis.daf_cash_runway_months !== null && kpis.daf_cash_runway_months !== undefined
+      ? Number(kpis.daf_cash_runway_months)
+      : dafCash !== null && dafCash !== undefined && recMonthly > 0
+        ? Number(dafCash) / recMonthly
+        : null;
+  const activeMonths = Math.max(1, Number(ov.active_months || 12));
+  const avgMonthlyDaf = dafGranted > 0 ? dafGranted / activeMonths : 0;
+  const avgRunwayMo =
+    totalRunwayMo === null && dafBal !== null && dafBal !== undefined && avgMonthlyDaf > 0
+      ? Number(dafBal) / avgMonthlyDaf
+      : null;
+
+  let rValue = "No recurring pace";
+  let rBadgeText = "";
+  let rBadgeClass = "tb-badge";
+  /** @type {string[]} */
+  const rSubs = [];
+
+  if (totalRunwayMo !== null) {
+    rValue = `${totalRunwayMo.toFixed(1)} mo runway`;
+    if (cashRunwayMo !== null && cashRunwayMo < 2) {
+      rBadgeText = "Low cash buffer";
+      rBadgeClass = "tb-badge tb-badge-warm";
+    } else if (totalRunwayMo >= 6) {
+      rBadgeText = "Funded";
+      rBadgeClass = "tb-badge tb-badge-ok";
+    } else {
+      rBadgeText = "Watch balance";
+      rBadgeClass = "tb-badge tb-badge-warm";
+    }
+    if (dafCash !== null && dafCash !== undefined && cashRunwayMo !== null) {
+      rSubs.push(`Cash pool ${fmtUsd(dafCash)} (${cashRunwayMo.toFixed(1)} mo)`);
+    }
+    rSubs.push(`Recurring DAF pace ${fmtUsd(recMonthly)}/mo`);
+  } else if (avgRunwayMo !== null) {
+    rValue = `~${avgRunwayMo.toFixed(1)} mo at avg pace`;
+    rBadgeText = "Avg pace";
+    rBadgeClass = "tb-badge";
+    if (dafCash !== null && dafCash !== undefined) {
+      rSubs.push(`Cash pool ${fmtUsd(dafCash)} · Avg DAF out ${fmtUsd(avgMonthlyDaf)}/mo`);
+    } else {
+      rSubs.push(`Based on ${fmtUsd(avgMonthlyDaf)}/mo avg DAF grants`);
+    }
+  } else if (recMonthly > 0) {
+    rValue = `${fmtUsd(recMonthly)}/mo recurring`;
+    rBadgeText = "No balance";
+    rSubs.push("Log a DAF balance checkpoint to calculate runway.");
+  } else if (dafCash !== null && dafCash !== undefined) {
+    rValue = `${fmtUsd(dafCash)} cash pool`;
+    rSubs.push("Log recurring DAF grants to estimate monthly runway.");
+  } else {
+    rSubs.push("Import Positions CSV or log recurring DAF grants to estimate runway.");
+  }
+
+  host.append(
+    _makePacingCard({
+      label: "Portfolio Pace",
+      badgeText: pBadgeText,
+      badgeClass: pBadgeClass,
+      value: pValue,
+      progress: pProgress,
+      subs: pSubs,
+    }),
+    _makePacingCard({
+      label: `Net DAF Flow (${ov.timeframe_label})`,
+      badgeText: accumBadge,
+      badgeClass: accumBadgeCls,
+      value: fmtUsd(netAccum, true),
+      subs: accumSubs,
+    }),
+    _makePacingCard({
+      label: "Recurring DAF Runway",
+      badgeText: rBadgeText,
+      badgeClass: rBadgeClass,
+      value: rValue,
+      subs: rSubs,
+    }),
+  );
 }
 
 export function populateDatalistsAndSelects() {

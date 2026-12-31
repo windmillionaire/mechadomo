@@ -7,6 +7,7 @@ import {
   $,
   computeAuditAverage,
   formatAuditMarkdown,
+  formatSettlementLag,
   isModifiedLinkClick,
   safeExternalUrl,
   showToast,
@@ -224,15 +225,39 @@ function renderOrgGrantsTable(container, org) {
     const th = document.createElement("th");
     th.scope = "row";
     th.className = "num";
-    th.textContent = g.grant_date;
+    const dtDiv = document.createElement("div");
+    dtDiv.textContent = g.grant_date;
+    th.append(dtDiv);
+    const lag = formatSettlementLag(g.grant_date, g.paid_date);
+    if (lag) {
+      const paidMeta = document.createElement("div");
+      paidMeta.className = "grant-paid-meta";
+      paidMeta.title = lag.titleText;
+      const paidTxt = document.createElement("span");
+      paidTxt.textContent = `Paid ${lag.paidDate}`;
+      const lagBadge = document.createElement("span");
+      lagBadge.className = `tb-badge num${lag.isSlow ? " tb-badge-warm" : ""}`;
+      lagBadge.textContent = lag.badgeText;
+      paidMeta.append(paidTxt, lagBadge);
+      th.append(paidMeta);
+    }
 
     const tdInfo = document.createElement("td");
     tdInfo.dataset.label = "Channel";
     const chLbl = { daf: "DAF", direct: "Direct", employer_match: "Match" }[g.channel] || g.channel;
+    const chWrap = document.createElement("div");
+    chWrap.className = "grant-status-wrap";
     const badge = document.createElement("span");
     badge.className = "badge";
     badge.textContent = chLbl;
-    tdInfo.append(badge);
+    chWrap.append(badge);
+    if (g.is_recurring) {
+      const recBadge = document.createElement("span");
+      recBadge.className = "tb-badge tb-badge-accent";
+      recBadge.textContent = "Recurring";
+      chWrap.append(recBadge);
+    }
+    tdInfo.append(chWrap);
     const notes = [g.designation, g.memo].filter(Boolean).join(" · ");
     if (notes) {
       const m = document.createElement("div");

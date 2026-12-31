@@ -179,7 +179,7 @@ export function renderCauseAllocationBars(container, causes, onSelectCause, opts
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "cause-bar-row";
-    btn.title = `Filter organizations in ${c.name}`;
+    btn.title = c.description ? `${c.name}: ${c.description}` : `Filter organizations in ${c.name}`;
     btn.addEventListener("click", () => onSelectCause?.(c.id || "unassigned"));
 
     const head = document.createElement("div");

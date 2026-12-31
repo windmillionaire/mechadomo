@@ -124,6 +124,77 @@ export function scoreToneClass(score) {
   return "tone-warn";
 }
 
+const _ISO_CAL_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const _HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/;
+
+/**
+ * Location-agnostic calendar day delta between two YYYY-MM-DD dates (paid - grant).
+ * Uses Temporal.PlainDate when available, with a pure UTC calendar fallback to avoid TZ drift.
+ * @param {string} startIso
+ * @param {string} endIso
+ * @returns {number | null}
+ */
+export function calendarDaysBetween(startIso, endIso) {
+  const s = String(startIso || "").trim().slice(0, 10);
+  const e = String(endIso || "").trim().slice(0, 10);
+  const m1 = _ISO_CAL_DATE_RE.exec(s);
+  const m2 = _ISO_CAL_DATE_RE.exec(e);
+  if (!m1 || !m2) return null;
+  const temporalApi = /** @type {any} */ (globalThis).Temporal;
+  if (temporalApi?.PlainDate) {
+    try {
+      return temporalApi.PlainDate.from(s).until(temporalApi.PlainDate.from(e), { largestUnit: "day" }).days;
+    } catch {
+      return null;
+    }
+  }
+  const d1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const d2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  if (Number.isNaN(d1) || Number.isNaN(d2)) return null;
+  return Math.round((d2 - d1) / 86_400_000);
+}
+
+/**
+ * Compute settlement lag badge metadata when paid_date differs from grant_date.
+ * @param {string} grantDate
+ * @param {string} paidDate
+ */
+export function formatSettlementLag(grantDate, paidDate) {
+  const g = String(grantDate || "").trim().slice(0, 10);
+  const p = String(paidDate || "").trim().slice(0, 10);
+  if (!g || !p || g === p) return null;
+  const days = calendarDaysBetween(g, p);
+  if (days === null || days === 0) return null;
+  const absDays = Math.abs(days);
+  const sign = days > 0 ? "+" : "-";
+  const unit = absDays === 1 ? "day" : "days";
+  return {
+    days,
+    paidDate: p,
+    badgeText: `${sign}${absDays}d`,
+    isSlow: days > 14,
+    isEarly: days < 0,
+    titleText:
+      days > 0
+        ? `Requested ${g}, paid ${p} (${absDays} ${unit} settlement lag)`
+        : `Paid ${p} (${absDays} ${unit} before grant date ${g})`,
+  };
+}
+
+/**
+ * Normalize CSS color string to 7-character lowercase hex for input[type="color"].
+ * @param {string} raw
+ * @param {string} [fallback]
+ */
+export function normalizeHexColor(raw, fallback = "#4a6318") {
+  const s = String(raw || "").trim();
+  if (!_HEX_COLOR_RE.test(s)) return fallback;
+  if (s.length === 4) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+  }
+  return s.toLowerCase();
+}
+
 const _ABBREV_END_RE = /\b(?:U\.S|U\.K|Dr|Mr|Mrs|Ms|St|vs|etc|e\.g|i\.e|Inc|Corp|Ltd|No|FY)$/i;
 
 function _splitTrailingSentence(text) {

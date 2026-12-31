@@ -79,6 +79,7 @@
   .toolbar :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select),
   .scope-bar :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select),
   .cause-edit-row :where(input:not([type="color"])),
+  .cause-edit-item .cause-desc-in,
   .slate-item-row :where(input, select),
   .dossier-jump-select {
     padding: 0.4rem 0.6rem;
@@ -261,6 +262,56 @@
   .kpi-sub {
     font-size: 0.8rem;
     color: var(--muted);
+  }
+
+  /* ── POLISH-GIVING-1: Portfolio-Benchmarked Pacing & Recurring DAF Runway Strip ── */
+  .pacing-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.85rem;
+  }
+
+  @container main-pane (max-width: 720px) {
+    .pacing-strip {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .pacing-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    corner-shape: squircle;
+    padding: 0.8rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-inline-size: 0;
+  }
+
+  .pacing-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .pacing-val {
+    font-size: 1.15rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+  }
+
+  .pacing-progress {
+    margin-block: 0.12rem;
+  }
+
+  .pacing-sub {
+    font-size: 0.78rem;
+    color: var(--muted);
+    line-height: 1.38;
   }
 
   .two-col-grid {
@@ -572,6 +623,45 @@
     gap: 0.5rem;
   }
 
+  /* ── POLISH-GIVING-2: CSV Import History Disclosure ── */
+  .import-history-disclosure {
+    margin-top: 0.15rem;
+    background: var(--bg);
+  }
+
+  .import-history-summary {
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+  }
+
+  .import-history-title {
+    font-weight: 600;
+  }
+
+  .import-history-latest {
+    margin-top: 0;
+    margin-inline-start: auto;
+    font-weight: 400;
+  }
+
+  @container main-pane (max-width: 520px) {
+    .import-history-latest {
+      flex-basis: 100%;
+      margin-inline-start: 0;
+      padding-inline-start: 1.25rem;
+    }
+  }
+
+  .import-history-body {
+    border-top: 1px solid var(--border);
+    padding: 0.65rem;
+  }
+
+  .import-history-file {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
   /* ── Forms, Causes & Grant Slates ── */
   .toolbar {
     display: flex;
@@ -594,10 +684,51 @@
     min-inline-size: 0;
   }
 
-  .field label {
+  .field label,
+  .field .field-lbl {
     font-size: 0.8rem;
     font-weight: 600;
     color: var(--muted);
+  }
+
+  /* ── POLISH-GIVING-3: Recurring Grant Switch & Settlement Lag Badges ── */
+  .grant-recurring-row {
+    padding: 0.25rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    min-block-size: max(36px, var(--target-size));
+  }
+
+  .grant-recurring-label {
+    font-size: 0.86rem;
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .grant-paid-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+    margin-top: 0.2rem;
+    font-size: 0.74rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .grant-status-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    flex-wrap: wrap;
+  }
+
+  @container (width < 560px) {
+    .table-wrapper.stackable .grant-status-wrap,
+    .stackable-compact .grant-status-wrap {
+      justify-content: flex-end;
+    }
   }
 
   .score-grid {
@@ -616,16 +747,47 @@
     gap: 0.65rem;
   }
 
+  .cause-edit-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+    padding: 0.55rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+  }
+
   .cause-edit-row {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) 64px auto auto auto;
+    grid-template-columns: auto minmax(0, 1fr) 68px auto auto auto;
     align-items: center;
     gap: 0.42rem;
   }
 
-  .cause-edit-row input {
+  .cause-edit-row input:not([type="color"]),
+  .cause-edit-item .cause-desc-in {
     min-inline-size: 0;
     inline-size: 100%;
+  }
+
+  .cause-color-in {
+    inline-size: max(34px, var(--target-size));
+    block-size: max(34px, var(--target-size));
+    flex-shrink: 0;
+  }
+
+  .cause-edit-item .cause-desc-in {
+    color: var(--muted);
+  }
+
+  .cause-edit-item .cause-desc-in:focus {
+    color: var(--text);
+  }
+
+  @media (pointer: fine) {
+    .cause-edit-item .cause-desc-in {
+      font-size: 0.8125rem;
+    }
   }
 
   .slate-item-top {
@@ -1196,9 +1358,9 @@
     font-weight: 700;
   }
 
-  @container main-pane (max-width: 460px) {
+  @container main-pane (max-width: 480px) {
     .cause-edit-row {
-      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-columns: auto minmax(0, 1fr) auto auto auto;
     }
 
     .cause-edit-row .cause-name-in {
@@ -1206,8 +1368,9 @@
     }
 
     .cause-edit-row .cause-pct-in {
-      grid-column: 2;
-      max-inline-size: 84px;
+      grid-column: 1 / span 2;
+      max-inline-size: 92px;
+      justify-self: start;
     }
   }
 

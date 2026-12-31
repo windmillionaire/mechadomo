@@ -3,7 +3,7 @@
 import { attachAutofillPane, closeDialog, flashAutofilled, getEffectiveTimezone, tbIcon } from "toolbox-ui";
 import { fmtExactUsd } from "../../charts.js";
 import { apiFetch } from "../api.js";
-import { $, applyNoAutofill, openModal, resetAutofillCtrl, showToast } from "../dom.js";
+import { $, applyNoAutofill, formatSettlementLag, openModal, resetAutofillCtrl, showToast } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 function localTodayIso() {
@@ -22,6 +22,40 @@ function localTodayIso() {
 let grantAutofillCtrl = null;
 let contribAutofillCtrl = null;
 
+function _syncGrantPaidLagHint() {
+  const hint = $("gr-paid-lag-hint");
+  if (!hint) return;
+  const grantDate = $("gr-date")?.value || "";
+  const paidDate = $("gr-paid-date")?.value || "";
+  if (!paidDate) {
+    hint.hidden = true;
+    hint.textContent = "";
+    hint.className = "meta-inline num";
+    return;
+  }
+  if (grantDate && paidDate === grantDate) {
+    hint.hidden = false;
+    hint.textContent = "Settled same day";
+    hint.className = "meta-inline num text-ok";
+    return;
+  }
+  const lag = formatSettlementLag(grantDate, paidDate);
+  if (!lag) {
+    hint.hidden = true;
+    hint.textContent = "";
+    hint.className = "meta-inline num";
+    return;
+  }
+  hint.hidden = false;
+  if (lag.isEarly) {
+    hint.textContent = `Paid ${Math.abs(lag.days)}d before grant date`;
+    hint.className = "meta-inline num text-warm";
+  } else {
+    hint.textContent = `${lag.badgeText} settlement lag`;
+    hint.className = lag.isSlow ? "meta-inline num text-warm" : "meta-inline num";
+  }
+}
+
 export function applyExtractedGrantFields(ext) {
   const flashed = [];
   if (ext.org_name) {
@@ -32,6 +66,10 @@ export function applyExtractedGrantFields(ext) {
     $("gr-date").value = ext.tx_date;
     flashed.push($("gr-date"));
   }
+  if (ext.paid_date) {
+    $("gr-paid-date").value = ext.paid_date;
+    flashed.push($("gr-paid-date"));
+  }
   if (ext.amount_usd !== null && ext.amount_usd !== undefined && Number(ext.amount_usd) > 0) {
     $("gr-amount").value = Number(ext.amount_usd).toFixed(2);
     flashed.push($("gr-amount"));
@@ -39,6 +77,10 @@ export function applyExtractedGrantFields(ext) {
   if (ext.channel && ["daf", "direct", "employer_match"].includes(ext.channel)) {
     $("gr-channel").value = ext.channel;
     flashed.push($("gr-channel"));
+  }
+  if (typeof ext.is_recurring === "boolean") {
+    $("gr-recurring").checked = ext.is_recurring;
+    flashed.push($("gr-recurring"));
   }
   if (ext.designation) {
     $("gr-designation").value = ext.designation;
@@ -48,6 +90,7 @@ export function applyExtractedGrantFields(ext) {
     $("gr-memo").value = ext.memo;
     flashed.push($("gr-memo"));
   }
+  _syncGrantPaidLagHint();
   flashAutofilled(flashed);
   return flashed;
 }
@@ -97,11 +140,14 @@ export function openGrantModal(grant = null, { defaultOrgName = "", initialMode 
   $("gr-org-name").value = grant?.org_name || defaultOrgName || "";
   $("gr-org-name").disabled = isEdit;
   $("gr-date").value = grant?.grant_date || localTodayIso();
+  $("gr-paid-date").value = grant?.paid_date || "";
   $("gr-amount").value = grant?.amount_usd ?? "";
   $("gr-channel").value = grant?.channel || "daf";
   $("gr-status").value = grant?.status || "approved";
+  $("gr-recurring").checked = Boolean(grant?.is_recurring);
   $("gr-designation").value = grant?.designation || "";
   $("gr-memo").value = grant?.memo || "";
+  _syncGrantPaidLagHint();
   const mode = initialMode || (isEdit ? "manual" : "autofill");
   resetAutofillCtrl(grantAutofillCtrl, { mode, banner: autofillBanner });
   openModal($("grant-modal"), {
@@ -368,14 +414,20 @@ export function wireEntryModalEvents() {
   $("new-slate-btn").addEventListener("click", () => openSlateModal(null));
   $("sl-add-item-btn").addEventListener("click", () => appendSlateItemRow($("sl-items-host")));
 
+  $("gr-date").addEventListener("change", _syncGrantPaidLagHint);
+  $("gr-paid-date").addEventListener("change", _syncGrantPaidLagHint);
+  $("gr-paid-date").addEventListener("input", _syncGrantPaidLagHint);
+
   $("grant-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {
       org_name: $("gr-org-name").value.trim(),
       grant_date: $("gr-date").value,
+      paid_date: $("gr-paid-date").value || "",
       amount_usd: Number($("gr-amount").value),
       channel: $("gr-channel").value,
       status: $("gr-status").value,
+      is_recurring: Boolean($("gr-recurring").checked),
       designation: $("gr-designation").value.trim(),
       memo: $("gr-memo").value.trim(),
     };

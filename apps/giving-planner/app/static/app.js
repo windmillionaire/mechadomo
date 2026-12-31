@@ -19,7 +19,7 @@ import {
 import { apiFetch } from "./js/api.js";
 import { onAuthenticated, showAuthGate, wireAuthEvents } from "./js/auth.js";
 import { $, confirmAction, showToast } from "./js/dom.js";
-import { clearPendingImport, wireCsvDropzoneEvents } from "./js/import_csv.js";
+import { clearPendingImport, renderImportHistory, wireCsvDropzoneEvents } from "./js/import_csv.js";
 import { openCompareModal, wireCompareModalEvents } from "./js/modals/compare_modal.js";
 import {
   addOrgToDraftSlate,
@@ -131,6 +131,7 @@ async function refreshAll() {
   renderTopbarAndYears();
   renderOverview();
   renderOrgsTable();
+  renderImportHistory();
   renderLedgerTables();
   renderSlates();
   renderThesisSettings();

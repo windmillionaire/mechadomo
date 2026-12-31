@@ -2,8 +2,19 @@
 
 import { tbIcon } from "toolbox-ui";
 import { apiFetch } from "../api.js";
-import { $, applyNoAutofill, confirmAction, showToast } from "../dom.js";
+import { $, applyNoAutofill, confirmAction, normalizeHexColor, showToast } from "../dom.js";
 import { appHooks, state } from "../state.js";
+
+const _NEW_CAUSE_PALETTE = [
+  "#4a6318",
+  "#11645c",
+  "#1e663b",
+  "#1e4e79",
+  "#a84624",
+  "#7d2e5c",
+  "#4a3b96",
+  "#8f510c",
+];
 
 export function renderThesisSettings() {
   const s = state.overview?.settings;
@@ -43,19 +54,31 @@ export function renderThesisSettings() {
   const causes = state.overview?.causes || [];
   const sum = causes.reduce((acc, c) => acc + Number(c.target_pct || 0), 0);
   const note = $("cause-target-sum-note");
-  note.textContent = `Target total: ${sum.toFixed(1)}%${Math.abs(sum - 100) > 0.5 ? " (adjust so targets add up to 100%)" : " ✓"}`;
+  note.textContent = `Target total: ${sum.toFixed(1)}%${Math.abs(sum - 100) > 0.5 ? " (adjust so targets add up to 100%)" : " (balanced)"}`;
   note.className = Math.abs(sum - 100) > 0.5 ? "card-sub text-warm" : "card-sub text-ok";
 
   const host = $("causes-editor-list");
   host.replaceChildren();
   for (const c of causes) {
+    const item = document.createElement("div");
+    item.className = "cause-edit-item";
+
     const row = document.createElement("div");
     row.className = "cause-edit-row";
+
+    const colorIn = applyNoAutofill(document.createElement("input"));
+    colorIn.type = "color";
+    colorIn.className = "cause-color-in";
+    colorIn.value = normalizeHexColor(c.color, "#4a6318");
+    colorIn.setAttribute("aria-label", `Color for ${c.name}`);
+    colorIn.title = "Cause bucket color";
 
     const nameIn = applyNoAutofill(document.createElement("input"));
     nameIn.type = "text";
     nameIn.className = "cause-name-in";
+    nameIn.maxLength = 80;
     nameIn.value = c.name;
+    nameIn.placeholder = "Cause bucket name";
     nameIn.setAttribute("aria-label", `Cause name for ${c.name}`);
 
     const pctIn = applyNoAutofill(document.createElement("input"));
@@ -72,18 +95,55 @@ export function renderThesisSettings() {
     pctLbl.className = "muted";
     pctLbl.textContent = "%";
 
+    const descIn = applyNoAutofill(document.createElement("input"));
+    descIn.type = "text";
+    descIn.className = "cause-desc-in";
+    descIn.maxLength = 400;
+    descIn.value = c.description || "";
+    descIn.placeholder = "Cause focus & criteria…";
+    descIn.setAttribute("aria-label", `Description for ${c.name}`);
+
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "btn btn-sm";
     saveBtn.textContent = "Save";
-    saveBtn.addEventListener("click", async () => {
-      await apiFetch(`/api/causes/${c.id}`, {
-        method: "PATCH",
-        body: { name: nameIn.value.trim(), target_pct: Number(pctIn.value || 0) },
-      });
-      showToast({ message: `Saved cause "${nameIn.value.trim()}".` });
-      await appHooks.refreshAll();
-    });
+
+    const saveCause = async () => {
+      const nextName = nameIn.value.trim();
+      if (!nextName) {
+        showToast({ message: "Cause name is required.", tone: "danger" });
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await apiFetch(`/api/causes/${c.id}`, {
+          method: "PATCH",
+          body: {
+            name: nextName,
+            target_pct: Number(pctIn.value || 0),
+            color: normalizeHexColor(colorIn.value, "#4a6318"),
+            description: descIn.value.trim(),
+          },
+        });
+        showToast({ message: `Saved cause "${nextName}".` });
+        await appHooks.refreshAll();
+      } catch (err) {
+        showToast({ message: err.message, tone: "danger" });
+        saveBtn.disabled = false;
+      }
+    };
+    saveBtn.addEventListener("click", saveCause);
+
+    const onEnterSave = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveCause();
+      }
+    };
+    nameIn.addEventListener("keydown", onEnterSave);
+    pctIn.addEventListener("keydown", onEnterSave);
+    descIn.addEventListener("keydown", onEnterSave);
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
@@ -101,13 +161,9 @@ export function renderThesisSettings() {
       await appHooks.refreshAll();
     });
 
-    const sw = document.createElement("span");
-    sw.className = "swatch";
-    sw.style.background = c.color || "var(--accent)";
-    sw.style.marginTop = "0";
-
-    row.append(sw, nameIn, pctIn, pctLbl, saveBtn, delBtn);
-    host.append(row);
+    row.append(colorIn, nameIn, pctIn, pctLbl, saveBtn, delBtn);
+    item.append(row, descIn);
+    host.append(item);
   }
 }
 
@@ -138,9 +194,11 @@ export function wireThesisEvents() {
     await appHooks.refreshAll();
   });
   $("add-cause-btn").addEventListener("click", async () => {
+    const existing = state.overview?.causes || [];
+    const nextColor = _NEW_CAUSE_PALETTE[existing.length % _NEW_CAUSE_PALETTE.length];
     await apiFetch("/api/causes", {
       method: "POST",
-      body: { name: "New Cause Bucket", target_pct: 0 },
+      body: { name: "New Cause Bucket", target_pct: 0, color: nextColor, description: "" },
     });
     await appHooks.refreshAll();
   });

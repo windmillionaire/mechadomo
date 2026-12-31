@@ -7,6 +7,7 @@ import {
   $,
   applyNoAutofill,
   confirmAction,
+  formatSettlementLag,
   scheduleUndoableDelete,
   showToast,
   verdictLabel,
@@ -113,7 +114,7 @@ function _renderLedgerTablesInner() {
   gBody.replaceChildren();
   const filteredGrants = state.grants.filter((g) => {
     if (!q) return true;
-    return `${g.org_name} ${g.cause_name || ""} ${g.designation || ""} ${g.memo || ""} ${g.grant_date}`
+    return `${g.org_name} ${g.cause_name || ""} ${g.designation || ""} ${g.memo || ""} ${g.grant_date} ${g.paid_date || ""} ${g.is_recurring ? "recurring" : ""}`
       .toLowerCase()
       .includes(q);
   });
@@ -135,7 +136,22 @@ function _renderLedgerTablesInner() {
       const th = document.createElement("th");
       th.scope = "row";
       th.className = "num";
-      th.textContent = g.grant_date;
+      const grantDtSpan = document.createElement("div");
+      grantDtSpan.textContent = g.grant_date;
+      th.append(grantDtSpan);
+      const lag = formatSettlementLag(g.grant_date, g.paid_date);
+      if (lag) {
+        const paidMeta = document.createElement("div");
+        paidMeta.className = "grant-paid-meta";
+        paidMeta.title = lag.titleText;
+        const paidTxt = document.createElement("span");
+        paidTxt.textContent = `Paid ${lag.paidDate}`;
+        const lagBadge = document.createElement("span");
+        lagBadge.className = `tb-badge num${lag.isSlow ? " tb-badge-warm" : ""}`;
+        lagBadge.textContent = lag.badgeText;
+        paidMeta.append(paidTxt, lagBadge);
+        th.append(paidMeta);
+      }
 
       const tdOrg = document.createElement("td");
       tdOrg.dataset.label = "Organization";
@@ -155,13 +171,23 @@ function _renderLedgerTablesInner() {
       tdCh.dataset.label = "Channel";
       const chLbl = { daf: "DAF", direct: "Direct", employer_match: "Match" }[g.channel] || g.channel;
       const stLbl = g.status ? g.status.charAt(0).toUpperCase() + g.status.slice(1) : "Approved";
+      const chWrap = document.createElement("div");
+      chWrap.className = "grant-status-wrap";
       const chBadge = document.createElement("span");
       chBadge.className = "badge";
       chBadge.textContent = chLbl || "";
       const stSpan = document.createElement("span");
       stSpan.className = "meta-inline";
+      stSpan.style.marginTop = "0";
       stSpan.textContent = stLbl;
-      tdCh.append(chBadge, " ", stSpan);
+      chWrap.append(chBadge, stSpan);
+      if (g.is_recurring) {
+        const recBadge = document.createElement("span");
+        recBadge.className = "tb-badge tb-badge-accent";
+        recBadge.textContent = "Recurring";
+        chWrap.append(recBadge);
+      }
+      tdCh.append(chWrap);
 
       const tdAmt = document.createElement("td");
       tdAmt.dataset.label = "Amount";

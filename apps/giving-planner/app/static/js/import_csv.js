@@ -274,3 +274,126 @@ export function wireCsvDropzoneEvents() {
     if (files.length) previewCsvFiles(files);
   });
 }
+
+const _IMPORT_FORMAT_LABELS = {
+  schwab_daf_grants: "Schwab Grants",
+  schwab_daf_contributions: "Schwab Contributions",
+  schwab_daf_positions: "Schwab Positions",
+  schwab_brokerage_daf_transfers: "Schwab Brokerage",
+  schwab_daf_activity: "Schwab Activity",
+  generic_giving_csv: "Generic CSV",
+  mapped_csv: "Mapped CSV",
+};
+
+function _formatImportDialect(raw) {
+  const key = String(raw || "").trim();
+  if (!key) return "CSV";
+  if (_IMPORT_FORMAT_LABELS[key]) return _IMPORT_FORMAT_LABELS[key];
+  const cleaned = key.replace(/^custom:/, "");
+  return cleaned
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function _formatImportedAt(isoStr) {
+  const raw = String(isoStr || "").trim();
+  if (!raw) return "—";
+  try {
+    const dt = new Date(raw);
+    if (Number.isNaN(dt.getTime())) return raw.slice(0, 16).replace("T", " ");
+    const tz = state.suitePrefs?.timezone || undefined;
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(dt);
+  } catch {
+    return raw.slice(0, 16).replace("T", " ");
+  }
+}
+
+function _formatBatchResults(batch) {
+  const sum = batch.summary || {};
+  /** @type {string[]} */
+  const parts = [];
+  const gIns = Number(sum.grants_inserted || 0);
+  const cIns = Number(sum.contributions_inserted || 0);
+  const backfilled = Number(sum.dates_backfilled || 0);
+  const ckptSaved = Boolean(sum.checkpoint_saved);
+  const rowsIns = Number(batch.rows_inserted || 0);
+  const rowsDup = Number(batch.rows_duplicate || 0);
+  const rowsSkip = Number(batch.rows_skipped || 0);
+
+  if (gIns > 0) parts.push(`+${gIns} grant${gIns === 1 ? "" : "s"}`);
+  if (cIns > 0) parts.push(`+${cIns} transfer${cIns === 1 ? "" : "s"}`);
+  if (ckptSaved) parts.push("Balance saved");
+  if (gIns === 0 && cIns === 0 && !ckptSaved && rowsIns > 0) {
+    parts.push(`+${rowsIns} inserted`);
+  }
+  if (backfilled > 0) parts.push(`${backfilled} date${backfilled === 1 ? "" : "s"} backfilled`);
+  if (rowsDup > 0) parts.push(`${rowsDup} dup`);
+  if (rowsSkip > 0) parts.push(`${rowsSkip} skipped`);
+  return parts.join(" · ") || "No new rows";
+}
+
+export function renderImportHistory() {
+  const disc = $("import-history-disclosure");
+  const tbody = $("import-history-tbody");
+  const countEl = $("import-history-count");
+  const latestEl = $("import-history-latest");
+  if (!disc || !tbody) return;
+
+  const batches = state.overview?.import_batches || [];
+  if (!batches.length) {
+    disc.hidden = true;
+    tbody.replaceChildren();
+    return;
+  }
+
+  disc.hidden = false;
+  if (countEl) {
+    (countEl.querySelector("span") || countEl).textContent = String(batches.length);
+  }
+  if (latestEl) {
+    const newest = batches[0];
+    latestEl.textContent = `Last: ${newest.filename || "CSV"} · ${_formatImportedAt(newest.imported_at)}`;
+  }
+
+  tbody.replaceChildren();
+  for (const b of batches) {
+    const tr = document.createElement("tr");
+
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.className = "num";
+    th.textContent = _formatImportedAt(b.imported_at);
+
+    const tdFile = document.createElement("td");
+    tdFile.dataset.label = "File";
+    tdFile.className = "import-history-file";
+    tdFile.textContent = b.filename || "upload.csv";
+
+    const tdFmt = document.createElement("td");
+    tdFmt.dataset.label = "Format";
+    const fmtBadge = document.createElement("span");
+    fmtBadge.className = "tb-badge";
+    fmtBadge.textContent = _formatImportDialect(b.detected_format);
+    tdFmt.append(fmtBadge);
+
+    const tdRes = document.createElement("td");
+    tdRes.dataset.label = "Results";
+    tdRes.className = "num";
+    const resText = _formatBatchResults(b);
+    const hasAdded = Number(b.rows_inserted || 0) > 0 || Number(b.summary?.dates_backfilled || 0) > 0;
+    const resSpan = document.createElement("span");
+    resSpan.className = hasAdded ? "text-ok" : "muted";
+    resSpan.textContent = resText;
+    tdRes.append(resSpan);
+
+    tr.append(th, tdFile, tdFmt, tdRes);
+    tbody.append(tr);
+  }
+}

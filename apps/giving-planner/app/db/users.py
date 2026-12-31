@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -12,6 +13,17 @@ from app.db.schema import (
     slugify_cause,
     utc_now_iso,
 )
+
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$")
+
+
+def _normalize_hex_color(raw: Any, default: str = "#4a6318") -> str:
+    s = str(raw or "").strip()
+    if not _HEX_COLOR_RE.match(s):
+        return default
+    if len(s) == 4:
+        return f"#{s[1] * 2}{s[2] * 2}{s[3] * 2}".lower()
+    return s.lower()
 
 
 class UsersAndCausesMixin(GivingDatabaseBase):
@@ -162,7 +174,7 @@ class UsersAndCausesMixin(GivingDatabaseBase):
                     final_slug,
                     clean_name,
                     max(0.0, min(100.0, float(target_pct))),
-                    color.strip() or "#4a6318",
+                    _normalize_hex_color(color),
                     description.strip()[:400],
                     int(max_order) + 1,
                     now,
@@ -176,7 +188,11 @@ class UsersAndCausesMixin(GivingDatabaseBase):
         if "target_pct" in clean:
             clean["target_pct"] = max(0.0, min(100.0, float(clean["target_pct"])))
         if "name" in clean:
-            clean["name"] = str(clean["name"]).strip()[:80]
+            trimmed = str(clean["name"]).strip()[:80]
+            if trimmed:
+                clean["name"] = trimmed
+            else:
+                clean.pop("name")
         if "description" in clean:
             clean["description"] = str(clean["description"]).strip()[:400]
         with self._conn() as conn:
@@ -185,6 +201,10 @@ class UsersAndCausesMixin(GivingDatabaseBase):
             ).fetchone()
             if not row:
                 return None
+            if "color" in clean:
+                clean["color"] = _normalize_hex_color(
+                    clean["color"], default=_normalize_hex_color(row["color"])
+                )
             if clean:
                 cols = ", ".join(f"{k} = ?" for k in clean)
                 conn.execute(

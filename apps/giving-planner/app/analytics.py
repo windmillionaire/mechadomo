@@ -80,6 +80,22 @@ def _days_since(iso_date: str, today: date) -> int | None:
         return None
 
 
+_CASH_HOLDING_SYMBOLS = frozenset({"CASH", "SWVXX", "SNAXX", "SWGXX", "SPAXX", "VMFXX", "MMF"})
+
+
+def _compute_daf_cash_usd(holdings: list[dict[str, Any]]) -> float | None:
+    """Return total liquid cash/money-market value from DAF position holdings, or None if unavailable."""
+    if not holdings:
+        return None
+    total = 0.0
+    for h in holdings:
+        sym = str(h.get("symbol") or "").strip().upper()
+        desc = f"{h.get('asset_type') or ''} {h.get('description') or ''}".lower()
+        if sym in _CASH_HOLDING_SYMBOLS or "cash" in desc or "money market" in desc:
+            total += max(0.0, float(h.get("market_value_usd") or 0.0))
+    return round(total, 2)
+
+
 def _compute_org_audit_status(
     org: dict[str, Any],
     *,
@@ -314,14 +330,19 @@ def compute_overview(
     employer_match_granted = round(
         sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "employer_match"), 2
     )
-    recurring_monthly_daf = round(
-        sum(
-            float(o.get("typical_grant_usd") or 0.0)
-            for o in enriched_orgs
-            if o.get("cadence") == "monthly" and float(o.get("trailing_12m_usd") or 0.0) > 0
-        ),
-        2,
-    )
+    recurring_monthly_daf = 0.0
+    for org in enriched_orgs:
+        daf_all = [g for g in org_all_grants.get(org["id"], []) if g.get("channel") == "daf"]
+        daf_t12 = [g for g in daf_all if g["grant_date"] >= trailing_12m_cutoff]
+        if not daf_t12:
+            continue
+        daf_cadence = _detect_cadence(
+            [g["grant_date"] for g in daf_all],
+            [float(g["amount_usd"]) for g in daf_all],
+        )
+        if daf_cadence["cadence"] == "monthly":
+            recurring_monthly_daf += float(daf_cadence.get("typical_amount_usd") or 0.0)
+    recurring_monthly_daf = round(recurring_monthly_daf, 2)
     unique_orgs_granted = len({g["org_id"] for g in valid_grants})
     annualized_granted = round((total_granted / active_months) * 12.0, 2) if total_granted > 0 else 0.0
 
@@ -383,6 +404,18 @@ def compute_overview(
 
     payout_ratio_pct = round((daf_granted / total_contrib_fmv) * 100.0, 1) if total_contrib_fmv > 0 else None
     net_daf_accumulation = round(total_contrib_fmv - daf_granted, 2)
+    daf_cash_usd = _compute_daf_cash_usd(daf_holdings)
+    recurring_runway_months = (
+        round(daf_balance_usd / recurring_monthly_daf, 1)
+        if daf_balance_usd is not None and recurring_monthly_daf > 0
+        else None
+    )
+    daf_cash_runway_months = (
+        round(daf_cash_usd / recurring_monthly_daf, 1)
+        if daf_cash_usd is not None and recurring_monthly_daf > 0
+        else None
+    )
+    target_pct_of_portfolio = round(max(0.0, float(settings.get("target_pct_of_portfolio") or 0.0)), 2)
 
     if all_estimated_date_contribs > 0:
         attention_items.append(
@@ -508,6 +541,12 @@ def compute_overview(
             "annual_spending_usd": round(ann_spend, 2),
             "giving_pct_of_portfolio": round((annualized_granted / tot_inv) * 100.0, 2) if tot_inv > 0 else None,
             "giving_pct_of_spending": round((annualized_granted / ann_spend) * 100.0, 1) if ann_spend > 0 else None,
+            "target_pct_of_portfolio": target_pct_of_portfolio,
+            "target_annual_usd_from_portfolio": (
+                round(tot_inv * (target_pct_of_portfolio / 100.0), 2)
+                if tot_inv > 0 and target_pct_of_portfolio > 0
+                else None
+            ),
         }
 
     # Available calendar years for selector
@@ -549,6 +588,7 @@ def compute_overview(
             "org_count_granted": unique_orgs_granted,
             "top3_concentration_pct": top3_share_pct,
             "annual_target_usd": float(settings.get("annual_giving_target_usd") or 0.0),
+            "target_pct_of_portfolio": target_pct_of_portfolio,
             "total_contributed_usd": total_contrib_fmv,
             "stock_contributed_usd": stock_contrib_fmv,
             "cash_contributed_usd": cash_contrib_fmv,
@@ -564,6 +604,9 @@ def compute_overview(
             "daf_balance_as_of": daf_balance_as_of,
             "daf_balance_source": daf_balance_source,
             "daf_holdings": daf_holdings,
+            "daf_cash_usd": daf_cash_usd,
+            "recurring_runway_months": recurring_runway_months,
+            "daf_cash_runway_months": daf_cash_runway_months,
             "payout_ratio_pct": payout_ratio_pct,
             "net_daf_accumulation_usd": net_daf_accumulation,
             "overdue_orgs_count": overdue_count,
