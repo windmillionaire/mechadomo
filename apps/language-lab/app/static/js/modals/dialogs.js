@@ -10,6 +10,7 @@ import {
 import { apiJson } from "../api.js";
 import { $, setBtnLoading, setSelectValueWithFallback } from "../dom.js";
 import { actions, getDeckProfile, refs, state } from "../state.js";
+import { renderPlacementReport } from "../views/profile.js";
 
 // ── Shared attachAutofillPane Modals (Cards + Drills) ────────────────────────
 
@@ -296,6 +297,23 @@ export function openDrillDialog() {
 
 // ── Profile Dialog ───────────────────────────────────────────────────────────
 
+export function parseInterestsInput(raw) {
+  const parts = String(raw || "")
+    .split(/[,;\n]+/)
+    .map((s) => s.trim().slice(0, 80))
+    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const item of parts) {
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= 15) break;
+  }
+  return out;
+}
+
 export function fillProfileFieldsFromPreset(presetKey) {
   const found = state.presets.find((p) => p.key === presetKey);
   const p = found?.profile || {
@@ -307,6 +325,7 @@ export function fillProfileFieldsFromPreset(presetKey) {
     goal_title: "",
     goal_date: "",
     daily_new_limit: 12,
+    interests: [],
     notes: "",
   };
   $("profile-name-input").value = p.name || "";
@@ -317,10 +336,11 @@ export function fillProfileFieldsFromPreset(presetKey) {
   $("profile-goal-title-input").value = p.goal_title || "";
   $("profile-goal-date-input").value = p.goal_date || "";
   $("profile-daily-limit-input").value = String(p.daily_new_limit || 12);
+  $("profile-interests-input").value = Array.isArray(p.interests) ? p.interests.join(", ") : "";
   $("profile-notes-input").value = p.notes || "";
 }
 
-export function openProfileDialog(mode = "edit", targetProfile = null) {
+export function openProfileDialog(mode = "edit", targetProfile = null, { focusField = "" } = {}) {
   $("profile-mode-input").value = mode;
   const presetWrap = $("profile-preset-wrap");
   setBtnLoading($("profile-save-btn"), false);
@@ -356,9 +376,11 @@ export function openProfileDialog(mode = "edit", targetProfile = null) {
     $("profile-goal-title-input").value = p.goal_title || "";
     $("profile-goal-date-input").value = p.goal_date || "";
     $("profile-daily-limit-input").value = String(p.daily_new_limit || 12);
+    $("profile-interests-input").value = Array.isArray(p.interests) ? p.interests.join(", ") : "";
     $("profile-notes-input").value = p.notes || "";
   }
-  openDialog($("profile-dialog"), { initialFocus: $("profile-name-input") });
+  const initialFocus = focusField === "interests" ? $("profile-interests-input") : $("profile-name-input");
+  openDialog($("profile-dialog"), { initialFocus });
 }
 
 // ── 3-Minute Placement Check Dialog ──────────────────────────────────────────
@@ -489,6 +511,7 @@ export function wireModalEvents() {
       goal_title: $("profile-goal-title-input").value.trim(),
       goal_date: $("profile-goal-date-input").value.trim(),
       daily_new_limit: Number($("profile-daily-limit-input").value || 12),
+      interests: parseInterestsInput($("profile-interests-input").value),
       notes: $("profile-notes-input").value.trim(),
     };
     setBtnLoading($("profile-save-btn"), true);
@@ -557,14 +580,7 @@ export function wireModalEvents() {
       host.hidden = false;
       const box = document.createElement("div");
       box.className = "feedback-card";
-      const pill = document.createElement("span");
-      pill.className = "pill pill-ok";
-      pill.style.alignSelf = "flex-start";
-      pill.textContent = `Calibrated Level: ${res.placement.cefr_level}`;
-      const sum = document.createElement("p");
-      sum.className = "small-copy";
-      sum.textContent = res.placement.summary;
-      box.append(pill, sum);
+      renderPlacementReport(box, res.placement);
       host.append(box);
       showToast(`Profile calibrated to ${res.placement.cefr_level}.`, { tone: "ok" });
     } catch (err) {

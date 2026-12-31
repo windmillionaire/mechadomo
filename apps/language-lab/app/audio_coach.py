@@ -558,6 +558,9 @@ class GeminiTTSClient:
         "ca": "Leda",
         "fr-FR": "Aoede",
         "ja-JP": "Kore",
+        "it-IT": "Aoede",
+        "de-DE": "Kore",
+        "pt-BR": "Aoede",
     }
 
     def __init__(self, settings: Settings, *, timeout_seconds: float = 35.0) -> None:

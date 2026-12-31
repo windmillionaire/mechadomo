@@ -44,6 +44,7 @@ _LANG_DISPLAY_NAMES: dict[str, str] = {
 
 
 class VideoCuratePayload(BaseModel):
+    profile_id: str = ""
     query: str = ""
     topic_tag: str = ""
     duration_bucket: str = "medium"
@@ -51,6 +52,7 @@ class VideoCuratePayload(BaseModel):
 
 
 class VideoAddPayload(BaseModel):
+    profile_id: str = ""
     url: str
     topic_tag: str = "Custom"
 
@@ -78,20 +80,45 @@ def _extract_region_code(dialect: str) -> str:
 
 
 def _suggested_youtube_queries_for_profile(prof: dict[str, Any]) -> list[dict[str, str]]:
-    preset = PRESET_CATALOG.get(prof.get("preset_key") or "")
-    if preset:
-        return list(preset.get("youtube_queries") or [])
-
     lang = (prof.get("target_lang") or "es").strip().lower()[:2] or "es"
     region = _extract_region_code(prof.get("listening_dialect") or "") or _extract_region_code(
         prof.get("spoken_dialect") or ""
     )
     lang_name = _LANG_DISPLAY_NAMES.get(lang, str(prof.get("name") or lang).strip() or lang)
+    interests = [str(it).strip() for it in (prof.get("interests") or []) if str(it).strip()]
+
+    preset = PRESET_CATALOG.get(prof.get("preset_key") or "")
+    if preset:
+        queries = [dict(q) for q in (preset.get("youtube_queries") or [])]
+        default_interests = {
+            str(it).strip().lower()
+            for it in ((preset.get("profile") or {}).get("interests") or [])
+            if str(it).strip()
+        }
+        seen_topics = {str(q.get("topic") or "").strip().lower() for q in queries}
+        custom_added = 0
+        for interest in interests:
+            if interest.lower() in default_interests or interest[:48].lower() in seen_topics:
+                continue
+            queries.append(
+                {
+                    "topic": interest[:48],
+                    "query": f"{lang_name} {interest} vlog",
+                    "region": region,
+                    "lang": lang,
+                }
+            )
+            seen_topics.add(interest[:48].lower())
+            custom_added += 1
+            if custom_added >= 3:
+                break
+        return queries
+
     cefr = str(prof.get("cefr_level") or "A2").strip().upper()
     level = "beginner" if cefr.startswith("A") else ("advanced" if cefr.startswith("C") else "intermediate")
     goal = str(prof.get("goal_title") or "").strip()
 
-    queries: list[dict[str, str]] = [
+    queries = [
         {
             "topic": goal or f"Comprehensible {lang_name}",
             "query": " ".join(part for part in ("comprehensible input", lang_name, level, goal) if part),
@@ -99,7 +126,6 @@ def _suggested_youtube_queries_for_profile(prof: dict[str, Any]) -> list[dict[st
             "lang": lang,
         }
     ]
-    interests = [str(it).strip() for it in (prof.get("interests") or []) if str(it).strip()]
     for interest in interests[:3]:
         queries.append(
             {
@@ -144,7 +170,7 @@ def curate_videos(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], body.profile_id)
     queries = _suggested_youtube_queries_for_profile(prof)
     chosen_query = body.query.strip()
     topic = body.topic_tag.strip()
@@ -195,7 +221,7 @@ def add_video_url(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], body.profile_id)
     try:
         yt_id = extract_youtube_id(body.url)
         meta = rt.yt.fetch_video_metadata(yt_id)
@@ -223,10 +249,10 @@ def analyze_video(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     enforce_usage_caps(rt, user)
-    prof = rt.db.get_active_profile(user["id"])
     video = rt.db.get_video(user["id"], video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
+    prof = rt.db.get_profile(user["id"], str(video.get("profile_id") or "")) or rt.db.get_active_profile(user["id"])
     already_sec = rt.db.analyzed_youtube_seconds_today()
     try:
         res = rt.yt.analyze_video_with_gemini(
@@ -265,10 +291,10 @@ def mine_video_phrase(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
     video = rt.db.get_video(user["id"], video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
+    prof = rt.db.get_profile(user["id"], str(video.get("profile_id") or "")) or rt.db.get_active_profile(user["id"])
     if not body.phrase.strip() or not body.meaning.strip():
         raise HTTPException(status_code=400, detail="Phrase and meaning are required.")
     card = rt.db.add_card(

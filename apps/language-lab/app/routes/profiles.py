@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.audio_coach import AudioCoachError
+from app.db.schema import utc_now
 from app.routes.deps import (
     AppRuntime,
     enforce_usage_caps,
@@ -195,6 +196,7 @@ def placement_evaluate(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     usage = result.pop("usage", {})
+    result["evaluated_at"] = utc_now()
     rt.db.log_usage(
         user_id=user["id"],
         workflow="placement",

@@ -913,3 +913,214 @@ console.log("OFFLINE_UNDO_OK");
     assert proc.returncode == 0, f"Offline queue undo Node test failed:\n{proc.stderr}\n{proc.stdout}"
     assert "OFFLINE_UNDO_OK" in proc.stdout
 
+
+def test_placement_diagnostic_persistence_and_editable_profile_interests(tmp_path: Path) -> None:
+    """Placement diagnostic report & editable profile interests persist cleanly and render in profile.js/dialogs.js."""
+    import re
+    import subprocess
+
+    client, _, _ = signed_in_client(tmp_path)
+    active = client.get("/api/profiles").json()["active_profile"]
+
+    # 1. Edit profile interests via PATCH /api/profiles/{id}
+    patched = client.patch(
+        f"/api/profiles/{active['id']}",
+        json={"interests": ["architecture", "indie cinema", "bakery mornings"]},
+    )
+    assert patched.status_code == 200
+    updated_prof = patched.json()["profile"]
+    assert updated_prof["interests"] == ["architecture", "indie cinema", "bakery mornings"]
+
+    # Persisted on GET /api/profiles and reflected in GET /api/videos suggested_queries
+    fetched_active = client.get("/api/profiles").json()["active_profile"]
+    assert fetched_active["interests"] == ["architecture", "indie cinema", "bakery mornings"]
+    vids_data = client.get(f"/api/videos?profile_id={active['id']}").json()
+    topics = [q["topic"].lower() for q in vids_data["suggested_queries"]]
+    assert "architecture" in topics
+    assert "indie cinema" in topics
+
+    # 2. Placement diagnostic persists strengths, focus_areas, recommended_daily_new & evaluated_at
+    pl = client.post(
+        "/api/placement/evaluate",
+        json={
+            "profile_id": active["id"],
+            "responses": [{"id": "p1", "prompt": "Order coffee", "answer": "Un café con leche, por favor."}],
+        },
+    )
+    assert pl.status_code == 200
+    pl_body = pl.json()
+    placement = pl_body["placement"]
+    assert placement["cefr_level"] == "B1"
+    assert placement["recommended_daily_new"] == 14
+    assert len(placement["strengths"]) == 2
+    assert len(placement["focus_areas"]) == 2
+    assert placement.get("evaluated_at")
+
+    # Reloaded profile retains full placement_json payload
+    boot_prof = client.get("/api/bootstrap").json()["profile"]
+    assert boot_prof["placement"]["cefr_level"] == "B1"
+    assert boot_prof["placement"]["recommended_daily_new"] == 14
+    assert boot_prof["placement"]["strengths"] == placement["strengths"]
+    assert boot_prof["placement"]["focus_areas"] == placement["focus_areas"]
+
+    # 3. Verify HTML autofill suppression + placeholder length on #profile-interests-input
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'<input\b[^>]*id="profile-interests-input"[^>]*>', html)
+    assert m is not None, "#profile-interests-input missing in index.html"
+    tag_html = m.group(0)
+    for attr in (
+        'autocomplete="off"',
+        'data-1p-ignore="true"',
+        'data-lpignore="true"',
+        'data-bwignore="true"',
+        'data-form-type="other"',
+    ):
+        assert attr in tag_html, f"Missing autofill guard {attr} on #profile-interests-input"
+    ph = re.search(r'placeholder="([^"]+)"', tag_html)
+    assert ph is not None and len(ph.group(1)) <= 30
+
+    # 4. Exercise real profile.js + dialogs.js helpers in Node
+    profile_url = (static_dir / "js" / "views" / "profile.js").as_uri()
+    dialogs_url = (static_dir / "js" / "modals" / "dialogs.js").as_uri()
+    state_url = (static_dir / "js" / "state.js").as_uri()
+
+    script = f"""
+import module from "node:module";
+
+const mockToolboxUi = `
+export function confirmDialog() {{ return Promise.resolve(true); }}
+export function flushPendingUndoCommits() {{}}
+export function preserveViewportState(_s, fn) {{ fn?.(); }}
+export function showToast() {{}}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
+export function attachAutofillPane() {{ return {{ open() {{}}, reset() {{}}, setMode() {{}}, setStatus() {{}}, runExtract() {{}} }}; }}
+export function closeDialog() {{}}
+export function disableAutofill(el) {{ return el; }}
+export function focusIfFinePointer() {{}}
+export function openDialog() {{}}
+export function scrollIntoViewSafe() {{}}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+`;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+const elements = new Map();
+function makeEl(tag = "div", id = "") {{
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    className: "",
+    textContent: "",
+    value: "",
+    dataset: {{}},
+    style: {{}},
+    children: [],
+    get childElementCount() {{ return this.children.length; }},
+    setAttribute() {{}},
+    getAttribute() {{ return ""; }},
+    addEventListener() {{}},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+  }};
+  if (id) elements.set(id, el);
+  return el;
+}}
+
+globalThis.window = globalThis;
+globalThis.document = {{
+  getElementById(id) {{
+    if (!elements.has(id)) makeEl("div", id);
+    return elements.get(id);
+  }},
+  createElement: (tag) => makeEl(tag),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+}};
+
+const {{ state }} = await import({state_url!r});
+const {{ hasPlacementReport, renderPlacementReport, renderProfilesTab }} = await import({profile_url!r});
+const {{ parseInterestsInput }} = await import({dialogs_url!r});
+
+const parsed = parseInterestsInput("cafés, transit; Cafés\\ncinema ,  ");
+if (JSON.stringify(parsed) !== JSON.stringify(["cafés", "transit", "cinema"])) {{
+  throw new Error("parseInterestsInput failed: " + JSON.stringify(parsed));
+}}
+if (hasPlacementReport({{}}) !== false) throw new Error("Empty placement should return false");
+
+const samplePlacement = {{
+  cefr_level: "B1",
+  summary: "Ready for everyday conversation.",
+  strengths: ["Clear vowels", "Solid café vocabulary"],
+  focus_areas: ["Single-tap R", "Listening speed"],
+  recommended_daily_new: 14,
+  evaluated_at: "2026-12-31T03:00:00Z",
+}};
+if (hasPlacementReport(samplePlacement) !== true) throw new Error("Non-empty placement should return true");
+
+state.profile = {{
+  id: "prof_1",
+  name: "Spanish — Travel",
+  target_lang: "es",
+  spoken_dialect: "es-MX",
+  listening_dialect: "es-ES",
+  cefr_level: "B1",
+  daily_new_limit: 14,
+  notes: "Focus on clarity.",
+  interests: ["architecture", "indie cinema"],
+  placement: samplePlacement,
+  is_active: true,
+}};
+state.profiles = [state.profile];
+renderProfilesTab();
+
+function allText(node) {{
+  return [node.textContent || "", ...(node.children || []).map(allText)].join(" ");
+}}
+const interestText = allText(document.getElementById("profile-interests-list"));
+if (!interestText.includes("architecture") || !interestText.includes("indie cinema")) {{
+  throw new Error("Interests did not render on Profile tab: " + interestText);
+}}
+const placementSec = document.getElementById("profile-placement-section");
+if (placementSec.hidden !== false) throw new Error("Placement section should be visible");
+const reportText = allText(document.getElementById("profile-placement-report"));
+for (const expected of ["Calibrated Level: B1", "Recommended: 14 new / day", "Clear vowels", "Single-tap R", "Ready for everyday conversation."]) {{
+  if (!reportText.includes(expected)) throw new Error("Missing placement report text: " + expected);
+}}
+if (!document.getElementById("profile-placement-date").textContent.includes("2026-12-31")) {{
+  throw new Error("Missing evaluated_at date on placement section");
+}}
+
+// Also verify direct renderPlacementReport call (used by dialogs.js on submit)
+const modalBox = makeEl("div");
+renderPlacementReport(modalBox, samplePlacement);
+const modalText = allText(modalBox);
+if (!modalText.includes("Strengths") || !modalText.includes("Focus Areas") || !modalText.includes("Recommended: 14 new / day")) {{
+  throw new Error("renderPlacementReport failed in modal host: " + modalText);
+}}
+
+console.log("PROFILE_PLACEMENT_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Profile/Placement Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "PROFILE_PLACEMENT_OK" in proc.stdout
+

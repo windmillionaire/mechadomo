@@ -271,7 +271,7 @@ async def extract_drill_route(
     pid = fields.get("profile_id", "").strip()
 
     def _resolve_profile() -> dict[str, Any]:
-        return (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])
+        return resolve_user_profile(rt, user["id"], pid)
 
     prof = await asyncio.to_thread(_resolve_profile)
     media_tuple = files.get("file") or files.get("image") or files.get("media")

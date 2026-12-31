@@ -31,6 +31,94 @@ function formatDialectSummary(prof) {
   return parts.join(" · ");
 }
 
+export function hasPlacementReport(placement) {
+  if (!placement || typeof placement !== "object") return false;
+  return Boolean(
+    String(placement.cefr_level || "").trim() ||
+      String(placement.summary || "").trim() ||
+      (Array.isArray(placement.strengths) && placement.strengths.length > 0) ||
+      (Array.isArray(placement.focus_areas) && placement.focus_areas.length > 0),
+  );
+}
+
+export function renderPlacementReport(container, placement) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!hasPlacementReport(placement)) return;
+
+  const head = document.createElement("div");
+  head.className = "row-inline wrap";
+  if (placement.cefr_level) {
+    const levelPill = document.createElement("span");
+    levelPill.className = "pill pill-ok";
+    levelPill.textContent = `Calibrated Level: ${placement.cefr_level}`;
+    head.append(levelPill);
+  }
+  const recDaily = Number(placement.recommended_daily_new || 0);
+  if (recDaily > 0) {
+    const paceBadge = document.createElement("span");
+    paceBadge.className = "badge num";
+    paceBadge.textContent = `Recommended: ${recDaily} new / day`;
+    head.append(paceBadge);
+  }
+  if (head.childElementCount > 0) container.append(head);
+
+  if (placement.summary) {
+    const sum = document.createElement("p");
+    sum.className = "small-copy placement-summary";
+    sum.textContent = String(placement.summary);
+    container.append(sum);
+  }
+
+  const strengths = Array.isArray(placement.strengths)
+    ? placement.strengths.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  const focusAreas = Array.isArray(placement.focus_areas)
+    ? placement.focus_areas.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+
+  if (strengths.length || focusAreas.length) {
+    const cols = document.createElement("div");
+    cols.className = "placement-cols";
+
+    if (strengths.length) {
+      const col = document.createElement("div");
+      col.className = "placement-col";
+      const title = document.createElement("div");
+      title.className = "placement-col-title";
+      title.textContent = "Strengths";
+      const ul = document.createElement("ul");
+      ul.className = "placement-list";
+      for (const item of strengths) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        ul.append(li);
+      }
+      col.append(title, ul);
+      cols.append(col);
+    }
+
+    if (focusAreas.length) {
+      const col = document.createElement("div");
+      col.className = "placement-col";
+      const title = document.createElement("div");
+      title.className = "placement-col-title";
+      title.textContent = "Focus Areas";
+      const ul = document.createElement("ul");
+      ul.className = "placement-list";
+      for (const item of focusAreas) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        ul.append(li);
+      }
+      col.append(title, ul);
+      cols.append(col);
+    }
+
+    container.append(cols);
+  }
+}
+
 export function resetTransientProfileViews() {
   cancelRecording();
   actions.stopVideoLoop?.();
@@ -329,6 +417,45 @@ export function renderProfilesTab() {
       const qs = `profile_id=${encodeURIComponent(active.id)}`;
       $("profile-export-json-link").setAttribute("href", `/api/export?format=json&${qs}`);
       $("profile-export-csv-link").setAttribute("href", `/api/export?format=csv&${qs}`);
+
+      const interestsHost = $("profile-interests-list");
+      if (interestsHost) {
+        interestsHost.replaceChildren();
+        const interests = Array.isArray(active.interests)
+          ? active.interests.map((x) => String(x || "").trim()).filter(Boolean)
+          : [];
+        if (interests.length) {
+          for (const topic of interests) {
+            const chip = document.createElement("span");
+            chip.className = "badge";
+            chip.textContent = topic;
+            interestsHost.append(chip);
+          }
+        } else {
+          const empty = document.createElement("span");
+          empty.className = "muted small-copy";
+          empty.textContent = "No topics added yet.";
+          interestsHost.append(empty);
+        }
+      }
+
+      const placementSec = $("profile-placement-section");
+      const placementHost = $("profile-placement-report");
+      const placementDate = $("profile-placement-date");
+      if (placementSec && placementHost) {
+        if (hasPlacementReport(active.placement)) {
+          placementSec.hidden = false;
+          if (placementDate) {
+            const evalAt = String(active.placement?.evaluated_at || "").slice(0, 10);
+            placementDate.textContent = evalAt ? `Calibrated ${evalAt}` : "";
+          }
+          renderPlacementReport(placementHost, active.placement);
+        } else {
+          placementSec.hidden = true;
+          placementHost.replaceChildren();
+          if (placementDate) placementDate.textContent = "";
+        }
+      }
     }
   };
 
@@ -350,4 +477,8 @@ export function wireProfileEvents() {
   $("open-placement-btn").addEventListener("click", () =>
     actions.openPlacementDialog?.(state.profile?.id || ""),
   );
+  $("profile-edit-interests-btn")?.addEventListener("click", () => {
+    if (!state.profile) return;
+    actions.openProfileDialog?.("edit", state.profile, { focusField: "interests" });
+  });
 }

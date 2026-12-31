@@ -8,6 +8,176 @@ import { actions, getDeckProfile, state } from "../state.js";
 
 const videosEpoch = createQueryEpoch();
 
+export const WATCH_PLAYBACK_RATES = [0.75, 0.85, 1];
+export const WATCH_GAP_MODES = ["off", "2", "4", "auto"];
+
+export function formatClipTime(sec) {
+  const clean = Math.max(0, Math.round((Number(sec) || 0) * 10) / 10);
+  const whole = Math.floor(clean);
+  const frac = Math.round((clean - whole) * 10);
+  const m = Math.floor(whole / 60);
+  const s = whole % 60;
+  const base = `${m}:${String(s).padStart(2, "0")}`;
+  return frac > 0 ? `${base}.${frac}` : base;
+}
+
+export function computeSpeakGapMs(gapMode, startSec, endSec) {
+  const mode = String(gapMode ?? "off").trim().toLowerCase();
+  if (!mode || mode === "off" || mode === "0") return 0;
+  if (mode === "auto") {
+    const clipLen = Math.max(0, (Number(endSec) || 0) - (Number(startSec) || 0));
+    const sec = Math.min(8, Math.max(2, clipLen || 3));
+    return Math.round(sec * 1000);
+  }
+  const numeric = Number(mode);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return Math.round(Math.min(12, Math.max(0.5, numeric)) * 1000);
+  }
+  return 0;
+}
+
+export function nudgeLoopBounds(startSec, endSec, { edge = "start", delta = 0, maxDuration = 0, minSpan = 1 } = {}) {
+  const round1 = (v) => Math.round(v * 10) / 10;
+  const curStart = Math.max(0, round1(Number(startSec) || 0));
+  const curEnd = Math.max(round1(curStart + minSpan), round1(Number(endSec) || curStart + 5));
+  const step = Number(delta) || 0;
+  let nextStart = curStart;
+  let nextEnd = curEnd;
+  if (edge === "start") {
+    nextStart = Math.max(0, round1(curStart + step));
+    nextStart = Math.min(nextStart, Math.max(0, round1(curEnd - minSpan)));
+  } else if (edge === "end") {
+    nextEnd = round1(curEnd + step);
+    if (Number(maxDuration) > 0) {
+      nextEnd = Math.min(nextEnd, round1(Number(maxDuration)));
+    }
+    nextEnd = Math.max(round1(curStart + minSpan), nextEnd);
+  }
+  return {
+    start_sec: nextStart,
+    end_sec: nextEnd,
+    changed: nextStart !== curStart || nextEnd !== curEnd,
+  };
+}
+
+function applyWatchPlaybackRate(rate = state.loopPlaybackRate) {
+  const clean = WATCH_PLAYBACK_RATES.includes(Number(rate)) ? Number(rate) : 1;
+  state.loopPlaybackRate = clean;
+  if (typeof state.ytPlayer?.setPlaybackRate === "function") {
+    try {
+      state.ytPlayer.setPlaybackRate(clean);
+    } catch {
+      // Ignore if player iframe is still initializing
+    }
+  }
+  syncShadowConsoleUI();
+}
+
+function syncShadowConsoleUI() {
+  const speedGroup = $("watch-speed-toggle");
+  if (speedGroup) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (speedGroup.querySelectorAll("button[data-playback-rate]"))) {
+      const rate = Number(btn.dataset.playbackRate || 1);
+      btn.setAttribute("aria-pressed", String(rate === state.loopPlaybackRate));
+    }
+  }
+  const gapGroup = $("watch-gap-toggle");
+  if (gapGroup) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (gapGroup.querySelectorAll("button[data-loop-gap]"))) {
+      const mode = btn.dataset.loopGap || "off";
+      btn.setAttribute("aria-pressed", String(mode === state.loopGapMode));
+    }
+  }
+}
+
+function updateLoopReadouts() {
+  const lp = state.loopPhrase;
+  if (!lp) return;
+  const startLabel = formatClipTime(lp.start_sec);
+  const endLabel = formatClipTime(lp.end_sec);
+  const startEl = $("loop-start-readout");
+  const endEl = $("loop-end-readout");
+  if (startEl) startEl.textContent = startLabel;
+  if (endEl) endEl.textContent = endLabel;
+
+  const statusEl = $("loop-status-text");
+  if (!statusEl) return;
+  if (state.loopGapEndsAt > 0) {
+    const remSec = Math.max(0, (state.loopGapEndsAt - Date.now()) / 1000);
+    statusEl.textContent = `Speak now · ${remSec.toFixed(1)}s — repeat aloud`;
+    return;
+  }
+  const rateSuffix = state.loopPlaybackRate !== 1 ? ` · ${state.loopPlaybackRate}×` : "";
+  const gapSuffix =
+    state.loopGapMode === "off"
+      ? ""
+      : state.loopGapMode === "auto"
+        ? " · auto gap"
+        : ` · ${state.loopGapMode}s gap`;
+  const labelPhrase = lp.phrase ? `: “${lp.phrase}”` : "";
+  statusEl.textContent = `Looping ${startLabel}–${endLabel}${rateSuffix}${gapSuffix}${labelPhrase}`;
+}
+
+function clearSpeakGapVisuals() {
+  state.loopGapEndsAt = 0;
+  state.loopGapTotalMs = 0;
+  const wrap = $("loop-gap-progress-wrap");
+  if (wrap) wrap.hidden = true;
+  const fill = $("loop-gap-progress-fill");
+  if (fill) fill.style.setProperty("--progress", "0");
+  const bar = $("loop-gap-progressbar");
+  if (bar) bar.setAttribute("aria-valuenow", "0");
+  const replayBtn = $("loop-replay-btn");
+  if (replayBtn) replayBtn.hidden = true;
+}
+
+function resumeLoopFromStart(sessionId) {
+  if (sessionId !== state.loopSessionId || !state.loopPhrase || !state.ytPlayer?.seekTo) return;
+  clearSpeakGapVisuals();
+  // Hold end-of-clip re-trigger briefly while the YouTube iframe processes the async seek
+  state.loopSeekHoldUntil = Date.now() + 550;
+  applyWatchPlaybackRate(state.loopPlaybackRate);
+  state.ytPlayer.seekTo(state.loopPhrase.start_sec, true);
+  state.ytPlayer.playVideo?.();
+  updateLoopReadouts();
+}
+
+function enterSpeakGapPause(sessionId, gapMs) {
+  if (sessionId !== state.loopSessionId || !state.loopPhrase) return;
+  state.ytPlayer?.pauseVideo?.();
+  state.loopGapTotalMs = gapMs;
+  state.loopGapEndsAt = Date.now() + gapMs;
+  const wrap = $("loop-gap-progress-wrap");
+  if (wrap) wrap.hidden = false;
+  const fill = $("loop-gap-progress-fill");
+  if (fill) fill.style.setProperty("--progress", "1");
+  const bar = $("loop-gap-progressbar");
+  if (bar) bar.setAttribute("aria-valuenow", "100");
+  const replayBtn = $("loop-replay-btn");
+  if (replayBtn) replayBtn.hidden = false;
+  updateLoopReadouts();
+}
+
+export function nudgeActiveLoop(edge, delta) {
+  const lp = state.loopPhrase;
+  if (!lp) return;
+  const playerDur = typeof state.ytPlayer?.getDuration === "function" ? Number(state.ytPlayer.getDuration() || 0) : 0;
+  const maxDuration = playerDur > 0 ? playerDur : Number(state.activeVideo?.duration_sec || 0);
+  const next = nudgeLoopBounds(lp.start_sec, lp.end_sec, { edge, delta, maxDuration, minSpan: 1 });
+  if (!next.changed) return;
+  lp.start_sec = next.start_sec;
+  lp.end_sec = next.end_sec;
+  clearSpeakGapVisuals();
+  updateLoopReadouts();
+  if (state.ytPlayer?.seekTo) {
+    const targetSec = edge === "start" ? lp.start_sec : Math.max(lp.start_sec, Math.round((lp.end_sec - 1.5) * 10) / 10);
+    state.loopSeekHoldUntil = Date.now() + 550;
+    applyWatchPlaybackRate(state.loopPlaybackRate);
+    state.ytPlayer.seekTo(targetSec, true);
+    state.ytPlayer.playVideo?.();
+  }
+}
+
 function loadYouTubeIframeApi() {
   const win = /** @type {any} */ (window);
   if (win.YT?.Player) return Promise.resolve(win.YT);
@@ -27,12 +197,16 @@ function loadYouTubeIframeApi() {
 }
 
 export function stopVideoLoop() {
+  state.loopSessionId += 1;
   if (state.loopTimer) {
     window.clearInterval(state.loopTimer);
     state.loopTimer = null;
   }
+  state.loopPhrase = null;
+  state.loopSeekHoldUntil = 0;
   state.activeLoopPhraseId = "";
   state.pendingAutoLoop = null;
+  clearSpeakGapVisuals();
   const bar = $("loop-status-bar");
   if (bar) bar.hidden = true;
   document.querySelectorAll(".phrase-item.looping").forEach((el) => el.classList.remove("looping"));
@@ -43,32 +217,84 @@ export function startVideoLoop(phrase) {
     window.clearInterval(state.loopTimer);
     state.loopTimer = null;
   }
+  clearSpeakGapVisuals();
   if (!state.ytPlayer?.seekTo) {
     state.pendingAutoLoop = phrase;
     showToast("Video player is loading — clip loop will start automatically.", { tone: "accent" });
     return;
   }
+  const sessionId = ++state.loopSessionId;
   state.pendingAutoLoop = null;
-  state.activeLoopPhraseId = phrase.id || phrase.phrase;
-  const start = Math.max(0, Number(phrase.start_sec || 0));
-  const end = Math.max(start + 2, Number(phrase.end_sec || start + 5));
+  const start = Math.max(0, Math.round((Number(phrase.start_sec) || 0) * 10) / 10);
+  const rawEnd = Number(phrase.end_sec);
+  const end = Math.max(
+    Math.round((start + 2) * 10) / 10,
+    Number.isFinite(rawEnd) && rawEnd > 0 ? Math.round(rawEnd * 10) / 10 : Math.round((start + 5) * 10) / 10,
+  );
+  state.loopPhrase = {
+    id: phrase.id || phrase.phrase || "clip",
+    phrase: phrase.phrase || "",
+    start_sec: start,
+    end_sec: end,
+  };
+  state.activeLoopPhraseId = state.loopPhrase.id;
+  state.loopSeekHoldUntil = Date.now() + 550;
+  applyWatchPlaybackRate(state.loopPlaybackRate);
   state.ytPlayer.seekTo(start, true);
   state.ytPlayer.playVideo();
-  const rangeStart = phrase.timestamp || formatDuration(start) || "0:00";
-  const rangeEnd = formatDuration(end);
-  const labelPhrase = phrase.phrase ? `: “${phrase.phrase}”` : "";
-  $("loop-status-text").textContent = `Looping ${rangeStart}–${rangeEnd}${labelPhrase}`;
+  updateLoopReadouts();
   $("loop-status-bar").hidden = false;
   for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".phrase-item"))) {
     el.classList.toggle("looping", el.dataset.phraseId === state.activeLoopPhraseId);
   }
   state.loopTimer = window.setInterval(() => {
-    if (!state.ytPlayer?.getCurrentTime) return;
-    const t = state.ytPlayer.getCurrentTime();
-    if (t >= end || t < start - 1) {
-      state.ytPlayer.seekTo(start, true);
+    if (sessionId !== state.loopSessionId || !state.loopPhrase) {
+      if (state.loopTimer) {
+        window.clearInterval(state.loopTimer);
+        state.loopTimer = null;
+      }
+      return;
     }
-  }, 250);
+    if (state.loopGapEndsAt > 0) {
+      const remMs = Math.max(0, state.loopGapEndsAt - Date.now());
+      const ratio = state.loopGapTotalMs > 0 ? Math.max(0, Math.min(1, remMs / state.loopGapTotalMs)) : 0;
+      const fill = $("loop-gap-progress-fill");
+      if (fill) fill.style.setProperty("--progress", String(ratio));
+      const bar = $("loop-gap-progressbar");
+      if (bar) bar.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+      updateLoopReadouts();
+      if (remMs <= 0) {
+        resumeLoopFromStart(sessionId);
+      }
+      return;
+    }
+    if (!state.ytPlayer?.getCurrentTime) return;
+    const pState = typeof state.ytPlayer.getPlayerState === "function" ? state.ytPlayer.getPlayerState() : 1;
+    // Respect manual user pause or buffering while not inside a speak-gap pause
+    if (pState === 2 || pState === 3 || pState === -1) return;
+    const t = Number(state.ytPlayer.getCurrentTime());
+    if (!Number.isFinite(t)) return;
+    if (state.loopSeekHoldUntil > 0) {
+      if (t >= state.loopPhrase.start_sec - 0.5 && t < state.loopPhrase.end_sec - 0.25) {
+        state.loopSeekHoldUntil = 0;
+      } else if (Date.now() < state.loopSeekHoldUntil) {
+        return;
+      } else {
+        state.loopSeekHoldUntil = 0;
+      }
+    }
+    if (t >= state.loopPhrase.end_sec || pState === 0) {
+      const gapMs = computeSpeakGapMs(state.loopGapMode, state.loopPhrase.start_sec, state.loopPhrase.end_sec);
+      if (gapMs > 0) {
+        enterSpeakGapPause(sessionId, gapMs);
+      } else {
+        resumeLoopFromStart(sessionId);
+      }
+    } else if (t < state.loopPhrase.start_sec - 1) {
+      state.loopSeekHoldUntil = Date.now() + 550;
+      state.ytPlayer.seekTo(state.loopPhrase.start_sec, true);
+    }
+  }, 100);
 }
 
 export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
@@ -76,6 +302,7 @@ export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
     window.clearInterval(state.loopTimer);
     state.loopTimer = null;
   }
+  clearSpeakGapVisuals();
   state.ytPlayer = null;
   const mount = $("yt-player-mount");
   mount.replaceChildren();
@@ -90,7 +317,13 @@ export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
       playerVars: { rel: 0, modestbranding: 1, playsinline: 1 },
       events: {
         onReady: () => {
+          applyWatchPlaybackRate(state.loopPlaybackRate);
           onReady?.();
+        },
+        onStateChange: (ev) => {
+          if (ev?.data === 1 && state.loopPlaybackRate !== 1) {
+            applyWatchPlaybackRate(state.loopPlaybackRate);
+          }
         },
       },
     });
@@ -259,6 +492,7 @@ export function openVideoTheater(video, { autoLoop = null } = {}) {
   );
   $("shadow-feedback-host").hidden = true;
   $("shadow-feedback-host").replaceChildren();
+  syncShadowConsoleUI();
   renderTheaterHeaderAndSheet();
   void mountVideoPlayer(video.youtube_id, {
     onReady: () => {
@@ -512,27 +746,44 @@ export function renderTheaterHeaderAndSheet() {
   sheet.append(list);
 
   if (bd.comprehension_checks?.length) {
-    const det = document.createElement("details");
-    det.className = "tb-disclosure";
-    det.style.marginTop = "0.75rem";
-    const sum = document.createElement("summary");
-    sum.textContent = `Quick Comprehension Check (${bd.comprehension_checks.length})`;
-    det.append(sum);
-    const body = document.createElement("div");
-    body.className = "attempt-disclosure-body";
+    const sec = document.createElement("div");
+    sec.className = "comprehension-section";
+
+    const head = document.createElement("div");
+    head.className = "row-between comprehension-head";
+    const heading = document.createElement("h4");
+    heading.className = "comprehension-heading";
+    heading.textContent = "Quick Comprehension Check";
+    const count = document.createElement("span");
+    count.className = "badge num";
+    count.textContent = String(bd.comprehension_checks.length);
+    head.append(heading, count);
+
+    const checkList = document.createElement("div");
+    checkList.className = "comprehension-list";
     for (const chk of bd.comprehension_checks) {
       const box = document.createElement("div");
-      box.className = "list-item-card";
-      const q = document.createElement("strong");
+      box.className = "list-item-card comprehension-item";
+
+      const q = document.createElement("div");
+      q.className = "comprehension-question";
       q.textContent = chk.question;
-      const a = document.createElement("div");
-      a.className = "muted small-copy";
-      a.textContent = chk.answer;
-      box.append(q, a);
-      body.append(box);
+
+      const ansDet = document.createElement("details");
+      ansDet.className = "tb-disclosure comprehension-answer-disclosure";
+      const ansSum = document.createElement("summary");
+      ansSum.textContent = "Reveal answer";
+      const ansBody = document.createElement("div");
+      ansBody.className = "comprehension-answer-body small-copy";
+      ansBody.textContent = chk.answer;
+      ansDet.append(ansSum, ansBody);
+
+      box.append(q, ansDet);
+      checkList.append(box);
     }
-    det.append(body);
-    sheet.append(det);
+
+    sec.append(head, checkList);
+    sheet.append(sec);
   }
 }
 
@@ -546,7 +797,12 @@ export async function runCurateVideos(query, topicTag, btn = null) {
   try {
     const res = await apiJson("/api/videos/curate", {
       method: "POST",
-      body: JSON.stringify({ query, topic_tag: topicTag, max_results: 8 }),
+      body: JSON.stringify({
+        profile_id: state.profile?.id || "",
+        query,
+        topic_tag: topicTag,
+        max_results: 8,
+      }),
     });
     showToast(`Added ${res.added_count} curated video(s) to Watch.`, { tone: "ok" });
     await loadVideos();
@@ -590,7 +846,7 @@ export function wireWatchEvents() {
     try {
       const res = await apiJson("/api/videos/add", {
         method: "POST",
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ profile_id: state.profile?.id || "", url }),
       });
       input.value = "";
       await loadVideos();
@@ -628,6 +884,43 @@ export function wireWatchEvents() {
     $("video-theater").hidden = true;
   });
   $("loop-stop-btn").addEventListener("click", stopVideoLoop);
+  $("loop-replay-btn").addEventListener("click", () => resumeLoopFromStart(state.loopSessionId));
+
+  syncShadowConsoleUI();
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#watch-speed-toggle button[data-playback-rate]")
+  )) {
+    btn.addEventListener("click", () => {
+      const rate = Number(btn.dataset.playbackRate || 1);
+      applyWatchPlaybackRate(rate);
+      if (state.loopPhrase) updateLoopReadouts();
+    });
+  }
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#watch-gap-toggle button[data-loop-gap]")
+  )) {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.loopGap || "off";
+      state.loopGapMode = WATCH_GAP_MODES.includes(mode) ? mode : "off";
+      syncShadowConsoleUI();
+      if (state.loopGapMode === "off" && state.loopGapEndsAt > 0) {
+        resumeLoopFromStart(state.loopSessionId);
+      } else if (state.loopPhrase) {
+        updateLoopReadouts();
+      }
+    });
+  }
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#loop-status-bar button[data-nudge-edge]")
+  )) {
+    btn.addEventListener("click", () => {
+      const edge = btn.dataset.nudgeEdge === "end" ? "end" : "start";
+      const delta = Number(btn.dataset.nudgeDelta || 0);
+      nudgeActiveLoop(edge, delta);
+    });
+  }
 
   $("theater-analyze-btn").addEventListener("click", async () => {
     if (!state.activeVideo?.id) return;

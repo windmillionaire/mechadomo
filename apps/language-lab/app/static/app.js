@@ -83,12 +83,16 @@ function syncUrlHash() {
 
 function switchTab(tabKey, { updateHash = true } = {}) {
   cancelRecording();
+  const prevTab = state.activeTab;
   const rawKey = tabKey === "decks" ? "review" : tabKey;
   if (tabKey === "decks") {
     state.deckView = "cards";
   }
   const valid = new Set(["review", "watch", "speak", "profile"]);
   const next = valid.has(rawKey) ? rawKey : "review";
+  if (prevTab === "watch" && next !== "watch") {
+    stopVideoLoop();
+  }
   state.activeTab = next;
 
   const panelsRoot = $("panel-review")?.parentElement || document.body;

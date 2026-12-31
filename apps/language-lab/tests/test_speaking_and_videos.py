@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from app.audio_coach import GeminiAudioCoach, GeminiTTSClient
-from tests.conftest import make_settings, signed_in_client
+from fastapi.testclient import TestClient
+
+from app.audio_coach import DIALECT_LABELS, GeminiAudioCoach, GeminiTTSClient
+from app.main import create_language_app
+from tests.conftest import (
+    FakeAudioCoach,
+    FakeRunner,
+    FakeTTS,
+    FakeYouTube,
+    make_settings,
+    signed_in_client,
+)
 
 
 def test_two_pass_neon_and_fast_helium_accent_evaluation_and_trouble_log(tmp_path: Path) -> None:
@@ -272,3 +284,369 @@ def test_speak_and_watch_explicit_profile_id_isolation(tmp_path: Path) -> None:
     fr_vids = client.get(f"/api/videos?profile_id={fr_prof['id']}").json()
     assert len(es_vids["videos"]) == 1
     assert len(fr_vids["videos"]) == 0
+
+
+def test_cross_user_profile_id_isolation_and_video_profile_scoping(tmp_path: Path) -> None:
+    """User B cannot read/mutate User A profiles via profile_id, and video mutations stay scoped to target profile."""
+    settings = make_settings(tmp_path, youtube_api_key="yt-key-cross-user")
+    app = create_language_app(
+        settings,
+        audio_coach=FakeAudioCoach(settings),
+        tts_client=FakeTTS(settings),
+        youtube_curator=FakeYouTube(settings),
+        runner=FakeRunner(),  # type: ignore[arg-type]
+    )
+    rt = app.state.runtime
+
+    # User A (admin) signs in via dev-login
+    client_a = TestClient(app)
+    assert client_a.post("/api/auth/dev-login").status_code == 200
+    a_es = client_a.get("/api/profiles").json()["active_profile"]
+    a_fr = client_a.post(
+        "/api/profiles",
+        json={"preset_key": "french_travel", "activate": False},
+    ).json()["profile"]
+
+    # User A adds, analyzes, and mines a video explicitly targeting inactive French profile
+    added = client_a.post(
+        "/api/videos/add",
+        json={"profile_id": a_fr["id"], "url": "https://youtu.be/frClip12345"},
+    )
+    assert added.status_code == 200
+    fr_vid = added.json()["video"]
+    assert fr_vid["profile_id"] == a_fr["id"]
+
+    # Spanish active profile sees 0 videos; French profile sees the added video
+    assert len(client_a.get(f"/api/videos?profile_id={a_es['id']}").json()["videos"]) == 0
+    assert len(client_a.get(f"/api/videos?profile_id={a_fr['id']}").json()["videos"]) == 1
+
+    # Analyzing and mining the French video keeps the mined card in French profile (not active Spanish)
+    analyzed = client_a.post(f"/api/videos/{fr_vid['id']}/analyze")
+    assert analyzed.status_code == 200
+    kp = analyzed.json()["video"]["breakdown"]["key_phrases"][0]
+    mined = client_a.post(
+        f"/api/videos/{fr_vid['id']}/mine",
+        json={
+            "phrase": kp["phrase"],
+            "meaning": kp["meaning"],
+            "card_type": "speak",
+            "start_sec": kp["start_sec"],
+            "end_sec": kp["end_sec"],
+        },
+    )
+    assert mined.status_code == 200
+    assert mined.json()["card"]["profile_id"] == a_fr["id"]
+    assert not any(c["id"] == mined.json()["card"]["id"] for c in client_a.get("/api/cards").json()["cards"])
+
+    # User B (separate allowlisted member) signs in with a valid signed session cookie
+    user_b = rt.db.upsert_user(
+        email="member@example.com",
+        name="Member Learner",
+        picture="",
+        role="member",
+    )
+    token_b = rt.signer.sign(
+        {
+            "uid": user_b["id"],
+            "email": user_b["email"],
+            "name": user_b["name"],
+            "role": user_b["role"],
+        }
+    )
+    client_b = TestClient(app)
+    client_b.cookies.set(rt.signer.cookie_name, token_b)
+    assert client_b.get("/api/me").status_code == 200
+
+    # Cross-user access using User A's profile_id is strictly rejected (404) everywhere
+    assert client_b.get(f"/api/speak/drills?profile_id={a_es['id']}").status_code == 404
+    assert client_b.get(f"/api/speak/drills?profile_id={a_fr['id']}").status_code == 404
+    assert client_b.get(f"/api/videos?profile_id={a_es['id']}").status_code == 404
+    assert client_b.get(f"/api/videos?profile_id={a_fr['id']}").status_code == 404
+    assert (
+        client_b.post(
+            "/api/videos/add",
+            json={"profile_id": a_fr["id"], "url": "https://youtu.be/otherUser99"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client_b.post(
+            "/api/videos/curate",
+            json={"profile_id": a_fr["id"], "query": "paris"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client_b.post(
+            "/api/cards/extract",
+            data={"profile_id": a_fr["id"], "text": "Bonjour"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client_b.post(
+            "/api/drills/extract",
+            data={"profile_id": a_fr["id"], "text": "Cafe"},
+        ).status_code
+        == 404
+    )
+
+
+def test_dialect_dropdown_synced_with_backend_dialect_labels() -> None:
+    """#card-voice-input options in index.html stay 100% synced with backend DIALECT_LABELS and TTS map."""
+    html_path = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+    m = re.search(r'<select id="card-voice-input"[^>]*>([\s\S]*?)</select>', html)
+    assert m is not None, "#card-voice-input select not found in index.html"
+    option_values = re.findall(r'<option value="([^"]+)">', m.group(1))
+    assert len(option_values) == len(set(option_values)), "Duplicate dialect options in #card-voice-input"
+    assert set(option_values) == set(DIALECT_LABELS.keys())
+    for required_code in ("es-419", "it-IT", "de-DE", "pt-BR"):
+        assert required_code in option_values
+        assert required_code in GeminiTTSClient.VOICE_BY_DIALECT
+
+
+def test_watch_shadowing_console_and_spoiler_free_qa_runtime() -> None:
+    """Verify Watch Repeat-and-Gap console (speed, speak-gap, ±0.5s nudges) and spoiler-free .tb-disclosure Q&A."""
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    watch_url = (static_dir / "js" / "views" / "watch.js").as_uri()
+    state_url = (static_dir / "js" / "state.js").as_uri()
+
+    # Markup & 360px coarse-pointer touch rules
+    for token in (
+        'id="watch-speed-toggle"',
+        'data-playback-rate="0.75"',
+        'data-playback-rate="0.85"',
+        'data-playback-rate="1"',
+        'id="watch-gap-toggle"',
+        'data-loop-gap="off"',
+        'data-loop-gap="2"',
+        'data-loop-gap="4"',
+        'data-loop-gap="auto"',
+        'data-nudge-edge="start"',
+        'data-nudge-edge="end"',
+        'data-nudge-delta="-0.5"',
+        'data-nudge-delta="0.5"',
+        'id="loop-replay-btn"',
+    ):
+        assert token in html, f"Missing Watch console markup: {token}"
+    assert "min-block-size: 44px;" in css
+    assert ".comprehension-answer-disclosure" in css
+
+    script = f"""
+import module from "node:module";
+
+const mockToolboxUi = `
+export function createQueryEpoch() {{
+  let seq = 0;
+  return {{ next() {{ const id = ++seq; return {{ isCurrent: () => id === seq, signal: undefined }}; }} }};
+}}
+export function scrollIntoViewSafe() {{}}
+export function showToast() {{}}
+export function showUndoToast() {{}}
+export function swapPanel(_r, fn) {{ fn?.(); }}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+`;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+const elements = new Map();
+function makeEl(tag = "div", id = "") {{
+  const attrs = new Map();
+  const listeners = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    open: false,
+    hidden: false,
+    disabled: false,
+    className: "",
+    textContent: "",
+    value: "",
+    dataset: {{}},
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    children: [],
+    classList: {{
+      add() {{}},
+      remove() {{}},
+      toggle() {{}},
+      contains() {{ return false; }},
+    }},
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    getAttribute(k) {{ return attrs.get(k) ?? ""; }},
+    removeAttribute(k) {{ attrs.delete(k); }},
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    }},
+    dispatch(type) {{
+      for (const fn of listeners.get(type) || []) fn({{ target: el }});
+    }},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    querySelectorAll() {{ return []; }},
+  }};
+  if (id) elements.set(id, el);
+  return el;
+}}
+
+let intervalFn = null;
+globalThis.window = {{
+  setInterval(fn) {{ intervalFn = fn; return 101; }},
+  clearInterval() {{ intervalFn = null; }},
+}};
+globalThis.document = {{
+  getElementById(id) {{
+    if (!elements.has(id)) makeEl("div", id);
+    return elements.get(id);
+  }},
+  createElement: (tag) => makeEl(tag),
+  querySelectorAll: () => [],
+}};
+
+const {{ state }} = await import({state_url!r});
+const {{
+  formatClipTime,
+  computeSpeakGapMs,
+  nudgeLoopBounds,
+  renderTheaterHeaderAndSheet,
+  startVideoLoop,
+  nudgeActiveLoop,
+  stopVideoLoop,
+}} = await import({watch_url!r});
+
+// 1. Pure helpers
+if (formatClipTime(0) !== "0:00" || formatClipTime(42.5) !== "0:42.5" || formatClipTime(65) !== "1:05") {{
+  throw new Error("formatClipTime failed");
+}}
+if (computeSpeakGapMs("off", 10, 15) !== 0 || computeSpeakGapMs("2", 10, 15) !== 2000 || computeSpeakGapMs("4", 10, 15) !== 4000) {{
+  throw new Error("computeSpeakGapMs fixed modes failed");
+}}
+if (computeSpeakGapMs("auto", 10, 14) !== 4000 || computeSpeakGapMs("auto", 0, 1) !== 2000 || computeSpeakGapMs("auto", 0, 20) !== 8000) {{
+  throw new Error("computeSpeakGapMs auto clamp failed");
+}}
+const n1 = nudgeLoopBounds(42, 47, {{ edge: "start", delta: -0.5 }});
+if (n1.start_sec !== 41.5 || n1.end_sec !== 47 || !n1.changed) throw new Error("start -0.5s failed");
+const n2 = nudgeLoopBounds(0, 5, {{ edge: "start", delta: -0.5 }});
+if (n2.start_sec !== 0 || n2.changed) throw new Error("start clamp at 0 failed");
+const n3 = nudgeLoopBounds(42, 43, {{ edge: "end", delta: -0.5, minSpan: 1 }});
+if (n3.end_sec !== 43 || n3.changed) throw new Error("minSpan clamp failed");
+const n4 = nudgeLoopBounds(42, 49.5, {{ edge: "end", delta: 0.5, maxDuration: 50 }});
+if (n4.end_sec !== 50 || !n4.changed) throw new Error("end +0.5s within maxDuration failed");
+const n5 = nudgeLoopBounds(42, 50, {{ edge: "end", delta: 0.5, maxDuration: 50 }});
+if (n5.end_sec !== 50 || n5.changed) throw new Error("end clamp at maxDuration failed");
+
+// 2. Spoiler-free Comprehension Check: answers sealed inside collapsed <details class="tb-disclosure">
+state.activeVideo = {{
+  id: "vid_1",
+  youtube_id: "dQw4w9WgXcQ",
+  title: "Tapas Vlog",
+  channel: "Madrid TV",
+  duration_sec: 120,
+  status: "queued",
+  breakdown: {{
+    summary: "Ordering tapas.",
+    key_phrases: [{{ id: "kp_1", start_sec: 42, end_sec: 47, timestamp: "0:42", phrase: "Ponme una caña.", meaning: "Get me a beer." }}],
+    comprehension_checks: [
+      {{ question: "What did she order first?", answer: "Una caña y bravas." }},
+      {{ question: "Where was the café?", answer: "In Gràcia." }},
+    ],
+  }},
+}};
+renderTheaterHeaderAndSheet();
+
+function walk(node, out = []) {{
+  out.push(node);
+  for (const ch of node.children || []) walk(ch, out);
+  return out;
+}}
+const sheetNodes = walk(document.getElementById("theater-study-sheet"));
+const answerDisclosures = sheetNodes.filter(
+  (n) => n.tagName === "DETAILS" && String(n.className).includes("tb-disclosure") && String(n.className).includes("comprehension-answer-disclosure")
+);
+if (answerDisclosures.length !== 2) throw new Error("Expected 2 spoiler-free answer disclosures, got " + answerDisclosures.length);
+if (answerDisclosures.some((d) => d.open !== false)) throw new Error("Answer disclosures must start collapsed");
+const firstSummary = answerDisclosures[0].children.find((c) => c.tagName === "SUMMARY");
+const firstBody = answerDisclosures[0].children.find((c) => String(c.className).includes("comprehension-answer-body"));
+if (!firstSummary || firstSummary.textContent !== "Reveal answer") throw new Error("Missing Reveal answer summary");
+if (!firstBody || firstBody.textContent !== "Una caña y bravas.") throw new Error("Missing answer text inside disclosure");
+
+// 3. Repeat-and-gap loop lifecycle with speed 0.85x, 2s speak gap, and ±0.5s nudges
+const playerLog = [];
+let mockTime = 42;
+let mockPlayerState = 1;
+state.ytPlayer = {{
+  setPlaybackRate(r) {{ playerLog.push(["rate", r]); }},
+  seekTo(t) {{ mockTime = t; playerLog.push(["seek", t]); }},
+  playVideo() {{ mockPlayerState = 1; playerLog.push(["play"]); }},
+  pauseVideo() {{ mockPlayerState = 2; playerLog.push(["pause"]); }},
+  getCurrentTime() {{ return mockTime; }},
+  getPlayerState() {{ return mockPlayerState; }},
+  getDuration() {{ return 120; }},
+}};
+state.loopPlaybackRate = 0.85;
+state.loopGapMode = "2";
+startVideoLoop({{ id: "kp_1", phrase: "Ponme una caña.", start_sec: 42, end_sec: 47 }});
+if (!playerLog.some(([k, v]) => k === "rate" && v === 0.85)) throw new Error("Expected 0.85 playback rate applied");
+if (document.getElementById("loop-start-readout").textContent !== "0:42") throw new Error("Start readout mismatch");
+if (document.getElementById("loop-end-readout").textContent !== "0:47") throw new Error("End readout mismatch");
+
+// First tick inside clip clears seek-hold guard
+mockTime = 42.5;
+intervalFn();
+if (state.loopSeekHoldUntil !== 0) throw new Error("Expected seek hold cleared once inside clip");
+
+// Reach end_sec -> enters speak-gap pause (pauses player, shows gap bar & replay button)
+mockTime = 47.1;
+intervalFn();
+if (mockPlayerState !== 2 || state.loopGapEndsAt <= 0) throw new Error("Expected speak-gap pause on reaching end_sec");
+if (document.getElementById("loop-gap-progress-wrap").hidden !== false) throw new Error("Expected gap progress visible");
+if (document.getElementById("loop-replay-btn").hidden !== false) throw new Error("Expected Replay Now button visible");
+
+// Gap expires -> resumes cleanly from start_sec with playback rate
+state.loopGapEndsAt = Date.now() - 10;
+intervalFn();
+if (mockPlayerState !== 1 || mockTime !== 42 || state.loopGapEndsAt !== 0) throw new Error("Expected automatic resume after speak gap");
+
+// Async iframe seek-lag protection: stale getCurrentTime() >= end_sec right after resume must NOT double-pause
+mockTime = 47.1;
+intervalFn();
+if (mockPlayerState !== 1 || state.loopGapEndsAt !== 0) throw new Error("Seek-lag guard failed: double-triggered speak gap");
+
+// Once seek settles inside clip, normal playback resumes
+mockTime = 42.2;
+intervalFn();
+if (state.loopSeekHoldUntil !== 0) throw new Error("Seek-lag guard did not clear after seek settled");
+
+// Nudge start -0.5s and end +0.5s
+nudgeActiveLoop("start", -0.5);
+nudgeActiveLoop("end", 0.5);
+if (state.loopPhrase.start_sec !== 41.5 || state.loopPhrase.end_sec !== 47.5) throw new Error("Nudge active loop failed");
+if (document.getElementById("loop-start-readout").textContent !== "0:41.5") throw new Error("Start nudge readout failed");
+if (document.getElementById("loop-end-readout").textContent !== "0:47.5") throw new Error("End nudge readout failed");
+
+stopVideoLoop();
+if (state.loopPhrase !== null || document.getElementById("loop-status-bar").hidden !== true) throw new Error("stopVideoLoop cleanup failed");
+console.log("WATCH_CONSOLE_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Watch console Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "WATCH_CONSOLE_OK" in proc.stdout

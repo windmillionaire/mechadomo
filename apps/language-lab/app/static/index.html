@@ -427,9 +427,56 @@
                   <div class="video-frame-wrap">
                     <div id="yt-player-mount"></div>
                   </div>
+                  <div id="watch-shadow-console" class="shadow-console" role="group" aria-label="Shadowing playback controls">
+                    <div class="shadow-console-row">
+                      <div class="shadow-control-group">
+                        <span class="shadow-control-label">Speed</span>
+                        <div id="watch-speed-toggle" class="tb-segmented shadow-segmented" role="group" aria-label="Playback speed">
+                          <button type="button" data-playback-rate="0.75" aria-pressed="false"><span>0.75×</span></button>
+                          <button type="button" data-playback-rate="0.85" aria-pressed="false"><span>0.85×</span></button>
+                          <button type="button" data-playback-rate="1" aria-pressed="true"><span>1.0×</span></button>
+                        </div>
+                      </div>
+                      <div class="shadow-control-group">
+                        <span class="shadow-control-label">Speak gap</span>
+                        <div id="watch-gap-toggle" class="tb-segmented shadow-segmented" role="group" aria-label="Speak gap pause between repeats">
+                          <button type="button" data-loop-gap="off" aria-pressed="true"><span>Off</span></button>
+                          <button type="button" data-loop-gap="2" aria-pressed="false"><span>2s</span></button>
+                          <button type="button" data-loop-gap="4" aria-pressed="false"><span>4s</span></button>
+                          <button type="button" data-loop-gap="auto" aria-pressed="false"><span>Auto</span></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                   <div id="loop-status-bar" class="loop-bar" hidden>
-                    <span id="loop-status-text" class="small-copy"></span>
-                    <button type="button" id="loop-stop-btn" class="btn btn-secondary btn-sm"><span>Stop Loop</span></button>
+                    <div class="loop-bar-head">
+                      <span id="loop-status-text" class="small-copy"></span>
+                      <div class="row-inline">
+                        <button type="button" id="loop-replay-btn" class="btn btn-ghost btn-sm" hidden><span>Replay Now</span></button>
+                        <button type="button" id="loop-stop-btn" class="btn btn-secondary btn-sm"><span>Stop Loop</span></button>
+                      </div>
+                    </div>
+                    <div id="loop-gap-progress-wrap" class="loop-gap-progress" hidden>
+                      <div id="loop-gap-progressbar" class="tb-progress" role="progressbar" aria-label="Speak gap countdown" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                        <div id="loop-gap-progress-fill" class="tb-progress-fill"></div>
+                      </div>
+                    </div>
+                    <div class="loop-nudge-row" role="group" aria-label="Loop start and end adjustments">
+                      <div class="loop-nudge-group">
+                        <span class="loop-nudge-label">Start <strong id="loop-start-readout" class="num">0:00</strong></span>
+                        <div class="row-inline">
+                          <button type="button" class="btn btn-secondary btn-sm loop-nudge-btn" data-nudge-edge="start" data-nudge-delta="-0.5" aria-label="Move loop start earlier by 0.5 seconds"><span class="num">-0.5s</span></button>
+                          <button type="button" class="btn btn-secondary btn-sm loop-nudge-btn" data-nudge-edge="start" data-nudge-delta="0.5" aria-label="Move loop start later by 0.5 seconds"><span class="num">+0.5s</span></button>
+                        </div>
+                      </div>
+                      <div class="loop-nudge-group">
+                        <span class="loop-nudge-label">End <strong id="loop-end-readout" class="num">0:00</strong></span>
+                        <div class="row-inline">
+                          <button type="button" class="btn btn-secondary btn-sm loop-nudge-btn" data-nudge-edge="end" data-nudge-delta="-0.5" aria-label="Move loop end earlier by 0.5 seconds"><span class="num">-0.5s</span></button>
+                          <button type="button" class="btn btn-secondary btn-sm loop-nudge-btn" data-nudge-edge="end" data-nudge-delta="0.5" aria-label="Move loop end later by 0.5 seconds"><span class="num">+0.5s</span></button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                   <div id="shadow-feedback-host" class="shadow-feedback-host" hidden></div>
                 </div>
@@ -603,6 +650,25 @@
                 </div>
               </div>
               <p id="profile-detail-notes" class="small-copy profile-notes"></p>
+
+              <div class="profile-subblock">
+                <div class="row-between">
+                  <span class="profile-subblock-label">Interests</span>
+                  <button type="button" id="profile-edit-interests-btn" class="btn btn-ghost btn-sm">
+                    <tb-icon name="edit" size="sm"></tb-icon>
+                    <span>Edit</span>
+                  </button>
+                </div>
+                <div id="profile-interests-list" class="row-inline wrap"></div>
+              </div>
+
+              <div id="profile-placement-section" class="profile-subblock" hidden>
+                <div class="row-between">
+                  <span class="profile-subblock-label">Placement Diagnostic</span>
+                  <span id="profile-placement-date" class="muted tiny num"></span>
+                </div>
+                <div id="profile-placement-report" class="placement-report"></div>
+              </div>
             </div>
           </section>
         </div>
@@ -706,11 +772,15 @@
             <label class="tb-field" for="card-voice-input">
               <span>TTS Voice Dialect</span>
               <select id="card-voice-input" class="tb-select">
-                <option value="es-MX">Latin American Spanish (es-MX)</option>
-                <option value="es-ES">Spain Spanish (es-ES)</option>
+                <option value="es-MX">Mexican / Neutral Latin American Spanish (es-MX)</option>
+                <option value="es-ES">Spain (Castilian) Spanish (es-ES)</option>
+                <option value="es-419">Latin American Spanish (es-419)</option>
                 <option value="ca">Catalan (ca)</option>
-                <option value="fr-FR">French (fr-FR)</option>
-                <option value="ja-JP">Japanese (ja-JP)</option>
+                <option value="fr-FR">Metropolitan French (fr-FR)</option>
+                <option value="ja-JP">Standard Tokyo Japanese (ja-JP)</option>
+                <option value="it-IT">Standard Italian (it-IT)</option>
+                <option value="de-DE">Standard German (de-DE)</option>
+                <option value="pt-BR">Brazilian Portuguese (pt-BR)</option>
               </select>
             </label>
           </div>
@@ -795,6 +865,22 @@
         <label class="tb-field" for="profile-daily-limit-input">
           <span>Daily New Cards Limit</span>
           <input id="profile-daily-limit-input" class="tb-input num" type="number" min="1" max="50" value="12" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </label>
+        <label class="tb-field" for="profile-interests-input">
+          <span>Topics &amp; Interests</span>
+          <input
+            id="profile-interests-input"
+            class="tb-input"
+            type="text"
+            placeholder="e.g. cafés, transit, cinema"
+            aria-describedby="profile-interests-hint"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+          <span id="profile-interests-hint" class="muted tiny">Comma-separated; shapes Watch queries and tutor decks.</span>
         </label>
         <label class="tb-field" for="profile-notes-input">
           <span>Learner Background &amp; Accent Notes</span>
