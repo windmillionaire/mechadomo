@@ -287,8 +287,68 @@
     background: transparent;
   }
 
-  /* Print Contract */
+  /* Opt-In Print-Sheet Layout Helpers (CORE-1) */
+  @media screen {
+    .tb-print-only {
+      display: none !important;
+    }
+  }
+
+  .tb-print-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    min-inline-size: 0;
+  }
+
+  .tb-print-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding-bottom: 0.5rem;
+    border-bottom: 1.5px solid var(--border);
+  }
+
+  .tb-print-cols-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    align-items: start;
+  }
+
+  .tb-print-cols-2-fold {
+    position: relative;
+    column-gap: 1.75rem;
+  }
+
+  .tb-print-cols-2-fold::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 50%;
+    inline-size: 0;
+    border-inline-start: 1px dashed color-mix(in oklab, var(--muted) 65%, transparent);
+    pointer-events: none;
+  }
+
+  @media screen and (max-width: 600px) {
+    .tb-print-cols-2 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .tb-print-cols-2-fold::after {
+      display: none;
+    }
+  }
+
+  /* Print Contract (CORE-1) */
   @media print {
+    @page {
+      margin: 0.5in;
+    }
+
     html,
     body {
       background: #ffffff;
@@ -310,7 +370,10 @@
     .suite-popover,
     .tb-suite-popover,
     .tb-toast-host,
-    .no-print {
+    .tb-mobile-bottom-nav,
+    .tb-kbd-hint,
+    .no-print,
+    .tb-no-print {
       display: none !important;
     }
 
@@ -324,10 +387,91 @@
       overflow: visible !important;
     }
 
+    /* Preserve semantic tints, charts, status dots, deltas & icons on paper */
+    .badge,
+    .tb-badge,
+    .pill,
+    .tb-count,
+    .swatch,
+    .badge-dot,
+    .tb-delta,
+    .tb-delta-pos,
+    .tb-delta-neg,
+    .tb-delta-flat,
+    .tb-stacked-bar,
+    .tb-stacked-seg,
+    .tb-progress,
+    .tb-progress-fill,
+    svg {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .card,
+    .tb-card,
+    .tb-print-keep {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
     .card,
     .tb-card {
-      break-inside: avoid;
       border-color: #cccccc;
+    }
+
+    .tb-print-sheet {
+      color-scheme: light;
+      background: #ffffff;
+      color: #16181a;
+      border: 0;
+      padding: 0;
+      margin: 0;
+      box-shadow: none;
+    }
+
+    .tb-print-header {
+      border-bottom-color: #16181a;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .tb-print-cols-2 {
+      display: grid !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 0.25in;
+    }
+
+    .tb-print-cols-2-fold {
+      column-gap: 0.45in;
+    }
+
+    .tb-print-cols-2-fold::after {
+      display: block !important;
+      border-inline-start: 1px dashed #6b7280;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* Section Isolator (driven by printSection() in ui.js) */
+    body[data-tb-printing-section="true"]
+      :not([data-tb-print-target="true"]):not([data-tb-print-ancestor="true"]):not([data-tb-print-target="true"] *) {
+      display: none !important;
+    }
+
+    body[data-tb-printing-section="true"] [data-tb-print-ancestor="true"] {
+      display: block !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+      background: transparent !important;
+      max-inline-size: none !important;
+      inline-size: auto !important;
+      block-size: auto !important;
+      overflow: visible !important;
+    }
+
+    body[data-tb-printing-section="true"] [data-tb-print-target="true"][hidden] {
+      display: block !important;
     }
   }
 

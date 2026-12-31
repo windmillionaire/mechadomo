@@ -9,9 +9,14 @@ Grades:
 
 from __future__ import annotations
 
+import json
 import math
+from bisect import bisect_right
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from toolbox_core.tz import local_day_bounds_utc, normalize_tz, zoneinfo_or_default
 
 # FSRS-4.5 default 17 weights
 DEFAULT_WEIGHTS: tuple[float, ...] = (
@@ -45,6 +50,37 @@ GRADE_LABELS: dict[int, str] = {
     3: "Good",
     4: "Easy",
 }
+
+FSRS_SNAPSHOT_FIELDS: tuple[str, ...] = (
+    "state",
+    "stability",
+    "difficulty",
+    "reps",
+    "lapses",
+    "interval_days",
+    "due_at",
+    "last_reviewed_at",
+)
+
+VALID_FSRS_STATES: frozenset[str] = frozenset({"new", "learning", "review", "relearning"})
+
+
+def _card_field(card: Any, key: str, default: Any = None) -> Any:
+    """Read a field from a dict, sqlite3.Row, dataclass, or arbitrary object."""
+    if card is None:
+        return default
+    if isinstance(card, Mapping):
+        return card.get(key, default)
+    keys_fn = getattr(card, "keys", None)
+    if callable(keys_fn):
+        try:
+            keys = keys_fn()
+            if key in keys:
+                return card[key]
+            return default
+        except (TypeError, KeyError, IndexError):
+            pass
+    return getattr(card, key, default)
 
 
 def utc_now_dt() -> datetime:
@@ -238,16 +274,239 @@ def preview_intervals(
     }
 
 
+def is_leech(lapses: int | None, threshold: int = 8) -> bool:
+    """Return True when a card's lapse count meets or exceeds ``threshold`` (default 8)."""
+    if lapses is None:
+        return False
+    return int(lapses) >= max(1, int(threshold))
+
+
+def leitner_box(card: Any) -> int:
+    """Map an FSRS card (dict, sqlite3.Row, or object) to a deterministic 1..5 Leitner box.
+
+    - Box 1: New / unstudied (``state == 'new'`` or ``reps <= 0``)
+    - Box 2: Learning / relearning, or short interval (``< 4d``)
+    - Box 3: Reviewing (``4d <= interval < 21d``)
+    - Box 4: Mature (``21d <= interval < 60d``)
+    - Box 5: Mastered (``>= 60d``)
+    """
+    if card is None:
+        return 1
+    state = str(_card_field(card, "state") or "new").strip().lower() or "new"
+    reps = int(_card_field(card, "reps") or 0)
+    if state == "new" or reps <= 0:
+        return 1
+    if state in {"learning", "relearning"}:
+        return 2
+    interval_days = float(_card_field(card, "interval_days") or 0.0)
+    stability = float(_card_field(card, "stability") or 0.0)
+    effective_days = interval_days if interval_days > 0.0 else stability
+    if effective_days < 4.0:
+        return 2
+    if effective_days < 21.0:
+        return 3
+    if effective_days < 60.0:
+        return 4
+    return 5
+
+
+def _coerce_due_utc(raw: Any) -> datetime | None:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=UTC) if raw.tzinfo is None else raw.astimezone(UTC)
+    if isinstance(raw, str):
+        return parse_iso_utc(raw)
+    return None
+
+
+def forecast_due_load(
+    cards: Iterable[Any],
+    tz_name: str | None = None,
+    days: int = 7,
+    *,
+    now: datetime | None = None,
+    include_suspended: bool = False,
+) -> list[dict[str, Any]]:
+    """Forecast daily due card counts over ``days`` local calendar days in ``tz_name``.
+
+    Uses DST-safe ``toolbox_core.tz.local_day_bounds_utc`` boundaries. Cards due before
+    today's local start roll into day 0 (``overdue`` counter + total ``count``).
+    Suspended cards are excluded unless ``include_suspended=True``.
+    """
+    norm_tz = normalize_tz(tz_name)
+    tz = zoneinfo_or_default(norm_tz)
+    horizon = max(1, min(90, int(days)))
+
+    ref = now or utc_now_dt()
+    now_utc = ref.replace(tzinfo=UTC) if ref.tzinfo is None else ref.astimezone(UTC)
+    today_local = now_utc.astimezone(tz).date()
+
+    buckets: list[dict[str, Any]] = []
+    starts: list[datetime] = []
+    last_end_utc = now_utc
+    for offset in range(horizon):
+        day = today_local + timedelta(days=offset)
+        day_start_utc, day_end_utc = local_day_bounds_utc(day, norm_tz)
+        starts.append(day_start_utc)
+        last_end_utc = day_end_utc
+        buckets.append(
+            {
+                "date": day.isoformat(),
+                "day_offset": offset,
+                "count": 0,
+                "overdue": 0,
+                "new": 0,
+                "review": 0,
+            }
+        )
+
+    day0_start_utc = starts[0]
+
+    for card in cards:
+        if not include_suspended and bool(_card_field(card, "suspended", False)):
+            continue
+        state = str(_card_field(card, "state") or "new").strip().lower() or "new"
+        is_new = state == "new"
+        due_dt = _coerce_due_utc(_card_field(card, "due_at"))
+
+        if due_dt is None:
+            if is_new:
+                buckets[0]["count"] += 1
+                buckets[0]["new"] += 1
+            continue
+
+        if due_dt < day0_start_utc:
+            buckets[0]["count"] += 1
+            buckets[0]["overdue"] += 1
+            buckets[0]["new" if is_new else "review"] += 1
+            continue
+
+        if due_dt >= last_end_utc:
+            continue
+
+        idx = bisect_right(starts, due_dt) - 1
+        if 0 <= idx < horizon:
+            buckets[idx]["count"] += 1
+            buckets[idx]["new" if is_new else "review"] += 1
+
+    return buckets
+
+
+def extract_fsrs_snapshot(card: Any) -> dict[str, Any]:
+    """Extract an atomic, JSON-serializable 8-field FSRS snapshot for 1-step grade Undo."""
+    state = str(_card_field(card, "state") or "new").strip().lower() or "new"
+    if state not in VALID_FSRS_STATES:
+        state = "new"
+    raw_due = _card_field(card, "due_at")
+    raw_last = _card_field(card, "last_reviewed_at")
+    due_str = to_iso_utc(raw_due) if isinstance(raw_due, datetime) else str(raw_due or "")
+    last_str = to_iso_utc(raw_last) if isinstance(raw_last, datetime) else str(raw_last or "")
+    return {
+        "state": state,
+        "stability": float(_card_field(card, "stability") or 0.0),
+        "difficulty": float(_card_field(card, "difficulty") or 0.0),
+        "reps": int(_card_field(card, "reps") or 0),
+        "lapses": int(_card_field(card, "lapses") or 0),
+        "interval_days": float(_card_field(card, "interval_days") or 0.0),
+        "due_at": due_str,
+        "last_reviewed_at": last_str,
+    }
+
+
+def restore_fsrs_snapshot(
+    snapshot: Mapping[str, Any] | str | None,
+    *,
+    card: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and normalize a stored FSRS snapshot for atomic 1-step grade Undo.
+
+    Accepts either a mapping or a JSON object string (such as ``review_logs.prev_state_json``).
+    Raises ``ValueError`` on empty/malformed/legacy snapshots rather than overwriting card
+    state with blank defaults. When ``card`` is provided, returns a non-mutating copy of
+    ``card`` with the 8 FSRS fields restored.
+    """
+    if isinstance(snapshot, str):
+        raw_str = snapshot.strip()
+        if not raw_str:
+            raise ValueError("FSRS snapshot JSON is empty.")
+        try:
+            parsed = json.loads(raw_str)
+        except ValueError as exc:
+            raise ValueError(f"Invalid FSRS snapshot JSON: {exc}") from exc
+        if not isinstance(parsed, Mapping):
+            raise ValueError("FSRS snapshot JSON must decode to an object.")
+        data: Mapping[str, Any] = parsed
+    elif isinstance(snapshot, Mapping):
+        data = snapshot
+    else:
+        raise ValueError("FSRS snapshot must be a mapping or JSON object string.")
+
+    if not data or "state" not in data:
+        raise ValueError("FSRS snapshot is empty or missing required 'state' field.")
+
+    state = str(data.get("state") or "").strip().lower()
+    if state not in VALID_FSRS_STATES:
+        raise ValueError(f"Invalid FSRS snapshot state: {state!r}")
+
+    def _finite_nonneg_float(key: str) -> float:
+        try:
+            val = float(data.get(key) or 0.0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid FSRS snapshot numeric field {key!r}.") from exc
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"FSRS snapshot field {key!r} must be a finite non-negative number.")
+        return val
+
+    def _nonneg_int(key: str) -> int:
+        raw_val = data.get(key)
+        if isinstance(raw_val, bool):
+            raise ValueError(f"Invalid FSRS snapshot integer field {key!r}.")
+        try:
+            val = int(raw_val or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid FSRS snapshot integer field {key!r}.") from exc
+        if val < 0:
+            raise ValueError(f"FSRS snapshot field {key!r} must be >= 0.")
+        return val
+
+    raw_due = data.get("due_at")
+    raw_last = data.get("last_reviewed_at")
+    restored: dict[str, Any] = {
+        "state": state,
+        "stability": _finite_nonneg_float("stability"),
+        "difficulty": _finite_nonneg_float("difficulty"),
+        "reps": _nonneg_int("reps"),
+        "lapses": _nonneg_int("lapses"),
+        "interval_days": _finite_nonneg_float("interval_days"),
+        "due_at": to_iso_utc(raw_due) if isinstance(raw_due, datetime) else str(raw_due or ""),
+        "last_reviewed_at": to_iso_utc(raw_last) if isinstance(raw_last, datetime) else str(raw_last or ""),
+    }
+
+    if card is not None:
+        merged = dict(card)
+        merged.update(restored)
+        return merged
+    return restored
+
+
 __all__ = [
     "DECAY",
     "DEFAULT_WEIGHTS",
     "FACTOR",
+    "FSRS_SNAPSHOT_FIELDS",
     "GRADE_LABELS",
     "MAX_INTERVAL_DAYS",
     "REQUEST_RETENTION",
+    "VALID_FSRS_STATES",
+    "extract_fsrs_snapshot",
+    "forecast_due_load",
     "format_interval",
+    "is_leech",
+    "leitner_box",
     "parse_iso_utc",
     "preview_intervals",
+    "restore_fsrs_snapshot",
     "schedule_review",
     "to_iso_utc",
     "utc_now_dt",

@@ -2101,6 +2101,406 @@
     vertical-align: middle;
   }
 
+  /* ===== CORE-2: Accessible Sortable Table Header Primitive ===== */
+  .table-wrapper thead th:has(> .tb-sort-btn),
+  .tb-table-wrapper thead th:has(> .tb-sort-btn) {
+    padding: 0;
+  }
+
+  .tb-sort-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.32rem;
+    inline-size: 100%;
+    min-block-size: max(32px, var(--target-size));
+    padding: 0.55rem 0.7rem;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    text-align: start;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  .table-wrapper thead th.num > .tb-sort-btn,
+  .tb-table-wrapper thead th.num > .tb-sort-btn,
+  .tb-sort-btn.num {
+    justify-content: flex-end;
+    text-align: end;
+  }
+
+  .tb-sort-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @media (hover: hover) {
+    .tb-sort-btn:hover:not(:disabled) {
+      color: var(--text);
+      background: color-mix(in oklab, var(--text) 5%, transparent);
+    }
+  }
+
+  .tb-sort-btn .tb-sort-icon {
+    flex: none;
+    opacity: 0.35;
+    rotate: 0deg;
+    transition: opacity var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .tb-sort-btn:hover .tb-sort-icon {
+      opacity: 0.75;
+    }
+  }
+
+  .tb-sort-btn:focus-visible .tb-sort-icon {
+    opacity: 0.75;
+  }
+
+  th[aria-sort="ascending"] > .tb-sort-btn,
+  th[aria-sort="descending"] > .tb-sort-btn {
+    color: var(--text);
+  }
+
+  th[aria-sort="ascending"] > .tb-sort-btn .tb-sort-icon,
+  th[aria-sort="descending"] > .tb-sort-btn .tb-sort-icon {
+    color: var(--accent);
+    opacity: 1;
+  }
+
+  th[aria-sort="ascending"] > .tb-sort-btn .tb-sort-icon {
+    rotate: 180deg;
+  }
+
+  th[aria-sort="descending"] > .tb-sort-btn .tb-sort-icon {
+    rotate: 0deg;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .tb-sort-btn .tb-sort-icon {
+      transition: rotate var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) ease;
+    }
+  }
+
+  /* ===== CORE-4: Semantic Delta Badges, Stacked Bars, Compare Matrix, Copy Chips & Touch Hints ===== */
+  .tb-delta,
+  .tb-delta-pos,
+  .tb-delta-neg,
+  .tb-delta-flat {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+    padding: 0.14rem 0.46rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 0.74rem;
+    font-weight: 650;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .tb-delta-pos {
+    color: var(--ok);
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+  }
+
+  .tb-delta-neg {
+    color: var(--danger);
+    background: var(--danger-tint);
+    border-color: var(--danger-border);
+  }
+
+  .tb-delta-flat {
+    color: var(--muted);
+    background: var(--surface-2);
+    border-color: var(--border);
+  }
+
+  /* Zero-Dep Multi-Segment Stacked Bar */
+  .tb-stacked-bar {
+    display: flex;
+    align-items: stretch;
+    gap: 1px;
+    inline-size: 100%;
+    block-size: var(--tb-bar-h, 10px);
+    border-radius: var(--radius-xs);
+    background: var(--tb-viz-track);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .tb-stacked-seg {
+    display: block;
+    flex: 0 0 auto;
+    inline-size: var(--seg, 0%);
+    block-size: 100%;
+    min-inline-size: 0;
+    background: var(--seg-color, var(--tb-series-1));
+    transition: opacity var(--dur-fast) ease;
+  }
+
+  .tb-stacked-seg[data-series="1"] { --seg-color: var(--tb-series-1); }
+  .tb-stacked-seg[data-series="2"] { --seg-color: var(--tb-series-2); }
+  .tb-stacked-seg[data-series="3"] { --seg-color: var(--tb-series-3); }
+  .tb-stacked-seg[data-series="4"] { --seg-color: var(--tb-series-4); }
+  .tb-stacked-seg[data-series="5"] { --seg-color: var(--tb-series-5); }
+  .tb-stacked-seg[data-series="6"] { --seg-color: var(--tb-series-6); }
+  .tb-stacked-seg[data-series="done"] { --seg-color: var(--tb-viz-done); }
+
+  .tb-stacked-seg[data-dim="true"],
+  .tb-stacked-seg.is-dim {
+    opacity: 0.22;
+  }
+
+  .tb-stacked-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.75rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+
+  /* Responsive Side-by-Side Compare Matrix (collapses to paired 2-column comparator <= 560px) */
+  .tb-compare-matrix {
+    container-type: inline-size;
+    container-name: tb-compare;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    overflow-x: auto;
+    max-inline-size: 100%;
+  }
+
+  .tb-compare-pair-bar {
+    display: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.55rem 0.65rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .tb-compare-matrix table {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+    font-size: 0.82rem;
+  }
+
+  .tb-compare-matrix :is(th, td) {
+    padding: 0.55rem 0.68rem;
+    border-bottom: 1px solid var(--border);
+    border-inline-end: 1px solid var(--border);
+    vertical-align: top;
+    text-align: start;
+    min-inline-size: 0;
+  }
+
+  .tb-compare-matrix tr > :is(th, td):last-child {
+    border-inline-end: 0;
+  }
+
+  .tb-compare-matrix tbody tr:last-child > :is(th, td) {
+    border-bottom: 0;
+  }
+
+  .tb-compare-matrix thead th {
+    background: var(--surface-2);
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .tb-compare-matrix tbody th[scope="row"] {
+    inline-size: 148px;
+    background: var(--bg);
+    font-size: 0.75rem;
+    font-weight: 650;
+    color: var(--muted);
+  }
+
+  .tb-compare-matrix .tb-compare-leader,
+  .tb-compare-matrix [data-leader="true"] {
+    background: color-mix(in oklab, var(--accent) 7%, var(--surface));
+  }
+
+  .tb-compare-matrix tr.tb-compare-section > :is(th, td) {
+    background: var(--surface-2);
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    padding: 0.36rem 0.68rem;
+  }
+
+  @container tb-compare (max-width: 560px) {
+    .tb-compare-pair-bar {
+      display: grid;
+    }
+
+    .tb-compare-matrix table,
+    .tb-compare-matrix thead,
+    .tb-compare-matrix tbody {
+      display: block;
+    }
+
+    .tb-compare-matrix tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tb-compare-matrix tbody tr:last-child {
+      border-bottom: 0;
+    }
+
+    .tb-compare-matrix :is(th, td) {
+      border: 0;
+      background: var(--surface);
+      padding: 0.48rem 0.55rem;
+      font-size: 0.78rem;
+    }
+
+    .tb-compare-matrix thead th {
+      background: var(--surface-2);
+    }
+
+    .tb-compare-matrix thead tr > th:first-child {
+      display: none;
+    }
+
+    .tb-compare-matrix tbody th[scope="row"],
+    .tb-compare-matrix tr.tb-compare-section > :is(th, td) {
+      grid-column: 1 / -1;
+      inline-size: auto;
+      background: var(--surface-2);
+      padding: 0.34rem 0.55rem;
+      font-size: 0.72rem;
+    }
+
+    .tb-compare-matrix [data-compare-col="hidden"] {
+      display: none;
+    }
+
+    .tb-compare-matrix:not(:has([data-compare-col])) tr > :is(th, td):nth-child(n + 4) {
+      display: none;
+    }
+  }
+
+  /* Copy-Chip Primitive (>= 44px touch target on coarse pointers + ok/danger states) */
+  .tb-copy-chip {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-block-size: max(30px, var(--target-size));
+    min-inline-size: max(30px, var(--target-size));
+    max-inline-size: 100%;
+    padding: 0.24rem 0.6rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.25;
+    cursor: pointer;
+    box-shadow: none;
+    transition:
+      background-color var(--dur-fast) ease,
+      border-color var(--dur-fast) ease,
+      color var(--dur-fast) ease,
+      scale 100ms ease;
+  }
+
+  .tb-copy-chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (pointer: coarse) {
+    .tb-copy-chip {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+  }
+
+  @media (hover: hover) {
+    .tb-copy-chip:hover:where(:not(:disabled)) {
+      background: var(--surface);
+      border-color: color-mix(in oklab, var(--accent) 42%, var(--border));
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .tb-copy-chip:active:where(:not(:disabled)) {
+      scale: 0.98;
+    }
+  }
+
+  .tb-copy-chip[data-copied="true"] {
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+    color: var(--ok);
+  }
+
+  .tb-copy-chip[data-copy-failed="true"] {
+    background: var(--danger-tint);
+    border-color: var(--danger-border);
+    color: var(--danger);
+  }
+
+  .tb-copy-status {
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+
+  /* Touch-Aware Keyboard Shortcut Hint (hidden on coarse pointers & narrow viewports) */
+  .tb-kbd-hint {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.08rem 0.36rem;
+    min-inline-size: 1.35em;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+
+  @media (pointer: coarse), (max-width: 640px) {
+    .tb-kbd-hint {
+      display: none !important;
+    }
+  }
+
   @container (width < 560px) {
     .table-wrapper.stackable table,
     .tb-table-wrapper.stackable table,

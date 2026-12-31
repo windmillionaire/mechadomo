@@ -1929,6 +1929,551 @@ def test_sw_response_declarative_config_extra_file_and_exclusion(tmp_path: Path)
         sw_response("demo", app_static_dir=app_static, extra_sw_routes_file="does-not-exist.js")
 
 
+def test_phase0_core_css_tokens_wcag_and_manifest_contracts() -> None:
+    tokens_css = (UI_STATIC_DIR / "tokens.css").read_text(encoding="utf-8")
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+    components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    manifest = json.loads((UI_STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))
+
+    # CORE-1: print-sheet utility kit & section isolator in base.css
+    for needle in (
+        "@page",
+        "print-color-adjust: exact;",
+        ".tb-print-sheet",
+        ".tb-print-only",
+        ".tb-no-print",
+        ".tb-print-keep",
+        "break-inside: avoid;",
+        ".tb-print-header",
+        ".tb-print-cols-2",
+        ".tb-print-cols-2-fold",
+        'body[data-tb-printing-section="true"]',
+        'data-tb-print-target="true"',
+        'data-tb-print-ancestor="true"',
+    ):
+        assert needle in base_css, f"Missing CORE-1 print rule {needle!r} in base.css"
+
+    # CORE-2: accessible sortable table headers in components.css
+    for needle in (
+        "thead th:has(> .tb-sort-btn)",
+        ".tb-sort-btn",
+        'th[aria-sort="ascending"] > .tb-sort-btn',
+        'th[aria-sort="descending"] > .tb-sort-btn',
+        ".tb-sort-icon",
+        "min-block-size: max(32px, var(--target-size));",
+        "thead th.num > .tb-sort-btn",
+    ):
+        assert needle in components_css, f"Missing CORE-2 sortable rule {needle!r} in components.css"
+
+    # CORE-4: categorical series tokens (WCAG AA >= 4.5:1 on light & dark surfaces) + micro-viz/compare/copy/kbd
+    def _lum(hex_color: str) -> float:
+        h = hex_color.lstrip("#")
+        r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+        def _lin(c: float) -> float:
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+        return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+    def _contrast(a: str, b: str) -> float:
+        la, lb = sorted((_lum(a), _lum(b)), reverse=True)
+        return (la + 0.05) / (lb + 0.05)
+
+    for tok in (
+        "--tb-series-1",
+        "--tb-series-2",
+        "--tb-series-3",
+        "--tb-series-4",
+        "--tb-series-5",
+        "--tb-series-6",
+        "--tb-viz-done",
+    ):
+        m_l = re.search(rf"{re.escape(tok)}-light:\s*(#[0-9a-fA-F]{{6}});", tokens_css)
+        m_d = re.search(rf"{re.escape(tok)}-dark:\s*(#[0-9a-fA-F]{{6}});", tokens_css)
+        assert m_l is not None and m_d is not None, f"Missing light/dark hex for {tok}"
+        assert _contrast(m_l.group(1), "#ffffff") >= 4.5, f"{tok} light fails WCAG AA on --surface"
+        assert _contrast(m_l.group(1), "#f8f7f4") >= 4.5, f"{tok} light fails WCAG AA on --bg"
+        assert _contrast(m_d.group(1), "#1b1e23") >= 4.5, f"{tok} dark fails WCAG AA on --surface"
+        assert _contrast(m_d.group(1), "#232830") >= 4.5, f"{tok} dark fails WCAG AA on --surface-2"
+        assert f"{tok}: light-dark(" in tokens_css
+    assert "--tb-viz-track:" in tokens_css
+
+    for needle in (
+        ".tb-delta-pos",
+        ".tb-delta-neg",
+        ".tb-delta-flat",
+        ".tb-stacked-bar",
+        ".tb-stacked-seg",
+        ".tb-compare-matrix",
+        "container-name: tb-compare;",
+        "@container tb-compare (max-width: 560px)",
+        ".tb-copy-chip",
+        "min-block-size: 44px;",
+        ".tb-kbd-hint",
+        "@media (pointer: coarse), (max-width: 640px)",
+    ):
+        assert needle in components_css, f"Missing CORE-4 rule {needle!r} in components.css"
+
+    # Manifest reflects all Phase 0 tokens, atom classes, and ui.js exports
+    assert "--tb-series-1" in manifest["tokens"]["viz"]
+    assert "--tb-series-6" in manifest["tokens"]["viz"]
+    assert "--tb-viz-done" in manifest["tokens"]["viz"]
+    assert "--tb-viz-track" in manifest["tokens"]["viz"]
+    assert ".tb-print-sheet" in manifest["atom_classes"]["print"]
+    assert ".tb-print-cols-2-fold" in manifest["atom_classes"]["print"]
+    assert ".tb-sort-btn" in manifest["atom_classes"]["tables_and_states"]
+    assert ".tb-compare-matrix" in manifest["atom_classes"]["micro_viz_and_utilities"]
+    assert ".tb-copy-chip" in manifest["atom_classes"]["micro_viz_and_utilities"]
+    assert ".tb-kbd-hint" in manifest["atom_classes"]["micro_viz_and_utilities"]
+    for fn_name in ("printSection", "wireSortableTable", "sortRows", "wireCopyButtons"):
+        assert fn_name in manifest["js_modules"]["ui.js"]
+
+
+def test_phase0_ui_js_print_sort_and_copy_runtime_behavior() -> None:
+    ui_uri = (UI_STATIC_DIR / "ui.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+class MiniNode {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.id = "";
+    this.className = "";
+    this.dataset = {{}};
+    this.attributes = new Map();
+    this.children = [];
+    this.parentElement = null;
+    this.parentNode = null;
+    this.listeners = new Map();
+    this.style = {{ setProperty() {{}}, removeProperty() {{}} }};
+    this._text = "";
+    this.isConnected = true;
+    this.disabled = false;
+  }}
+  get textContent() {{
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent || "").join("");
+  }}
+  set textContent(v) {{
+    this._text = String(v);
+    this.children = [];
+  }}
+  get classList() {{
+    const self = this;
+    return {{
+      contains(cls) {{ return self.className.split(/\\s+/).includes(cls); }},
+      add(cls) {{ if (!this.contains(cls)) self.className = (self.className + " " + cls).trim(); }},
+      remove(cls) {{ self.className = self.className.split(/\\s+/).filter((c) => c && c !== cls).join(" "); }},
+    }};
+  }}
+  get nextElementSibling() {{
+    if (!this.parentElement) return null;
+    const idx = this.parentElement.children.indexOf(this);
+    return idx >= 0 ? this.parentElement.children[idx + 1] || null : null;
+  }}
+  setAttribute(k, v) {{
+    const s = String(v);
+    this.attributes.set(k, s);
+    if (k === "id") this.id = s;
+    if (k === "class") this.className = s;
+    if (k.startsWith("data-")) {{
+      const prop = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[prop] = s;
+    }}
+  }}
+  getAttribute(k) {{
+    if (k === "class") return this.className;
+    if (k === "id") return this.id || null;
+    return this.attributes.has(k) ? this.attributes.get(k) : null;
+  }}
+  hasAttribute(k) {{ return this.attributes.has(k); }}
+  removeAttribute(k) {{
+    this.attributes.delete(k);
+    if (k.startsWith("data-")) {{
+      const prop = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      delete this.dataset[prop];
+    }}
+  }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (!n || typeof n !== "object") continue;
+      if (n.parentElement) n.remove();
+      n.parentElement = this;
+      n.parentNode = this;
+      this.children.push(n);
+    }}
+  }}
+  prepend(...nodes) {{
+    for (const n of [...nodes].reverse()) {{
+      if (!n || typeof n !== "object") continue;
+      if (n.parentElement) n.remove();
+      n.parentElement = this;
+      n.parentNode = this;
+      this.children.unshift(n);
+    }}
+  }}
+  replaceChild(next, prev) {{
+    const idx = this.children.indexOf(prev);
+    if (idx < 0) return;
+    prev.parentElement = null;
+    prev.parentNode = null;
+    next.parentElement = this;
+    next.parentNode = this;
+    this.children[idx] = next;
+  }}
+  moveBefore(node, before) {{
+    const cur = this.children.indexOf(node);
+    if (cur >= 0) this.children.splice(cur, 1);
+    node.parentElement = this;
+    node.parentNode = this;
+    if (before === null) {{
+      this.children.push(node);
+    }} else {{
+      const idx = this.children.indexOf(before);
+      this.children.splice(idx >= 0 ? idx : this.children.length, 0, node);
+    }}
+  }}
+  remove() {{
+    if (!this.parentElement) return;
+    const idx = this.parentElement.children.indexOf(this);
+    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+    this.parentElement = null;
+    this.parentNode = null;
+  }}
+  contains(node) {{
+    if (node === this) return true;
+    return this.children.some((c) => c.contains?.(node));
+  }}
+  matches(sel) {{
+    return sel.split(",").map((s) => s.trim()).some((part) => {{
+      if (part.startsWith("#")) return this.id === part.slice(1);
+      if (part.includes(" > ")) {{
+        const [pSel, cSel] = part.split(" > ").map((x) => x.trim());
+        return Boolean(this.parentElement?.matches(pSel)) && this.matches(cSel);
+      }}
+      const attrMatch = part.match(/^([a-z0-9_-]*)?(\\.[a-z0-9_-]+)?(?:\\[([^\\]=]+)(?:=['"]?([^'"\\]]+)['"]?)?\\])?$/i);
+      if (!attrMatch) return false;
+      const [, tag, cls, attrK, attrV] = attrMatch;
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      if (cls && !this.classList.contains(cls.slice(1))) return false;
+      if (attrK) {{
+        if (!this.hasAttribute(attrK)) return false;
+        if (attrV !== undefined && this.getAttribute(attrK) !== attrV) return false;
+      }}
+      return true;
+    }});
+  }}
+  closest(sel) {{
+    let cur = this;
+    while (cur) {{
+      if (cur.matches(sel)) return cur;
+      cur = cur.parentElement;
+    }}
+    return null;
+  }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (node) => {{
+      for (const c of node.children) {{
+        if (c.matches?.(sel)) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+  querySelector(sel) {{ return this.querySelectorAll(sel)[0] || null; }}
+  addEventListener(type, fn) {{
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }}
+  removeEventListener(type, fn) {{
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatch(type, ev = {{}}) {{
+    const event = {{ defaultPrevented: false, target: this, ...ev }};
+    let cur = this;
+    while (cur) {{
+      for (const fn of [...(cur.listeners.get(type) || [])]) fn(event);
+      cur = cur.parentElement;
+    }}
+  }}
+}}
+
+const winListeners = new Map();
+const docListeners = new Map();
+const body = new MiniNode("body");
+const docEl = new MiniNode("html");
+docEl.append(body);
+let printCalls = 0;
+let throwOnPrint = false;
+const ariaAnnouncements = [];
+let copiedValues = [];
+let failCopy = false;
+
+globalThis.Element = MiniNode;
+globalThis.HTMLElement = MiniNode;
+globalThis.HTMLButtonElement = class extends MiniNode {{}};
+globalThis.window = {{
+  innerWidth: 1280,
+  location: {{ origin: "https://toolbox.example.test", hostname: "toolbox.example.test" }},
+  addEventListener(t, fn) {{
+    if (!winListeners.has(t)) winListeners.set(t, []);
+    winListeners.get(t).push(fn);
+  }},
+  removeEventListener(t, fn) {{
+    const arr = winListeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }},
+  matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}),
+  print() {{
+    printCalls += 1;
+    if (throwOnPrint) throw new Error("print blocked");
+  }},
+  setTimeout,
+  clearTimeout,
+}};
+globalThis.document = {{
+  title: "Original Title",
+  documentElement: docEl,
+  body,
+  activeElement: null,
+  ariaNotify(msg) {{ ariaAnnouncements.push(msg); }},
+  createElement: (tag) => new MiniNode(tag),
+  createElementNS: (_ns, tag) => new MiniNode(tag),
+  getElementById: (id) => body.querySelector("#" + id),
+  querySelector: (sel) => body.querySelector(sel),
+  querySelectorAll: (sel) => body.querySelectorAll(sel),
+  addEventListener(t, fn) {{
+    if (!docListeners.has(t)) docListeners.set(t, []);
+    docListeners.get(t).push(fn);
+  }},
+  removeEventListener(t, fn) {{
+    const arr = docListeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }},
+}};
+Object.defineProperty(globalThis, "navigator", {{
+  configurable: true,
+  value: {{
+    clipboard: {{
+      async writeText(val) {{
+        if (failCopy) throw new Error("denied");
+        copiedValues.push(val);
+      }},
+    }},
+  }},
+}});
+
+const {{ printSection, sortRows, wireSortableTable, wireCopyButtons }} = await import({json.dumps(ui_uri)});
+
+// --- CORE-1: printSection() ---
+assert.equal(printSection("#nonexistent"), false);
+assert.equal(body.hasAttribute("data-tb-printing-section"), false);
+
+const shell = new MiniNode("div");
+const sheet = new MiniNode("section");
+sheet.setAttribute("id", "pocket-sheet");
+shell.append(sheet);
+body.append(shell);
+
+assert.equal(printSection("#pocket-sheet", {{ title: "Kyoto Bifold", fallbackMs: 5000 }}), true);
+assert.equal(printCalls, 1);
+assert.equal(body.getAttribute("data-tb-printing-section"), "true");
+assert.equal(sheet.getAttribute("data-tb-print-target"), "true");
+assert.equal(shell.getAttribute("data-tb-print-ancestor"), "true");
+assert.equal(document.title, "Kyoto Bifold");
+
+// Trigger afterprint -> restores DOM & title cleanly
+for (const fn of [...(winListeners.get("afterprint") || [])]) fn();
+assert.equal(body.hasAttribute("data-tb-printing-section"), false);
+assert.equal(sheet.hasAttribute("data-tb-print-target"), false);
+assert.equal(shell.hasAttribute("data-tb-print-ancestor"), false);
+assert.equal(document.title, "Original Title");
+
+// Fallback timer cleans up even if afterprint never fires
+assert.equal(printSection(sheet, {{ fallbackMs: 20 }}), true);
+assert.equal(body.getAttribute("data-tb-printing-section"), "true");
+await new Promise((r) => setTimeout(r, 45));
+assert.equal(body.hasAttribute("data-tb-printing-section"), false);
+
+// Exception during window.print() restores state immediately
+throwOnPrint = true;
+assert.equal(printSection(sheet), false);
+assert.equal(body.hasAttribute("data-tb-printing-section"), false);
+throwOnPrint = false;
+
+// --- CORE-2: sortRows() & wireSortableTable() ---
+const objs = [
+  {{ name: "Item 10", val: "$120", dt: "2026-03-01" }},
+  {{ name: "Item 2", val: null, dt: "2026-01-15" }},
+  {{ name: "item 1", val: "$45.50", dt: "2026-02-10" }},
+];
+const byName = sortRows(objs, {{ key: "name", type: "text", direction: "ascending" }});
+assert.deepEqual(byName.map((x) => x.name), ["item 1", "Item 2", "Item 10"]);
+assert.equal(objs[0].name, "Item 10", "sortRows must not mutate caller array");
+
+// Missing numeric values always stay at the bottom in both asc & desc
+const byValAsc = sortRows(objs, {{ key: "val", type: "number", direction: "ascending" }});
+assert.deepEqual(byValAsc.map((x) => x.val), ["$45.50", "$120", null]);
+const byValDesc = sortRows(objs, {{ key: "val", type: "number", direction: "descending" }});
+assert.deepEqual(byValDesc.map((x) => x.val), ["$120", "$45.50", null]);
+
+const byDate = sortRows(objs, {{ key: "dt", type: "date", direction: "ascending" }});
+assert.deepEqual(byDate.map((x) => x.dt), ["2026-01-15", "2026-02-10", "2026-03-01"]);
+
+// DOM table wiring with moveBefore + aria-sort + tbIcon injection
+const table = new MiniNode("table");
+const thead = new MiniNode("thead");
+const headTr = new MiniNode("tr");
+const thName = new MiniNode("th");
+thName.setAttribute("data-sort-key", "name");
+thName.cellIndex = 0;
+const btnName = new MiniNode("button");
+btnName.className = "tb-sort-btn";
+btnName.textContent = "Name";
+thName.append(btnName);
+
+const thAmt = new MiniNode("th");
+thAmt.className = "num";
+thAmt.setAttribute("data-sort-key", "amount");
+thAmt.cellIndex = 1;
+const btnAmt = new MiniNode("button");
+btnAmt.className = "tb-sort-btn";
+btnAmt.textContent = "Amount";
+thAmt.append(btnAmt);
+
+headTr.append(thName, thAmt);
+thead.append(headTr);
+
+const tbody = new MiniNode("tbody");
+function makeRow(label, amt) {{
+  const tr = new MiniNode("tr");
+  const c0 = new MiniNode("td");
+  c0.textContent = label;
+  const c1 = new MiniNode("td");
+  c1.setAttribute("data-sort-value", String(amt));
+  c1.textContent = "$" + amt;
+  tr.append(c0, c1);
+  tr.cells = [c0, c1];
+  return tr;
+}}
+const rB = makeRow("Beta", 500);
+const rA = makeRow("Alpha", 1200);
+const rC = makeRow("Gamma", 75);
+tbody.append(rB, rA, rC);
+Object.defineProperty(tbody, "rows", {{ get: () => tbody.children }});
+table.tHead = thead;
+table.tBodies = [tbody];
+table.append(thead, tbody);
+body.append(table);
+
+let moveBeforeCalls = 0;
+const origMoveBefore = tbody.moveBefore.bind(tbody);
+tbody.moveBefore = (n, b) => {{ moveBeforeCalls += 1; origMoveBefore(n, b); }};
+
+const sortCtrl = wireSortableTable(table);
+assert.equal(thName.getAttribute("aria-sort"), "none");
+assert.equal(thAmt.getAttribute("aria-sort"), "none");
+assert.equal(btnName.getAttribute("aria-description"), "Sortable");
+assert.ok(btnName.querySelector(".tb-sort-icon"), "Must inject tbIcon chevron-down");
+
+// Click Name -> ascending
+btnName.dispatch("click");
+assert.equal(thName.getAttribute("aria-sort"), "ascending");
+assert.equal(thAmt.getAttribute("aria-sort"), "none");
+assert.deepEqual(tbody.children, [rA, rB, rC]);
+assert.ok(moveBeforeCalls >= 3);
+assert.match(ariaAnnouncements.at(-1), /Sorted by Name, ascending/);
+
+// Click Name again -> descending
+btnName.dispatch("click");
+assert.equal(thName.getAttribute("aria-sort"), "descending");
+assert.deepEqual(tbody.children, [rC, rB, rA]);
+
+// Programmatic sortBy numeric column -> switches aria-sort and sorts numerically
+assert.equal(sortCtrl.sortBy("amount", "ascending"), true);
+assert.equal(thName.getAttribute("aria-sort"), "none");
+assert.equal(thAmt.getAttribute("aria-sort"), "ascending");
+assert.deepEqual(tbody.children, [rC, rB, rA]);
+assert.deepEqual(sortCtrl.getState(), {{ key: "amount", colIndex: 1, direction: "ascending" }});
+sortCtrl.destroy();
+
+// --- CORE-4: wireCopyButtons() ---
+const copyWrap = new MiniNode("div");
+const copyBtn = new MiniNode("button");
+copyBtn.className = "tb-copy-chip";
+copyBtn.setAttribute("data-copy", "94-1234567");
+copyBtn.setAttribute("data-copy-label", "EIN");
+const lblSpan = new MiniNode("span");
+lblSpan.textContent = "94-1234567";
+copyBtn.append(lblSpan);
+const statusSpan = new MiniNode("span");
+statusSpan.className = "tb-copy-status";
+statusSpan.setAttribute("role", "status");
+copyWrap.append(copyBtn, statusSpan);
+
+const targetEl = new MiniNode("code");
+targetEl.setAttribute("id", "ein-code");
+targetEl.textContent = "88-7654321";
+const targetCopyBtn = new MiniNode("button");
+targetCopyBtn.className = "tb-copy-chip";
+targetCopyBtn.setAttribute("data-copy-target", "#ein-code");
+copyWrap.append(targetEl, targetCopyBtn);
+body.append(copyWrap);
+
+const copyEvents = [];
+const copyCtrl = wireCopyButtons(copyWrap, {{
+  resetMs: 220,
+  onCopied: (text) => copyEvents.push(text),
+}});
+assert.ok(copyBtn.querySelector("svg.ui-icon"), "wireCopyButtons must prepend copy SVG icon");
+
+copyBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 15));
+assert.deepEqual(copiedValues, ["94-1234567"]);
+assert.deepEqual(copyEvents, ["94-1234567"]);
+assert.equal(copyBtn.getAttribute("data-copied"), "true");
+assert.equal(copyBtn.disabled, false, "Copy button must never be disabled during feedback");
+assert.equal(statusSpan.textContent, "Copied EIN");
+const iconUse = copyBtn.querySelector("use");
+assert.ok(iconUse && iconUse.getAttribute("href").includes("#tb-icon-check"));
+
+// Repeat click appends NBSP for VoiceOver re-announcement
+copyBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(statusSpan.textContent, "Copied EIN\\u00a0");
+
+// Wait for reset timer
+await new Promise((r) => setTimeout(r, 250));
+assert.equal(copyBtn.hasAttribute("data-copied"), false);
+assert.equal(statusSpan.textContent, "");
+assert.ok(copyBtn.querySelector("use").getAttribute("href").includes("#tb-icon-copy"));
+
+// data-copy-target resolves element text
+targetCopyBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(copiedValues.at(-1), "88-7654321");
+
+// Copy failure sets data-copy-failed and announces failure
+failCopy = true;
+copyBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(copyBtn.getAttribute("data-copy-failed"), "true");
+assert.equal(statusSpan.textContent, "Copy failed");
+copyCtrl.destroy();
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Phase 0 ui.js runtime test failed:\n{res.stderr}\n{res.stdout}"
+
+
 def test_pyproject_packages_toolbox_core_ui() -> None:
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")

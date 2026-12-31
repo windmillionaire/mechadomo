@@ -6,7 +6,7 @@ import inspect
 import json
 import re
 import secrets
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -329,6 +329,20 @@ class ProposalHandler:
     example: dict[str, Any] | None = None
     refresh_hints: tuple[str, ...] = ()
     undo_window_seconds: float | None = None
+    allowed_fields: frozenset[str] | None = None
+    strict_allowed_fields: bool = False
+
+    def effective_allowed_fields(self) -> frozenset[str] | None:
+        """Return declared ``allowed_fields``, falling back to schema property names if available."""
+        if self.allowed_fields is not None:
+            return self.allowed_fields
+        if isinstance(self.schema, type) and issubclass(self.schema, BaseModel):
+            return frozenset(self.schema.model_fields.keys())
+        if isinstance(self.schema, Mapping):
+            props = self.schema.get("properties")
+            if isinstance(props, Mapping):
+                return frozenset(str(k) for k in props.keys())
+        return None
 
 
 def _invoke_handler(fn: Callable[..., Any], first_arg: Any, context: Any) -> Any:
@@ -384,11 +398,19 @@ class ProposalRegistry:
         example: dict[str, Any] | None = None,
         refresh_hints: Sequence[str] = (),
         undo_window_seconds: float | None = None,
+        allowed_fields: Iterable[str] | None = None,
+        strict_allowed_fields: bool = False,
     ) -> Any:
         """Register an action handler directly or as a decorator (when ``apply_fn`` is omitted)."""
         clean_action = (action or "").strip()
         if not clean_action:
             raise ValueError("Proposal action name must be non-empty.")
+
+        norm_allowed = (
+            frozenset(str(f).strip() for f in allowed_fields if str(f).strip())
+            if allowed_fields is not None
+            else None
+        )
 
         def _do_register(fn: Callable[..., Any]) -> Callable[..., Any]:
             self._handlers[clean_action] = ProposalHandler(
@@ -403,6 +425,8 @@ class ProposalRegistry:
                 undo_window_seconds=(
                     max(0.0, float(undo_window_seconds)) if undo_window_seconds is not None else None
                 ),
+                allowed_fields=norm_allowed,
+                strict_allowed_fields=bool(strict_allowed_fields),
             )
             return fn
 
@@ -421,6 +445,8 @@ class ProposalRegistry:
         example: dict[str, Any] | None = None,
         refresh_hints: Sequence[str] = (),
         undo_window_seconds: float | None = None,
+        allowed_fields: Iterable[str] | None = None,
+        strict_allowed_fields: bool = False,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator alias for :meth:`register`."""
         return self.register(
@@ -433,6 +459,8 @@ class ProposalRegistry:
             example=example,
             refresh_hints=refresh_hints,
             undo_window_seconds=undo_window_seconds,
+            allowed_fields=allowed_fields,
+            strict_allowed_fields=strict_allowed_fields,
         )
 
     def register_undo(
@@ -463,10 +491,37 @@ class ProposalRegistry:
     def actions(self) -> list[str]:
         return list(self._handlers.keys())
 
+    def allowed_fields(self, action: str) -> frozenset[str] | None:
+        """Return the effective allowed payload fields for ``action``, or ``None`` if undeclared."""
+        handler = self.get(action)
+        return handler.effective_allowed_fields() if handler is not None else None
+
+    def filter_allowed_fields(
+        self,
+        action: str,
+        payload: Mapping[str, Any],
+        *,
+        exclude: Iterable[str] = (),
+    ) -> dict[str, Any]:
+        """Return a dict containing only the declared allowed fields present in ``payload``.
+
+        Allows executors to reuse the handler's declarative ``allowed_fields`` as their single
+        source of truth instead of maintaining a separate duplicated whitelist tuple.
+        """
+        handler = self.get(action)
+        if handler is None:
+            raise ProposalError(f"Unknown proposal action: {action!r}", status_code=400)
+        excluded = {str(k) for k in exclude}
+        eff = handler.effective_allowed_fields()
+        if eff is None:
+            return {k: v for k, v in payload.items() if k not in excluded}
+        return {k: v for k, v in payload.items() if k in eff and k not in excluded}
+
     def list_actions(self) -> list[dict[str, Any]]:
         """Return secret-free metadata describing every registered proposal action."""
         out: list[dict[str, Any]] = []
         for handler in self._handlers.values():
+            eff = handler.effective_allowed_fields()
             out.append(
                 {
                     "action": handler.action,
@@ -474,6 +529,7 @@ class ProposalRegistry:
                     "risk": handler.risk,
                     "undoable": handler.undo_fn is not None,
                     "schema": _schema_to_json_schema(handler.schema),
+                    "allowed_fields": sorted(eff) if eff is not None else None,
                 }
             )
         return out
@@ -532,6 +588,9 @@ class ProposalRegistry:
                     lines.append(f"  - `{field_name}` ({ftype}, {req_tag}){fdesc}")
             elif json_schema and json_schema != {"type": "object", "properties": {}}:
                 lines.append(f"  - Payload schema: `{json.dumps(json_schema, ensure_ascii=False)}`")
+            elif handler.allowed_fields:
+                fields_md = ", ".join(f"`{f}`" for f in sorted(handler.allowed_fields))
+                lines.append(f"  - Allowed fields: {fields_md}")
             if handler.example:
                 lines.append(
                     f"  - Example payload: `{json.dumps(handler.example, ensure_ascii=False)}`"
@@ -540,6 +599,15 @@ class ProposalRegistry:
         return "\n".join(lines) + "\n"
 
     def _validate_payload(self, handler: ProposalHandler, payload: dict[str, Any]) -> Any:
+        if handler.strict_allowed_fields:
+            eff_allowed = handler.effective_allowed_fields()
+            if eff_allowed is not None:
+                unknown = sorted(set(payload.keys()) - eff_allowed)
+                if unknown:
+                    raise ProposalError(
+                        f"Unsupported payload field(s) for {handler.action!r}: {', '.join(unknown)}",
+                        status_code=422,
+                    )
         schema = handler.schema
         if schema is None:
             return dict(payload)

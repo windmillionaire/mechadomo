@@ -109,8 +109,15 @@ from toolbox_core.egress_proxy import (
     resolve_egress_allow_hosts,
 )
 from toolbox_core.fsrs import (
+    FSRS_SNAPSHOT_FIELDS,
+    VALID_FSRS_STATES,
+    extract_fsrs_snapshot,
+    forecast_due_load,
     format_interval,
+    is_leech,
+    leitner_box,
     preview_intervals,
+    restore_fsrs_snapshot,
     schedule_review,
 )
 from toolbox_core.gemini_extract import (
@@ -244,6 +251,7 @@ from toolbox_core.sqlite import (
     sqlite_connection,
 )
 from toolbox_core.testing import (
+    assert_proposal_field_contract,
     assert_toolbox_app_contract,
     assert_ux_and_autofill_hygiene,
     audit_advisor_chassis_contract,
@@ -251,6 +259,7 @@ from toolbox_core.testing import (
     audit_close_button_glyphs,
     audit_js_api_routes,
     audit_multipart_uploads_contract,
+    audit_proposal_field_contract,
     audit_runtime_security_contract,
     audit_settings_and_copy_contract,
     audit_sqlite_chassis_contract,
@@ -426,8 +435,15 @@ __all__ = [
     "is_public_ip",
     "resolve_egress_allow_hosts",
     # fsrs
+    "FSRS_SNAPSHOT_FIELDS",
+    "VALID_FSRS_STATES",
+    "extract_fsrs_snapshot",
+    "forecast_due_load",
     "format_interval",
+    "is_leech",
+    "leitner_box",
     "preview_intervals",
+    "restore_fsrs_snapshot",
     "schedule_review",
     # gemini_extract
     "DEFAULT_GEMINI_MODEL",
@@ -551,6 +567,7 @@ __all__ = [
     "run_migrations",
     "sqlite_connection",
     # testing
+    "assert_proposal_field_contract",
     "assert_toolbox_app_contract",
     "assert_ux_and_autofill_hygiene",
     "audit_advisor_chassis_contract",
@@ -558,6 +575,7 @@ __all__ = [
     "audit_close_button_glyphs",
     "audit_js_api_routes",
     "audit_multipart_uploads_contract",
+    "audit_proposal_field_contract",
     "audit_runtime_security_contract",
     "audit_settings_and_copy_contract",
     "audit_sqlite_chassis_contract",

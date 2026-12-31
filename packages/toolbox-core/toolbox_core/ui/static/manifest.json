@@ -20,6 +20,7 @@
     "surfaces": ["--bg", "--surface", "--surface-2", "--border", "--text", "--muted", "--scrollbar-thumb"],
     "accent": ["--accent-light", "--accent-dark", "--accent-fg-light", "--accent-fg-dark", "--accent", "--accent-fg", "--accent-soft", "--accent-tint", "--accent-border"],
     "semantic": ["--ok", "--ok-fg", "--ok-tint", "--ok-border", "--warm", "--warm-fg", "--warm-tint", "--warm-border", "--danger", "--danger-fg", "--danger-tint", "--danger-border"],
+    "viz": ["--tb-series-1", "--tb-series-2", "--tb-series-3", "--tb-series-4", "--tb-series-5", "--tb-series-6", "--tb-viz-done", "--tb-viz-track"],
     "elevation": ["--shadow-none", "--shadow-card", "--shadow-overlay"],
     "radii": ["--radius-xs", "--radius-sm", "--radius", "--radius-lg", "--radius-pill"],
     "spacing": ["--space-1", "--space-2", "--space-3", "--space-4", "--space-5", "--space-6", "--space-8"],
@@ -39,7 +40,9 @@
     "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-contain-layout", ".tb-contain-paint", ".tb-cv-auto", ".tb-autogrow"],
     "toasts": [".tb-toast-host", ".tb-toast", ".tb-toast-msg", ".tb-toast-ico", ".tb-toast-actions", ".tb-toast-undo", ".tb-toast-timer"],
     "advisor": [".app-shell", ".workspace-layout", ".workspace-layout.advisor-collapsed", ".workspace", ".pane-resizer", ".drawer-scrim", ".advisor-pane", ".chat-messages", ".chat-msg", ".chat-live-activity", ".chat-msg-actions", ".chat-model-pill", "details.tb-tool-trace", ".tb-proposal", ".tb-proposal-batch", "details.proposal-malformed", ".chat-composer", ".chat-input"],
-    "tables_and_states": [".table-wrapper.stackable", ".tb-table-wrapper.stackable", ".tb-skeleton[aria-busy=\"true\"]", ".empty-state", ".swatch-label", ".swatch", ".banner", ".chart-tooltip"]
+    "tables_and_states": [".table-wrapper.stackable", ".tb-table-wrapper.stackable", ".tb-sort-btn", ".tb-skeleton[aria-busy=\"true\"]", ".empty-state", ".swatch-label", ".swatch", ".banner", ".chart-tooltip"],
+    "print": [".tb-print-sheet", ".tb-print-only", ".tb-no-print", ".tb-print-keep", ".tb-print-header", ".tb-print-cols-2", ".tb-print-cols-2-fold"],
+    "micro_viz_and_utilities": [".tb-delta", ".tb-delta-pos", ".tb-delta-neg", ".tb-delta-flat", ".tb-stacked-bar", ".tb-stacked-seg", ".tb-stacked-legend", ".tb-compare-matrix", ".tb-compare-pair-bar", ".tb-copy-chip", ".tb-copy-status", ".tb-kbd-hint"]
   },
   "custom_elements": {
     "tb-icon": {
@@ -112,7 +115,7 @@
     "forbidden": ["sparkles", "star"]
   },
   "js_modules": {
-    "ui.js": ["initToolboxUI", "...re-exports all modules"],
+    "ui.js": ["initToolboxUI", "printSection", "wireSortableTable", "sortRows", "wireCopyButtons", "...re-exports all modules"],
     "motion.js": ["initViewportSync", "commitTransition", "createQueryEpoch", "focusIfFinePointer", "isFinePointer", "prefersReducedMotion", "scrollIntoViewSafe", "animateExit", "canTransitionDisplay", "canTransitionTopLayerExit", "swapPanel", "preserveViewportState", "rafThrottle", "observeResize"],
     "icons.js": ["ICON_NAMES", "getUiBase", "tbIcon", "makeUiIcon", "TbIconElement", "registerIconElement"],
     "suite.js": ["initSuiteSwitcher", "TbSuiteMenuElement", "registerSuiteMenuElement"],

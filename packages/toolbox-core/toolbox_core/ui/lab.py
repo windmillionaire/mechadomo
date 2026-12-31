@@ -180,6 +180,14 @@ def render_lab_html(
       --warm-fg: var(--warm-fg-light);
       --danger: var(--danger-light);
       --danger-fg: var(--danger-fg-light);
+      --tb-series-1: var(--tb-series-1-light);
+      --tb-series-2: var(--tb-series-2-light);
+      --tb-series-3: var(--tb-series-3-light);
+      --tb-series-4: var(--tb-series-4-light);
+      --tb-series-5: var(--tb-series-5-light);
+      --tb-series-6: var(--tb-series-6-light);
+      --tb-viz-done: var(--tb-viz-done-light);
+      --tb-viz-track: var(--tb-viz-track-light);
       --shadow-overlay: 0 8px 24px rgb(20 22 26 / 0.12), 0 2px 6px rgb(20 22 26 / 0.06);
     }}
     .lab-stage.lab-preview-dark {{
@@ -198,6 +206,14 @@ def render_lab_html(
       --warm-fg: var(--warm-fg-dark);
       --danger: var(--danger-dark);
       --danger-fg: var(--danger-fg-dark);
+      --tb-series-1: var(--tb-series-1-dark);
+      --tb-series-2: var(--tb-series-2-dark);
+      --tb-series-3: var(--tb-series-3-dark);
+      --tb-series-4: var(--tb-series-4-dark);
+      --tb-series-5: var(--tb-series-5-dark);
+      --tb-series-6: var(--tb-series-6-dark);
+      --tb-viz-done: var(--tb-viz-done-dark);
+      --tb-viz-track: var(--tb-viz-track-dark);
       --shadow-overlay: 0 12px 32px rgb(0 0 0 / 0.54), 0 2px 8px rgb(0 0 0 / 0.36);
     }}
     .lab-row {{
@@ -522,13 +538,13 @@ def render_lab_html(
         </div>
       </div>
       <div id="lab-table-container">
-        <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Sample holdings">
-          <table>
+        <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Sample holdings">
+          <table id="lab-sortable-table">
             <thead>
               <tr>
-                <th scope="col">Holding</th>
-                <th scope="col">Category</th>
-                <th scope="col" class="num">Balance</th>
+                <th scope="col" data-sort-key="holding" data-sort-type="text"><button type="button" class="tb-sort-btn"><span>Holding</span></button></th>
+                <th scope="col" data-sort-key="category" data-sort-type="text"><button type="button" class="tb-sort-btn"><span>Category</span></button></th>
+                <th scope="col" class="num" data-sort-key="balance" data-sort-type="number"><button type="button" class="tb-sort-btn"><span>Balance</span></button></th>
                 <th scope="col">Status</th>
                 <th scope="col" class="actions-col">Actions</th>
               </tr>
@@ -539,7 +555,7 @@ def render_lab_html(
                   <span class="swatch-label"><span class="swatch" aria-hidden="true"></span><span>Total US Stock Market Index (VTI)</span></span>
                 </th>
                 <td data-label="Category"><span class="badge">US Equity</span></td>
-                <td data-label="Balance" class="num">$142,800</td>
+                <td data-label="Balance" class="num" data-sort-value="142800">$142,800</td>
                 <td data-label="Status"><span class="badge badge-quiet" data-tone="ok"><i class="badge-dot" aria-hidden="true"></i><span>On Target</span></span></td>
                 <td data-label="Actions" class="actions-col">
                   <button type="button" class="btn btn-ghost btn-sm"><span>Edit</span></button>
@@ -551,8 +567,20 @@ def render_lab_html(
                   <span class="swatch-label"><span class="swatch" style="--swatch-color: var(--warm);" aria-hidden="true"></span><span>International Developed Index (VXUS)</span></span>
                 </th>
                 <td data-label="Category"><span class="badge">Intl Equity</span></td>
-                <td data-label="Balance" class="num">$54,200</td>
+                <td data-label="Balance" class="num" data-sort-value="54200">$54,200</td>
                 <td data-label="Status"><span class="badge badge-quiet" data-tone="warm"><i class="badge-dot tb-dot-diamond" aria-hidden="true"></i><span>Drift +2.4%</span></span></td>
+                <td data-label="Actions" class="actions-col">
+                  <button type="button" class="btn btn-ghost btn-sm"><span>Edit</span></button>
+                  <button type="button" class="btn-icon btn-icon-danger" aria-label="Delete row"><tb-icon name="close"></tb-icon></button>
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <span class="swatch-label"><span class="swatch" style="--swatch-color: var(--tb-series-1);" aria-hidden="true"></span><span>Intermediate Treasury Index (VGIT)</span></span>
+                </th>
+                <td data-label="Category"><span class="badge">Bonds</span></td>
+                <td data-label="Balance" class="num" data-sort-value="31500">$31,500</td>
+                <td data-label="Status"><span class="badge badge-quiet" data-tone="ok"><i class="badge-dot" aria-hidden="true"></i><span>On Target</span></span></td>
                 <td data-label="Actions" class="actions-col">
                   <button type="button" class="btn btn-ghost btn-sm"><span>Edit</span></button>
                   <button type="button" class="btn-icon btn-icon-danger" aria-label="Delete row"><tb-icon name="close"></tb-icon></button>
@@ -581,6 +609,100 @@ def render_lab_html(
           <button type="button" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span>Draft Starter Plan</span></button>
         </div>
       </div>
+    </section>
+
+    <!-- CORE-1 / CORE-4: Micro-Viz, Compare Matrix, Copy Chips, Touch Hints & Print Sheet -->
+    <section class="card" aria-labelledby="lab-core-primitives">
+      <div class="lab-sec-head">
+        <div class="lab-row"><span class="lab-sec-id">CORE 1–4</span><h2 id="lab-core-primitives">Micro-Viz, Compare Matrix, Copy Chips, Touch Hints &amp; Print Sheet</h2></div>
+        <div class="lab-row">
+          <button type="button" class="btn btn-secondary btn-sm" id="lab-toggle-compare-width"><span>Toggle Narrow Matrix</span></button>
+          <button type="button" class="btn btn-secondary btn-sm" id="lab-print-sheet-btn"><span>Print Isolated Sheet</span></button>
+        </div>
+      </div>
+
+      <div class="lab-swatches">
+        <div class="lab-sw" style="color: var(--tb-series-1); background: var(--surface);"><span>Series 1</span><span class="tiny muted">--tb-series-1</span></div>
+        <div class="lab-sw" style="color: var(--tb-series-2); background: var(--surface);"><span>Series 2</span><span class="tiny muted">--tb-series-2</span></div>
+        <div class="lab-sw" style="color: var(--tb-series-3); background: var(--surface);"><span>Series 3</span><span class="tiny muted">--tb-series-3</span></div>
+        <div class="lab-sw" style="color: var(--tb-series-4); background: var(--surface);"><span>Series 4</span><span class="tiny muted">--tb-series-4</span></div>
+        <div class="lab-sw" style="color: var(--tb-series-5); background: var(--surface);"><span>Series 5</span><span class="tiny muted">--tb-series-5</span></div>
+        <div class="lab-sw" style="color: var(--tb-series-6); background: var(--surface);"><span>Series 6</span><span class="tiny muted">--tb-series-6</span></div>
+      </div>
+
+      <div class="lab-row">
+        <span class="tb-delta-pos">+0.7h sleep</span>
+        <span class="tb-delta-neg">-140 bps</span>
+        <span class="tb-delta-flat">0.0% flat</span>
+        <button type="button" class="tb-copy-chip" data-copy="94-1234567" data-copy-label="EIN 94-1234567">
+          <span>EIN 94-1234567</span>
+        </button>
+        <button type="button" class="tb-copy-chip" data-copy="BUY 12 VXUS @ $61.40" data-copy-label="trade ticket">
+          <span>BUY 12 VXUS</span>
+        </button>
+        <span class="muted tiny">Undo <kbd class="tb-kbd-hint">Z</kbd> · Listen <kbd class="tb-kbd-hint">R</kbd></span>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:0.35rem;">
+        <div class="tb-stacked-bar" role="img" aria-label="Sample allocation breakdown: 42% Series 1, 28% Series 2, 18% Series 3">
+          <span class="tb-stacked-seg" data-series="1" style="--seg: 42%;"></span>
+          <span class="tb-stacked-seg" data-series="2" style="--seg: 28%;"></span>
+          <span class="tb-stacked-seg" data-series="3" style="--seg: 18%;"></span>
+        </div>
+        <div class="tb-stacked-legend">
+          <span class="swatch-label"><span class="swatch" style="--swatch-color: var(--tb-series-1);" aria-hidden="true"></span><span>US Equity 42%</span></span>
+          <span class="swatch-label"><span class="swatch" style="--swatch-color: var(--tb-series-2);" aria-hidden="true"></span><span>Intl 28%</span></span>
+          <span class="swatch-label"><span class="swatch" style="--swatch-color: var(--tb-series-3);" aria-hidden="true"></span><span>Bonds 18%</span></span>
+        </div>
+      </div>
+
+      <div id="lab-compare-container">
+        <div class="tb-compare-matrix" tabindex="0" role="region" aria-label="Sample option comparison">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Criterion</th>
+                <th scope="col">Option A</th>
+                <th scope="col">Option B</th>
+                <th scope="col">Option C</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="tb-compare-section"><td colspan="4">Core Metrics</td></tr>
+              <tr>
+                <th scope="row">Expense Ratio</th>
+                <td class="num tb-compare-leader">0.03%</td>
+                <td class="num">0.08%</td>
+                <td class="num">0.15%</td>
+              </tr>
+              <tr>
+                <th scope="row">Delta vs Target</th>
+                <td><span class="tb-delta-pos">+1.2%</span></td>
+                <td><span class="tb-delta-flat">0.0%</span></td>
+                <td><span class="tb-delta-neg">-2.4%</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <article id="lab-print-demo" class="tb-print-sheet card-well">
+        <div class="tb-print-header">
+          <strong>Bifold Pocket Print Sheet Demo</strong>
+          <span class="muted tiny num">CORE-1 · 2-Column Fold Gutter</span>
+        </div>
+        <div class="tb-print-cols-2 tb-print-cols-2-fold">
+          <div class="tb-print-keep">
+            <strong>Left Fold Panel</strong>
+            <p class="muted tiny">Stays grouped on paper via <code>.tb-print-keep</code>.</p>
+          </div>
+          <div class="tb-print-keep">
+            <strong>Right Fold Panel</strong>
+            <p class="muted tiny">Separated by a crisp dashed fold crease on print and wide preview.</p>
+            <p class="tb-print-only tiny">Visible exclusively in print output (.tb-print-only).</p>
+          </div>
+        </div>
+      </article>
     </section>
   </main>
 
@@ -617,6 +739,7 @@ def render_lab_html(
       initChatComposer,
       initPaneResizer,
       initShortcutsDialog,
+      printSection,
       renderLiveActivity,
       renderMarkdown,
       renderProposalCard,
@@ -625,6 +748,8 @@ def render_lab_html(
       showToast,
       showUndoToast,
       syncPendingProposalPlaceholder,
+      wireCopyButtons,
+      wireSortableTable,
     }} from "{ui_base}/ui.js";
 
     const ACCENTS = {accents_json};
@@ -889,15 +1014,26 @@ def render_lab_html(
     document.getElementById("lab-run-sse").addEventListener("click", runMockSse);
     renderInitialProposalDemo();
 
-    // D10 Narrow table & skeleton toggles
+    // D10 Narrow table, sortable headers & skeleton toggles
     const tableWrap = document.getElementById("lab-table-container");
     document.getElementById("lab-toggle-table-width").addEventListener("click", () => {{
       tableWrap.classList.toggle("lab-table-narrow");
     }});
+    wireSortableTable(document.getElementById("lab-sortable-table"));
     const skCard = document.getElementById("lab-skeleton-card");
     document.getElementById("lab-toggle-skeleton").addEventListener("click", () => {{
       const busy = skCard.getAttribute("aria-busy") === "true";
       skCard.setAttribute("aria-busy", String(!busy));
+    }});
+
+    // CORE-1 / CORE-4 demos
+    wireCopyButtons(stage);
+    const compareWrap = document.getElementById("lab-compare-container");
+    document.getElementById("lab-toggle-compare-width").addEventListener("click", () => {{
+      compareWrap.classList.toggle("lab-table-narrow");
+    }});
+    document.getElementById("lab-print-sheet-btn").addEventListener("click", () => {{
+      printSection("#lab-print-demo", {{ title: "Mechadomo UI Lab — Print Demo" }});
     }});
 
     applyAccent(accentSelect.value || "health");

@@ -41,6 +41,24 @@
     --danger-fg-light: #ffffff;
     --danger-fg-dark: #2b0b0b;
 
+    /* WCAG AA Categorical Micro-Viz Series & Track Tokens (CORE-4) */
+    --tb-series-1-light: #1b5e91;
+    --tb-series-1-dark: #6cb8f0;
+    --tb-series-2-light: #136b58;
+    --tb-series-2-dark: #5ad4b8;
+    --tb-series-3-light: #96500e;
+    --tb-series-3-dark: #f2b05e;
+    --tb-series-4-light: #5343a6;
+    --tb-series-4-dark: #aba0f5;
+    --tb-series-5-light: #8c2f63;
+    --tb-series-5-dark: #eb8ec2;
+    --tb-series-6-light: #4b6418;
+    --tb-series-6-dark: #afd669;
+    --tb-viz-done-light: #1b6e3c;
+    --tb-viz-done-dark: #5fd08c;
+    --tb-viz-track-light: #e4e0d8;
+    --tb-viz-track-dark: #2c323c;
+
     /* Active Light Defaults (overridden in @media dark + @supports light-dark) */
     --bg: var(--bg-light);
     --surface: var(--surface-light);
@@ -57,6 +75,14 @@
     --warm-fg: var(--warm-fg-light);
     --danger: var(--danger-light);
     --danger-fg: var(--danger-fg-light);
+    --tb-series-1: var(--tb-series-1-light);
+    --tb-series-2: var(--tb-series-2-light);
+    --tb-series-3: var(--tb-series-3-light);
+    --tb-series-4: var(--tb-series-4-light);
+    --tb-series-5: var(--tb-series-5-light);
+    --tb-series-6: var(--tb-series-6-light);
+    --tb-viz-done: var(--tb-viz-done-light);
+    --tb-viz-track: var(--tb-viz-track-light);
 
     /* Optional --tb-* Convenience Aliases */
     --tb-border: var(--border);
@@ -158,6 +184,14 @@
       --warm-fg: var(--warm-fg-dark);
       --danger: var(--danger-dark);
       --danger-fg: var(--danger-fg-dark);
+      --tb-series-1: var(--tb-series-1-dark);
+      --tb-series-2: var(--tb-series-2-dark);
+      --tb-series-3: var(--tb-series-3-dark);
+      --tb-series-4: var(--tb-series-4-dark);
+      --tb-series-5: var(--tb-series-5-dark);
+      --tb-series-6: var(--tb-series-6-dark);
+      --tb-viz-done: var(--tb-viz-done-dark);
+      --tb-viz-track: var(--tb-viz-track-dark);
       --shadow-overlay: 0 12px 32px rgb(0 0 0 / 0.54), 0 2px 8px rgb(0 0 0 / 0.36);
       --shadow-md: var(--shadow-overlay);
     }
@@ -180,6 +214,14 @@
       --warm-fg: light-dark(var(--warm-fg-light), var(--warm-fg-dark));
       --danger: light-dark(var(--danger-light), var(--danger-dark));
       --danger-fg: light-dark(var(--danger-fg-light), var(--danger-fg-dark));
+      --tb-series-1: light-dark(var(--tb-series-1-light), var(--tb-series-1-dark));
+      --tb-series-2: light-dark(var(--tb-series-2-light), var(--tb-series-2-dark));
+      --tb-series-3: light-dark(var(--tb-series-3-light), var(--tb-series-3-dark));
+      --tb-series-4: light-dark(var(--tb-series-4-light), var(--tb-series-4-dark));
+      --tb-series-5: light-dark(var(--tb-series-5-light), var(--tb-series-5-dark));
+      --tb-series-6: light-dark(var(--tb-series-6-light), var(--tb-series-6-dark));
+      --tb-viz-done: light-dark(var(--tb-viz-done-light), var(--tb-viz-done-dark));
+      --tb-viz-track: light-dark(var(--tb-viz-track-light), var(--tb-viz-track-dark));
     }
   }
 

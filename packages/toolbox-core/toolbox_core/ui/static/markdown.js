@@ -22,6 +22,12 @@ function safeUrl(raw) {
  * @returns {boolean}
  */
 function fallbackCopy(text) {
+  const prevFocus =
+    typeof document !== "undefined" &&
+    typeof HTMLElement !== "undefined" &&
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
   const ta = document.createElement("textarea");
   disableAutofill(ta);
   ta.value = String(text || "");
@@ -35,8 +41,12 @@ function fallbackCopy(text) {
     ok = Boolean(document.execCommand("copy"));
   } catch {
     ok = false;
+  } finally {
+    ta.remove();
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
+      prevFocus.focus({ preventScroll: true });
+    }
   }
-  ta.remove();
   return ok;
 }
 

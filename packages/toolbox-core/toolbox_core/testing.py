@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import html
+import inspect
 import json
 import re
 import shutil
 import subprocess
+import textwrap
 from collections.abc import Iterable, Sequence
 from html.parser import HTMLParser
 from pathlib import Path
@@ -2671,5 +2673,278 @@ def assert_toolbox_app_contract(
 
     assert not violations, (
         f"[{app_key}] Personal Toolbox contract violations ({len(violations)}):\n- "
+        + "\n- ".join(violations)
+    )
+
+
+_DB_UPDATER_SKIP_PARAMS: frozenset[str] = frozenset(
+    {
+        "self",
+        "cls",
+        "user_id",
+        "conn",
+        "today_date",
+        "now",
+        "updates",
+        "data",
+        "payload",
+    }
+)
+_DB_UPDATER_SET_NAMES: frozenset[str] = frozenset(
+    {"allowed", "allowed_fields", "updatable_fields", "allowed_columns", "allowed_keys"}
+)
+
+
+def _extract_string_collection_from_ast(node: ast.AST | None) -> frozenset[str] | None:
+    if node is None:
+        return None
+    if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+        items: list[str] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.strip():
+                items.append(elt.value.strip())
+            else:
+                return None
+        return frozenset(items) if items else None
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"frozenset", "set", "tuple", "list"}
+        and len(node.args) == 1
+    ):
+        return _extract_string_collection_from_ast(node.args[0])
+    return None
+
+
+def _extract_db_updater_fields(db_updater: Any) -> frozenset[str]:
+    """Infer updatable field names from a Pydantic model or DB updater function/method."""
+    if isinstance(db_updater, type) and hasattr(db_updater, "model_fields"):
+        model_fields = getattr(db_updater, "model_fields", None)
+        if isinstance(model_fields, dict):
+            return frozenset(str(k) for k in model_fields.keys())
+
+    if not callable(db_updater):
+        return frozenset()
+
+    # 1. Inspect AST for local `allowed = {...}` / `allowed_fields = {...}` whitelist literals
+    try:
+        src = textwrap.dedent(inspect.getsource(db_updater))
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in _DB_UPDATER_SET_NAMES:
+                        extracted = _extract_string_collection_from_ast(node.value)
+                        if extracted:
+                            return extracted
+            elif isinstance(node, ast.AnnAssign):
+                if isinstance(node.target, ast.Name) and node.target.id in _DB_UPDATER_SET_NAMES:
+                    extracted = _extract_string_collection_from_ast(node.value)
+                    if extracted:
+                        return extracted
+    except (OSError, TypeError, SyntaxError):
+        pass
+
+    # 2. Fallback to explicit keyword / named data parameters on the callable signature
+    try:
+        sig = inspect.signature(db_updater)
+    except (TypeError, ValueError):
+        return frozenset()
+
+    params: list[str] = []
+    for name, param in sig.parameters.items():
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            continue
+        if name in _DB_UPDATER_SKIP_PARAMS:
+            continue
+        if param.kind == inspect.Parameter.KEYWORD_ONLY or param.default is not inspect.Parameter.empty:
+            params.append(name)
+    return frozenset(params)
+
+
+def _extract_action_prompt_block(
+    prompt_text: str,
+    action: str,
+    *,
+    marker: str | None = None,
+) -> str | None:
+    """Extract the prompt section documenting ``action`` (preventing cross-action false passes)."""
+    text = str(prompt_text or "")
+    if not text.strip():
+        return None
+    if marker:
+        idx = text.find(marker)
+        if idx < 0:
+            return None
+        text = text[idx:]
+
+    lines = text.splitlines()
+    bullet_re = re.compile(
+        rf"^(?P<indent>[ \t]*)(?:[-*+]|\d+\.|#{{1,6}})\s+.*`{re.escape(action)}`",
+    )
+    next_item_re = re.compile(r"^(?P<indent>[ \t]*)(?:[-*+]|\d+\.|#{1,6})\s+")
+
+    for idx, line in enumerate(lines):
+        m = bullet_re.match(line)
+        if not m:
+            continue
+        base_indent = len(m.group("indent").expandtabs(2))
+        block = [line]
+        for nxt in lines[idx + 1 :]:
+            if not nxt.strip():
+                break
+            nxt_m = next_item_re.match(nxt)
+            if nxt_m and len(nxt_m.group("indent").expandtabs(2)) <= base_indent:
+                break
+            block.append(nxt)
+        return "\n".join(block)
+
+    # Fallback: if the caller passed a pre-sliced snippet referencing the action, check it directly.
+    if re.search(rf"`{re.escape(action)}`|\b{re.escape(action)}\b", text):
+        return text
+    return None
+
+
+def audit_proposal_field_contract(
+    registry: Any,
+    action: str,
+    *,
+    db_fields: Iterable[str] | None = None,
+    db_updater: Any = None,
+    executor_fields: Iterable[str] | None = None,
+    prompt_text: str | None = None,
+    prompt_section_marker: str | None = None,
+    ignored_db_fields: Iterable[str] = (),
+    ignored_prompt_fields: Iterable[str] = (),
+    extra_proposal_fields: Iterable[str] | None = None,
+    require_declared: bool = True,
+) -> list[str]:
+    """Audit parity between a proposal's declared ``allowed_fields``, DB updater, executor, and prompt docs.
+
+    Prevents silent field-drop drift (e.g., DB updater supports ``title``/``hypothesis``, while
+    the proposal executor whitelist or LLM prompt omits them).
+    """
+    violations: list[str] = []
+    clean_action = str(action or "").strip()
+    handler = registry.get(clean_action) if hasattr(registry, "get") else None
+    if handler is None:
+        return [f"Proposal action {clean_action!r} is not registered in ProposalRegistry."]
+
+    eff_fn = getattr(handler, "effective_allowed_fields", None)
+    declared: frozenset[str] | None = (
+        eff_fn() if callable(eff_fn) else getattr(handler, "allowed_fields", None)
+    )
+    if declared is None:
+        if require_declared:
+            violations.append(
+                f"Proposal action {clean_action!r} has no declared allowed_fields or schema properties."
+            )
+        return violations
+
+    # 1. DB updater fields parity
+    resolved_db: set[str] | None = None
+    if db_fields is not None:
+        resolved_db = {str(f).strip() for f in db_fields if str(f).strip()}
+    elif db_updater is not None:
+        inferred = _extract_db_updater_fields(db_updater)
+        if not inferred:
+            violations.append(
+                f"Could not infer updatable fields from db_updater for {clean_action!r}; "
+                "pass db_fields=... explicitly."
+            )
+        else:
+            resolved_db = set(inferred)
+
+    if resolved_db is not None:
+        ignored_db = {str(f).strip() for f in ignored_db_fields if str(f).strip()}
+        expected_db = resolved_db - ignored_db
+        missing_db = sorted(expected_db - declared)
+        if missing_db:
+            violations.append(
+                f"Proposal action {clean_action!r} allowed_fields is missing DB updater field(s): "
+                f"{', '.join(missing_db)} (add them to allowed_fields or list in ignored_db_fields)."
+            )
+        if extra_proposal_fields is not None:
+            allowed_extras = {str(f).strip() for f in extra_proposal_fields if str(f).strip()}
+            unknown_declared = sorted(declared - resolved_db - allowed_extras)
+            if unknown_declared:
+                violations.append(
+                    f"Proposal action {clean_action!r} allowed_fields includes unrecognized field(s) "
+                    f"absent from DB updater/extra_proposal_fields: {', '.join(unknown_declared)}."
+                )
+
+    # 2. Executor whitelist parity
+    if executor_fields is not None:
+        exec_set = {str(f).strip() for f in executor_fields if str(f).strip()}
+        dropped = sorted(declared - exec_set)
+        if dropped:
+            violations.append(
+                f"Proposal action {clean_action!r} executor drops declared allowed_fields: "
+                f"{', '.join(dropped)}."
+            )
+        undeclared = sorted(exec_set - declared)
+        if undeclared:
+            violations.append(
+                f"Proposal action {clean_action!r} executor accepts undeclared field(s): "
+                f"{', '.join(undeclared)}."
+            )
+
+    # 3. Prompt documentation parity (scoped strictly to this action's prompt block)
+    if prompt_text is not None:
+        block = _extract_action_prompt_block(
+            prompt_text,
+            clean_action,
+            marker=prompt_section_marker,
+        )
+        if block is None:
+            violations.append(
+                f"Proposal action {clean_action!r} is not documented in prompt_text."
+            )
+        else:
+            ignored_prompt = {str(f).strip() for f in ignored_prompt_fields if str(f).strip()}
+            missing_prompt = sorted(
+                f
+                for f in (declared - ignored_prompt)
+                if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(f)}(?![A-Za-z0-9_])", block)
+            )
+            if missing_prompt:
+                violations.append(
+                    f"Proposal action {clean_action!r} prompt documentation is missing allowed field(s): "
+                    f"{', '.join(missing_prompt)}."
+                )
+
+    return violations
+
+
+def assert_proposal_field_contract(
+    registry: Any,
+    action: str,
+    *,
+    db_fields: Iterable[str] | None = None,
+    db_updater: Any = None,
+    executor_fields: Iterable[str] | None = None,
+    prompt_text: str | None = None,
+    prompt_section_marker: str | None = None,
+    ignored_db_fields: Iterable[str] = (),
+    ignored_prompt_fields: Iterable[str] = (),
+    extra_proposal_fields: Iterable[str] | None = None,
+    require_declared: bool = True,
+) -> None:
+    """Assert zero field drift across ProposalRegistry, DB updater, executor, and prompt docs."""
+    violations = audit_proposal_field_contract(
+        registry,
+        action,
+        db_fields=db_fields,
+        db_updater=db_updater,
+        executor_fields=executor_fields,
+        prompt_text=prompt_text,
+        prompt_section_marker=prompt_section_marker,
+        ignored_db_fields=ignored_db_fields,
+        ignored_prompt_fields=ignored_prompt_fields,
+        extra_proposal_fields=extra_proposal_fields,
+        require_declared=require_declared,
+    )
+    assert not violations, (
+        f"Proposal field contract violations for {action!r} ({len(violations)}):\n- "
         + "\n- ".join(violations)
     )
