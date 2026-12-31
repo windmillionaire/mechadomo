@@ -15,6 +15,16 @@ export const RATING_TIERS = [
   { value: "Bad", emoji: "😬", tier: "bad" },
 ];
 
+export const STACK_CAPS = {
+  book: 3,
+  movie: 5,
+};
+
+export const SHORT_LIMITS = {
+  book: 250,
+  movie: 110,
+};
+
 export const ACCEPTED_ATTACHMENT_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
 export const ACCEPTED_ATTACHMENT_MIME_PREFIXES = ["image/", "application/pdf"];
 
@@ -31,6 +41,8 @@ export const state = {
   trails: [],
   activeTrail: null,
   activeStepId: "",
+  deepLookCache: new Map(),
+  openProgramNotes: new Set(),
   refiners: {
     length: "",
     era: "",
@@ -42,8 +54,18 @@ export const state = {
   shelfRating: "",
   shelfGenre: "",
   shelfSearch: "",
+  shelfSort: "recent",
   shelfItems: [],
   shelfGenres: null,
+  stackItems: [],
+  stackCap: 3,
+  unpinnedWantPool: [],
+  drawLength: "any",
+  drawGenre: "All",
+  drawItemIds: [],
+  finishingItemId: "",
+  finishingRating: "",
+  finishingNote: "",
   advisorThreads: [],
   advisorThreadId: "",
   advisorMessages: [],

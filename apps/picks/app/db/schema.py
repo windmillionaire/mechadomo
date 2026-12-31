@@ -11,11 +11,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from toolbox_core.sqlite import Migration, SQLiteDatabase, run_migrations
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 VALID_MEDIA = ("book", "movie")
 VALID_STATUSES = ("want", "consumed", "passed")
 VALID_RATINGS = ("Great", "Good", "Meh", "Bad")
+STACK_CAPS: dict[str, int] = {"book": 3, "movie": 5}
+VALID_LIBRARY_SORTS = ("default", "recent", "shortest", "year", "title")
+
+
+class StackCapError(ValueError):
+    """Raised when attempting to pin past the Nightstand Stack / Up Next Queue cap."""
 
 MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
     ("gemini-4-carbon", (4.00, 20.00, 0.20)),
@@ -51,6 +57,13 @@ DEFAULT_GENRES: dict[str, list[str]] = {
 
 _NORM_RE = re.compile(r"[^a-z0-9]+")
 _LEADING_ARTICLE_RE = re.compile(r"^(the|a|an)\s+")
+_HOURS_MINS_RE = re.compile(
+    r"(\d+)\s*(?:h|hr|hrs|hour|hours)\s*(?:(\d+)\s*(?:m|min|mins|minute|minutes))?",
+    re.IGNORECASE,
+)
+_MINS_ONLY_RE = re.compile(r"(\d+)\s*(?:m|min|mins|minute|minutes)\b", re.IGNORECASE)
+_PAGES_RE = re.compile(r"(\d[\d,]*)\s*(?:pp\.?|pages?|p\.?)\b", re.IGNORECASE)
+_PLAIN_INT_RE = re.compile(r"^\s*~?\s*(\d[\d,]*)\s*$")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS library_items (
@@ -80,12 +93,17 @@ CREATE TABLE IF NOT EXISTS library_items (
     external_sync_error TEXT NOT NULL DEFAULT '',
     external_synced_at TEXT NOT NULL DEFAULT '',
     consumed_at TEXT NOT NULL DEFAULT '',
+    stack_rank INTEGER,
+    in_progress INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_library_user_medium
     ON library_items(user_email, medium, status, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_library_stack
+    ON library_items(user_email, medium, stack_rank);
 
 CREATE INDEX IF NOT EXISTS idx_library_dedupe
     ON library_items(user_email, medium, title_norm, creator_norm);
@@ -295,9 +313,44 @@ def _clean_year(raw: Any) -> int | None:
     return None
 
 
+def parse_length_value(raw: Any, medium: str = "book") -> int | None:
+    """Parse runtime_or_pages into an integer (pages for books, minutes for movies)."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if medium == "movie":
+        hm = _HOURS_MINS_RE.search(text)
+        if hm:
+            hours = int(hm.group(1))
+            mins = int(hm.group(2) or 0)
+            total = hours * 60 + mins
+            return total if total > 0 else None
+        mo = _MINS_ONLY_RE.search(text)
+        if mo:
+            mins = int(mo.group(1))
+            return mins if mins > 0 else None
+        plain = _PLAIN_INT_RE.match(text)
+        if plain:
+            val = int(plain.group(1).replace(",", ""))
+            return val if val > 0 else None
+        return None
+    pg = _PAGES_RE.search(text)
+    if pg:
+        pages = int(pg.group(1).replace(",", ""))
+        return pages if pages > 0 else None
+    plain = _PLAIN_INT_RE.match(text)
+    if plain:
+        val = int(plain.group(1).replace(",", ""))
+        return val if val > 0 else None
+    return None
+
+
 def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["genres"] = _json_loads(d.pop("genres_json", "[]"), [])
+    raw_rank = d.get("stack_rank")
+    d["stack_rank"] = int(raw_rank) if raw_rank is not None else None
+    d["in_progress"] = bool(d.get("in_progress"))
     return d
 
 
@@ -313,8 +366,26 @@ def _migrate_v1_baseline(_conn: sqlite3.Connection) -> None:
     return None
 
 
+def _migrate_v2_nightstand_stack(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "library_items",
+        (
+            ("stack_rank", "INTEGER"),
+            ("in_progress", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_library_stack
+            ON library_items(user_email, medium, stack_rank)
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_baseline", _migrate_v1_baseline),
+    Migration(2, "add_nightstand_stack_columns", _migrate_v2_nightstand_stack),
 )
 
 

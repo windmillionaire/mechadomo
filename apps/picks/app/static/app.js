@@ -97,6 +97,13 @@ function applyHashState({ resetDefaults = true, force = false } = {}) {
     saveMedium(nextMedium);
     state.shelfGenre = "";
     state.shelfGenres = null;
+    state.stackItems = [];
+    state.unpinnedWantPool = [];
+    state.drawGenre = "All";
+    state.drawItemIds = [];
+    state.finishingItemId = "";
+    state.finishingRating = "";
+    state.finishingNote = "";
     applyMediumUi();
     renderAdvisorPrompts();
   }
@@ -132,6 +139,10 @@ function applyMediumUi() {
   $("include-shelf-label").textContent = isBook
     ? "Include my unread books"
     : "Include my unwatched movies";
+  const stackHeading = $("nightstand-heading");
+  if (stackHeading) stackHeading.textContent = isBook ? "On the Nightstand" : "Up Next Queue";
+  const shortLabel = $("draw-short-label");
+  if (shortLabel) shortLabel.textContent = isBook ? "Under 250 pp." : "Under 1h 50m";
 }
 
 function setActiveTab(tab, { updateHash = true } = {}) {
@@ -179,6 +190,13 @@ async function setMedium(medium) {
   state.activeStepId = "";
   state.shelfGenre = "";
   state.shelfGenres = null;
+  state.stackItems = [];
+  state.unpinnedWantPool = [];
+  state.drawGenre = "All";
+  state.drawItemIds = [];
+  state.finishingItemId = "";
+  state.finishingRating = "";
+  state.finishingNote = "";
   applyMediumUi();
   renderAdvisorPrompts();
   syncHash();

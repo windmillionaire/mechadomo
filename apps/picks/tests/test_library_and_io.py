@@ -12,7 +12,7 @@ from conftest import make_settings
 from fastapi.testclient import TestClient
 
 from app.csv_io import export_csv_text, import_csv_text
-from app.db import VALID_MEDIA, VALID_STATUSES, PicksDB
+from app.db import VALID_MEDIA, VALID_STATUSES, PicksDB, parse_length_value
 from app.main import create_app
 
 
@@ -510,3 +510,226 @@ def test_enrich_library_item_fills_missing_fields_without_overwriting(tmp_path: 
         assert res2.status_code == 200
         assert res2.json()["enriched"] is False
         assert mock_verify.call_count == 1
+
+
+def test_parse_length_value_books_and_movies() -> None:
+    assert parse_length_value("185 pp.", "book") == 185
+    assert parse_length_value("~320 pp.", "book") == 320
+    assert parse_length_value("245 pages", "book") == 245
+    assert parse_length_value("1,024 p.", "book") == 1024
+    assert parse_length_value("220", "book") == 220
+    assert parse_length_value("", "book") is None
+    assert parse_length_value("unknown", "book") is None
+
+    assert parse_length_value("2h 03m", "movie") == 123
+    assert parse_length_value("1h 44m", "movie") == 104
+    assert parse_length_value("2h", "movie") == 120
+    assert parse_length_value("95 min", "movie") == 95
+    assert parse_length_value("81m", "movie") == 81
+    assert parse_length_value("105", "movie") == 105
+    assert parse_length_value("", "movie") is None
+    assert parse_length_value("TBD", "movie") is None
+
+
+def test_nightstand_stack_caps_progress_reorder_and_finish_clears_slot(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    book_ids: list[str] = []
+    for title in ("Eddie Coyle", "Piranesi", "The Hot Rock", "Rogue Male"):
+        r = client.post(
+            "/api/library",
+            json={"medium": "book", "title": title, "status": "want", "runtime_or_pages": "210 pp."},
+        )
+        assert r.status_code == 200
+        book_ids.append(r.json()["item"]["id"])
+
+    # Pin 3 books cleanly (book cap = 3)
+    for rank, bid in enumerate(book_ids[:3], start=1):
+        p = client.patch(f"/api/library/{bid}", json={"stack_rank": rank})
+        assert p.status_code == 200
+        assert p.json()["item"]["stack_rank"] == rank
+        assert p.json()["item"]["in_progress"] is False
+
+    # 4th book hits book cap with 409 Conflict
+    over = client.patch(f"/api/library/{book_ids[3]}", json={"stack_rank": 4})
+    assert over.status_code == 409
+    assert "3/3" in over.json()["detail"]
+
+    # Reordering an already-pinned item works even when stack is full
+    reord = client.patch(f"/api/library/{book_ids[2]}", json={"stack_rank": 1})
+    assert reord.status_code == 200
+    assert reord.json()["item"]["stack_rank"] == 1
+
+    # Start / pause in_progress
+    start_res = client.patch(f"/api/library/{book_ids[0]}", json={"in_progress": True})
+    assert start_res.status_code == 200
+    assert start_res.json()["item"]["in_progress"] is True
+
+    # GET /api/library returns stack_cap=3 and complete stack_items even when search filters backlog
+    lib_filtered = client.get("/api/library?medium=book&status=want&search=Rogue")
+    assert lib_filtered.status_code == 200
+    body = lib_filtered.json()
+    assert body["stack_cap"] == 3
+    assert len(body["stack_items"]) == 3
+    assert [it["title"] for it in body["items"]] == ["Rogue Male"]
+
+    # Shelving clears stack_rank & in_progress and frees a slot
+    shelve = client.patch(f"/api/library/{book_ids[0]}", json={"stack_rank": None})
+    assert shelve.status_code == 200
+    assert shelve.json()["item"]["stack_rank"] is None
+    assert shelve.json()["item"]["in_progress"] is False
+
+    # Now 4th book can pin (and auto-pin via in_progress=True also works)
+    pin4 = client.patch(f"/api/library/{book_ids[3]}", json={"in_progress": True})
+    assert pin4.status_code == 200
+    assert pin4.json()["item"]["stack_rank"] is not None
+    assert pin4.json()["item"]["in_progress"] is True
+
+    # Finishing a pinned item (inline Finish & Rate) clears stack_rank & in_progress automatically
+    finish = client.patch(
+        f"/api/library/{book_ids[3]}",
+        json={"status": "consumed", "rating": "Great", "notes": "Taut chase thriller"},
+    )
+    assert finish.status_code == 200
+    fin_item = finish.json()["item"]
+    assert fin_item["status"] == "consumed"
+    assert fin_item["rating"] == "Great"
+    assert fin_item["notes"] == "Taut chase thriller"
+    assert fin_item["stack_rank"] is None
+    assert fin_item["in_progress"] is False
+    assert fin_item["consumed_at"] != ""
+
+    # Cannot pin or mark in_progress on a consumed item
+    assert client.patch(f"/api/library/{book_ids[3]}", json={"stack_rank": 1}).status_code == 400
+    assert client.patch(f"/api/library/{book_ids[3]}", json={"in_progress": True}).status_code == 400
+    # Invalid stack_rank values rejected
+    assert client.patch(f"/api/library/{book_ids[0]}", json={"stack_rank": 0}).status_code == 400
+    assert client.patch(f"/api/library/{book_ids[0]}", json={"stack_rank": -2}).status_code == 400
+    assert (
+        client.patch(f"/api/library/{book_ids[0]}", json={"stack_rank": None, "in_progress": True}).status_code
+        == 400
+    )
+
+    # Undo restoring a finished item back to want restores stack_rank & clears consumed_at
+    undo = client.patch(
+        f"/api/library/{book_ids[3]}",
+        json={"status": "want", "rating": "", "notes": "", "stack_rank": 3, "in_progress": True},
+    )
+    assert undo.status_code == 200
+    undone = undo.json()["item"]
+    assert undone["status"] == "want"
+    assert undone["stack_rank"] == 3
+    assert undone["in_progress"] is True
+    assert undone["consumed_at"] == ""
+
+    # Movies have an independent cap of 5
+    movie_ids: list[str] = []
+    for i in range(6):
+        rm = client.post(
+            "/api/library",
+            json={"medium": "movie", "title": f"Film {i}", "status": "want", "runtime_or_pages": "1h 45m"},
+        )
+        assert rm.status_code == 200
+        movie_ids.append(rm.json()["item"]["id"])
+
+    for rank, mid in enumerate(movie_ids[:5], start=1):
+        pm = client.patch(f"/api/library/{mid}", json={"stack_rank": rank})
+        assert pm.status_code == 200
+
+    over_movie = client.patch(f"/api/library/{movie_ids[5]}", json={"stack_rank": 6})
+    assert over_movie.status_code == 409
+    assert "5/5" in over_movie.json()["detail"]
+
+    mov_list = client.get("/api/library?medium=movie&status=want").json()
+    assert mov_list["stack_cap"] == 5
+    assert len(mov_list["stack_items"]) == 5
+
+
+def test_library_sort_param_recent_shortest_year_title(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    client = TestClient(create_app(settings=settings))
+    db = PicksDB(settings.db_path)
+
+    books = [
+        ("Zebra Tales", 1995, "~320 pp.", "2026-01-01T00:00:00Z"),
+        ("Alpha Short", 1970, "116 pp.", "2026-01-03T00:00:00Z"),
+        ("Middle Unknown", None, "", "2026-01-04T00:00:00Z"),
+        ("Beta Classic", 1959, "245 pages", "2026-01-02T00:00:00Z"),
+    ]
+    for title, yr, length, created_at in books:
+        item, _ = db.upsert_item(
+            "admin@example.com",
+            medium="book",
+            title=title,
+            release_year=yr,
+            runtime_or_pages=length,
+            status="want",
+        )
+        with db.connect() as conn:
+            conn.execute("UPDATE library_items SET created_at = ? WHERE id = ?", (created_at, item["id"]))
+
+    by_recent = [x["title"] for x in client.get("/api/library?medium=book&status=want&sort=recent").json()["items"]]
+    assert by_recent == ["Middle Unknown", "Alpha Short", "Beta Classic", "Zebra Tales"]
+
+    by_shortest = [
+        x["title"] for x in client.get("/api/library?medium=book&status=want&sort=shortest").json()["items"]
+    ]
+    assert by_shortest == ["Alpha Short", "Beta Classic", "Zebra Tales", "Middle Unknown"]
+
+    by_year = [x["title"] for x in client.get("/api/library?medium=book&status=want&sort=year").json()["items"]]
+    assert by_year == ["Beta Classic", "Alpha Short", "Zebra Tales", "Middle Unknown"]
+
+    by_title = [x["title"] for x in client.get("/api/library?medium=book&status=want&sort=title").json()["items"]]
+    assert by_title == ["Alpha Short", "Beta Classic", "Middle Unknown", "Zebra Tales"]
+
+    # Movie shortest sort handles mixed "2h 03m", "95 min", "1h 21m", and missing runtime
+    for title, rt in [
+        ("Thief", "2h 03m"),
+        ("Run Lola Run", "1h 21m"),
+        ("Green Room", "95 min"),
+        ("No Runtime Film", ""),
+    ]:
+        client.post(
+            "/api/library",
+            json={"medium": "movie", "title": title, "status": "want", "runtime_or_pages": rt},
+        )
+    movies_short = [
+        x["title"] for x in client.get("/api/library?medium=movie&status=want&sort=shortest").json()["items"]
+    ]
+    assert movies_short == ["Run Lola Run", "Green Room", "Thief", "No Runtime Film"]
+
+
+def test_stack_isolation_and_upsert_restore_snapshot(tmp_path: Path) -> None:
+    db = PicksDB(tmp_path / "stack_iso.db")
+    alice, bob = "alice@example.com", "bob@example.com"
+
+    alice_items = [
+        db.upsert_item(alice, medium="book", title=f"Alice {i}", status="want")[0] for i in range(4)
+    ]
+    for rank, it in enumerate(alice_items[:3], start=1):
+        db.patch_item(alice, it["id"], {"stack_rank": rank, "in_progress": rank == 1})
+
+    # Bob's stack is unaffected by Alice being at cap
+    bob_item, _ = db.upsert_item(bob, medium="book", title="Bob 1", status="want")
+    bob_pinned = db.patch_item(bob, bob_item["id"], {"stack_rank": 1})
+    assert bob_pinned is not None and bob_pinned["stack_rank"] == 1
+
+    # Marking Alice's pinned book consumed via upsert_item clears stack_rank & in_progress
+    snap = db.get_item(alice, alice_items[0]["id"])
+    assert snap is not None and snap["stack_rank"] == 1 and snap["in_progress"] is True
+    consumed, _ = db.upsert_item(alice, medium="book", title="Alice 0", status="consumed", rating="Great")
+    assert consumed["stack_rank"] is None and consumed["in_progress"] is False
+
+    # Restoring snapshot brings stack_rank & in_progress back when a slot is open
+    restored = db.restore_item_snapshot(alice, alice_items[0]["id"], snap)
+    assert restored is not None and restored["stack_rank"] == 1 and restored["in_progress"] is True
+
+    # If the slot gets filled before snapshot restore, restore safely falls back to unpinned instead of crashing
+    db.upsert_item(alice, medium="book", title="Alice 0", status="consumed", rating="Good")
+    db.patch_item(alice, alice_items[3]["id"], {"stack_rank": 4})
+    restored_unpinned = db.restore_item_snapshot(alice, alice_items[0]["id"], snap)
+    assert restored_unpinned is not None
+    assert restored_unpinned["status"] == "want"
+    assert restored_unpinned["stack_rank"] is None
+    assert restored_unpinned["in_progress"] is False

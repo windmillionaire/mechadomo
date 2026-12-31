@@ -66,6 +66,7 @@ def test_picks_client_url_sanitization_in_node() -> None:
 
     explore_uri = (APP_DIR / "app" / "static" / "js" / "views" / "explore.js").as_uri()
     library_uri = (APP_DIR / "app" / "static" / "js" / "views" / "library.js").as_uri()
+    dom_uri = (APP_DIR / "app" / "static" / "js" / "dom.js").as_uri()
     state_uri = (APP_DIR / "app" / "static" / "js" / "state.js").as_uri()
     ui_entry_uri = (
         REPO_ROOT / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
@@ -101,6 +102,8 @@ function makeEl(tag = "div", id = "") {{
     disabled: false,
     dataset: {{}},
     children: [],
+    get childElementCount() {{ return el.children.length; }},
+    querySelector() {{ return null; }},
     style: {{ setProperty() {{}}, removeProperty() {{}} }},
     classList: {{
       _set: new Set(),
@@ -151,7 +154,30 @@ function makeEl(tag = "div", id = "") {{
 }}
 
 const byId = new Map();
-for (const id of ["panel-shelf", "shelf-list", "panel-explore", "picks-grid"]) {{
+for (const id of [
+  "panel-shelf",
+  "shelf-list",
+  "nightstand-section",
+  "nightstand-grid",
+  "nightstand-heading",
+  "nightstand-cap-badge",
+  "nightstand-hint",
+  "draw-section",
+  "draw-grid",
+  "draw-genre-chips",
+  "draw-short-label",
+  "backlog-header",
+  "backlog-heading",
+  "backlog-count",
+  "panel-explore",
+  "picks-grid",
+  "trail-title",
+  "trail-meta",
+  "trail-breadcrumbs",
+  "trail-refiners",
+  "trail-branch-rail",
+  "pivot-chips",
+]) {{
   byId.set(id, makeEl("div", id));
 }}
 
@@ -180,8 +206,9 @@ globalThis.window = {{
 globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
 globalThis.CSS = {{ supports: () => false }};
 
-const {{ buildPickCard }} = await import({json.dumps(explore_uri)});
-const {{ renderShelfList }} = await import({json.dumps(library_uri)});
+const {{ buildPickCard, computeTrailBranchGroups, renderProgramNotesContent }} = await import({json.dumps(explore_uri)});
+const {{ renderShelfList, sortLibraryItems }} = await import({json.dumps(library_uri)});
+const {{ parseLengthValue }} = await import({json.dumps(dom_uri)});
 const {{ state }} = await import({json.dumps(state_uri)});
 
 // 1. explore.js blocks unsafe cover_url and trailer_url
@@ -265,6 +292,110 @@ assert.ok(cards[1].findAllByTag("span").some((s) => s.textContent === "Synced"))
 const goodLinks = cards[2].findAllByTag("a");
 assert.equal(goodLinks.length, 1);
 assert.equal(goodLinks[0].href, "https://letterboxd.com/film/past-lives/");
+
+// 4. PICKS-1: Nightstand cover sanitization, inline Finish & Rate autofill attributes, parseLengthValue & CORE-2 sortLibraryItems
+assert.equal(parseLengthValue("~245 pp.", "book"), 245);
+assert.equal(parseLengthValue("2h 03m", "movie"), 123);
+assert.equal(parseLengthValue("95 min", "movie"), 95);
+assert.equal(parseLengthValue("", "book"), null);
+
+const sortedShort = sortLibraryItems(
+  [
+    {{ id: "a", title: "Long", medium: "book", runtime_or_pages: "400 pp.", release_year: 2020 }},
+    {{ id: "b", title: "Missing", medium: "book", runtime_or_pages: "", release_year: null }},
+    {{ id: "c", title: "Short", medium: "book", runtime_or_pages: "116 pp.", release_year: 1970 }},
+  ],
+  "shortest",
+  "book",
+);
+assert.deepEqual(sortedShort.map((x) => x.id), ["c", "a", "b"]);
+
+state.medium = "book";
+state.shelfStatus = "want";
+state.stackCap = 3;
+state.stackItems = [
+  {{
+    id: "st_bad",
+    medium: "book",
+    title: "Evil Stack Cover",
+    status: "want",
+    stack_rank: 1,
+    in_progress: true,
+    cover_url: "javascript:alert(1)",
+    genres: ["Crime"],
+  }},
+];
+state.shelfItems = [
+  ...state.stackItems,
+  {{
+    id: "bk_good",
+    medium: "book",
+    title: "Safe Backlog Cover",
+    status: "want",
+    stack_rank: null,
+    in_progress: false,
+    cover_url: "https://covers.openlibrary.org/b/id/123-M.jpg",
+    runtime_or_pages: "185 pp.",
+    genres: ["Crime"],
+  }},
+];
+state.unpinnedWantPool = [state.shelfItems[1]];
+state.finishingItemId = "st_bad";
+renderShelfList();
+
+const stackGrid = byId.get("nightstand-grid");
+assert.equal(stackGrid.findAllByTag("img").length, 0, "Unsafe stack cover_url must not render <img>");
+const finishForms = stackGrid.findAllByTag("form");
+assert.equal(finishForms.length, 1);
+assert.equal(finishForms[0].getAttribute("autocomplete"), "off");
+const finishInputs = finishForms[0].findAllByTag("input");
+assert.equal(finishInputs.length, 1);
+for (const [k, v] of [
+  ["autocomplete", "off"],
+  ["data-1p-ignore", "true"],
+  ["data-lpignore", "true"],
+  ["data-bwignore", "true"],
+  ["data-form-type", "other"],
+]) {{
+  assert.equal(finishInputs[0].getAttribute(k), v, `Finish slip input missing ${{k}}=${{v}}`);
+}}
+assert.equal(byId.get("shelf-list").findAllByTag("img").length, 1, "Safe backlog cover_url renders thumbnail");
+
+// 5. PICKS-2: Program Notes <details> structure + computeTrailBranchGroups sibling fork rail
+const pnDetails = goodCard.findAllByTag("details");
+assert.equal(pnDetails.length, 1);
+assert.ok(pnDetails[0].className.includes("tb-disclosure"));
+const pnSummary = pnDetails[0].findAllByTag("summary")[0];
+assert.equal(pnSummary.findAllByTag("h1").length + pnSummary.findAllByTag("h2").length + pnSummary.findAllByTag("h3").length, 0);
+
+const pnBody = makeEl("div");
+const forkedAngles = [];
+renderProgramNotesContent(
+  pnBody,
+  {{
+    pitch: "Spare dialogue-driven crime.",
+    pacing_and_mood: "Brisk 185-page winter dread.",
+    taste_alignment: "Strong match; minimal twist plotting.",
+    branch_angles: ["Dialogue-only 70s crime", "Bleaker winter noir"],
+  }},
+  {{ title: "The Friends of Eddie Coyle", creator: "George V. Higgins" }},
+  (angle) => forkedAngles.push(angle),
+);
+const angleBtns = pnBody.findByClass("pn-branch-chip");
+assert.equal(angleBtns.length, 2);
+assert.equal(pnBody.findByClass("pn-caveat").length, 1);
+
+const sRoot = {{ id: "s1", parent_step_id: "", label: "Crime" }};
+const sNoir = {{ id: "s2", parent_step_id: "s1", label: "1970s Noir" }};
+const sCaper = {{ id: "s3", parent_step_id: "s1", label: "Dry-Wit Capers" }};
+assert.equal(computeTrailBranchGroups([sRoot, sNoir], sNoir).length, 0, "Linear tip hides branch rail");
+const steppedBack = computeTrailBranchGroups([sRoot, sNoir], sRoot);
+assert.equal(steppedBack.length, 1, "Stepping back to ancestor shows explored child branch");
+const forked = computeTrailBranchGroups([sRoot, sNoir, sCaper], sNoir);
+assert.equal(forked.length, 1);
+assert.equal(forked[0].parentLabel, "Crime");
+assert.deepEqual(forked[0].branches.map((b) => b.id), ["s2", "s3"]);
+assert.equal(forked[0].activeBranchId, "s2");
 """
 
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)

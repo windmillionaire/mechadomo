@@ -1,4 +1,4 @@
-/* Picks — Explore Home, Interactive Exploration Trails & Pick Cards */
+/* Picks — Explore Home, Branching Exploration Trails, Program Notes & Pick Cards */
 
 import { confirmDialog, preserveViewportState, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
@@ -195,7 +195,7 @@ function getActiveStep() {
   return steps.find((s) => s.id === state.activeStepId) || steps[steps.length - 1] || null;
 }
 
-function buildLineage(steps, activeStep) {
+export function buildLineage(steps, activeStep) {
   if (!activeStep) return [];
   const byId = new Map(steps.map((s) => [s.id, s]));
   const chain = [];
@@ -209,6 +209,75 @@ function buildLineage(steps, activeStep) {
   return chain.reverse();
 }
 
+/**
+ * Inspect all steps in a trail tree to surface sibling branches (forks) along the active lineage,
+ * plus any child branches descending from the currently selected ancestor step.
+ */
+export function computeTrailBranchGroups(steps, activeStep) {
+  if (!Array.isArray(steps) || !steps.length || !activeStep) return [];
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  /** @type {Map<string, any[]>} */
+  const childrenByParent = new Map();
+  for (const s of steps) {
+    const pid = s.parent_step_id && byId.has(s.parent_step_id) ? s.parent_step_id : "";
+    if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+    childrenByParent.get(pid).push(s);
+  }
+
+  const lineage = buildLineage(steps, activeStep);
+  const lineageIds = new Set(lineage.map((s) => s.id));
+  const groups = [];
+
+  const rootSiblings = childrenByParent.get("") || [];
+  if (rootSiblings.length >= 2) {
+    groups.push({
+      parentId: "",
+      parentLabel: "Start",
+      isRoot: true,
+      branches: rootSiblings,
+      activeBranchId: lineage[0]?.id || activeStep.id,
+    });
+  }
+
+  for (const ancestor of lineage) {
+    const kids = childrenByParent.get(ancestor.id) || [];
+    const isActiveStep = ancestor.id === activeStep.id;
+    if (kids.length >= 2 || (isActiveStep && kids.length >= 1)) {
+      const onPathChild = kids.find((k) => lineageIds.has(k.id));
+      groups.push({
+        parentId: ancestor.id,
+        parentLabel: ancestor.label || "Step",
+        isRoot: false,
+        branches: kids,
+        activeBranchId: onPathChild ? onPathChild.id : "",
+      });
+    }
+  }
+  return groups;
+}
+
+function formatRefinerBadges(refiners) {
+  if (!refiners || typeof refiners !== "object") return [];
+  const out = [];
+  if (refiners.length) {
+    out.push({ label: String(refiners.length), accent: false });
+  }
+  if (refiners.era) {
+    out.push({ label: String(refiners.era), accent: false });
+  }
+  if (refiners.familiarity) {
+    const raw = String(refiners.familiarity);
+    out.push({
+      label: raw.toLowerCase().includes("deep cut") ? "Deep Cuts" : raw,
+      accent: true,
+    });
+  }
+  if (refiners.mood) {
+    out.push({ label: String(refiners.mood), accent: false });
+  }
+  return out;
+}
+
 export function renderTrailView() {
   const trail = state.activeTrail;
   const step = getActiveStep();
@@ -219,47 +288,113 @@ export function renderTrailView() {
   preserveViewportState(
     scroller,
     () => {
-      $("trail-title").textContent = trail.title;
-      $("trail-meta").textContent = `${trail.medium === "book" ? "Books" : "Movies"} · ${step.label}`;
+      const titleEl = $("trail-title");
+      if (titleEl) titleEl.textContent = trail.title;
+      const metaEl = $("trail-meta");
+      if (metaEl) metaEl.textContent = `${trail.medium === "book" ? "Books" : "Movies"} · ${step.label}`;
 
       const crumbs = $("trail-breadcrumbs");
-      crumbs.replaceChildren();
       const lineage = buildLineage(trail.steps || [], step);
-      lineage.forEach((s, idx) => {
-        if (idx > 0) {
-          const sep = document.createElement("span");
-          sep.className = "crumb-sep";
-          sep.setAttribute("aria-hidden", "true");
-          sep.append(tbIcon("chevron-right", "sm"));
-          crumbs.append(sep);
-        }
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `crumb-btn${s.id === step.id ? " active" : ""}`;
-        btn.dataset.focusKey = `crumb:${s.id}`;
-        btn.textContent = s.label;
-        btn.addEventListener("click", () => {
-          state.activeStepId = s.id;
-          renderTrailView();
-          appHooks.syncHash?.();
+      if (crumbs) {
+        crumbs.replaceChildren();
+        lineage.forEach((s, idx) => {
+          if (idx > 0) {
+            const sep = document.createElement("span");
+            sep.className = "crumb-sep";
+            sep.setAttribute("aria-hidden", "true");
+            sep.append(tbIcon("chevron-right", "sm"));
+            crumbs.append(sep);
+          }
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `crumb-btn${s.id === step.id ? " active" : ""}`;
+          btn.dataset.focusKey = `crumb:${s.id}`;
+          btn.textContent = s.label;
+          btn.addEventListener("click", () => {
+            state.activeStepId = s.id;
+            renderTrailView();
+            appHooks.syncHash?.();
+          });
+          crumbs.append(btn);
         });
-        crumbs.append(btn);
-      });
+      }
+
+      const refinersWrap = $("trail-refiners");
+      if (refinersWrap) {
+        refinersWrap.replaceChildren();
+        const badges = formatRefinerBadges(trail.refiners);
+        refinersWrap.hidden = badges.length === 0;
+        for (const b of badges) {
+          const el = document.createElement("span");
+          el.className = b.accent ? "badge pill-accent" : "badge";
+          el.textContent = b.label;
+          refinersWrap.append(el);
+        }
+      }
+
+      const branchRailWrap = $("trail-branch-rail");
+      if (branchRailWrap) {
+        branchRailWrap.replaceChildren();
+        const groups = computeTrailBranchGroups(trail.steps || [], step);
+        branchRailWrap.hidden = groups.length === 0;
+        for (const group of groups) {
+          const row = document.createElement("div");
+          row.className = "branch-rail";
+          row.setAttribute("role", "group");
+          row.setAttribute(
+            "aria-label",
+            group.isRoot ? "Starting trail rounds" : `Forks from ${group.parentLabel}`,
+          );
+
+          const labelEl = document.createElement("span");
+          labelEl.className = "branch-rail-label";
+          const txt = document.createElement("span");
+          txt.textContent = group.isRoot
+            ? `Starting rounds (${group.branches.length}):`
+            : `Forks from ${group.parentLabel} (${group.branches.length}):`;
+          labelEl.append(tbIcon("arrow-right", "sm"), txt);
+
+          const chips = document.createElement("div");
+          chips.className = "branch-rail-chips";
+          for (const branch of group.branches) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "tb-chip";
+            btn.dataset.focusKey = `branch:${branch.id}`;
+            btn.setAttribute("aria-pressed", String(branch.id === group.activeBranchId));
+            const bSpan = document.createElement("span");
+            bSpan.textContent = branch.label;
+            btn.append(bSpan);
+            btn.addEventListener("click", () => {
+              state.activeStepId = branch.id;
+              renderTrailView();
+              appHooks.syncHash?.();
+            });
+            chips.append(btn);
+          }
+
+          row.append(labelEl, chips);
+          branchRailWrap.append(row);
+        }
+      }
 
       const pivotWrap = $("pivot-chips");
-      pivotWrap.replaceChildren();
-      for (const chip of step.pivot_chips || []) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "tb-chip";
-        const span = document.createElement("span");
-        span.textContent = chip;
-        btn.append(span);
-        btn.addEventListener("click", () => refineExploration({ steerPrompt: chip, label: chip }));
-        pivotWrap.append(btn);
+      if (pivotWrap) {
+        pivotWrap.replaceChildren();
+        for (const chip of step.pivot_chips || []) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "tb-chip";
+          const span = document.createElement("span");
+          span.textContent = chip;
+          btn.append(span);
+          btn.addEventListener("click", () => refineExploration({ steerPrompt: chip, label: chip }));
+          pivotWrap.append(btn);
+        }
       }
 
       const grid = $("picks-grid");
+      if (!grid) return;
       grid.replaceChildren();
       const visiblePicks = (step.picks || []).filter((p) => {
         const st = p._loggedStatus || p.library_status || "";
@@ -292,6 +427,185 @@ function makePickCoverPlaceholder(isBook) {
   ph.className = "pick-cover-placeholder";
   ph.textContent = isBook ? "Book" : "Film";
   return ph;
+}
+
+function deepLookCacheKey(pick) {
+  const trailId = state.activeTrail?.id || "";
+  const stepId = state.activeStepId || "";
+  const title = String(pick?.title || "").trim().toLowerCase();
+  const creator = String(pick?.creator || "").trim().toLowerCase();
+  return `${trailId}|${stepId}|${pick?.medium || ""}|${title}|${creator}`;
+}
+
+export function renderProgramNotesContent(bodyEl, info, pick, onForkAngle = null) {
+  bodyEl.replaceChildren();
+
+  if (info?.pitch) {
+    const row = document.createElement("div");
+    row.className = "pn-row";
+    const lbl = document.createElement("span");
+    lbl.className = "pn-label";
+    lbl.textContent = "Craft & Voice";
+    const val = document.createElement("p");
+    val.className = "pn-text";
+    val.textContent = info.pitch;
+    row.append(lbl, val);
+    bodyEl.append(row);
+  }
+
+  if (info?.pacing_and_mood) {
+    const row = document.createElement("div");
+    row.className = "pn-row";
+    const lbl = document.createElement("span");
+    lbl.className = "pn-label";
+    lbl.textContent = "Tempo & Mood";
+    const val = document.createElement("p");
+    val.className = "pn-text";
+    val.textContent = info.pacing_and_mood;
+    row.append(lbl, val);
+    bodyEl.append(row);
+  }
+
+  if (info?.taste_alignment) {
+    const caveat = document.createElement("div");
+    caveat.className = "pn-caveat";
+    const strong = document.createElement("strong");
+    strong.textContent = "Taste fit & caveats: ";
+    caveat.append(strong, document.createTextNode(info.taste_alignment));
+    bodyEl.append(caveat);
+  }
+
+  const angles = Array.isArray(info?.branch_angles) ? info.branch_angles.filter(Boolean) : [];
+  if (angles.length > 0) {
+    const row = document.createElement("div");
+    row.className = "pn-row";
+    const lbl = document.createElement("span");
+    lbl.className = "pn-label";
+    lbl.textContent = "Fork trail on a specific thread";
+    const wrap = document.createElement("div");
+    wrap.className = "pn-branches";
+    for (const angle of angles) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tb-chip pn-branch-chip";
+      const txt = document.createElement("span");
+      txt.textContent = angle;
+      btn.append(tbIcon("chevron-right", "sm"), txt);
+      btn.addEventListener("click", () => {
+        if (typeof onForkAngle === "function") {
+          onForkAngle(angle);
+          return;
+        }
+        refineExploration({
+          anchorTitle: pick.title,
+          anchorCreator: pick.creator || "",
+          label: angle,
+          steerPrompt: `Explore this specific thread from ${pick.title}: ${angle}`,
+        });
+      });
+      wrap.append(btn);
+    }
+    row.append(lbl, wrap);
+    bodyEl.append(row);
+  }
+}
+
+function buildProgramNotesDisclosure(pick) {
+  const details = document.createElement("details");
+  details.className = "tb-disclosure pick-program-notes";
+
+  const summary = document.createElement("summary");
+  const label = document.createElement("span");
+  label.className = "pn-summary-label";
+  label.textContent = "Program Notes";
+  const tag = document.createElement("span");
+  tag.className = "badge pn-summary-tag";
+  tag.textContent = "Spoiler-free";
+  summary.append(label, tag);
+
+  const body = document.createElement("div");
+  body.className = "pn-body";
+
+  const cacheKey = deepLookCacheKey(pick);
+  let loading = false;
+
+  const fetchNotes = async () => {
+    if (loading) return;
+    if (state.deepLookCache?.has(cacheKey)) {
+      renderProgramNotesContent(body, state.deepLookCache.get(cacheKey), pick);
+      return;
+    }
+    loading = true;
+    body.replaceChildren();
+    const loadingRow = document.createElement("div");
+    loadingRow.className = "pn-loading muted tiny";
+    const prog = document.createElement("progress");
+    prog.className = "tb-spinner tb-spinner-sm";
+    prog.setAttribute("aria-label", "Loading program notes");
+    const msg = document.createElement("span");
+    msg.textContent = "Drafting spoiler-free program notes...";
+    loadingRow.append(prog, msg);
+    body.append(loadingRow);
+
+    try {
+      const data = await apiJson("/api/explore/deep-look", {
+        method: "POST",
+        body: JSON.stringify({
+          medium: pick.medium || state.medium,
+          title: pick.title,
+          creator: pick.creator || "",
+          release_year: pick.release_year || null,
+          description: pick.description || "",
+        }),
+      });
+      const info = data?.deep_look;
+      if (!info) throw new Error("Program notes unavailable.");
+      state.deepLookCache?.set(cacheKey, info);
+      renderProgramNotesContent(body, info, pick);
+    } catch (err) {
+      body.replaceChildren();
+      const errWrap = document.createElement("div");
+      errWrap.className = "pn-error";
+      const errMsg = document.createElement("span");
+      errMsg.className = "muted tiny";
+      errMsg.textContent = err?.message || "Could not load program notes.";
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn btn-ghost btn-sm";
+      const retrySpan = document.createElement("span");
+      retrySpan.textContent = "Retry";
+      retryBtn.append(tbIcon("retry", "sm"), retrySpan);
+      retryBtn.addEventListener("click", () => {
+        void fetchNotes();
+      });
+      errWrap.append(errMsg, retryBtn);
+      body.append(errWrap);
+    } finally {
+      loading = false;
+    }
+  };
+
+  if (state.deepLookCache?.has(cacheKey)) {
+    renderProgramNotesContent(body, state.deepLookCache.get(cacheKey), pick);
+  }
+  if (state.openProgramNotes?.has(cacheKey)) {
+    details.open = true;
+    if (!state.deepLookCache?.has(cacheKey)) {
+      void fetchNotes();
+    }
+  }
+
+  details.addEventListener("toggle", () => {
+    if (details.open) {
+      state.openProgramNotes?.add(cacheKey);
+      void fetchNotes();
+    } else {
+      state.openProgramNotes?.delete(cacheKey);
+    }
+  });
+
+  details.append(summary, body);
+  return details;
 }
 
 export function buildPickCard(pick) {
@@ -411,6 +725,8 @@ export function buildPickCard(pick) {
     }
     card.append(links);
   }
+
+  card.append(buildProgramNotesDisclosure(pick));
 
   const footer = document.createElement("footer");
   footer.className = "pick-footer";

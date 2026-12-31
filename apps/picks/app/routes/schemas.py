@@ -45,6 +45,8 @@ class PatchLibraryPayload(BaseModel):
     rating: str | None = None
     pass_reason: str | None = None
     notes: str | None = None
+    stack_rank: int | None = None
+    in_progress: bool | None = None
 
 
 class CsvImportPayload(BaseModel):

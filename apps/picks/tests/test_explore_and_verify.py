@@ -349,3 +349,120 @@ def test_explore_step_label_uses_explicit_label_and_clean_truncation(tmp_path: P
     assert len(lbl) <= 56
     assert long_q.startswith(lbl[:-1])
     assert long_q[len(lbl[:-1]) : len(lbl[:-1]) + 1] in ("", " ", ",", ".", ";", ":", "-")
+
+
+def test_deep_look_program_notes_branch_forks_and_deep_cuts_refiner(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    fake_deep_look = {
+        "pitch": "Unfolds almost entirely through overheard Boston conversations.",
+        "pacing_and_mood": "Brisk 185-page tempo with quiet winter dread.",
+        "taste_alignment": "Matches your preference for sharp dialogue; minimal conventional whodunit plotting.",
+        "branch_angles": [
+            "Dialogue-only 70s crime",
+            "Bleaker winter noir",
+            "Blue-collar heist craft",
+        ],
+    }
+
+    with patch(
+        "app.picks_ai.call_agy_json",
+        return_value=(
+            fake_deep_look,
+            {"input_tokens": 220, "output_tokens": 110, "cached_tokens": 0},
+            "gemini-4-hydrogen",
+        ),
+    ) as mock_dl:
+        res = client.post(
+            "/api/explore/deep-look",
+            json={
+                "medium": "book",
+                "title": "The Friends of Eddie Coyle",
+                "creator": "George V. Higgins",
+                "release_year": 1970,
+                "description": "An aging Boston gunrunner navigates narrow margins.",
+            },
+        )
+    assert res.status_code == 200
+    assert mock_dl.call_count == 1
+    dl = res.json()["deep_look"]
+    assert dl["pitch"] == fake_deep_look["pitch"]
+    assert dl["pacing_and_mood"] == fake_deep_look["pacing_and_mood"]
+    assert "dialogue" in dl["taste_alignment"]
+    assert dl["branch_angles"] == fake_deep_look["branch_angles"]
+
+    # Rejects unsupported medium cleanly
+    bad_med = client.post(
+        "/api/explore/deep-look",
+        json={"medium": "podcast", "title": "Not Supported"},
+    )
+    assert bad_med.status_code == 400
+
+    # Familiarity ("Deep Cuts") refiner reaches LLM prompt & persists on trail
+    seen_prompts: list[str] = []
+    fake_deal = {
+        "trail_title": "Overlooked 70s Crime",
+        "picks": [
+            {
+                "title": f"Deep Cut {i}",
+                "creator": f"Author {i}",
+                "translator": "",
+                "release_year": 1972 + i,
+                "genres": ["Crime"],
+                "subgenre": "Regional noir",
+                "description": "Premise.",
+                "why_it_fits": "Fits.",
+                "vibe_tags": ["Spare"],
+                "runtime_or_pages": "~200 pp.",
+            }
+            for i in range(4)
+        ],
+        "pivot_chips": ["Bleaker", "Shorter", "Heist craft"],
+    }
+
+    def _capture_prompt(*_args: Any, **kwargs: Any) -> tuple[dict[str, Any], str]:
+        seen_prompts.append(str(kwargs.get("user_prompt") or ""))
+        return fake_deal, "gemini-helium-medium"
+
+    with patch("app.picks_ai.call_agy_json", side_effect=_capture_prompt):
+        started = client.post(
+            "/api/explore/start",
+            json={
+                "medium": "book",
+                "genre": "Crime",
+                "refiners": {"familiarity": "Overlooked deep cuts & cult gems"},
+                "verify_external": False,
+            },
+        )
+    assert started.status_code == 200
+    assert "Discovery tier: Overlooked deep cuts & cult gems" in seen_prompts[0]
+    trail_id = started.json()["trail"]["id"]
+    root_step_id = started.json()["active_step"]["id"]
+    assert started.json()["trail"]["refiners"]["familiarity"] == "Overlooked deep cuts & cult gems"
+
+    # Creating two child steps from the same parent_step_id produces sibling forks in GET /api/trails/{id}
+    fork1 = client.post(
+        "/api/explore/refine",
+        json={
+            "trail_id": trail_id,
+            "parent_step_id": root_step_id,
+            "label": "Dialogue-only 70s crime",
+            "steer_prompt": "Dialogue-only 70s crime",
+            "verify_external": False,
+        },
+    )
+    fork2 = client.post(
+        "/api/explore/refine",
+        json={
+            "trail_id": trail_id,
+            "parent_step_id": root_step_id,
+            "label": "Bleaker winter noir",
+            "steer_prompt": "Bleaker winter noir",
+            "verify_external": False,
+        },
+    )
+    assert fork1.status_code == 200 and fork2.status_code == 200
+    fetched = client.get(f"/api/trails/{trail_id}").json()["trail"]
+    siblings = [s for s in fetched["steps"] if s["parent_step_id"] == root_step_id]
+    assert [s["label"] for s in siblings] == ["Dialogue-only 70s crime", "Bleaker winter noir"]

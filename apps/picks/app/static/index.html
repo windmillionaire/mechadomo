@@ -192,6 +192,7 @@
                   <button type="button" class="tb-chip refiner-chip" data-refiner="length" data-value="Short & tight" aria-pressed="false"><span>Short</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Classic (pre-1990)" aria-pressed="false"><span>Classic</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Recent (2015+)" aria-pressed="false"><span>Recent</span></button>
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="familiarity" data-value="Overlooked deep cuts &amp; cult gems" aria-pressed="false"><span>Deep Cuts</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Dark, tense & atmospheric" aria-pressed="false"><span>Tense</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Witty & dryly funny" aria-pressed="false"><span>Witty</span></button>
                 </div>
@@ -265,7 +266,13 @@
               </div>
             </div>
 
-            <nav id="trail-breadcrumbs" class="breadcrumbs" aria-label="Exploration path"></nav>
+            <div class="trail-path-wrap">
+              <div class="trail-path-row">
+                <nav id="trail-breadcrumbs" class="breadcrumbs" aria-label="Exploration path"></nav>
+                <div id="trail-refiners" class="trail-refiners" hidden aria-label="Active refiners"></div>
+              </div>
+              <div id="trail-branch-rail" class="branch-rail-stack no-print" hidden></div>
+            </div>
 
             <header class="trail-header">
               <h1 id="trail-title"></h1>
@@ -344,17 +351,27 @@
                   data-form-type="other"
                 >
               </div>
-              <button
-                type="button"
-                id="shelf-filters-toggle-btn"
-                class="btn btn-secondary shelf-filters-btn"
-                aria-expanded="false"
-                aria-controls="shelf-filters-drawer"
-              >
-                <tb-icon name="filter"></tb-icon>
-                <span>Filters</span>
-                <span id="shelf-filters-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
-              </button>
+              <div class="shelf-toolbar-end">
+                <label for="shelf-sort-select" class="visually-hidden">Sort library</label>
+                <select id="shelf-sort-select" class="tb-select shelf-sort-select" aria-label="Sort library">
+                  <option value="">Sort: Rating &amp; recent</option>
+                  <option value="recent" selected>Sort: Recently added</option>
+                  <option value="shortest">Sort: Shortest first</option>
+                  <option value="year">Sort: Release year</option>
+                  <option value="title">Sort: Title A–Z</option>
+                </select>
+                <button
+                  type="button"
+                  id="shelf-filters-toggle-btn"
+                  class="btn btn-secondary shelf-filters-btn"
+                  aria-expanded="false"
+                  aria-controls="shelf-filters-drawer"
+                >
+                  <tb-icon name="filter"></tb-icon>
+                  <span>Filters</span>
+                  <span id="shelf-filters-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                </button>
+              </div>
             </div>
 
             <div id="shelf-filters-drawer" class="card-well shelf-filters-drawer tb-panel-swap" hidden>
@@ -364,6 +381,45 @@
                 <button type="button" id="shelf-filters-clear-btn" class="btn btn-ghost btn-sm"><span>Clear filters</span></button>
               </div>
             </div>
+          </div>
+
+          <!-- Capped Nightstand Stack / Up Next Queue (Library -> Next only) -->
+          <section id="nightstand-section" class="card nightstand-card" hidden aria-labelledby="nightstand-heading">
+            <div class="sec-head">
+              <div class="sec-title-group">
+                <h2 id="nightstand-heading" class="sec-title">On the Nightstand</h2>
+                <span id="nightstand-cap-badge" class="badge pill-accent num">0 / 3 slots</span>
+              </div>
+              <span id="nightstand-hint" class="muted tiny">Finish or shelve one before adding past the cap.</span>
+            </div>
+            <div id="nightstand-grid" class="stack-grid"></div>
+          </section>
+
+          <!-- Zero-AI Draw 3 Backlog Picker (Library -> Next only) -->
+          <section id="draw-section" class="card draw-card" hidden aria-labelledby="draw-heading">
+            <div class="sec-head">
+              <div class="sec-title-group">
+                <h2 id="draw-heading" class="sec-title">Draw 3 from Next</h2>
+                <span class="badge">Instant</span>
+              </div>
+              <button type="button" id="draw-redraw-btn" class="btn btn-primary btn-sm">
+                <tb-icon name="retry" size="sm"></tb-icon>
+                <span>Draw 3</span>
+              </button>
+            </div>
+            <div class="draw-controls">
+              <div id="draw-length-chips" class="tb-chip-bar" role="group" aria-label="Filter draw by length">
+                <button type="button" class="tb-chip draw-len-chip" data-draw-len="any" aria-pressed="true"><span>Any length</span></button>
+                <button type="button" class="tb-chip draw-len-chip" data-draw-len="short" aria-pressed="false"><span id="draw-short-label">Under 250 pp.</span></button>
+              </div>
+              <div id="draw-genre-chips" class="tb-chip-bar" role="group" aria-label="Filter draw by genre"></div>
+            </div>
+            <div id="draw-grid" class="draw-grid"></div>
+          </section>
+
+          <div id="backlog-header" class="backlog-header" hidden>
+            <h2 id="backlog-heading" class="sec-title">Saved Next Backlog</h2>
+            <span id="backlog-count" class="tb-count"><span>0</span></span>
           </div>
 
           <div id="shelf-list" class="shelf-list"></div>

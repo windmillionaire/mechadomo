@@ -70,6 +70,49 @@ export function isAcceptedAttachment(file) {
   return ACCEPTED_ATTACHMENT_EXT_RE.test(String(file.name || ""));
 }
 
+const _HOURS_MINS_RE = /(\d+)\s*(?:h|hr|hrs|hour|hours)\s*(?:(\d+)\s*(?:m|min|mins|minute|minutes))?/i;
+const _MINS_ONLY_RE = /(\d+)\s*(?:m|min|mins|minute|minutes)\b/i;
+const _PAGES_RE = /(\d[\d,]*)\s*(?:pp\.?|pages?|p\.?)\b/i;
+const _PLAIN_INT_RE = /^\s*~?\s*(\d[\d,]*)\s*$/;
+
+/**
+ * Parse `runtime_or_pages` into an integer (pages for books, minutes for movies).
+ * Returns null if missing or unparseable.
+ */
+export function parseLengthValue(raw, medium = "book") {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  if (medium === "movie") {
+    const hm = _HOURS_MINS_RE.exec(text);
+    if (hm) {
+      const total = Number(hm[1]) * 60 + Number(hm[2] || 0);
+      return total > 0 ? total : null;
+    }
+    const mo = _MINS_ONLY_RE.exec(text);
+    if (mo) {
+      const mins = Number(mo[1]);
+      return mins > 0 ? mins : null;
+    }
+    const plain = _PLAIN_INT_RE.exec(text);
+    if (plain) {
+      const val = Number(plain[1].replace(/,/g, ""));
+      return val > 0 ? val : null;
+    }
+    return null;
+  }
+  const pg = _PAGES_RE.exec(text);
+  if (pg) {
+    const pages = Number(pg[1].replace(/,/g, ""));
+    return pages > 0 ? pages : null;
+  }
+  const plain = _PLAIN_INT_RE.exec(text);
+  if (plain) {
+    const val = Number(plain[1].replace(/,/g, ""));
+    return val > 0 ? val : null;
+  }
+  return null;
+}
+
 export function renderRatingButtons(container, selectedRating, onSelect) {
   container.replaceChildren();
   for (const r of RATING_TIERS) {

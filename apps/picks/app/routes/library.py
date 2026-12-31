@@ -11,7 +11,14 @@ from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.shares import revoke_item_share_best_effort
 
 from app.csv_io import export_csv_text, import_csv_text
-from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, sanitize_http_url
+from app.db import (
+    STACK_CAPS,
+    VALID_MEDIA,
+    VALID_RATINGS,
+    VALID_STATUSES,
+    StackCapError,
+    sanitize_http_url,
+)
 from app.media_verify import verify_candidate
 from app.picks_ai import research_library_item_preview
 from app.routes.deps import (
@@ -40,6 +47,7 @@ def list_library(
     rating: str | None = Query(default=None),
     genre: str | None = Query(default=None),
     search: str = Query(default=""),
+    sort: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     user: dict[str, Any] = Depends(get_current_user),
@@ -52,6 +60,7 @@ def list_library(
         rating=rating,
         genre=genre,
         search=search,
+        sort=sort,
         limit=limit,
         offset=offset,
     )
@@ -62,7 +71,15 @@ def list_library(
         rating=rating,
         search=search,
     )
-    return {"items": items, "total": total, "genres": genres}
+    stack_items = db.list_stack_items(user["email"], medium) if medium in VALID_MEDIA else []
+    stack_cap = STACK_CAPS[medium] if medium in VALID_MEDIA else None
+    return {
+        "items": items,
+        "total": total,
+        "genres": genres,
+        "stack_items": stack_items,
+        "stack_cap": stack_cap,
+    }
 
 
 @router.post("/api/library")
@@ -387,12 +404,17 @@ def patch_library(
     next_status = updates.get("status", existing["status"])
     hook_active = sync_mgr.hook_path.is_file()
     queue_writeback = hook_active and next_status == "consumed"
-    item = db.patch_item(
-        user["email"],
-        item_id,
-        updates,
-        mark_consumed_sync_pending=queue_writeback,
-    )
+    try:
+        item = db.patch_item(
+            user["email"],
+            item_id,
+            updates,
+            mark_consumed_sync_pending=queue_writeback,
+        )
+    except StackCapError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     assert item is not None
     if queue_writeback:
         sync_mgr.schedule_push(user["email"])
