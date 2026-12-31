@@ -51,7 +51,11 @@ function _renderLedgerScopeNote(grantsCount, contribsCount) {
   }
 }
 
-function _makeInlineBasisInput(contrib, { onSaved } = {}) {
+/**
+ * @param {any} contrib
+ * @param {{ onSaved?: ((updated: any) => Promise<void> | void) | null }} [opts]
+ */
+function _makeInlineBasisInput(contrib, { onSaved = null } = {}) {
   const bIn = applyNoAutofill(document.createElement("input"));
   bIn.type = "number";
   bIn.min = "0";

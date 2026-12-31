@@ -575,6 +575,8 @@ def test_portfolio_wave_b_ui_and_core_primitives_wiring() -> None:
 
     # CORE-1 / CORE-2 / CORE-4 adoption
     assert "wireCopyButtons" in rebalance_js and "tb-copy-chip" in rebalance_js and "tb-delta" in rebalance_js
+    assert "token.isCurrent()" in rebalance_js and "signal: token.signal" in rebalance_js
+    assert "_wsEpoch.isCurrent(" not in rebalance_js
     assert "wireSortableTable" in overview_js and "tb-sort-btn" in overview_js and "tb-stacked-bar" in overview_js
     assert "printSection" in review_js and "#print-ips-dossier" in review_js
     assert "@layer app" in css

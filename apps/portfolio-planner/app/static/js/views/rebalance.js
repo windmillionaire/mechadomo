@@ -403,7 +403,9 @@ export async function refreshRebalanceWorksheet() {
   const ov = state.overview;
   const ws = state.rebalanceWorksheet;
   if (!ov || !(ov.accounts || []).length) {
+    _wsEpoch.abort();
     ws.draft = null;
+    ws.loading = false;
     ws.error = "";
     renderRebalanceWorksheet();
     return;
@@ -414,6 +416,7 @@ export async function refreshRebalanceWorksheet() {
   try {
     const data = await api("/api/rebalance/preview", {
       method: "POST",
+      signal: token.signal,
       body: {
         mode: ws.mode,
         new_cash_usd: ws.mode === "raise_cash" ? 0 : Math.max(0, Number(ws.newCashUsd) || 0),
@@ -422,13 +425,14 @@ export async function refreshRebalanceWorksheet() {
         pricing_mode: state.pricingMode,
       },
     });
-    if (!_wsEpoch.isCurrent(token)) return;
+    if (!token.isCurrent()) return;
     ws.draft = data.draft || null;
   } catch (err) {
-    if (!_wsEpoch.isCurrent(token)) return;
+    if (!token.isCurrent()) return;
+    if (err?.name === "AbortError") return;
     ws.error = err.message || "Unable to compute rebalance draft.";
   } finally {
-    if (_wsEpoch.isCurrent(token)) {
+    if (token.isCurrent()) {
       ws.loading = false;
       renderRebalanceWorksheet();
     }
