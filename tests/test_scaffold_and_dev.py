@@ -218,14 +218,15 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
     ps_all = run_push_setup(root, write_env=push_env)
     assert ps_all["ok"] is True
     assert ps_all["app"] == "all"
-    assert ps_all["push_apps"] == ["health", "focus", "radar"]
+    assert ps_all["push_apps"] == ["health", "focus", "decisions", "radar"]
     hints = ps_all["commands"]["app_env_hints"]
-    assert set(hints.keys()) == {"health", "focus", "radar"}
+    assert set(hints.keys()) == {"health", "focus", "decisions", "radar"}
     assert "PUSH_WORKER_URL is optional" in ps_all["commands"]["app_env_hint"]
     assert "ORIGIN" in ps_all["commands"]["app_env_hint"]
     for k, origin_var, sub in (
         ("health", "HEALTH_ORIGIN", "health"),
         ("focus", "FOCUS_ORIGIN", "focus"),
+        ("decisions", "DECISIONS_ORIGIN", "decisions"),
         ("radar", "RADAR_ORIGIN", "radar"),
     ):
         assert "PUSH_WORKER_URL is optional" in hints[k]
@@ -233,7 +234,7 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
         assert f"https://{sub}.mybox.example.com" in hints[k]
 
     ps_explicit_all = run_push_setup(root, write_env=push_env, app_key="all", dry_run=True)
-    assert ps_explicit_all["push_apps"] == ["health", "focus", "radar"]
+    assert ps_explicit_all["push_apps"] == ["health", "focus", "decisions", "radar"]
 
     ps_focus = run_push_setup(root, write_env=push_env, app_key="focus", dry_run=True)
     assert ps_focus["app"] == "focus"
@@ -559,12 +560,12 @@ def test_ui_lab_runner_and_cli_dispatch(
     rc_ps_default = suite_cli.main(["push-setup", "--dry-run", "--json"], root_dir=root)
     assert rc_ps_default == 0
     ps_default_out = json.loads(capsys.readouterr().out)
-    assert ps_default_out["push_apps"] == ["health", "focus", "radar"]
+    assert ps_default_out["push_apps"] == ["health", "focus", "decisions", "radar"]
 
     rc_ps_all = suite_cli.main(["push-setup", "--all", "--dry-run", "--json"], root_dir=root)
     assert rc_ps_all == 0
     ps_all_out = json.loads(capsys.readouterr().out)
-    assert ps_all_out["push_apps"] == ["health", "focus", "radar"]
+    assert ps_all_out["push_apps"] == ["health", "focus", "decisions", "radar"]
 
     rc_ps_focus = suite_cli.main(
         ["push-setup", "--app", "focus", "--dry-run", "--json"], root_dir=root

@@ -148,11 +148,17 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     assert "PUSH_WORKER_URL" in radar.optional_envs
     assert radar.provides_bridge is not None and radar.provides_bridge.name == "radar_context"
 
-    for push_key in ("health", "focus", "radar"):
+    for push_key in ("health", "focus", "decisions", "radar"):
         spec = cat.get(push_key)
         assert "PUSH_API_TOKEN" in spec.optional_secrets
         assert "VAPID_PUBLIC_KEY" in spec.optional_envs
         assert "PUSH_WORKER_URL" in spec.optional_envs
+
+    for share_key in ("decisions", "picks", "radar"):
+        spec = cat.get(share_key)
+        assert "SHARE_API_TOKEN" in spec.optional_secrets
+        assert "SHARE_WORKER_URL" in spec.optional_envs
+        assert "SHARE_PUBLIC_ORIGIN" in spec.optional_envs
 
     health = cat.get("health")
     assert health.provides_bridge is not None and health.provides_bridge.name == "health_context"
