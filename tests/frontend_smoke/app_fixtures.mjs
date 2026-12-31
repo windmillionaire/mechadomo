@@ -487,6 +487,27 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
           });
         }
         if (pathname === "/api/review/queue") return jsonResponse({ cards: [], due_count: 0, stats: { due: 0, reviewed_today: 0 } });
+        if (pathname === "/api/review/insights") {
+          return jsonResponse({
+            tz: "UTC",
+            leech_threshold: 3,
+            forecast: [],
+            recall_30d: { total: 0, recalled: 0, rate_pct: null },
+            median_stability_days: 0,
+            leitner_boxes: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 },
+            counts: {
+              total: 0,
+              active: 0,
+              due_now: 0,
+              needs_care: 0,
+              mature: 0,
+              paused: 0,
+              new: 0,
+              learning: 0,
+              review: 0,
+            },
+          });
+        }
         if (pathname === "/api/cards") return jsonResponse({ cards: [] });
         if (pathname === "/api/atlas") return jsonResponse({ concepts: [], edges: [], domains: [] });
         if (pathname === "/api/shelf") return jsonResponse({ items: [] });
