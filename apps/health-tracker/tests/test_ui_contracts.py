@@ -53,7 +53,6 @@ def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) ->
         "js/views/today.js",
         "js/views/today_meds.js",
         "js/views/timeline.js",
-        "js/views/playbook.js",
         "js/views/trends.js",
         "js/views/meds_labs.js",
         '"/static/icon-192.png"',
@@ -62,6 +61,9 @@ def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) ->
         assert asset in sw_js
 
     # Dedicated Profile tab (id="tab-settings" preserved for bookmarks/e2e) + unified <tb-settings-modal>
+    # Habits tab has moved to the companion Habits app (Health exports daily metrics over /internal/context)
+    assert 'id="tab-playbook"' not in html
+    assert 'id="panel-playbook"' not in html
     assert 'id="tab-settings"' in html
     assert 'id="panel-settings"' in html
     assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in html
@@ -466,8 +468,6 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     assert "✓" not in app_js
     assert "⚠" not in app_js
     for rel_js in (
-        "js/views/today.js",
-        "js/views/playbook.js",
         "js/views/timeline.js",
         "js/views/today_meds.js",
     ):
@@ -502,9 +502,11 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
     assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js
 
-    # 5 concise tabs (Today, Habits, Trends, Medical, Profile) with Doctor Visit Summary disclosure in Medical
-    for tab_label in ("<span>Today</span>", "<span>Habits</span>", "<span>Trends</span>", "<span>Medical</span>", "<span>Profile</span>"):
+    # 4 concise tabs (Today, Trends, Medical, Profile) with Doctor Visit Summary disclosure in Medical
+    for tab_label in ("<span>Today</span>", "<span>Trends</span>", "<span>Medical</span>", "<span>Profile</span>"):
         assert tab_label in html, f"Missing concise tab label {tab_label}"
+    assert 'id="tab-playbook"' not in html
+    assert 'id="panel-playbook"' not in html
     assert 'id="tab-doctor"' not in html
     assert 'id="panel-doctor"' not in html
     meds_html = html[html.index('id="panel-meds"') : html.index('id="panel-settings"')]

@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS user_profile (
     notes TEXT NOT NULL DEFAULT '',
     facet_config_json TEXT NOT NULL DEFAULT '',
     facet_history_json TEXT NOT NULL DEFAULT '[]',
+    goal_preset TEXT NOT NULL DEFAULT 'focus',
+    goal_statement TEXT NOT NULL DEFAULT '',
+    metrics_config_json TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -81,6 +84,9 @@ CREATE TABLE IF NOT EXISTS experiments (
     why_it_helps TEXT NOT NULL DEFAULT '',
     goal TEXT NOT NULL DEFAULT 'custom',
     lift TEXT NOT NULL DEFAULT 'micro',
+    kind TEXT NOT NULL DEFAULT 'lever',
+    target_metric TEXT NOT NULL DEFAULT '',
+    track_time INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
     start_date TEXT NOT NULL,
     target_days INTEGER NOT NULL DEFAULT 7,
@@ -103,6 +109,8 @@ CREATE TABLE IF NOT EXISTS experiment_checkins (
     experiment_id TEXT NOT NULL REFERENCES experiments(id) ON DELETE CASCADE,
     local_date TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'done',
+    helpful TEXT NOT NULL DEFAULT '',
+    logged_time TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     UNIQUE(experiment_id, local_date)
@@ -215,6 +223,9 @@ CREATE TABLE IF NOT EXISTS catalog_ideas (
     why_it_helps TEXT NOT NULL DEFAULT '',
     goal TEXT NOT NULL DEFAULT 'custom',
     effort TEXT NOT NULL DEFAULT 'low',
+    kind TEXT NOT NULL DEFAULT 'lever',
+    target_metric TEXT NOT NULL DEFAULT '',
+    track_time INTEGER NOT NULL DEFAULT 0,
     target_days INTEGER NOT NULL DEFAULT 7,
     source TEXT NOT NULL DEFAULT 'user',
     archived INTEGER NOT NULL DEFAULT 0,
@@ -267,6 +278,24 @@ CREATE TABLE IF NOT EXISTS reminders (
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_user
     ON reminders(user_id, enabled DESC, time_hhmm ASC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS metric_values (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    local_date TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    metric_key TEXT NOT NULL,
+    value_num REAL NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_metric_values_user_date
+    ON metric_values(user_id, local_date DESC, metric_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_values_health_unique
+    ON metric_values(user_id, local_date, metric_key, source)
+    WHERE source = 'health';
 """
 
 DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [
@@ -344,7 +373,9 @@ VALID_MED_CHANGE_TYPES = {"started", "dose_changed", "paused", "resumed"}
 VALID_GOALS = {"start", "focus", "mood", "meds", "sleep", "custom"}
 VALID_LIFTS = {"low", "medium", "high", "micro", "light"}
 VALID_EXP_STATUS = {"active", "playbook", "shelved", "archived"}
+VALID_EXP_KINDS = {"tactic", "lever"}
 VALID_CHECKIN_STATUS = {"done", "partial", "skipped"}
+VALID_HELPFUL_RATINGS = {"", "helped", "meh", "not_really"}
 VALID_HELPED = {"", "helped", "meh", "worse"}
 VALID_EFFORT = {"", "easy", "medium", "too_hard"}
 VALID_REMINDER_TARGET_TYPES = {"habit", "experiment", "medication", "checkin", "custom"}

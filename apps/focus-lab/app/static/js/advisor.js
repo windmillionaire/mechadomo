@@ -1,4 +1,4 @@
-/* Focus Lab — AI Advisor Split-Pane backed by toolbox-ui createAdvisorController */
+/* Habits — AI Advisor Split-Pane backed by toolbox-ui createAdvisorController */
 
 import {
   createAdvisorController,
@@ -13,7 +13,7 @@ import {
   localDateIso,
   tzHeaders,
 } from "./format.js";
-import { actions, facetSpec, refs, state, tagLabelFor } from "./state.js";
+import { actions, facetSpec, metricByKey, refs, state, tagLabelFor } from "./state.js";
 
 /** @type {ReturnType<typeof createAdvisorController> | null} */
 let _advisorCtrl = null;
@@ -56,7 +56,21 @@ function buildProposalPreview(pr) {
   const action = pr.action || pr.action_type || "";
   /** @type {Array<[string, string]>} */
   const rows = [];
-  if (action === "update_facets") {
+  if (action === "update_metrics") {
+    if (p.goal_preset) rows.push(["Preset", String(p.goal_preset)]);
+    if (p.goal_statement) rows.push(["Goal", String(p.goal_statement)]);
+    if (Array.isArray(p.metrics) && p.metrics.length) {
+      const names = p.metrics
+        .map((m) => {
+          const lbl = m?.label || m?.key || "Metric";
+          const lag = Number(m?.lag_days || 0) >= 1 ? " (+1d)" : "";
+          const src = m?.source === "health" ? " [Health]" : "";
+          return `${lbl}${lag}${src}`;
+        })
+        .join(", ");
+      rows.push(["Metrics", names]);
+    }
+  } else if (action === "update_facets") {
     const fObj = p.facets && typeof p.facets === "object" ? p.facets : p;
     for (const slot of FACET_SLOTS) {
       const patch = fObj?.[slot];
@@ -77,16 +91,6 @@ function buildProposalPreview(pr) {
         `${optsList.join(" / ")}${visText}`,
       ]);
     }
-    if ("show_meds" in p) {
-      rows.push(["Medication bar", p.show_meds === true ? "Show" : p.show_meds === false ? "Hide" : "Auto"]);
-    }
-    const isFresh = ["discontinuous", "fresh", "reset", "new", "new_metric", "break"].includes(
-      String(p.continuity || "").toLowerCase(),
-    );
-    rows.push([
-      "History",
-      isFresh ? "Start fresh from today (older logs stay separate)" : "Keep mapped onto existing logs",
-    ]);
   } else if (action === "manage_tags") {
     const addList = (Array.isArray(p.add) ? p.add : Array.isArray(p.tags) ? p.tags : [])
       .map((i) => (typeof i === "string" ? i : i?.label || i?.tag || i?.slug || ""))
@@ -115,17 +119,17 @@ function buildProposalPreview(pr) {
   } else if (action === "add_context_tag") {
     const list = Array.isArray(p.tags) ? p.tags : [p];
     const labels = list
-      .map((item) =>
-        typeof item === "string"
-          ? item
-          : `${item.label || item.tag || item.slug || pr.title} (${item.category === "feel" ? "Med effect" : "General"})`,
-      )
+      .map((item) => (typeof item === "string" ? item : item.label || item.tag || item.slug || pr.title))
       .filter(Boolean);
     if (labels.length) rows.push(["Tags", labels.join(", ")]);
   } else if (action === "add_catalog_idea" || action === "start_experiment") {
     if (p.rule_text) rows.push(["Rule", p.rule_text]);
+    const kindLbl = p.kind === "tactic" ? "Tactic" : "Lever";
+    const tm = p.target_metric ? metricByKey(p.target_metric)?.label || p.target_metric : "";
     const meta = [
-      p.goal ? `Area: ${p.goal}` : "",
+      kindLbl,
+      tm && p.kind !== "tactic" ? `Target: ${tm}` : "",
+      p.track_time ? "Records time" : "",
       p.effort || p.lift ? effortDisplay(p.effort || p.lift) : "",
       p.target_days ? `${p.target_days}d trial` : "7d trial",
     ].filter(Boolean);
@@ -163,11 +167,13 @@ function buildProposalPreview(pr) {
     }
     const removes = Array.isArray(p.remove) ? p.remove : [];
     if (removes.length) {
-      const remLabels = removes.map((r) => {
-        const rid = typeof r === "string" ? r : r?.id || r?.target_id || "";
-        const found = (state.reminders || []).find((x) => x.id === rid || x.target_id === rid);
-        return found ? found.title : rid;
-      }).filter(Boolean);
+      const remLabels = removes
+        .map((r) => {
+          const rid = typeof r === "string" ? r : r?.id || r?.target_id || "";
+          const found = (state.reminders || []).find((x) => x.id === rid || x.target_id === rid);
+          return found ? found.title : rid;
+        })
+        .filter(Boolean);
       if (remLabels.length) rows.push(["Remove", remLabels.join(", ")]);
     }
   }
@@ -207,15 +213,16 @@ function buildProposalPreview(pr) {
 
 /** @param {string} actionType @returns {string} */
 function proposalActionLabel(actionType) {
+  if (actionType === "update_metrics") return "Update metrics";
   if (actionType === "update_facets") return "Update buttons";
   if (actionType === "manage_tags") return "Update tags";
   if (actionType === "add_context_tag") return "Add tag";
   if (actionType === "add_catalog_idea") return "Save idea";
-  if (actionType === "start_experiment") return "Start 7-day test";
+  if (actionType === "start_experiment") return "Start trial";
   if (actionType === "graduate_experiment") return "Move to Habits";
-  if (actionType === "shelve_experiment") return "Pause for later";
+  if (actionType === "shelve_experiment") return "Pause";
   if (actionType === "archive_experiment") return "Archive";
-  if (actionType === "manage_reminders") return "Save reminder plan";
+  if (actionType === "manage_reminders") return "Save reminders";
   return "Apply";
 }
 
@@ -237,41 +244,13 @@ function syncVisibleThreadSelect() {
   if (delBtn) delBtn.hidden = visibleThreads.length <= 1;
 }
 
-/**
- * @param {Record<string, any>} prop
- * @param {Record<string, any>} data
- */
-async function refreshAfterProposal(prop, data) {
-  state.fullCatalogLoaded = false;
+async function refreshAfterProposal() {
   await actions.loadDashboard();
-  const act = String(prop?.action || prop?.action_type || "");
-  const addedIdea =
-    act === "add_catalog_idea" ||
-    (Array.isArray(data?.applied) &&
-      data.applied.some((p) => String(p?.action || p?.action_type || "") === "add_catalog_idea")) ||
-    (Array.isArray(prop?.payload?.proposals) &&
-      prop.payload.proposals.some((p) => String(p?.action || p?.action_type || "") === "add_catalog_idea"));
-  if (addedIdea) {
-    await actions.dealLabCards(false);
-  }
 }
 
 export async function loadAdvisorThreads() {
   if (!_advisorCtrl) return;
   await _advisorCtrl.ensureLoaded({ force: true });
-}
-
-export async function loadAdvisorThread(threadId) {
-  if (!_advisorCtrl || !threadId) return;
-  await _advisorCtrl.selectThread(threadId);
-}
-
-export async function sendAdvisorMessage(rawText) {
-  if (!_advisorCtrl) return;
-  if (!_advisorCtrl.getThreadId()) {
-    await _advisorCtrl.ensureLoaded();
-  }
-  await _advisorCtrl.send(rawText);
 }
 
 export async function openAdvisorWithPrompt(
@@ -302,31 +281,12 @@ export async function openAdvisorWithPrompt(
     return;
   }
   _advisorCtrl.prefill(clean, { focus: true, flash: true });
-  showToast("Prompt ready in AI Advisor — press Enter to send", {
-    tone: "accent",
-    durationMs: 3200,
-  });
+  showToast("Prompt ready in AI Advisor", { tone: "accent", durationMs: 2800 });
 }
 
-export function buildMoodWatchPrompt() {
-  const mLbl = facetSpec("mood").label.toLowerCase();
-  return `My recent ${mLbl} ratings have been lower lately. In a few short sentences, what seems connected to those rougher days over the last ${state.windowDays} days, and is there one small thing worth trying?`;
-}
-
-export function buildMedComparePrompt() {
-  return `Briefly compare my med days vs. no-med days over the last ${state.windowDays} days (focus, mood, and any wear-off timing). Keep it short.`;
-}
-
-export function buildPostDosePrompt() {
-  return `Briefly summarize how my ratings shift after taking meds over the last ${state.windowDays} days, and what tends to show up around wear-off or crash times.`;
-}
-
-export function buildTagSignalsPrompt() {
-  return `Look at my tag correlations over the last ${state.windowDays} days. In a few short sentences, what tags seem most linked to better or rougher days?`;
-}
-
-export function buildPrescriberQuestionsPrompt() {
-  return `Based on my last ${state.windowDays} days of logs, draft 4–5 short, practical questions I could bring to a doctor or prescriber visit.`;
+export function buildTagSignalsPrompt(metricLabel = "") {
+  const scope = metricLabel ? ` for ${metricLabel}` : "";
+  return `Look at my tag correlations${scope} over the last ${state.windowDays} days. In a few short sentences, what stands out and what single experiment might be worth testing?`;
 }
 
 export function wireAdvisorEvents() {
@@ -395,7 +355,7 @@ export function wireAdvisorEvents() {
       thread_id: threadId,
       today: localDateIso(),
       model: "auto",
-      active_tab: state.activeTab || "",
+      active_tab: state.activeView || "experiments",
     }),
     getHeaders: () => tzHeaders(),
     quickPromptSelector: "[data-quick-prompt]",
@@ -408,7 +368,7 @@ export function wireAdvisorEvents() {
       const welcome = document.createElement("div");
       welcome.className = "chat-msg chat-msg-assistant";
       welcome.textContent =
-        "Ask about patterns in your logs, draft a 7-day experiment, or adjust button labels and tags.";
+        "Ask about patterns in your logs, brainstorm experiments for your goal, or tune your metrics and tags.";
       return welcome;
     },
     formatToolStep: (st) => {
@@ -426,11 +386,11 @@ export function wireAdvisorEvents() {
       };
     },
     renderProposalPreview: (pr) => buildProposalPreview(pr),
-    onProposalApplied: async (prop, data) => {
-      await refreshAfterProposal(prop, data);
+    onProposalApplied: async () => {
+      await refreshAfterProposal();
     },
-    onProposalUndone: async (prop, data) => {
-      await refreshAfterProposal(prop, data);
+    onProposalUndone: async () => {
+      await refreshAfterProposal();
     },
     notify: (msg, opts) => showToast(msg, opts),
     onTablePaste: (mdTable) => {

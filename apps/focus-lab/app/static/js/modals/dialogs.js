@@ -1,224 +1,458 @@
-import { attachAutofillPane, closeDialog, focusIfFinePointer, openDialog } from "toolbox-ui";
-import { apiJson, buildTzMultipart } from "../api.js";
+import { closeDialog, focusIfFinePointer, openDialog } from "toolbox-ui";
+import { apiJson } from "../api.js";
 import { $, confirmAction, setBtnLabel, showToast } from "../dom.js";
-import {
-  FACET_SLOTS,
-  buildMedPayloadFromDraft,
-  buildOccurredAtIso,
-  fmtDelta,
-  fmtScore,
-  localDateIso,
-  medDisplayName,
-  normalizeMedTypeForSelect,
-  prettyShortDate,
-  pulseMedEventsList,
-} from "../format.js";
-import {
-  actions,
-  activeMedications,
-  facetSpec,
-  facetSpecAt,
-  refs,
-  shouldShowMedsOnLog,
-  state,
-} from "../state.js";
-import { renderMedControls } from "../views/med_controls.js";
+import { effortDisplay, localDateIso, prettyShortDate } from "../format.js";
+import { actions, enabledMetrics, state } from "../state.js";
 
-// ── Edit Logged Pulse Modal ──────────────────────────────────────────────────
+// ── Guided 2-Step Experimental Design Wizard ─────────────────────────────────
 
-function renderEditPulseTagsRow() {
-  const box = $("edit-pulse-tags-row");
-  box.replaceChildren();
-  for (const tag of state.userTags || []) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chip-btn";
-    b.dataset.value = tag.slug;
-    b.setAttribute("aria-pressed", String(state.editPulseDraft.tags.includes(tag.slug)));
-    b.textContent = tag.label;
-    b.addEventListener("click", () => {
-      const idx = state.editPulseDraft.tags.indexOf(tag.slug);
-      if (idx >= 0) state.editPulseDraft.tags.splice(idx, 1);
-      else state.editPulseDraft.tags.push(tag.slug);
-      syncEditPulseUi();
-    });
-    box.append(b);
+const PRESET_STARTER_PROMPTS = {
+  focus: "Help me stay focused and start tasks with less friction.",
+  sleep: "Fall asleep faster, stay asleep, and get 7.5+ hours of restful sleep.",
+  energy: "Avoid my afternoon energy slump and stay steady through the day.",
+  custom: "",
+};
+
+function setWizardStep(stepNum) {
+  state.designWizard.step = stepNum;
+  const s1 = $("design-step1-form");
+  const s2 = $("design-step2-form");
+  const ind1 = $("wizard-ind-1");
+  const ind2 = $("wizard-ind-2");
+  if (s1) s1.hidden = stepNum !== 1;
+  if (s2) s2.hidden = stepNum !== 2;
+  if (ind1) {
+    if (stepNum === 1) ind1.setAttribute("aria-current", "step");
+    else ind1.removeAttribute("aria-current");
+    ind1.classList.toggle("is-done", stepNum > 1);
+  }
+  if (ind2) {
+    if (stepNum === 2) ind2.setAttribute("aria-current", "step");
+    else ind2.removeAttribute("aria-current");
   }
 }
 
-function editPulseMedsList() {
-  return [...activeMedications(), ...(state.editPulseDraft.extraMeds || [])];
-}
-
-function renderEditPulseMedControls() {
-  renderMedControls({
-    fallbackEl: $("edit-pulse-med-fallback"),
-    rowsEl: $("edit-pulse-med-rows"),
-    legendLabelEl: $("edit-pulse-med-legend-label"),
-    hintEl: $("edit-active-med-hint"),
-    medsList: editPulseMedsList(),
-    draft: state.editPulseDraft,
-    onChange: syncEditPulseUi,
-    loggedStatusMap: null,
-    isToday: false,
-    idPrefix: "edit-pulse",
-  });
-}
-
-function syncEditPulseUi() {
-  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#edit-pulse-form [data-epfield]"))) {
-    const field = row.dataset.epfield;
-    if (field === "med_event") continue;
-    const cur = state.editPulseDraft[field];
-    for (const btn of row.querySelectorAll("button")) {
-      btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
-    }
+function syncWizardPresetChips() {
+  const active = state.designWizard.presetHint || "";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#design-preset-chips [data-preset-hint]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.presetHint === active));
   }
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#edit-pulse-tags-row .chip-btn"))) {
-    btn.setAttribute("aria-pressed", String(state.editPulseDraft.tags.includes(btn.dataset.value)));
-  }
-  renderEditPulseMedControls();
 }
 
-export function openEditPulseDialog(item) {
-  state.editPulseId = item.id;
-  const actives = activeMedications();
-  const allMeds = state.medications || [];
-  const medEventsMap = {};
-  const extraMeds = [];
-  let fallbackMedEvent = "";
+function selectWizardOption(idx) {
+  const opts = state.designWizard.options || [];
+  const chosen = opts[idx] || opts[0];
+  if (!chosen) return;
+  state.designWizard.selectedIndex = idx;
 
-  const existingEvents = pulseMedEventsList(item);
-  if (!actives.length && existingEvents.length === 1 && !existingEvents[0].med_id && !existingEvents[0].med_name) {
-    fallbackMedEvent = existingEvents[0].event;
+  for (const card of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#design-options-list .design-option-card")
+  )) {
+    card.setAttribute("aria-pressed", String(Number(card.dataset.optIndex) === idx));
+  }
+
+  $("design-edit-title").value = chosen.title || "";
+  $("design-edit-rule").value = chosen.rule_text || "";
+  const tdSel = $("design-edit-days");
+  const tdVal = String(chosen.target_days || 7);
+  if (![...tdSel.options].some((o) => o.value === tdVal)) {
+    tdSel.value = "7";
   } else {
-    existingEvents.forEach((ev, idx) => {
-      let targetMed =
-        (ev.med_id && actives.find((m) => m.id === ev.med_id)) ||
-        (ev.med_name && actives.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
-      if (!targetMed && !ev.med_id && !ev.med_name && actives.length === 1) {
-        targetMed = actives[0];
-      }
-      if (targetMed) {
-        medEventsMap[targetMed.id] = ev.event;
-        return;
-      }
-      const pausedMed =
-        (ev.med_id && allMeds.find((m) => m.id === ev.med_id)) ||
-        (ev.med_name && allMeds.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
-      if (pausedMed) {
-        if (!extraMeds.some((m) => m.id === pausedMed.id)) {
-          extraMeds.push({ ...pausedMed, _paused: true });
-        }
-        medEventsMap[pausedMed.id] = ev.event;
-        return;
-      }
-      const syntheticId = `__legacy__:${idx}`;
-      const inferredType =
-        ev.med_type || (ev.event === "wearing_off" || ev.event === "crash" ? "stimulant" : "other");
-      extraMeds.push({
-        id: syntheticId,
-        name: ev.med_name || "Medication",
-        dose: "",
-        med_type: inferredType,
-        _historical: true,
-        _unspecified: !ev.med_name,
-      });
-      medEventsMap[syntheticId] = ev.event;
-    });
+    tdSel.value = tdVal;
   }
+  $("design-edit-reminder").value = chosen.suggested_reminder_time || "";
+}
 
-  state.editPulseDraft = {
-    focus: item.focus ?? null,
-    mood: item.mood ?? null,
-    energy: item.energy ?? null,
-    med_event: fallbackMedEvent,
-    med_events: medEventsMap,
-    extraMeds,
-    tags: [...(item.tags || [])],
-  };
-  state.editPulseOriginal = {
-    local_date: item.local_date || "",
-    time_label: item.time_label || "",
-    occurred_at: item.occurred_at || "",
-  };
-  $("edit-pulse-date").value = item.local_date || state.selectedDate || localDateIso();
-  $("edit-pulse-time").value = item.time_label || "";
-  const actRow = $("edit-pulse-activity-row");
-  const hasExistingActivity = Boolean(String(item.activity || "").trim());
-  if (actRow) actRow.hidden = !hasExistingActivity;
-  $("edit-pulse-activity").value = item.activity || "";
-  $("edit-pulse-note").value = item.note || "";
-  $("edit-pulse-med-rows").dataset.renderSig = "";
+function renderWizardStep2() {
+  const wiz = state.designWizard;
+  const sumEl = $("design-summary");
+  if (sumEl) sumEl.textContent = wiz.summary || "Choose the experiment that feels easiest to test first.";
 
-  const occAt = item.occurred_at || "";
-  for (const slot of FACET_SLOTS) {
-    const sp = facetSpecAt(slot, occAt);
-    const grp = $(`edit-facet-group-${slot}`);
-    const leg = $(`edit-facet-legend-${slot}`);
-    if (grp) grp.hidden = !sp.enabled && item[slot] == null;
-    if (leg) leg.textContent = sp.label;
-    const row = document.querySelector(`#edit-pulse-form [data-epfield="${slot}"]`);
-    if (row) {
-      for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
-        btn.textContent = sp.options?.[btn.dataset.value] || btn.dataset.value;
-      }
+  const cfEl = $("design-confounding-box");
+  if (cfEl) {
+    if (wiz.confoundingNote) {
+      cfEl.textContent = `Note on concurrent trials: ${wiz.confoundingNote}`;
+      cfEl.hidden = false;
+    } else {
+      cfEl.textContent = "";
+      cfEl.hidden = true;
     }
   }
-  const editMedFieldset = $("edit-pulse-med-fieldset");
-  if (editMedFieldset) {
-    editMedFieldset.hidden = !shouldShowMedsOnLog() && !existingEvents.length;
-  }
 
-  renderEditPulseTagsRow();
-  syncEditPulseUi();
-  openDialog($("edit-pulse-dialog"));
+  const list = $("design-options-list");
+  if (!list) return;
+  list.replaceChildren();
+
+  (wiz.options || []).forEach((opt, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "design-option-card";
+    btn.dataset.optIndex = String(idx);
+    btn.setAttribute("aria-pressed", String(idx === wiz.selectedIndex));
+
+    const head = document.createElement("div");
+    head.className = "exp-card-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "exp-title-row";
+    const strong = document.createElement("strong");
+    strong.className = "design-option-title";
+    strong.textContent = opt.title;
+    titleWrap.append(strong);
+    if (idx === 0) {
+      const rec = document.createElement("span");
+      rec.className = "badge badge-accent";
+      rec.textContent = "Recommended";
+      titleWrap.append(rec);
+    }
+
+    const badges = document.createElement("div");
+    badges.className = "exp-meta-row";
+    const kindB = document.createElement("span");
+    kindB.className = "badge";
+    kindB.textContent = opt.kind === "tactic" ? "Tactic" : "Lever";
+    badges.append(kindB);
+
+    if (opt.kind !== "tactic" && opt.metric) {
+      const m = opt.metric;
+      const mBits = [m.label];
+      if (m.unit) mBits.push(`(${m.unit})`);
+      if (Number(m.lag_days) >= 1) mBits.push("+1d");
+      if (m.source === "health") mBits.push("Health");
+      const mb = document.createElement("span");
+      mb.className = m.source === "health" ? "badge badge-accent" : "badge";
+      mb.textContent = mBits.join(" ");
+      badges.append(mb);
+    }
+
+    const daysB = document.createElement("span");
+    daysB.className = "badge num";
+    daysB.textContent = `${opt.target_days || 7}d`;
+    badges.append(daysB);
+
+    const effB = document.createElement("span");
+    effB.className = "badge";
+    effB.textContent = effortDisplay(opt.effort);
+    badges.append(effB);
+
+    if (opt.track_time) {
+      const ttB = document.createElement("span");
+      ttB.className = "badge";
+      ttB.textContent = "Timed";
+      badges.append(ttB);
+    }
+
+    head.append(titleWrap, badges);
+
+    const rule = document.createElement("span");
+    rule.className = "design-option-rule";
+    rule.textContent = opt.rule_text;
+
+    btn.append(head, rule);
+
+    if (opt.why_it_helps) {
+      const why = document.createElement("span");
+      why.className = "muted tiny";
+      why.textContent = opt.why_it_helps;
+      btn.append(why);
+    }
+    if (opt.confounding_warning) {
+      const cw = document.createElement("span");
+      cw.className = "tiny exp-confound-inline";
+      cw.textContent = opt.confounding_warning;
+      btn.append(cw);
+    }
+
+    btn.addEventListener("click", () => selectWizardOption(idx));
+    list.append(btn);
+  });
+
+  selectWizardOption(wiz.selectedIndex || 0);
 }
 
-async function submitEditPulse(e) {
-  e.preventDefault();
-  if (!state.editPulseId) return;
-  const localDate = $("edit-pulse-date").value || state.selectedDate;
-  const timeLabel = $("edit-pulse-time").value || "";
-  const orig = state.editPulseOriginal || {};
-  const timingChanged = localDate !== (orig.local_date || "") || timeLabel !== (orig.time_label || "");
-  const medPayload = buildMedPayloadFromDraft(state.editPulseDraft, editPulseMedsList());
-  const body = {
-    local_date: localDate,
-    time_label: timeLabel,
-    focus: state.editPulseDraft.focus,
-    mood: state.editPulseDraft.mood,
-    energy: state.editPulseDraft.energy,
-    med_event: medPayload.med_event,
-    med_id: medPayload.med_id,
-    med_name: medPayload.med_name,
-    med_events: medPayload.med_events,
-    tags: [...state.editPulseDraft.tags],
-    activity: $("edit-pulse-activity").value.trim(),
-    note: $("edit-pulse-note").value.trim(),
+export function openDesignWizardDialog({ presetHint = "" } = {}) {
+  state.designWizard = {
+    step: 1,
+    presetHint: presetHint || "",
+    goalText: PRESET_STARTER_PROMPTS[presetHint] || "",
+    summary: "",
+    confoundingNote: "",
+    options: [],
+    selectedIndex: 0,
   };
-  if (timingChanged) {
-    body.occurred_at = buildOccurredAtIso(localDate, timeLabel || "12:00");
+  const goalEl = $("design-goal-input");
+  if (goalEl) goalEl.value = state.designWizard.goalText;
+  const tweakDet = $("design-tweak-disclosure");
+  if (tweakDet) tweakDet.open = false;
+
+  setWizardStep(1);
+  syncWizardPresetChips();
+  openDialog($("design-exp-dialog"), { initialFocus: goalEl });
+  focusIfFinePointer(goalEl);
+}
+
+async function submitDesignStep1(e) {
+  e.preventDefault();
+  const goalText = $("design-goal-input")?.value.trim() || "";
+  const presetHint = state.designWizard.presetHint || "";
+  if (!goalText && !presetHint) {
+    showToast("Describe what you want to improve or pick a quick start.", { tone: "warm" });
+    focusIfFinePointer($("design-goal-input"));
+    return;
   }
-  $("edit-pulse-save-btn").disabled = true;
+  state.designWizard.goalText = goalText;
+
+  const btn = $("design-generate-btn");
+  if (btn) {
+    btn.dataset.loading = "true";
+    btn.disabled = true;
+  }
   try {
-    await apiJson(`/api/pulses/${state.editPulseId}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
+    const res = await apiJson("/api/experiments/design", {
+      method: "POST",
+      body: JSON.stringify({ goal_text: goalText, preset_hint: presetHint }),
     });
-    closeDialog($("edit-pulse-dialog"), "");
-    state.selectedDate = localDate;
-    state.timelineRangePulses = null;
-    showToast("Entry updated", { tone: "ok" });
-    await actions.loadDashboard();
+    state.designWizard.summary = res.summary || "";
+    state.designWizard.confoundingNote = res.confounding_note || "";
+    state.designWizard.options = Array.isArray(res.options) ? res.options : [];
+    state.designWizard.selectedIndex = 0;
+    renderWizardStep2();
+    setWizardStep(2);
   } catch (err) {
-    showToast(err.message, { tone: "danger" });
+    showToast(err.message || "Could not design experiment", { tone: "danger" });
   } finally {
-    $("edit-pulse-save-btn").disabled = false;
+    if (btn) {
+      btn.dataset.loading = "false";
+      btn.disabled = false;
+    }
   }
 }
 
-// ── Create / Edit Experiment & Habit Modal ───────────────────────────────────
+async function submitDesignStep2(e) {
+  e.preventDefault();
+  const wiz = state.designWizard;
+  const chosen = wiz.options[wiz.selectedIndex] || wiz.options[0];
+  if (!chosen) return;
+
+  const title = $("design-edit-title")?.value.trim() || chosen.title;
+  const ruleText = $("design-edit-rule")?.value.trim() || chosen.rule_text;
+  const targetDays = Number($("design-edit-days")?.value) || chosen.target_days || 7;
+  const reminderTime = $("design-edit-reminder")?.value.trim() || "";
+
+  const btn = $("design-start-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson("/api/experiments", {
+      method: "POST",
+      body: JSON.stringify({
+        title,
+        rule_text: ruleText,
+        why_it_helps: chosen.why_it_helps || "",
+        kind: chosen.kind || "lever",
+        effort: chosen.effort || "low",
+        target_metric: chosen.metric?.key || "",
+        metric: chosen.kind === "lever" ? chosen.metric || null : null,
+        track_time: Boolean(chosen.track_time),
+        target_days: targetDays,
+        reminder_time: reminderTime,
+        status: "active",
+        start_date: localDateIso(),
+      }),
+    });
+    const newId = res?.experiment?.id || "";
+    closeDialog($("design-exp-dialog"), "ok");
+    showToast(`Started "${title}"`, { tone: "ok" });
+    state.experimentsFilter = "active";
+    await actions.loadDashboard();
+    if (newId) {
+      actions.openExperimentDetail(newId);
+    } else {
+      actions.switchView("experiments");
+    }
+  } catch (err) {
+    showToast(err.message || "Could not start experiment", { tone: "danger" });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Guided Add Habit Modal (Simple Arbitrary Habit + Optional Reminder) ──────
+
+const HABIT_STARTERS = {
+  daylight: {
+    title: "2 minutes of daylight",
+    rule: "Step outside or by an open window right after waking.",
+    effort: "low",
+    time: "07:30",
+    days: [],
+  },
+  water: {
+    title: "Morning glass of water",
+    rule: "Drink a full glass of water before coffee or screens.",
+    effort: "low",
+    time: "07:45",
+    days: [],
+  },
+  supplement: {
+    title: "Take daily supplement",
+    rule: "Keep the bottle next to breakfast or toothbrush.",
+    effort: "low",
+    time: "08:00",
+    days: [],
+  },
+  winddown: {
+    title: "10-minute evening wind-down",
+    rule: "Dim lights and put phone on the charger away from bed.",
+    effort: "low",
+    time: "21:30",
+    days: [],
+  },
+  tidy: {
+    title: "5-minute evening reset",
+    rule: "Clear desk and set out tomorrow's essentials.",
+    effort: "low",
+    time: "20:30",
+    days: [1, 2, 3, 4, 5],
+  },
+};
+
+function syncAddHabitEffortUi() {
+  const cur = state.habitDraft.effort || "low";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-effort-row [data-habit-effort]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.habitEffort === cur));
+  }
+}
+
+function syncAddHabitDaysUi() {
+  const raw = state.habitDraft.daysOfWeek || [];
+  const activeSet = new Set(raw.length === 0 ? [0, 1, 2, 3, 4, 5, 6] : raw);
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-days-grid .reminder-day-btn")
+  )) {
+    const d = Number(btn.dataset.habitRemDay);
+    btn.setAttribute("aria-pressed", String(activeSet.has(d)));
+  }
+  const sortedKey = [...activeSet].sort((a, b) => a - b).join(",");
+  const activePreset =
+    activeSet.size === 7
+      ? "daily"
+      : sortedKey === "1,2,3,4,5"
+        ? "weekdays"
+        : sortedKey === "0,6"
+          ? "weekends"
+          : "";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-dialog [data-habit-rem-preset]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.habitRemPreset === activePreset));
+  }
+}
+
+function syncAddHabitReminderVisibility() {
+  const enabled = Boolean($("add-habit-remind-toggle")?.checked);
+  state.habitDraft.remindEnabled = enabled;
+  const fields = $("add-habit-remind-fields");
+  if (fields) fields.hidden = !enabled;
+}
+
+export function openAddHabitDialog() {
+  state.habitDraft = {
+    effort: "low",
+    remindEnabled: false,
+    daysOfWeek: [],
+  };
+  $("add-habit-form")?.reset();
+  $("add-habit-remind-toggle").checked = false;
+  $("add-habit-remind-time").value = "08:00";
+  $("add-habit-skip-done").checked = true;
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-starters [data-habit-starter]")
+  )) {
+    btn.setAttribute("aria-pressed", "false");
+  }
+  syncAddHabitEffortUi();
+  syncAddHabitDaysUi();
+  syncAddHabitReminderVisibility();
+  const nameEl = $("add-habit-name");
+  openDialog($("add-habit-dialog"), { initialFocus: nameEl });
+  focusIfFinePointer(nameEl);
+}
+
+async function submitAddHabitForm(e) {
+  e.preventDefault();
+  const title = $("add-habit-name")?.value.trim() || "";
+  if (!title) {
+    focusIfFinePointer($("add-habit-name"));
+    return;
+  }
+  const ruleText = $("add-habit-rule")?.value.trim() || "";
+  const remindEnabled = Boolean($("add-habit-remind-toggle")?.checked);
+  const reminderTime = remindEnabled ? $("add-habit-remind-time")?.value.trim() || "" : "";
+  const reminderDays = remindEnabled ? normalizedDaysForSave(state.habitDraft.daysOfWeek) : [];
+  const skipIfDone = Boolean($("add-habit-skip-done")?.checked);
+
+  const btn = $("add-habit-submit-btn");
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson("/api/experiments", {
+      method: "POST",
+      body: JSON.stringify({
+        title,
+        rule_text: ruleText,
+        kind: "lever",
+        effort: state.habitDraft.effort || "low",
+        status: "playbook",
+        start_date: localDateIso(),
+        reminder_time: reminderTime,
+        reminder_days: reminderDays,
+        reminder_skip_if_done: skipIfDone,
+      }),
+    });
+    closeDialog($("add-habit-dialog"), "ok");
+    showToast(
+      reminderTime ? `Added "${title}" with reminder` : `Added "${title}" to Habits`,
+      { tone: "ok" },
+    );
+    await actions.loadDashboard();
+    actions.switchView("habits");
+  } catch (err) {
+    showToast(err.message || "Could not add habit", { tone: "danger" });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Manual Add / Edit Experiment or Habit Modal ──────────────────────────────
+
+function populateTargetMetricSelect(selectedKey = "") {
+  const sel = $("custom-exp-metric");
+  if (!sel) return;
+  sel.replaceChildren();
+  const list = enabledMetrics();
+  for (const m of list) {
+    const opt = document.createElement("option");
+    opt.value = m.key;
+    opt.textContent = Number(m.lag_days) >= 1 ? `${m.label} (+1d lag)` : m.label;
+    sel.append(opt);
+  }
+  if (selectedKey && list.some((m) => m.key === selectedKey)) {
+    sel.value = selectedKey;
+  } else if (list.length) {
+    sel.value = list[0].key;
+  }
+}
+
+function syncCustomExpKindUi() {
+  const isTactic = $("custom-exp-kind")?.value === "tactic";
+  const mRow = $("custom-exp-metric-row");
+  const ttWrap = $("custom-exp-track-time-wrap");
+  if (mRow) mRow.hidden = isTactic;
+  if (ttWrap) ttWrap.hidden = isTactic;
+}
 
 function clearDynamicExpDaysOption() {
   const sel = $("custom-exp-days");
@@ -231,31 +465,19 @@ function clearDynamicExpDaysOption() {
 export function openCreateExperimentDialog() {
   state.editExpId = "";
   state.createAsHabit = false;
-  $("custom-exp-title").textContent = "Custom experiment";
+  $("custom-exp-title").textContent = "New experiment";
   clearDynamicExpDaysOption();
   $("custom-exp-form").reset();
+  $("custom-exp-kind").value = "lever";
+  $("custom-exp-effort").value = "low";
   $("custom-exp-days").value = "7";
+  $("custom-exp-track-time").checked = false;
   $("custom-exp-days-row").hidden = false;
-  $("save-idea-only-btn").hidden = false;
+  populateTargetMetricSelect();
+  syncCustomExpKindUi();
   setBtnLabel($("custom-exp-submit-btn"), "Start 7-day test");
-  refs.entryAutofillControllers.exp?.reset();
-  refs.entryAutofillControllers.exp?.open({ mode: "autofill" });
-  focusIfFinePointer($("exp-autofill-text"));
-}
-
-export function openCreateHabitDialog() {
-  state.editExpId = "";
-  state.createAsHabit = true;
-  $("custom-exp-title").textContent = "Add habit";
-  clearDynamicExpDaysOption();
-  $("custom-exp-form").reset();
-  $("custom-exp-days").value = "7";
-  $("custom-exp-days-row").hidden = true;
-  $("save-idea-only-btn").hidden = true;
-  setBtnLabel($("custom-exp-submit-btn"), "Save habit");
-  refs.entryAutofillControllers.exp?.reset();
-  refs.entryAutofillControllers.exp?.open({ mode: "autofill" });
-  focusIfFinePointer($("exp-autofill-text"));
+  openDialog($("custom-exp-dialog"), { initialFocus: $("custom-exp-name") });
+  focusIfFinePointer($("custom-exp-name"));
 }
 
 export function openEditExperimentDialog(exp) {
@@ -265,8 +487,12 @@ export function openEditExperimentDialog(exp) {
   clearDynamicExpDaysOption();
   $("custom-exp-name").value = exp.title || "";
   $("custom-exp-rule").value = exp.rule_text || "";
-  $("custom-exp-goal").value = exp.goal || "custom";
+  $("custom-exp-kind").value = exp.kind === "tactic" ? "tactic" : "lever";
   $("custom-exp-effort").value = exp.effort || exp.lift || "low";
+  $("custom-exp-track-time").checked = Boolean(exp.track_time);
+  populateTargetMetricSelect(exp.target_metric || "");
+  syncCustomExpKindUi();
+
   const daysSel = $("custom-exp-days");
   const td = String(exp.target_days || 7);
   if (![...daysSel.options].some((o) => o.value === td)) {
@@ -278,19 +504,65 @@ export function openEditExperimentDialog(exp) {
   }
   daysSel.value = td;
   $("custom-exp-days-row").hidden = exp.status === "playbook";
-  $("save-idea-only-btn").hidden = true;
   setBtnLabel($("custom-exp-submit-btn"), "Save changes");
-  refs.entryAutofillControllers.exp?.reset();
-  refs.entryAutofillControllers.exp?.open({ mode: "manual" });
+  openDialog($("custom-exp-dialog"), { initialFocus: $("custom-exp-name") });
   focusIfFinePointer($("custom-exp-name"));
 }
 
-// ── Experiment Review Modal ──────────────────────────────────────────────────
+async function submitCustomExpForm(e) {
+  e.preventDefault();
+  const title = $("custom-exp-name").value.trim();
+  const ruleText = $("custom-exp-rule").value.trim();
+  if (!title || !ruleText) return;
 
-function fmtBaselineSpan(startIso, endIso) {
-  if (!startIso || !endIso) return "";
-  return `${prettyShortDate(startIso)} – ${prettyShortDate(endIso)}`;
+  const kind = $("custom-exp-kind").value === "tactic" ? "tactic" : "lever";
+  const targetMetric = kind === "lever" ? ($("custom-exp-metric").value || "") : "";
+  const trackTime = kind === "lever" && $("custom-exp-track-time").checked;
+  const effort = $("custom-exp-effort").value || "low";
+  const targetDays = Number($("custom-exp-days").value) || 7;
+
+  const payload = {
+    title,
+    rule_text: ruleText,
+    kind,
+    target_metric: targetMetric,
+    track_time: trackTime,
+    effort,
+    target_days: targetDays,
+  };
+
+  try {
+    if (state.editExpId) {
+      await apiJson(`/api/experiments/${encodeURIComponent(state.editExpId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      closeDialog($("custom-exp-dialog"), "");
+      state.editExpId = "";
+      showToast(`Updated "${title}"`, { tone: "ok" });
+      await actions.loadDashboard();
+    } else {
+      const res = await apiJson("/api/experiments", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          status: state.createAsHabit ? "playbook" : "active",
+          start_date: localDateIso(),
+        }),
+      });
+      closeDialog($("custom-exp-dialog"), "");
+      showToast(`Started "${title}"`, { tone: "ok" });
+      await actions.loadDashboard();
+      if (res?.experiment?.id && !state.createAsHabit) {
+        actions.openExperimentDetail(res.experiment.id);
+      }
+    }
+  } catch (err) {
+    showToast(err.message || "Could not save experiment", { tone: "danger" });
+  }
 }
+
+// ── Experiment Review Modal ──────────────────────────────────────────────────
 
 export function openVerdictDialog(exp) {
   state.verdictExpId = exp.id;
@@ -309,81 +581,41 @@ export function openVerdictDialog(exp) {
     extendBtn.disabled = false;
   }
 
-  const statsBox = $("verdict-stats-box");
-  statsBox.replaceChildren();
-  const line1 = document.createElement("div");
-  line1.className = "tiny num";
+  const impactBox = $("verdict-impact-box");
+  impactBox.replaceChildren();
   const doneN = Number(exp.cycle_done) || 0;
   const elapsedN = Number(exp.elapsed_days) || 1;
   const targetN = Number(exp.target_days) || 7;
   const endTxt = exp.target_end_date ? ` · ends ${prettyShortDate(exp.target_end_date)}` : "";
+
+  const line1 = document.createElement("div");
+  line1.className = "tiny num";
   line1.textContent = `${doneN} done ${doneN === 1 ? "day" : "days"} across ${elapsedN} of ${targetN} ${targetN === 1 ? "day" : "days"}${endTxt}.`;
-  statsBox.append(line1);
+  impactBox.append(line1);
 
-  const imp = exp.impact;
-  if (imp?.sufficient) {
-    const isPreTrial = imp.baseline_mode === "pre_trial_7d";
-    const metaRow = document.createElement("div");
-    metaRow.className = "verdict-baseline-meta";
-
-    const badge = document.createElement("span");
-    badge.className = isPreTrial ? "badge badge-accent" : "badge";
-    badge.textContent = isPreTrial ? "Matched pre-trial 7d" : "Non-done days baseline";
-    metaRow.append(badge);
-
-    const detail = document.createElement("span");
-    detail.className = "tiny muted num";
-    if (isPreTrial) {
-      const spanTxt = fmtBaselineSpan(imp.baseline_start, imp.baseline_end);
-      detail.textContent = `${imp.on_days}d done vs ${imp.off_days}d baseline${spanTxt ? ` (${spanTxt})` : ""}`;
-    } else {
-      detail.textContent = `${imp.on_days}d done vs ${imp.off_days}d other logged (pre-trial week had <2 logged days)`;
-    }
-    metaRow.append(detail);
-    statsBox.append(metaRow);
-
-    const metrics = document.createElement("div");
-    metrics.className = "verdict-metrics-list num";
-    for (const slot of FACET_SLOTS) {
-      const sp = facetSpec(slot);
-      if (!sp.enabled) continue;
-      const onVal = imp[`${slot}_on`];
-      const offVal = imp[`${slot}_off`];
-      if (onVal == null && offVal == null) continue;
-
-      const row = document.createElement("div");
-      row.className = "verdict-metric-row tiny";
-      const lbl = document.createElement("span");
-      lbl.className = "verdict-metric-label";
-      lbl.textContent = sp.label;
-
-      const vals = document.createElement("span");
-      vals.className = "verdict-metric-vals";
-      vals.textContent = `${fmtScore(onVal)} vs ${fmtScore(offVal)}`;
-
-      row.append(lbl, vals);
-      if (onVal != null && offVal != null) {
-        const delta = Math.round((onVal - offVal) * 100) / 100;
-        const dEl = document.createElement("span");
-        if (Math.abs(delta) < 0.1) {
-          dEl.className = "tb-delta tb-delta-flat";
-          dEl.textContent = "0.00";
-        } else {
-          dEl.className = delta > 0 ? "tb-delta tb-delta-pos" : "tb-delta tb-delta-neg";
-          dEl.textContent = fmtDelta(delta);
-        }
-        row.append(dEl);
-      }
-      metrics.append(row);
-    }
-    if (metrics.childElementCount > 0) {
-      statsBox.append(metrics);
-    }
-  } else if (imp) {
-    const line2 = document.createElement("div");
-    line2.className = "tiny muted num";
-    line2.textContent = `Baseline comparison needs at least 2 done days and 2 baseline days (${imp.on_days || 0} done · ${imp.pre_trial_days || 0} pre-trial logged so far).`;
-    statsBox.append(line2);
+  if (exp.impact?.label) {
+    const line2 = document.createElement("strong");
+    line2.className = "tiny num";
+    line2.textContent = exp.impact.label;
+    impactBox.append(line2);
+  }
+  if (exp.impact?.detail) {
+    const line3 = document.createElement("div");
+    line3.className = "tiny muted num";
+    line3.textContent = exp.impact.detail;
+    impactBox.append(line3);
+  }
+  if (exp.impact?.timing_insight?.summary) {
+    const line4 = document.createElement("div");
+    line4.className = "tiny num";
+    line4.textContent = `Timing: ${exp.impact.timing_insight.summary}`;
+    impactBox.append(line4);
+  }
+  if (exp.confounding_note) {
+    const cf = document.createElement("div");
+    cf.className = "tiny exp-confound-inline";
+    cf.textContent = exp.confounding_note;
+    impactBox.append(cf);
   }
 
   syncVerdictUi();
@@ -395,7 +627,7 @@ async function handleExtendExperiment() {
   const btn = $("verdict-extend-btn");
   if (btn) btn.disabled = true;
   try {
-    const res = await apiJson(`/api/experiments/${state.verdictExpId}/extend`, {
+    const res = await apiJson(`/api/experiments/${encodeURIComponent(state.verdictExpId)}/extend`, {
       method: "POST",
       body: JSON.stringify({ days: 7 }),
     });
@@ -415,7 +647,9 @@ async function handleExtendExperiment() {
 }
 
 function syncVerdictUi() {
-  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#verdict-form [data-vfield]"))) {
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#verdict-form [data-vfield]")
+  )) {
     const field = row.dataset.vfield;
     const cur = state.verdictDraft[field];
     for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
@@ -427,90 +661,25 @@ function syncVerdictUi() {
 async function submitVerdict(e) {
   e.preventDefault();
   if (!state.verdictExpId) return;
+  const nextStatus = state.verdictDraft.status;
   try {
-    await apiJson(`/api/experiments/${state.verdictExpId}`, {
+    await apiJson(`/api/experiments/${encodeURIComponent(state.verdictExpId)}`, {
       method: "PATCH",
       body: JSON.stringify({
-        status: state.verdictDraft.status,
+        status: nextStatus,
         verdict_helped: state.verdictDraft.helped,
         verdict_effort: state.verdictDraft.effort,
         verdict_note: $("verdict-note").value.trim(),
       }),
     });
-    closeDialog($("verdict-dialog"));
-    showToast("Saved");
+    closeDialog($("verdict-dialog"), "");
+    showToast(nextStatus === "playbook" ? "Moved to Habits" : "Saved", { tone: "ok" });
     await actions.loadDashboard();
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
-// ── Add / Edit Medication Modal ──────────────────────────────────────────────
-
-export function openAddMedDialog() {
-  state.editMedId = "";
-  $("med-form").reset();
-  $("med-dialog-title").textContent = "Add medication or supplement";
-  setBtnLabel($("med-submit-btn"), "Add medication");
-  if ($("med-effective-date")) {
-    $("med-effective-date").value = localDateIso();
-    $("med-effective-date").max = localDateIso();
-  }
-  if ($("med-change-note")) $("med-change-note").value = "";
-  refs.entryAutofillControllers.med?.reset();
-  refs.entryAutofillControllers.med?.open({ mode: "autofill" });
-  focusIfFinePointer($("med-autofill-text"));
-}
-
-export function openEditMedDialog(med) {
-  state.editMedId = med.id;
-  $("med-dialog-title").textContent = "Edit medication";
-  setBtnLabel($("med-submit-btn"), "Save");
-  $("med-name").value = med.name || "";
-  $("med-dose").value = med.dose || "";
-  $("med-type").value = normalizeMedTypeForSelect(med.med_type);
-  $("med-notes").value = med.notes || "";
-  if ($("med-effective-date")) {
-    $("med-effective-date").value = localDateIso();
-    $("med-effective-date").max = localDateIso();
-  }
-  if ($("med-change-note")) $("med-change-note").value = "";
-  refs.entryAutofillControllers.med?.reset();
-  refs.entryAutofillControllers.med?.open({ mode: "manual" });
-  focusIfFinePointer($("med-name"));
-}
-
-async function submitMedForm(e) {
-  e.preventDefault();
-  const name = $("med-name").value.trim();
-  if (!name) return;
-  const payload = {
-    name,
-    dose: $("med-dose").value.trim(),
-    med_type: $("med-type").value,
-    notes: $("med-notes").value.trim(),
-    effective_date: $("med-effective-date")?.value || "",
-    change_note: $("med-change-note")?.value.trim() || "",
-  };
-  try {
-    if (state.editMedId) {
-      await apiJson(`/api/medications/${state.editMedId}`, {
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      });
-      closeDialog($("med-dialog"));
-      state.editMedId = "";
-      showToast(`Updated "${name}"`, { tone: "ok" });
-    } else {
-      await apiJson("/api/medications", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-      $("med-form").reset();
-      closeDialog($("med-dialog"));
-      showToast(`Added "${name}"`, { tone: "ok" });
+    if (nextStatus === "playbook") {
+      actions.switchView("habits");
+    } else if (state.activeView === "detail") {
+      actions.switchView("experiments");
     }
-    await actions.loadDashboard();
   } catch (err) {
     showToast(err.message, { tone: "danger" });
   }
@@ -521,7 +690,6 @@ async function submitMedForm(e) {
 const REMINDER_TARGET_LABELS = {
   habit: "Habit",
   experiment: "Experiment",
-  medication: "Medication",
   checkin: "Daily Check-In",
   custom: "Reminder",
 };
@@ -529,7 +697,7 @@ const REMINDER_TARGET_LABELS = {
 function suggestReminderTime(title, body) {
   const txt = `${title || ""} ${body || ""}`;
   if (/\b(wake|waking|daylight|morning|breakfast|protein|am)\b/i.test(txt)) return "07:30";
-  if (/\b(lunch|midday|noon)\b/i.test(txt)) return "12:00";
+  if (/\b(lunch|midday|noon|caffeine)\b/i.test(txt)) return "12:00";
   if (/\b(afternoon|2pm|2:30|3pm|dip|snack|taper)\b/i.test(txt)) return "14:30";
   if (/\b(check[\s-]?in|evening|night|bed|sleep|wind\s*down|pm)\b/i.test(txt)) return "20:00";
   return "08:30";
@@ -595,12 +763,12 @@ async function refreshReminderPushBanner() {
       return;
     }
     if (info.preferences?.enabled === false) {
-      txt.textContent = "Focus Lab notifications are currently paused in Settings.";
+      txt.textContent = "Habits notifications are currently paused in Settings.";
       openBtn.hidden = false;
       banner.hidden = false;
     }
   } catch {
-    // Ignore offline or transient push check failures
+    // Ignore transient push check failures
   }
 }
 
@@ -626,11 +794,11 @@ export function openReminderDialog({
     url ||
     (effType === "habit"
       ? "/#tab=habits"
-      : effType === "experiment"
-        ? "/#tab=lab"
+      : effType === "experiment" && targetId
+        ? `/#tab=experiments&exp=${targetId}`
         : effType === "checkin"
           ? "/#tab=log&checkin=1"
-          : "/#tab=log");
+          : "/#tab=experiments");
 
   state.reminderDraft = {
     id: existing?.id || "",
@@ -770,257 +938,186 @@ function askAdvisorForReminderPlan() {
 }
 
 export function wireModalEvents() {
-  // Rename tag from Settings
-  $("rename-tag-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const label = $("rename-tag-label").value.trim();
-    if (!label || !state.renameTagSlug) return;
-    try {
-      await apiJson(`/api/tags/${encodeURIComponent(state.renameTagSlug)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ label }),
-      });
-      closeDialog($("rename-tag-dialog"), "");
-      state.renameTagSlug = "";
-      showToast(`Renamed to "${label}"`, { tone: "ok" });
-      await actions.loadDashboard();
-    } catch (err) {
-      showToast(err.message, { tone: "danger" });
-    }
-  });
-
-  // Edit logged pulse modal taps
-  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#edit-pulse-form [data-epfield]"))) {
-    const field = row.dataset.epfield;
-    for (const btn of row.querySelectorAll("button")) {
-      btn.addEventListener("click", () => {
-        if (field === "med_event") {
-          const v = btn.dataset.value;
-          state.editPulseDraft.med_event = state.editPulseDraft.med_event === v ? "" : v;
-        } else {
-          const v = Number(btn.dataset.value);
-          state.editPulseDraft[field] = state.editPulseDraft[field] === v ? null : v;
-        }
-        syncEditPulseUi();
-      });
-    }
+  // Guided 2-step experiment designer
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#design-preset-chips [data-preset-hint]")
+  )) {
+    btn.addEventListener("click", () => {
+      const hint = btn.dataset.presetHint || "";
+      state.designWizard.presetHint = state.designWizard.presetHint === hint ? "" : hint;
+      syncWizardPresetChips();
+      const ta = $("design-goal-input");
+      if (ta && state.designWizard.presetHint && PRESET_STARTER_PROMPTS[hint]) {
+        const cur = ta.value.trim();
+        const isStarter = !cur || Object.values(PRESET_STARTER_PROMPTS).includes(cur);
+        if (isStarter) ta.value = PRESET_STARTER_PROMPTS[hint];
+      }
+      focusIfFinePointer(ta);
+    });
   }
-  $("edit-pulse-form").addEventListener("submit", submitEditPulse);
 
-  // Unified Add / Edit medication modal
-  $("med-form").addEventListener("submit", submitMedForm);
-  $("med-dialog").addEventListener("close", () => {
-    state.editMedId = "";
+  $("design-goal-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      $("design-step1-form")?.requestSubmit();
+    }
+  });
+  $("design-step1-form")?.addEventListener("submit", submitDesignStep1);
+  $("design-step2-form")?.addEventListener("submit", submitDesignStep2);
+  $("design-back-btn")?.addEventListener("click", () => {
+    setWizardStep(1);
+    focusIfFinePointer($("design-goal-input"));
+  });
+  $("design-switch-manual-btn")?.addEventListener("click", () => {
+    closeDialog($("design-exp-dialog"), "");
+    openCreateExperimentDialog();
   });
 
-  refs.entryAutofillControllers.med = attachAutofillPane($("med-dialog"), {
-    endpoint: "/api/medications/extract",
-    mode: "autofill",
-    buildRequest: ({ text, file, signal }) => buildTzMultipart({ text, file, signal }),
-    onExtracted: (res, { setStatus }) => {
-      const fields = res?.extracted;
-      if (!fields || typeof fields !== "object") return [];
-      const touched = [];
-      if (fields.name) {
-        $("med-name").value = fields.name;
-        touched.push($("med-name"));
+  // Guided Add Habit modal
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-starters [data-habit-starter]")
+  )) {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.habitStarter || "";
+      const tpl = HABIT_STARTERS[key];
+      if (!tpl) return;
+      for (const other of /** @type {NodeListOf<HTMLElement>} */ (
+        document.querySelectorAll("#add-habit-starters [data-habit-starter]")
+      )) {
+        other.setAttribute("aria-pressed", String(other === btn));
       }
-      if (fields.dose) {
-        $("med-dose").value = fields.dose;
-        touched.push($("med-dose"));
+      $("add-habit-name").value = tpl.title;
+      $("add-habit-rule").value = tpl.rule;
+      state.habitDraft.effort = tpl.effort || "low";
+      syncAddHabitEffortUi();
+      if (tpl.time) {
+        $("add-habit-remind-time").value = tpl.time;
+        state.habitDraft.daysOfWeek = [...(tpl.days || [])];
+        syncAddHabitDaysUi();
       }
-      if (fields.med_type) {
-        $("med-type").value = normalizeMedTypeForSelect(fields.med_type);
-        touched.push($("med-type"));
+      focusIfFinePointer($("add-habit-name"));
+    });
+  }
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-effort-row [data-habit-effort]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.habitDraft.effort = btn.dataset.habitEffort || "low";
+      syncAddHabitEffortUi();
+    });
+  }
+
+  $("add-habit-remind-toggle")?.addEventListener("change", () => {
+    syncAddHabitReminderVisibility();
+    const timeEl = $("add-habit-remind-time");
+    if ($("add-habit-remind-toggle")?.checked && timeEl && timeEl.value === "08:00") {
+      const title = $("add-habit-name")?.value.trim() || "";
+      const rule = $("add-habit-rule")?.value.trim() || "";
+      if (title) {
+        timeEl.value = suggestReminderTime(title, rule);
       }
-      if (fields.notes) {
-        $("med-notes").value = fields.notes;
-        touched.push($("med-notes"));
-      }
-      if (touched.length) {
-        setStatus(
-          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review and save.`,
-          { tone: "ok" },
-        );
-      }
-      return touched;
-    },
+    }
   });
 
-  refs.entryAutofillControllers.exp = attachAutofillPane($("custom-exp-dialog"), {
-    endpoint: "/api/experiments/extract",
-    mode: "autofill",
-    buildRequest: ({ text, file, signal }) =>
-      buildTzMultipart({
-        text,
-        file,
-        signal,
-        extra: { mode: state.createAsHabit ? "habit" : "experiment" },
-      }),
-    onExtracted: (res, { setStatus }) => {
-      const ex = res?.extracted;
-      if (!ex || typeof ex !== "object") return [];
-      const touched = [];
-      if (ex.name) {
-        $("custom-exp-name").value = ex.name;
-        touched.push($("custom-exp-name"));
-      }
-      if (ex.rule) {
-        $("custom-exp-rule").value = ex.rule;
-        touched.push($("custom-exp-rule"));
-      }
-      if (ex.area && $("custom-exp-goal").querySelector(`option[value="${ex.area}"]`)) {
-        $("custom-exp-goal").value = ex.area;
-        touched.push($("custom-exp-goal"));
-      }
-      if (ex.effort && $("custom-exp-effort").querySelector(`option[value="${ex.effort}"]`)) {
-        $("custom-exp-effort").value = ex.effort;
-        touched.push($("custom-exp-effort"));
-      }
-      if (ex.trial_days && !$("custom-exp-days-row").hidden) {
-        const td = String(ex.trial_days);
-        if ([...$("custom-exp-days").options].some((o) => o.value === td)) {
-          $("custom-exp-days").value = td;
-          touched.push($("custom-exp-days"));
-          if (!state.editExpId && !state.createAsHabit) {
-            setBtnLabel($("custom-exp-submit-btn"), `Start ${td}-day test`);
-          }
-        }
-      }
-      if (touched.length) {
-        setStatus(
-          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review and save.`,
-          { tone: "ok" },
-        );
-      }
-      return touched;
-    },
-  });
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-dialog [data-habit-rem-preset]")
+  )) {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.habitRemPreset;
+      if (preset === "daily") state.habitDraft.daysOfWeek = [];
+      else if (preset === "weekdays") state.habitDraft.daysOfWeek = [1, 2, 3, 4, 5];
+      else if (preset === "weekends") state.habitDraft.daysOfWeek = [0, 6];
+      syncAddHabitDaysUi();
+    });
+  }
 
-  $("custom-exp-dialog").addEventListener("close", () => {
-    state.editExpId = "";
-    state.createAsHabit = false;
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#add-habit-days-grid .reminder-day-btn")
+  )) {
+    btn.addEventListener("click", () => {
+      const d = Number(btn.dataset.habitRemDay);
+      const raw = state.habitDraft.daysOfWeek || [];
+      const cur = new Set(raw.length === 0 ? [0, 1, 2, 3, 4, 5, 6] : raw);
+      if (cur.has(d)) {
+        if (cur.size <= 1) return;
+        cur.delete(d);
+      } else {
+        cur.add(d);
+      }
+      state.habitDraft.daysOfWeek = cur.size === 7 ? [] : [...cur].sort((a, b) => a - b);
+      syncAddHabitDaysUi();
+    });
+  }
+
+  $("add-habit-as-exp-btn")?.addEventListener("click", () => {
+    const typed = $("add-habit-name")?.value.trim() || "";
+    closeDialog($("add-habit-dialog"), "");
+    openDesignWizardDialog();
+    if (typed) {
+      const goalEl = $("design-goal-input");
+      if (goalEl) goalEl.value = typed;
+    }
   });
-  $("custom-exp-days").addEventListener("change", () => {
+  $("add-habit-form")?.addEventListener("submit", submitAddHabitForm);
+
+  // Manual experiment / habit
+  $("custom-exp-kind")?.addEventListener("change", syncCustomExpKindUi);
+  $("custom-exp-days")?.addEventListener("change", () => {
     if (!state.editExpId && !state.createAsHabit) {
-      const days = Number($("custom-exp-days").value) || 7;
-      setBtnLabel($("custom-exp-submit-btn"), `Start ${days}-day test`);
+      const d = Number($("custom-exp-days").value) || 7;
+      setBtnLabel($("custom-exp-submit-btn"), `Start ${d}-day test`);
     }
   });
-  $("save-idea-only-btn").addEventListener("click", async () => {
-    const title = $("custom-exp-name").value.trim();
-    if (!title) {
-      $("custom-exp-name").focus();
-      return;
-    }
-    try {
-      await apiJson("/api/catalog/ideas", {
-        method: "POST",
-        body: JSON.stringify({
-          title,
-          rule_text: $("custom-exp-rule").value.trim() || title,
-          goal: $("custom-exp-goal").value,
-          effort: $("custom-exp-effort").value,
-          target_days: Number($("custom-exp-days").value) || 7,
-        }),
-      });
-      closeDialog($("custom-exp-dialog"), "");
-      state.fullCatalogLoaded = false;
-      showToast(`Saved "${title}"`, { tone: "ok" });
-      await actions.dealLabCards(false);
-      if ($("full-catalog-details").open) await actions.loadFullCatalog();
-    } catch (err) {
-      showToast(err.message, { tone: "danger" });
-    }
-  });
-  $("custom-exp-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const title = $("custom-exp-name").value.trim();
-    if (!title) return;
-    const targetDays = Number($("custom-exp-days").value) || 7;
-    try {
-      if (state.editExpId) {
-        await apiJson(`/api/experiments/${state.editExpId}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            title,
-            rule_text: $("custom-exp-rule").value.trim() || title,
-            goal: $("custom-exp-goal").value,
-            effort: $("custom-exp-effort").value,
-            target_days: targetDays,
-          }),
-        });
-        closeDialog($("custom-exp-dialog"), "");
-        state.editExpId = "";
-        showToast(`Updated "${title}"`, { tone: "ok" });
-        await actions.loadDashboard();
-        return;
-      }
-      const creatingHabit = state.createAsHabit;
-      await apiJson("/api/experiments", {
-        method: "POST",
-        body: JSON.stringify({
-          title,
-          rule_text: $("custom-exp-rule").value.trim() || title,
-          goal: $("custom-exp-goal").value,
-          effort: $("custom-exp-effort").value,
-          status: creatingHabit ? "playbook" : "active",
-          start_date: localDateIso(),
-          target_days: targetDays,
-        }),
-      });
-      closeDialog($("custom-exp-dialog"), "");
-      showToast(creatingHabit ? `Added habit "${title}"` : `Started "${title}"`, { tone: "ok" });
-      await actions.loadDashboard();
-      actions.switchTab(creatingHabit ? "habits" : "lab");
-    } catch (err) {
-      showToast(err.message, { tone: "danger" });
-    }
-  });
+  $("custom-exp-form")?.addEventListener("submit", submitCustomExpForm);
 
-  // Review modal taps
-  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#verdict-form [data-vfield]"))) {
+  // Experiment review verdict
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#verdict-form [data-vfield]")
+  )) {
     const field = row.dataset.vfield;
     for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
       btn.addEventListener("click", () => {
-        state.verdictDraft[field] = btn.dataset.value;
+        state.verdictDraft[field] = btn.dataset.value || "";
         syncVerdictUi();
       });
     }
   }
-  $("verdict-form").addEventListener("submit", submitVerdict);
   $("verdict-extend-btn")?.addEventListener("click", handleExtendExperiment);
+  $("verdict-form")?.addEventListener("submit", submitVerdict);
 
-  // Reusable Scheduled Reminder modal
+  // Scheduled reminder dialog
   $("reminder-form")?.addEventListener("submit", submitReminderForm);
   $("reminder-delete-btn")?.addEventListener("click", deleteActiveReminder);
   $("reminder-ask-ai-btn")?.addEventListener("click", askAdvisorForReminderPlan);
   $("reminder-open-settings-btn")?.addEventListener("click", () => {
     closeDialog($("reminder-dialog"), "");
-    actions.openSettingsModal({ tab: "app" });
+    actions.openSettingsModal?.({ tab: "app" });
   });
+
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#reminder-dialog [data-rem-preset]")
   )) {
     btn.addEventListener("click", () => {
-      const p = btn.dataset.remPreset;
-      if (p === "daily") state.reminderDraft.daysOfWeek = [];
-      else if (p === "weekdays") state.reminderDraft.daysOfWeek = [1, 2, 3, 4, 5];
-      else if (p === "weekends") state.reminderDraft.daysOfWeek = [0, 6];
+      const preset = btn.dataset.remPreset;
+      if (preset === "daily") state.reminderDraft.daysOfWeek = [];
+      else if (preset === "weekdays") state.reminderDraft.daysOfWeek = [1, 2, 3, 4, 5];
+      else if (preset === "weekends") state.reminderDraft.daysOfWeek = [0, 6];
       syncReminderDaysUi();
     });
   }
+
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#reminder-days-grid .reminder-day-btn")
   )) {
     btn.addEventListener("click", () => {
       const d = Number(btn.dataset.remDay);
-      const cur =
-        state.reminderDraft.daysOfWeek.length === 0
-          ? new Set([0, 1, 2, 3, 4, 5, 6])
-          : new Set(state.reminderDraft.daysOfWeek);
+      const raw = state.reminderDraft.daysOfWeek || [];
+      const cur = new Set(raw.length === 0 ? [0, 1, 2, 3, 4, 5, 6] : raw);
       if (cur.has(d)) {
-        if (cur.size > 1) cur.delete(d);
+        if (cur.size <= 1) return;
+        cur.delete(d);
       } else {
         cur.add(d);
       }

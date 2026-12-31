@@ -86,15 +86,14 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     assert res_json.status_code == 200
     assert res_json.headers.get("cache-control") == "no-store"
     assert res_json.headers.get("x-content-type-options") == "nosniff"
-    assert "attachment; filename=\"focus-export-" in res_json.headers.get("content-disposition", "")
+    assert 'attachment; filename="habits-export-' in res_json.headers.get("content-disposition", "")
     body = res_json.json()
-    assert body["schema_version"] == 1
-    assert body["app"] == "focus"
+    assert body["schema_version"] == 2
+    assert body["app"] == "habits"
     assert body["user"]["email"] == "admin@example.com"
     assert body["data"]["profile"]["notes"] == "User A secret clinical note"
     assert len(body["data"]["pulses"]) == 1
     assert body["data"]["pulses"][0]["note"] == "Private A pulse"
-    assert len(body["data"]["medications"]) == 1
 
     # CSV export
     res_csv = client_a.get("/api/export?format=csv")
@@ -103,7 +102,6 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     assert ".csv\"" in res_csv.headers.get("content-disposition", "")
     rows = list(csv.DictReader(io.StringIO(res_csv.text)))
     assert len(rows) == 1
-    assert rows[0]["activity"] == "coding"
     assert rows[0]["note"] == "Private A pulse"
     assert rows[0]["tags"] == "ate_protein"
 
@@ -119,7 +117,7 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     body_b = client_b.get("/api/export?format=json").json()
     assert body_b["user"]["email"] == "son@example.com"
     assert body_b["data"]["pulses"] == []
-    assert body_b["data"]["medications"] == []
+    assert body_b["data"]["metric_values"] == []
     assert body_b["data"]["profile"]["notes"] == ""
     assert "Private A pulse" not in client_b.get("/api/export?format=csv").text
 
@@ -190,118 +188,40 @@ def test_patterns_returns_more_than_8_activity_and_context_signals(tmp_path: Pat
 
     dash = client.get("/api/dashboard?today=2026-12-24&window_days=30").json()
     analytics = dash["analytics"]
-    assert len(analytics["activity_signals"]) == 10
     assert len(analytics["context_signals"]) == 10
 
 
-def test_series_adherence_crash_flags_and_pulses_range_query(tmp_path: Path) -> None:
+def test_series_daily_metrics_and_pulses_range_query(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     app = create_focus_app(cfg)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    lex = client.post(
-        "/api/medications",
-        json={"name": "Lexapro", "dose": "10mg", "med_type": "antidepressant"},
-    ).json()["medication"]
-    vyv = client.post(
-        "/api/medications",
-        json={"name": "Vyvanse", "dose": "20mg", "med_type": "stimulant"},
-    ).json()["medication"]
-
-    # Day 1: both taken + crash on Vyvanse
-    assert client.post(
-        "/api/pulses",
-        json={
-            "local_date": "2026-12-22",
-            "occurred_at": "2026-12-22T08:00:00+00:00",
-            "time_label": "08:00",
-            "focus": 3,
-            "mood": 2,
-            "med_events": [
-                {"med_id": lex["id"], "event": "took_med"},
-                {"med_id": vyv["id"], "event": "took_med"},
-            ],
-        },
-    ).status_code == 200
-    assert client.post(
-        "/api/pulses",
-        json={
-            "local_date": "2026-12-22",
-            "occurred_at": "2026-12-22T15:00:00+00:00",
-            "time_label": "15:00",
-            "mood": 1,
-            "med_events": [{"med_id": vyv["id"], "event": "crash"}],
-        },
-    ).status_code == 200
-
-    # Day 2: Lexapro taken, Vyvanse skipped
-    assert client.post(
-        "/api/pulses",
-        json={
-            "local_date": "2026-12-23",
-            "occurred_at": "2026-12-23T09:00:00+00:00",
-            "time_label": "09:00",
-            "focus": 2,
-            "mood": 3,
-            "med_events": [
-                {"med_id": lex["id"], "event": "took_med"},
-                {"med_id": vyv["id"], "event": "no_med"},
-            ],
-        },
-    ).status_code == 200
-
-    # Day 3: Lexapro taken, Vyvanse taken + wearing_off
-    assert client.post(
-        "/api/pulses",
-        json={
-            "local_date": "2026-12-24",
-            "occurred_at": "2026-12-24T08:30:00+00:00",
-            "time_label": "08:30",
-            "focus": 3,
-            "mood": 3,
-            "med_events": [
-                {"med_id": lex["id"], "event": "took_med"},
-                {"med_id": vyv["id"], "event": "took_med"},
-            ],
-        },
-    ).status_code == 200
-    assert client.post(
-        "/api/pulses",
-        json={
-            "local_date": "2026-12-24",
-            "occurred_at": "2026-12-24T15:00:00+00:00",
-            "time_label": "15:00",
-            "med_events": [{"med_id": vyv["id"], "event": "wearing_off"}],
-        },
-    ).status_code == 200
+    for d, focus, mood in (
+        ("2026-12-22", 3, 2),
+        ("2026-12-23", 2, 3),
+        ("2026-12-24", 3, 3),
+    ):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:30:00+00:00",
+                "time_label": "08:30",
+                "focus": focus,
+                "mood": mood,
+            },
+        ).status_code == 200
 
     dash = client.get("/api/dashboard?today=2026-12-24&window_days=14").json()
     series_by_date = {pt["date"]: pt for pt in dash["analytics"]["series"]}
+    assert series_by_date["2026-12-22"]["focus"] == 3.0
+    assert series_by_date["2026-12-23"]["mood"] == 3.0
+    assert series_by_date["2026-12-24"]["pulse_count"] == 1
 
-    d22 = series_by_date["2026-12-22"]
-    assert "Lexapro 10mg" in d22["med_names_taken"]
-    assert "Vyvanse 20mg" in d22["med_names_taken"]
-    assert d22["has_crash"] is True
-    assert d22["crash_count"] == 1
-
-    d23 = series_by_date["2026-12-23"]
-    assert d23["med_names_taken"] == ["Lexapro 10mg"]
-    assert d23["skipped_med_names"] == ["Vyvanse 20mg"]
-    assert d23["has_crash"] is False
-    assert d23["has_wear_off"] is False
-
-    d24 = series_by_date["2026-12-24"]
-    assert d24["has_crash"] is False
-    assert d24["has_wear_off"] is True
-
-    by_med = {m["med_name"]: m for m in dash["analytics"]["med_comparison"]["by_medication"]}
-    assert by_med["Lexapro 10mg"]["adherence_pct"] == round(100 * 3 / 14)
-    assert by_med["Vyvanse 20mg"]["adherence_pct"] == round(100 * 2 / 14)
-
-    # F3: GET /api/pulses?days=...&today=... returns multi-day entries
+    # GET /api/pulses?days=...&today=... returns multi-day entries
     pulses_res = client.get("/api/pulses?days=14&today=2026-12-24").json()
-    assert len(pulses_res["pulses"]) == 5
+    assert len(pulses_res["pulses"]) == 3
 
 
 def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path: Path) -> None:
@@ -445,12 +365,6 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
     assert export_data["data"]["facet_config"]["facets"]["focus"]["label"] == "Locked in"
     assert export_data["data"]["facet_config"]["facets"]["mood"]["label"] == "Stress"
 
-    summary_md = client.get("/api/summary/prescriber?window_days=30&today=2026-12-24").json()["markdown"]
-    assert "Locked in" in summary_md
-    assert "Stress" in summary_md
-    assert "## Habits & Experiments" in summary_md
-    assert "Playbook" not in summary_md
-
     # 7. Strict per-user isolation BEFORE resetting admin's custom facets
     from app.config import SESSION_COOKIE, make_session_signer
     from app.db import FocusDB
@@ -509,7 +423,6 @@ def test_phase6_db_connection_closure_csv_sanitization_and_usd_quota(tmp_path: P
     )
     csv_res = client.get("/api/export?format=csv")
     assert csv_res.status_code == 200
-    assert "'=HYPERLINK" in csv_res.text
     assert "'+cmd|' /C calc'!A0" in csv_res.text
     assert ",3," in csv_res.text
 
@@ -672,18 +585,17 @@ def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Pat
     assert fake_push.synced[-1]["quiet_hours_start"] == "23:00"
     assert fake_push.synced[-1]["quiet_hours_end"] == "07:00"
 
-    # Logging a daily check-in fires mark_done for evening (and morning on took_med)
+    # Logging a quick entry fires mark_done for evening
     assert (
         client.post(
             "/api/pulses",
-            json={"local_date": "2026-12-24", "focus": 3, "med_event": "took_med"},
+            json={"local_date": "2026-12-24", "focus": 3},
         ).status_code
         == 200
     )
     app.state.push_dispatcher.flush(timeout=3.0)
     marked_slots = {(m["user_id"], m["slot"], m["local_date"]) for m in fake_push.marked_done}
     assert ("admin@example.com", "evening", "2026-12-24") in marked_slots
-    assert ("admin@example.com", "morning", "2026-12-24") in marked_slots
 
     # Advisor prompt inherits suite_ai_notes
     th = client.post("/api/advisor/threads", json={"title": "Suite Notes"}).json()["thread"]

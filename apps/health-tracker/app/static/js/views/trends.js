@@ -189,7 +189,7 @@ export function renderFlowsheetBandStrip(dash) {
   if (!card || !rowsHost) return;
 
   const series = dash?.series || [];
-  const spans = dash?.timeline_spans || [];
+  const spans = (dash?.timeline_spans || []).filter((sp) => sp.kind === "med");
   if (!spans.length || !series.length) {
     card.hidden = true;
     return;
@@ -198,7 +198,7 @@ export function renderFlowsheetBandStrip(dash) {
   const winStart = series[0].date;
   const winEnd = series[series.length - 1].date;
   if (headingEl) {
-    headingEl.textContent = `Active Regimen & Trial Bands (${fmtShortDate(winStart)} – ${fmtShortDate(winEnd)})`;
+    headingEl.textContent = `Active Regimen Bands (${fmtShortDate(winStart)} – ${fmtShortDate(winEnd)})`;
   }
 
   const filterBar = $("flowsheet-layer-filters");
@@ -534,12 +534,6 @@ export function renderTrendsTab(dash) {
 
       const footActs = document.createElement("div");
       footActs.className = "row-inline";
-      const startBtn = document.createElement("button");
-      startBtn.type = "button";
-      startBtn.className = "btn btn-sm";
-      startBtn.textContent = "Start Experiment";
-      startBtn.addEventListener("click", () => openPrefilledInterventionDialog(c));
-
       const askBtn = document.createElement("button");
       askBtn.type = "button";
       askBtn.className = "btn btn-ai btn-sm";
@@ -548,10 +542,10 @@ export function renderTrendsTab(dash) {
       askBtn.append(tbIcon("robot"), askLbl);
       askBtn.addEventListener("click", () => {
         openAdvisorWithPrompt(
-          `Dig deeper into this pattern in my data: "${c.factor} → ${c.outcome_label} (${c.summary})". Is it confounded by anything else, and should I run an intervention?`,
+          `Dig deeper into this pattern in my data: "${c.factor} → ${c.outcome_label} (${c.summary})". Is it confounded by anything else?`,
         );
       });
-      footActs.append(startBtn, askBtn);
+      footActs.append(askBtn);
       foot.append(conf, footActs);
       card.append(top, desc, foot);
       corrsEl.append(card);

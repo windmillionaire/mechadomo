@@ -168,9 +168,8 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
         is_followup = bool((thread or {}).get("conversation_id") and prior_msgs)
 
         ws, analytics = export_user_workspace(rt, uid, today_str, tz_name=tz)
-        facet_config = rt.db.get_facet_config(uid)
+        gm = rt.db.get_goal_and_metrics(uid)
         user_tags = rt.db.list_user_tags(uid)
-        medications = rt.db.list_medications(uid)
         reminders = rt.db.list_reminders(uid)
         use_shared_runner = isinstance(rt.coach, ToolboxAgentRunner)
         custom_prompt = "" if use_shared_runner else load_custom_prompt(rt.cfg.data_dir)
@@ -181,8 +180,7 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
             profile=profile,
             analytics=analytics,
             user_tags=user_tags,
-            medications=medications,
-            facet_config=facet_config,
+            goal_and_metrics=gm,
             reminders=reminders,
             is_followup=is_followup,
             custom_prompt=custom_prompt,
@@ -194,8 +192,7 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
                 profile=profile,
                 analytics=analytics,
                 user_tags=user_tags,
-                medications=medications,
-                facet_config=facet_config,
+                goal_and_metrics=gm,
                 reminders=reminders,
                 is_followup=False,
                 custom_prompt=custom_prompt,

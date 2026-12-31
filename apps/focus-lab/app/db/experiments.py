@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 from typing import Any
 
@@ -7,13 +8,28 @@ from app.db.base import FocusDBBase
 from app.db.schema import (
     VALID_CHECKIN_STATUS,
     VALID_EFFORT,
+    VALID_EXP_KINDS,
     VALID_EXP_STATUS,
     VALID_GOALS,
     VALID_HELPED,
+    VALID_HELPFUL_RATINGS,
     new_id,
     slugify_tag,
     utc_now_iso,
 )
+from app.presets import slugify_metric_key
+
+_TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def _clean_logged_time(raw: Any) -> str:
+    val = str(raw or "").strip()[:5]
+    return val if _TIME_HHMM_RE.match(val) else ""
+
+
+def _clean_exp_kind(raw: Any) -> str:
+    val = str(raw or "lever").strip().lower()
+    return val if val in VALID_EXP_KINDS else "lever"
 
 
 class ExperimentsMixin(FocusDBBase):
@@ -58,6 +74,9 @@ class ExperimentsMixin(FocusDBBase):
         source = str(data.get("source") or "user").strip().lower()
         if source not in {"user", "advisor", "research"}:
             source = "user"
+        kind = _clean_exp_kind(data.get("kind"))
+        target_metric = slugify_metric_key(str(data.get("target_metric") or ""))
+        track_time = 1 if bool(data.get("track_time")) else 0
         base_key = slugify_tag(data.get("key") or title) or new_id("idea")
         key = f"custom_{base_key}" if not base_key.startswith("custom_") else base_key
         now = utc_now_iso()
@@ -71,28 +90,60 @@ class ExperimentsMixin(FocusDBBase):
                 conn.execute(
                     """
                     UPDATE catalog_ideas
-                    SET title = ?, rule_text = ?, why_it_helps = ?, goal = ?, effort = ?, target_days = ?, archived = 0
+                    SET title = ?, rule_text = ?, why_it_helps = ?, goal = ?, effort = ?,
+                        kind = ?, target_metric = ?, track_time = ?, target_days = ?, archived = 0
                     WHERE id = ?
                     """,
-                    (title, rule_text, why, goal, effort, target_days, existing["id"]),
+                    (
+                        title,
+                        rule_text,
+                        why,
+                        goal,
+                        effort,
+                        kind,
+                        target_metric,
+                        track_time,
+                        target_days,
+                        existing["id"],
+                    ),
                 )
                 row = conn.execute("SELECT * FROM catalog_ideas WHERE id = ?", (existing["id"],)).fetchone()
                 assert row is not None
-                return dict(row)
+                out = dict(row)
+                out["track_time"] = bool(out.get("track_time"))
+                return out
             iid = new_id("ida")
             conn.execute(
                 """
                 INSERT INTO catalog_ideas (
                     id, user_id, key, title, rule_text, why_it_helps,
-                    goal, effort, target_days, source, archived, created_at
+                    goal, effort, kind, target_metric, track_time,
+                    target_days, source, archived, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
-                (iid, user_id, key, title, rule_text, why, goal, effort, target_days, source, now),
+                (
+                    iid,
+                    user_id,
+                    key,
+                    title,
+                    rule_text,
+                    why,
+                    goal,
+                    effort,
+                    kind,
+                    target_metric,
+                    track_time,
+                    target_days,
+                    source,
+                    now,
+                ),
             )
             row = conn.execute("SELECT * FROM catalog_ideas WHERE id = ?", (iid,)).fetchone()
             assert row is not None
-            return dict(row)
+            out = dict(row)
+            out["track_time"] = bool(out.get("track_time"))
+            return out
 
     def delete_custom_idea(self, user_id: str, idea_id: str) -> bool:
         with self._connect() as conn:
@@ -165,6 +216,9 @@ class ExperimentsMixin(FocusDBBase):
         status = str(data.get("status") or "active").strip().lower()
         if status not in VALID_EXP_STATUS:
             status = "active"
+        kind = _clean_exp_kind(data.get("kind"))
+        target_metric = slugify_metric_key(str(data.get("target_metric") or ""))
+        track_time = 1 if bool(data.get("track_time")) else 0
         start_date = str(data.get("start_date") or date.today().isoformat())[:10]
         try:
             target_days = max(3, min(90, int(data.get("target_days") or 7)))
@@ -176,10 +230,11 @@ class ExperimentsMixin(FocusDBBase):
                 """
                 INSERT INTO experiments (
                     id, user_id, catalog_key, title, rule_text, why_it_helps,
-                    goal, lift, status, start_date, target_days,
+                    goal, lift, kind, target_metric, track_time,
+                    status, start_date, target_days,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     eid,
@@ -190,6 +245,9 @@ class ExperimentsMixin(FocusDBBase):
                     why,
                     goal,
                     lift,
+                    kind,
+                    target_metric,
+                    track_time,
                     status,
                     start_date,
                     target_days,
@@ -199,7 +257,9 @@ class ExperimentsMixin(FocusDBBase):
             )
             row = conn.execute("SELECT * FROM experiments WHERE id = ?", (eid,)).fetchone()
             assert row is not None
-            return dict(row)
+            out = dict(row)
+            out["track_time"] = bool(out.get("track_time"))
+            return out
 
     def list_experiments(self, user_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -255,6 +315,15 @@ class ExperimentsMixin(FocusDBBase):
             if "goal" in updates and str(updates["goal"]).strip().lower() in VALID_GOALS:
                 cols.append("goal = ?")
                 vals.append(str(updates["goal"]).strip().lower())
+            if "kind" in updates:
+                cols.append("kind = ?")
+                vals.append(_clean_exp_kind(updates["kind"]))
+            if "target_metric" in updates:
+                cols.append("target_metric = ?")
+                vals.append(slugify_metric_key(str(updates["target_metric"] or "")))
+            if "track_time" in updates:
+                cols.append("track_time = ?")
+                vals.append(1 if bool(updates["track_time"]) else 0)
             if "effort" in updates or "lift" in updates:
                 raw_eff = str(updates.get("effort") or updates.get("lift") or "").strip().lower()
                 if raw_eff == "micro":
@@ -427,10 +496,18 @@ class ExperimentsMixin(FocusDBBase):
         local_date: str,
         status: str = "done",
         note: str = "",
+        helpful: str = "",
+        logged_time: str = "",
     ) -> dict[str, Any] | None:
         st = status.strip().lower()
         if st not in VALID_CHECKIN_STATUS:
             st = "done"
+        hlp = str(helpful or "").strip().lower()
+        if hlp not in VALID_HELPFUL_RATINGS:
+            hlp = ""
+        if st == "skipped":
+            hlp = ""
+        ltime = _clean_logged_time(logged_time) if st != "skipped" else ""
         day = str(local_date)[:10]
         now = utc_now_iso()
         with self._connect() as conn:
@@ -443,13 +520,17 @@ class ExperimentsMixin(FocusDBBase):
             cid = new_id("chk")
             conn.execute(
                 """
-                INSERT INTO experiment_checkins (id, user_id, experiment_id, local_date, status, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO experiment_checkins (
+                    id, user_id, experiment_id, local_date, status, helpful, logged_time, note, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(experiment_id, local_date) DO UPDATE SET
                     status = excluded.status,
+                    helpful = excluded.helpful,
+                    logged_time = excluded.logged_time,
                     note = excluded.note
                 """,
-                (cid, user_id, experiment_id, day, st, str(note or "").strip()[:300], now),
+                (cid, user_id, experiment_id, day, st, hlp, ltime, str(note or "").strip()[:300], now),
             )
             row = conn.execute(
                 "SELECT * FROM experiment_checkins WHERE experiment_id = ? AND local_date = ?",

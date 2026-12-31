@@ -418,12 +418,6 @@ def test_habits_on_track_pre_start_masking_and_positive_rules() -> None:
     assert dw["adherence_7d_done"] == 1
     assert dw["adherence_7d_total"] == 1
 
-    # Frontend guard: clicking an auto-missed past dot overrides to 'done' (not no-op 'clear')
-    app_js = read_all_static_js()
-    dots_fn = app_js[app_js.index("function buildDots7d(") : app_js.index("function buildTodayStatusBadge(")]
-    assert 'd.source === "auto"' in dots_fn
-    assert '? "done"' in dots_fn
-
 
 def test_outcome_lag_days_pairing_and_inference(tmp_path: Path) -> None:
     from datetime import date, timedelta

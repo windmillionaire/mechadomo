@@ -13,10 +13,8 @@ import { $, syncSuiteMenu } from "./dom.js";
 import { defaultFacetConfig, syncTimezoneCookie, tzHeaders } from "./format.js";
 import { flushOfflineQueue, offlineQueue, updateOfflineBadge } from "./offline.js";
 import { actions, refs, state } from "./state.js";
-import { startDoseRefreshTimer, stopDoseRefreshTimer } from "./views/med_controls.js";
 
 export function showAuthGate(errMsg = "") {
-  stopDoseRefreshTimer();
   state.user = null;
   actions.syncUserScope();
   state.suite = null;
@@ -89,7 +87,6 @@ export async function fetchPublicConfig() {
 export async function bootstrapAuthenticated() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  startDoseRefreshTimer();
   const advisorEnabled = state.config.advisor_enabled !== false;
   $("toggle-advisor-btn").hidden = !advisorEnabled;
   for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".advisor-only"))) {
@@ -110,8 +107,11 @@ export async function bootstrapAuthenticated() {
   }
   await updateOfflineBadge();
   await actions.loadDashboard();
-  await actions.dealLabCards(false);
-  actions.switchTab(state.activeTab, "", { syncHash: false });
+  if (state.activeView === "detail" && state.activeExperimentId) {
+    actions.openExperimentDetail(state.activeExperimentId, { syncHash: false });
+  } else {
+    actions.switchView(state.activeView, { syncHash: false });
+  }
   if (!isSample) {
     syncPushSubscriptionOnLoad().catch(() => {});
   }
@@ -141,13 +141,11 @@ export async function checkAuthAndBoot() {
     mountGoogleSignIn();
     return;
   }
-  // Network unavailable or server asleep — enter offline capture mode
   state.offlineMode = true;
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
   syncSuiteMenu(null, { email: "Offline Capture" });
-  startDoseRefreshTimer();
-  actions.renderPulseTagsRow();
+  actions.renderCurrentView();
   await updateOfflineBadge();
   await actions.loadDashboard();
 }
@@ -166,21 +164,14 @@ export async function handleLogout() {
   state.suitePrefs = null;
   state.capabilities = {};
   state.dashboard = null;
-  state.captureStamps = [];
-  state.medications = [];
-  state.medicationChanges = [];
+  state.goalPreset = "focus";
+  state.goalStatement = "";
+  state.metricsConfig = [];
+  state.healthSync = null;
   state.facetConfig = defaultFacetConfig();
   state.activeThreadId = "";
-  state.showEnergySeries = false;
-  state.overlayExperimentId = "";
-  state.showAllActivities = false;
-  state.showAllSignals = false;
-  state.timelineFilterOpen = false;
-  state.timelineRangePulses = null;
-  state.timelineRangeLoadedDays = 0;
-  state.timelineRangeLoading = false;
-  state.timelineRangeLoadingDays = 0;
-  actions.clearTimelineFilters({ closeBar: true });
+  state.activeView = "experiments";
+  state.activeExperimentId = "";
   for (const s of Object.values(state.pendingDeletes)) s.clear();
   syncSuiteMenu(null, null);
   actions.setAdvisorOpenSafe(false, { persist: false });

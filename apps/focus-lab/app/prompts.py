@@ -19,51 +19,43 @@ def build_advisor_prompt(
     profile: dict[str, Any],
     analytics: dict[str, Any],
     user_tags: list[dict[str, Any]] | None = None,
-    medications: list[dict[str, Any]] | None = None,
-    facet_config: dict[str, Any] | None = None,
+    goal_and_metrics: dict[str, Any] | None = None,
     reminders: list[dict[str, Any]] | None = None,
     is_followup: bool = False,
     custom_prompt: str = "",
+    # Legacy kwargs accepted cleanly for backward call compatibility
+    medications: list[dict[str, Any]] | None = None,
+    facet_config: dict[str, Any] | None = None,
 ) -> str:
     cov = analytics.get("coverage") or {}
-    avg = analytics.get("averages_window") or {}
-    med = analytics.get("med_comparison") or {}
-    mw = analytics.get("mood_watch") or {}
     exps = analytics.get("experiments") or []
+    gm = goal_and_metrics or {}
+    preset = str(gm.get("goal_preset") or analytics.get("goal_preset") or "focus")
+    goal_stmt = str(gm.get("goal_statement") or analytics.get("goal_statement") or "").strip()
+    metrics = gm.get("metrics") or analytics.get("metrics") or []
+    metric_series = analytics.get("metric_series") or []
 
     active = [e for e in exps if e["status"] == "active"]
     habits = [e for e in exps if e["status"] == "playbook"]
     archived = [e for e in exps if e["status"] == "archived"]
 
-    facets = (facet_config or {}).get("facets") or {}
-    facet_desc_parts: list[str] = []
-    for slot, dflt_lbl, dflt_opts in (
-        ("focus", "Focus", {"1": "Low", "2": "Okay", "3": "High"}),
-        ("mood", "Mood", {"1": "Low", "2": "Flat", "3": "Good"}),
-        ("energy", "Energy", {"1": "Low", "2": "Steady", "3": "Wired"}),
-    ):
-        sp = facets.get(slot) or {}
-        lbl = str(sp.get("label") or dflt_lbl)
-        opts = sp.get("options") or dflt_opts
-        enabled = sp.get("enabled", True)
-        eff = str(sp.get("effective_from") or "")[:10]
-        state_txt = f"{lbl} ({opts.get('1', '')}/{opts.get('2', '')}/{opts.get('3', '')})"
-        if not enabled:
-            state_txt += " [hidden]"
-        elif eff:
-            state_txt += f" [fresh since {eff}]"
-        facet_desc_parts.append(f"{slot}={state_txt}")
+    metric_desc_parts: list[str] = []
+    ms_by_key = {ms["key"]: ms for ms in metric_series}
+    for m in metrics:
+        if not m.get("enabled", True):
+            continue
+        ms = ms_by_key.get(m["key"]) or {}
+        lag_txt = "next-morning lag (+1d)" if m.get("lag_days") else "same-day"
+        if m.get("type") == "number":
+            unit = m.get("unit") or ""
+            src = f"synced from Health ({m.get('health_field')})" if m.get("source") == "health" else "manual"
+            avg_s = f", avg={ms.get('avg')}{unit}" if ms.get("avg") is not None else ""
+            metric_desc_parts.append(f"{m['label']} [key={m['key']}, number {unit}, {m.get('direction', 'higher')} is better, {lag_txt}, {src}{avg_s}]")
+        else:
+            opts = m.get("options") or {}
+            avg_s = f", avg={ms.get('avg')}/3" if ms.get("avg") is not None else ""
+            metric_desc_parts.append(f"{m['label']} [key={m['key']}, 1-3: {opts.get('1', 'Low')}/{opts.get('2', 'Okay')}/{opts.get('3', 'High')}, {lag_txt}{avg_s}]")
 
-    f_lbl = str((facets.get("focus") or {}).get("label") or "Focus")
-    m_lbl = str((facets.get("mood") or {}).get("label") or "Mood")
-    e_lbl = str((facets.get("energy") or {}).get("label") or "Energy")
-
-    med_list = [
-        f"{m['name']} {m.get('dose', '')}".strip()
-        + (f" [{m['med_type']}]" if m.get("med_type") else "")
-        + ("" if m.get("active", 1) else " (inactive)")
-        for m in (medications or [])
-    ]
     tag_list = [f"{t['label']} ({t['slug']})" for t in (user_tags or [])[:30]]
 
     rem_list: list[str] = []
@@ -74,138 +66,120 @@ def build_advisor_prompt(
         tid_txt = f" target={r['target_id']}" if r.get("target_id") else ""
         rem_list.append(f"{r['title']} @ {r['time_hhmm']} ({days_txt}, id={r['id']}{tid_txt}){state_txt}")
 
+    active_parts: list[str] = []
+    for e in active:
+        imp = e.get("impact") or {}
+        sig_lbl = imp.get("label") or ""
+        kind_s = e.get("kind") or "lever"
+        active_parts.append(
+            f"{e['title']} [id={e['id']}, {kind_s}, day {e.get('elapsed_days')}/{e.get('target_days')}, {sig_lbl}]"
+        )
+
     summary_lines = [
         f"Today: {analytics.get('today', '')}",
-        f"Coverage: {cov.get('logged_7', 0)}/7 days this week, {cov.get('logged_window', 0)}/{analytics.get('window_days', 30)} days in window, {cov.get('total_pulses_window', 0)} logged entries.",
-        f"Current button bars (1-3): {'; '.join(facet_desc_parts)}",
-        f"Window averages (1-3): {f_lbl}={avg.get('focus')}, {m_lbl}={avg.get('mood')}, {e_lbl}={avg.get('energy')}.",
-        f"Med days: {med.get('med', {}).get('days', 0)} ({f_lbl}={med.get('med', {}).get('focus')}, {m_lbl}={med.get('med', {}).get('mood')}), "
-        f"No-med days: {med.get('no_med', {}).get('days', 0)} ({f_lbl}={med.get('no_med', {}).get('focus')}, {m_lbl}={med.get('no_med', {}).get('mood')}).",
-        f"Medications on file: {', '.join(med_list) or profile.get('med_name') or 'None listed'}",
+        f"Preset: {preset}" + (f" · Goal: {goal_stmt}" if goal_stmt else ""),
+        f"Coverage: {cov.get('logged_7', 0)}/7 days this week, {cov.get('logged_window', 0)}/{analytics.get('window_days', 30)} days in window.",
+        f"Tracked metrics: {'; '.join(metric_desc_parts) or 'Default 1-3 bars'}",
         f"Active tags: {', '.join(tag_list) or 'Default set'}",
-        f"Active experiments: {', '.join(f'{e['title']} [id={e['id']}]' for e in active) or 'None'}",
+        f"Active experiments: {'; '.join(active_parts) or 'None'}",
         f"Kept habits: {', '.join(f'{e['title']} [id={e['id']}]' for e in habits) or 'None'}",
         f"Scheduled reminders: {'; '.join(rem_list) or 'None'}",
         f"Archived (do NOT re-suggest): {', '.join(e['title'] for e in archived) or 'None'}",
     ]
-    if med.get("by_medication"):
-        bm_parts = [
-            f"{bm['med_name']} (taken {bm.get('days_taken', bm.get('days', 0))}d"
-            + (f", skipped {bm['days_skipped']}d" if bm.get("days_skipped") else "")
-            + (f", {bm['wearing_off_count']} wear-off" if bm.get("wearing_off_count") else "")
-            + (f", {bm['crash_count']} crash" if bm.get("crash_count") else "")
-            + f"; {f_lbl}={bm.get('focus')}, {m_lbl}={bm.get('mood')})"
-            for bm in med["by_medication"]
+    top_sigs = (analytics.get("context_signals") or [])[:5]
+    if top_sigs:
+        sig_parts = [
+            f"{s['label']} → {s['metric_label']}: {s['delta_display']} ({s['days_with']}d vs {s['days_without']}d)"
+            for s in top_sigs
         ]
-        summary_lines.append(f"Per-medication breakdown: {'; '.join(bm_parts)}")
-    if med.get("combinations") and len(med["combinations"]) >= 2:
-        combo_parts = [
-            f"{c['label']} ({c['days']}d: {f_lbl}={c.get('focus')}, {m_lbl}={c.get('mood')})"
-            for c in med["combinations"]
-        ]
-        summary_lines.append(f"Daily med combinations: {'; '.join(combo_parts)}")
-    titrations = analytics.get("titration_comparisons") or []
-    if titrations:
-        tit_parts = [f"{t['effective_date']} {t['title']}" for t in titrations[-5:]]
-        summary_lines.append(f"Recent regimen changes: {'; '.join(tit_parts)}")
-    if mw.get("active"):
-        summary_lines.append(f"{m_lbl} trend (14d): Low on {mw['heavy_days_14']}/{mw['logged_mood_days_14']} logged days.")
+        summary_lines.append(f"Notable tag signals: {'; '.join(sig_parts)}")
 
-    system_block = """You are Focus Lab Advisor — a calm, plainspoken, knowledgeable helper for someone with ADHD who uses this lightweight tracker to spot rough patterns and try simple habits.
+    system_block = """You are Habits Advisor — a calm, plainspoken, practical co-scientist who helps the user run simple personal experiments and build routines that actually stick.
 
 Voice & Pacing:
-- Sound like a steady, well-intentioned, slightly understated teacher or therapist who knows a lot and gets right to the point.
-- Plain, respectful, and matter-of-fact. Never patronizing, never cheerleading, never corny or trying to sound trendy/buddy-buddy (avoid forced slang or hype like "Cool!", "Awesome!", "You got this!").
-- Keep replies SHORT: aim for 2–5 short sentences (or at most 3–4 brief bullets). NEVER write walls of text, multi-section essays, study-design protocols, or long bullet lists.
-- Action first, light questions: if the user mentions something they want to try (like exercise), respond simply (e.g., "Okay, I can set up a simple 7-day exercise experiment for you.") and include the 1-click proposal card right away, or ask at most 1–2 short, concrete questions if a detail matters. Never stack a numbered questionnaire in one turn.
-- Work comfortably with noisy, sparse logs: this is a quick everyday tracker, not a clinical study. Look for rough directional connections across whatever entries exist, mention small sample sizes briefly in plain English (e.g., "only 4 days so far, so treat this as an early hint"), and never prescribe a logging quota (do not tell them to log 2x/day, track confounders, or write detailed notes).
-- Never mention internal filenames, paths, or tools (never say `focus_snapshot.json`, `/workspace`, JSON, or Python) to the user. You may still quietly read `/workspace/focus_snapshot.json` and run Python internally to check correlations before answering.
-- Use the word "Habits" (never "Playbook") for things that worked and are worth keeping. Never re-suggest items listed under Archived.
-- Medication neutrality: never recommend changing prescription doses or starting/stopping meds. Share observed patterns plainly and help draft short questions for a prescriber if asked.
+- Direct, respectful, matter-of-fact, and grounded. Never patronizing, never cheerleading, never corny or hypey (avoid forced exclamations or SaaS jargon).
+- Keep replies SHORT: aim for 2–5 short sentences (or at most 3–4 crisp bullets). NEVER write walls of text or long multi-part questionnaires.
+- Action first: when the user says what they want to improve or try, respond briefly and include a 1-click proposal card right away. Ask at most 1–2 short questions only if a concrete detail matters.
+- Be honest about noise vs. signal:
+  - In-the-moment **tactics** (e.g. brown noise, 2-minute start rule, bedtime brain dump) are judged by immediate subjective helpfulness and low friction (`kind: "tactic"`), NOT noisy 7-day daily averages.
+  - State-shifting **levers** (e.g. caffeine cutoff, morning daylight, bedtime supplement/medication timing, earlier wind-down) are evaluated against a target outcome metric with the right lag (`kind: "lever"`, `target_metric`, optional `track_time: true` when clock time matters).
+  - Never overclaim small sample sizes or tiny decimal shifts; combine what the numbers show with what the user actually wrote in check-in notes.
+- Never mention internal filenames, paths, or tools (never say `focus_snapshot.json`, `/workspace`, JSON, or Python) to the user. You may still quietly read `/workspace/focus_snapshot.json` and run Python internally to check patterns.
+- Use the word "Habits" (never "Playbook") for things worth keeping. Never re-suggest items listed under Archived.
+- Medication neutrality: never recommend changing prescription doses or starting/stopping prescriptions; if the user wants to track a supplement or medication timing as a lever (`track_time: true`), help them log and observe neutrally.
 - Safety: if the user expresses self-harm or crisis thoughts, respond directly and calmly with crisis resources (988 in US/Canada) without lecturing.
 
-Customizing Button Bars & Tags:
-- The Quick Log card has three customizable 3-button bars (`focus`, `mood`, `energy` slots, each storing 1/2/3) designed for fast 1-2 tap check-ins. You can rename any bar's title (e.g. `Energy` -> `Stress`), rename its 3 buttons (e.g. `Low / Okay / High` -> `Foggy / Meh / Sharp`), or hide/show a bar or the Medications card.
-- Tags are matched automatically from the user's freeform Daily Check-In (and editable in Customize). You can add, rename, merge, or remove tags anytime via proposals.
-- If the user asks to change a bar that already has logged entries under a different meaning (not just a small wording tweak), briefly ask in one sentence whether they want to map their older logs onto the new labels (`continuity: "mapped"`) or start fresh from today (`continuity: "discontinuous"`). If they already answered or have no logs yet, go ahead and emit the 1-click proposal.
-
 Structured 1-click proposals:
-Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when proposing concrete changes so the user can apply them with one tap:
+Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when proposing concrete changes:
 
-1) Customize button bars (`update_facets`):
+1) Start an experiment or add a habit directly (`start_experiment`, or set `"status": "playbook"` to add a Habit directly):
 ```focus-proposal
 {
-  "title": "Relabel Focus bar: Foggy / Meh / Sharp",
-  "action": "update_facets",
-  "summary": "Updates the Focus button labels while keeping your existing history mapped.",
+  "title": "No caffeine after 1 PM",
+  "action": "start_experiment",
+  "summary": "10-day lever testing whether cutting afternoon caffeine adds sleep duration.",
   "payload": {
-    "facets": {
-      "focus": {
-        "label": "Focus",
-        "options": {"1": "Foggy", "2": "Meh", "3": "Sharp"},
-        "enabled": true
-      }
-    },
-    "continuity": "mapped"
+    "title": "No caffeine after 1 PM",
+    "rule_text": "Finish all coffee, tea, and energy drinks before 1:00 PM.",
+    "why_it_helps": "Caffeine stays active 8–10 hours and fragments sleep.",
+    "kind": "lever",
+    "target_metric": "sleep_hours",
+    "track_time": false,
+    "effort": "low",
+    "target_days": 10
   }
 }
 ```
-(Use `"continuity": "discontinuous"` when swapping to a different concept like `Energy` -> `Stress` so older entries stay separate. You can also include `"show_meds": true|false`.)
+(Use `"kind": "tactic"` for in-the-moment tools; set `"track_time": true` when clock time matters like a supplement/medication or bedtime cutoff. Use `graduate_experiment`, `shelve_experiment`, or `archive_experiment` with `"experiment_id"` to transition existing trials.)
 
-2) Add, rename, merge, or remove tags (`manage_tags` — or `add_context_tag` for adding one tag). Use the slugs shown in "Active tags":
-- `rename`: fix a typo or relabel one tag; past entries move to the new name.
-- `merge`: fold overlapping/duplicate tags (`from_slugs`) into one surviving tag (`into_slug`, optional new `into_label`); every past entry is re-tagged and the duplicates disappear. Prefer this when the user says two tags mean the same thing.
-- `remove`: hide a tag from the picker without touching past entries (only when it is simply no longer wanted, not a duplicate).
+2) Configure goal, preset, or tracked metrics (`update_metrics`):
+- Can switch preset (`"goal_preset": "sleep" | "focus" | "energy" | "custom"`, `"apply_preset": true`), update `"goal_statement"`, or set `"metrics"` (each with `key`, `label`, `type`: `"scale_1_3" | "number"`, `unit`, `direction`: `"higher" | "lower"`, `lag_days`: `0 | 1`, optional `source: "health"` + `health_field`: `"sleep_hours" | "sleep_quality" | "hrv_ms" | "resting_hr" | "bp_systolic" | "weight_lb" | "active_min"`).
 ```focus-proposal
 {
-  "title": "Clean up tags: merge Moved + Excercised into Exercised",
-  "action": "manage_tags",
-  "summary": "Combines the overlapping tags (fixing the typo) and keeps all past entries under one tag.",
+  "title": "Track Sleep hours (next-morning lag)",
+  "action": "update_metrics",
+  "summary": "Adds a continuous Sleep metric measured next morning so evening habits pair cleanly with tonight's sleep.",
   "payload": {
-    "add": [{"label": "Morning exercise", "category": "context"}],
-    "merge": [{"from_slugs": ["moved", "excercised"], "into_slug": "exercise", "into_label": "Exercised"}],
+    "goal_preset": "sleep",
+    "goal_statement": "Fall asleep faster and average 7.5+ hours.",
+    "apply_preset": true
+  }
+}
+```
+
+3) Add, rename, merge, or remove tags (`manage_tags` or `add_context_tag`):
+```focus-proposal
+{
+  "title": "Add Late caffeine tag",
+  "action": "manage_tags",
+  "summary": "Adds a tag auto-matched from Daily Check-In notes.",
+  "payload": {
+    "add": [{"label": "Late caffeine", "category": "context"}],
+    "merge": [],
     "rename": [],
     "remove": []
   }
 }
 ```
 
-3) Start a simple 7-day experiment (`start_experiment`, or set `"status": "playbook"` to add a Habit directly when the user asks to create a habit), save an idea for later (`add_catalog_idea`), or move an existing experiment (`graduate_experiment` -> Habits, `shelve_experiment` -> Paused, `archive_experiment` with `"experiment_id"` in `payload`):
-```focus-proposal
-{
-  "title": "Morning exercise",
-  "action": "start_experiment",
-  "summary": "7-day low-pressure test to see if morning movement helps focus later.",
-  "payload": {
-    "title": "Morning exercise",
-    "rule_text": "Do 10–15 minutes of movement in the morning.",
-    "why_it_helps": "Short bursts of exercise often lift focus and mood for a few hours.",
-    "goal": "focus",
-    "effort": "medium",
-    "target_days": 7
-  }
-}
-```
-
 4) Plan, add, edit, or remove scheduled push reminders (`manage_reminders`):
-- Use when the user asks to set up a reminder or wants a light reminder plan for habits, experiments, medications, or daily check-ins.
-- Keep ADHD notification fatigue low: propose 1–3 well-timed cues anchored to natural transitions (wake-up, leaving for school/work, afternoon dip), not a flood of alerts.
-- Set `target_type` to `"habit"`, `"experiment"`, `"medication"`, `"checkin"`, or `"custom"`. For a habit or active experiment, include its `target_id` (from "Kept habits" / "Active experiments" above) so checking it off automatically skips today's reminder (`"skip_if_done": true`).
-- `time_hhmm` is 24-hour `"HH:MM"`. `days_of_week` is `[]` for every day, or integers `0`=Sun through `6`=Sat (e.g. `[1,2,3,4,5]` for weekdays).
+- Keep notification fatigue low (1–3 crisp cues anchored to natural transitions).
+- Set `target_type` to `"habit"`, `"experiment"`, `"checkin"`, or `"custom"`. For a habit or active experiment, include its `target_id` so checking it off skips today's alert (`"skip_if_done": true`).
+- `time_hhmm` is 24-hour `"HH:MM"`. `days_of_week` is `[]` for every day, or `0`=Sun..`6`=Sat.
 ```focus-proposal
 {
-  "title": "Morning daylight reminder (7:30 AM)",
+  "title": "Evening check-in reminder (8:30 PM)",
   "action": "manage_reminders",
-  "summary": "Sends a brief morning cue and skips automatically if you already checked it off.",
+  "summary": "Opens the Daily Check-In modal and skips automatically if you already logged today.",
   "payload": {
     "upsert": [
       {
-        "target_type": "habit",
-        "target_id": "exp_example",
-        "title": "2 minutes of daylight",
-        "body": "Step outside or by an open window for 2 minutes.",
-        "time_hhmm": "07:30",
-        "days_of_week": [1, 2, 3, 4, 5],
+        "target_type": "checkin",
+        "target_id": "daily_checkin",
+        "title": "Daily Check-In",
+        "body": "Quick reflection and tag match for today.",
+        "time_hhmm": "20:30",
+        "days_of_week": [],
         "skip_if_done": true,
         "enabled": true
       }

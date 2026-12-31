@@ -11,7 +11,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.analytics import build_doctor_summary, compute_dashboard
+from app.analytics import build_daily_series, build_doctor_summary, compute_dashboard
+from app.analytics.series import METRIC_META
 from app.parsers import now_in_tz
 from app.push_client import PushClientError
 from app.routes.deps import (
@@ -31,12 +32,30 @@ from toolbox_core.tz import today_in_tz, today_iso_in_tz, validate_tz
 router = APIRouter()
 
 
+_BRIDGE_EXPORT_METRICS: tuple[tuple[str, int], ...] = (
+    ("sleep_hours", 1),
+    ("sleep_quality", 1),
+    ("awakenings", 1),
+    ("hrv_ms", 1),
+    ("resting_hr", 1),
+    ("bp_systolic", 1),
+    ("bp_diastolic", 1),
+    ("weight_lb", 0),
+    ("energy", 0),
+    ("mood", 0),
+    ("stress", 0),
+    ("active_min", 0),
+    ("symptom_count", 0),
+)
+
+
 @router.get("/internal/context")
 def internal_health_context(
     request: Request,
     email: str = Query(..., min_length=3, max_length=254),
+    days: int = Query(default=90, ge=7, le=365),
 ) -> JSONResponse:
-    """Read-only localhost bridge exposing active medication regimen for Focus Lab 1-way import."""
+    """Read-only localhost bridge exposing active meds and daily telemetry metrics."""
     cfg = get_settings(request)
     db = get_db(request)
     verify_internal_bridge_request(request, cfg.internal_context_token)
@@ -45,9 +64,18 @@ def internal_health_context(
     user = db.get_user_by_email(norm_email)
     if not user:
         return JSONResponse(
-            content=build_context_envelope("health", found=False, data={"med_regimen": []}),
+            content=build_context_envelope(
+                "health",
+                found=False,
+                data={"med_regimen": [], "daily_metrics": [], "available_metrics": []},
+            ),
             headers={"Cache-Control": "no-store"},
         )
+
+    uid = user["id"]
+    prof = get_effective_profile(request, db, uid, user=user)
+    tz = user_tz(request, db, uid, prof, user=user)
+    end_dt = today_in_tz(tz)
 
     active_meds = [
         {
@@ -58,15 +86,64 @@ def internal_health_context(
             "notes": str(m.get("notes") or "").strip(),
             "intended_effect": str(m.get("intended_effect") or "").strip(),
         }
-        for m in db.list_meds(user["id"])
+        for m in db.list_meds(uid)
         if m.get("active") and str(m.get("name") or "").strip()
     ]
-    highlights = [f"{len(active_meds)} active medication/supplement regimen item(s)"] if active_meds else []
+
+    entries = db.list_entries(uid, limit=2500)
+    vitals = db.list_vitals(uid, limit=2500)
+    med_events = db.list_med_events(uid, limit=2500)
+    series = build_daily_series(entries, vitals, med_events, days=days, end_date=end_dt)
+
+    metric_counts: dict[str, int] = {k: 0 for k, _ in _BRIDGE_EXPORT_METRICS}
+    daily_metrics: list[dict[str, Any]] = []
+    for row in series:
+        item: dict[str, Any] = {"date": row["date"]}
+        has_metric = False
+        for key, _lag in _BRIDGE_EXPORT_METRICS:
+            val = row.get(key)
+            if val is not None and not (key in {"active_min", "symptom_count"} and val == 0 and not row.get("has_any_log")):
+                item[key] = val
+                metric_counts[key] += 1
+                has_metric = True
+        if has_metric or row.get("has_any_log"):
+            item["late_caffeine_13"] = bool(row.get("late_caffeine_13"))
+            item["had_alcohol"] = bool(row.get("had_alcohol"))
+            item["late_dinner"] = bool(row.get("late_dinner"))
+            item["high_sodium_day"] = bool(row.get("high_sodium_day"))
+            daily_metrics.append(item)
+
+    available_metrics: list[dict[str, Any]] = []
+    for key, default_lag in _BRIDGE_EXPORT_METRICS:
+        meta = METRIC_META.get(key) or {}
+        available_metrics.append(
+            {
+                "key": key,
+                "label": str(meta.get("label") or key),
+                "unit": str(meta.get("unit") or ""),
+                "good_dir": str(meta.get("good_dir") or "higher"),
+                "default_lag_days": default_lag,
+                "sample_days": metric_counts[key],
+            }
+        )
+
+    highlights: list[str] = []
+    if active_meds:
+        highlights.append(f"{len(active_meds)} active medication/supplement regimen item(s)")
+    if daily_metrics:
+        highlights.append(f"{len(daily_metrics)} day(s) of daily health metrics ({days}d window)")
+
     return JSONResponse(
         content=build_context_envelope(
             "health",
             found=True,
-            data={"med_regimen": active_meds},
+            data={
+                "med_regimen": active_meds,
+                "daily_metrics": daily_metrics,
+                "available_metrics": available_metrics,
+                "today": end_dt.isoformat(),
+                "window_days": days,
+            },
             highlights=highlights,
         ),
         headers={"Cache-Control": "no-store"},

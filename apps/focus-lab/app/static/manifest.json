@@ -1,7 +1,7 @@
 {
-  "name": "Focus Lab",
-  "short_name": "Focus Lab",
-  "description": "Fast daily check-ins, simple 7-day habit experiments, and clear pattern charts.",
+  "name": "Habits",
+  "short_name": "Habits",
+  "description": "Quick daily tracking, N-of-1 experiments, and personal habits.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

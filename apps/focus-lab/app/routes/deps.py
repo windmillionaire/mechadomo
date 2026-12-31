@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from toolbox_core.gemini_extract import resolve_media_mime
 from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.push import PushBackgroundDispatcher, resolve_push_dispatcher
+from toolbox_core.sample_workspace import is_sample_email, is_sample_user
 from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
@@ -41,6 +43,124 @@ class AppRuntime:
     push_client: Any = None
     push_dispatcher: PushBackgroundDispatcher | None = None
     bridge_hub: BridgeHub | None = None
+    health_sync_cache: dict[str, tuple[float, dict[str, Any]]] = field(default_factory=dict)
+
+
+HEALTH_SYNC_TTL_SECONDS = 300.0
+
+
+def sync_health_metrics_for_user(
+    rt: AppRuntime,
+    user: dict[str, Any],
+    metrics_config: list[dict[str, Any]],
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Pull configured read-only daily telemetry metrics from Health Tracker over localhost bridge."""
+    hub = rt.bridge_hub
+    if hub is None or "health" not in hub.configured_apps():
+        return {"configured": False, "connected": False, "synced_points": 0, "available_metrics": []}
+
+    health_metrics = [
+        m
+        for m in (metrics_config or [])
+        if m.get("enabled", True) and m.get("source") == "health" and m.get("health_field")
+    ]
+    uid = str(user.get("id") or "")
+    email = str(user.get("email") or "").strip().lower()
+    if not uid or not email:
+        return {"configured": True, "connected": False, "synced_points": 0, "available_metrics": []}
+
+    # Keep Sample Workspaces isolated from live/cross-app Health Tracker rows so curated
+    # sample sleep curves stay deterministic while still showing Health-syncable metrics.
+    if is_sample_user(user) or is_sample_email(email):
+        return {
+            "configured": True,
+            "connected": True,
+            "synced_points": 0,
+            "available_metrics": [
+                {
+                    "key": "sleep_hours",
+                    "label": "Sleep duration",
+                    "unit": "hrs",
+                    "direction": "higher",
+                    "lag_days": 1,
+                    "step": 0.25,
+                },
+                {
+                    "key": "hrv_ms",
+                    "label": "HRV",
+                    "unit": "ms",
+                    "direction": "higher",
+                    "lag_days": 1,
+                    "step": 1.0,
+                },
+                {
+                    "key": "awakenings",
+                    "label": "Night awakenings",
+                    "unit": "count",
+                    "direction": "lower",
+                    "lag_days": 1,
+                    "step": 1.0,
+                },
+            ],
+        }
+
+    now_mono = time.monotonic()
+    cached = rt.health_sync_cache.get(uid)
+    if not force and cached is not None and (now_mono - cached[0]) < HEALTH_SYNC_TTL_SECONDS:
+        return cached[1]
+
+    if not force and not health_metrics:
+        return {"configured": True, "connected": True, "synced_points": 0, "available_metrics": []}
+
+    try:
+        res = hub.fetch_one("health", email=email)
+    except Exception:
+        return {"configured": True, "connected": False, "synced_points": 0, "available_metrics": []}
+
+    if not res.get("connected"):
+        status = {
+            "configured": True,
+            "connected": False,
+            "synced_points": 0,
+            "available_metrics": [],
+            "reason": str(res.get("reason") or "Health Tracker unreachable"),
+        }
+        rt.health_sync_cache[uid] = (now_mono, status)
+        return status
+
+    data = res.get("data") or {}
+    daily_rows = data.get("daily_metrics") or []
+    available = data.get("available_metrics") or []
+
+    rows_to_upsert: list[tuple[str, str, float]] = []
+    if health_metrics and isinstance(daily_rows, list):
+        for day_item in daily_rows:
+            if not isinstance(day_item, dict):
+                continue
+            d_str = str(day_item.get("date") or "")[:10]
+            if not d_str:
+                continue
+            for m in health_metrics:
+                hf = str(m.get("health_field") or "")
+                raw_val = day_item.get(hf)
+                if raw_val is None:
+                    continue
+                try:
+                    rows_to_upsert.append((d_str, str(m["key"]), float(raw_val)))
+                except (TypeError, ValueError):
+                    continue
+
+    synced = rt.db.bulk_upsert_health_metrics(uid, rows_to_upsert) if rows_to_upsert else 0
+    status = {
+        "configured": True,
+        "connected": True,
+        "synced_points": synced,
+        "available_metrics": available,
+    }
+    rt.health_sync_cache[uid] = (now_mono, status)
+    return status
 
 
 def get_runtime(request: Request) -> AppRuntime:
@@ -155,13 +275,13 @@ def export_user_workspace(
     since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days + 14))).isoformat()
     daily_logs = rt.db.list_daily_logs(user_id, since_date=since, limit=150)
     pulses = rt.db.list_pulses(user_id, since_date=since, limit=1200)
+    metric_values = rt.db.list_metric_values(user_id, since_date=since, limit=2000)
     experiments = rt.db.list_experiments(user_id)
     checkins = rt.db.list_experiment_checkins(user_id, since_date=since)
     profile = rt.db.get_profile(user_id)
+    gm = rt.db.get_goal_and_metrics(user_id)
     facet_config = rt.db.get_facet_config(user_id)
     user_tags = rt.db.list_user_tags(user_id)
-    medications = rt.db.list_medications(user_id)
-    medication_changes = rt.db.list_medication_changes(user_id)
     custom_ideas = rt.db.list_custom_ideas(user_id)
     reminders = rt.db.list_reminders(user_id)
     analytics = build_analytics_bundle(
@@ -172,8 +292,10 @@ def export_user_workspace(
         today_str=today_str,
         window_days=window_days,
         user_tags=user_tags,
-        medications=medications,
-        medication_changes=medication_changes,
+        metric_values=metric_values,
+        metrics_config=gm["metrics"],
+        goal_preset=gm["goal_preset"],
+        goal_statement=gm["goal_statement"],
         facet_config=facet_config,
         tz_name=tz_name,
     )
@@ -185,25 +307,24 @@ def export_user_workspace(
     snapshot = {
         "exported_today": today_str,
         "effective_timezone": tz_name,
+        "goal_preset": gm["goal_preset"],
+        "goal_statement": gm["goal_statement"],
+        "metrics_config": gm["metrics"],
         "profile": {
             "timezone": profile["timezone"] or tz_name,
             "pinned_timezone": profile["timezone"],
-            "med_name": profile["med_name"],
-            "med_typical_dose": profile["med_typical_dose"],
             "notes": profile["notes"],
         },
         "facet_config": facet_config,
-        "medications": medications,
-        "medication_changes": medication_changes,
         "user_tags": user_tags,
         "tag_suggestions": tag_suggestions,
         "custom_ideas": custom_ideas,
         "reminders": reminders,
         "analytics": analytics,
+        "metric_values": metric_values[:400],
         "entries": pulses[:200],
         "experiment_checkins": checkins[:200],
         "daily_checkins": daily_logs[:60],
-        "legacy_daily_logs": daily_logs[:60],
         "available_catalog_keys": [item["key"] for item in EXPERIMENT_CATALOG] + [i["key"] for i in custom_ideas],
     }
     (ws / "focus_snapshot.json").write_text(json.dumps(snapshot, indent=2), encoding="utf-8")

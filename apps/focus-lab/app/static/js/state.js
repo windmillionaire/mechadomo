@@ -1,4 +1,3 @@
-import { $, setBtnLabel } from "./dom.js";
 import {
   FACET_SLOTS,
   FALLBACK_TAGS,
@@ -13,36 +12,33 @@ export const state = {
   user: null,
   suite: null,
   suitePrefs: null,
-  activeTab: "log",
+  activeView: "experiments", // "experiments" | "detail" | "habits"
+  activeExperimentId: "",
   windowDays: 30,
-  patternsMedId: "",
   pendingOpenCheckin: false,
   selectedDate: localDateIso(),
   dashboard: null,
+  goalPreset: "focus",
+  goalStatement: "",
+  metricsConfig: [],
+  presets: [],
+  healthMetricsCatalog: [],
+  healthBridgeConfigured: false,
+  healthSync: null,
   facetConfig: defaultFacetConfig(),
   userTags: [...FALLBACK_TAGS],
   tagSuggestions: [],
-  recentActivities: [],
   hasHiddenDefaults: false,
-  medications: [],
-  medicationChanges: [],
   reminders: [],
-  healthDoseDiffs: [],
-  selectedArcPulseId: "",
-  selectedArcBackfillHour: null,
-  arcHiddenSeries: new Set(),
-  activeMilestoneId: "",
-  titrationSpan: 14,
-  doctorReturnTab: "patterns",
-  flowsheetIncludeNotes: true,
-  flowsheetQuestions: "",
-  flowsheetData: null,
-  pulseDraft: {
-    focus: null,
-    mood: null,
-    energy: null,
-    noteOpen: false,
-    customTimeOpen: false,
+  experimentsFilter: "active",
+  designWizard: {
+    step: 1,
+    presetHint: "",
+    goalText: "",
+    summary: "",
+    confoundingNote: "",
+    options: [],
+    selectedIndex: 0,
   },
   dailyCheckin: {
     date: "",
@@ -51,21 +47,13 @@ export const state = {
     pickerOpen: false,
     busy: false,
   },
-  editPulseId: "",
-  editPulseOriginal: null,
-  editPulseDraft: {
-    focus: null,
-    mood: null,
-    energy: null,
-    med_event: "",
-    med_events: {},
-    extraMeds: [],
-    tags: [],
-  },
-  editMedId: "",
   editExpId: "",
   createAsHabit: false,
-  renameTagSlug: "",
+  habitDraft: {
+    effort: "low",
+    remindEnabled: false,
+    daysOfWeek: [],
+  },
   reminderDraft: {
     id: "",
     targetType: "custom",
@@ -74,16 +62,9 @@ export const state = {
     url: "/#tab=habits",
     daysOfWeek: [],
   },
-  labGoal: "all",
-  labEffort: "low_medium",
-  labExcluded: [],
-  labDealt: [],
-  fullCatalogLoaded: false,
-  experimentsFilter: "all",
   verdictExpId: "",
   verdictExpTitle: "",
   verdictDraft: { helped: "", effort: "", status: "playbook" },
-  summaryMarkdown: "",
   advisorOpen: false,
   advisorThreads: [],
   activeThreadId: "",
@@ -92,34 +73,11 @@ export const state = {
   offlineMode: false,
   pendingCount: 0,
   pendingOfflineActions: [],
-  showEnergySeries: true,
-  overlayExperimentId: "",
-  showAllActivities: false,
-  showAllSignals: false,
-  captureStamps: [],
-  timelineFilterOpen: false,
-  timelineFilter: {
-    query: "",
-    days: 30,
-    crash: false,
-    lowFocus: false,
-    lowMood: false,
-    timeOfDay: "",
-    medKey: "",
-    tag: "",
-    activity: "",
-  },
-  timelineRangePulses: null,
-  timelineRangeLoadedDays: 0,
-  timelineRangeLoading: false,
-  timelineRangeLoadingDays: 0,
   pendingDeletes: {
     pulses: new Set(),
+    metricValues: new Set(),
     tags: new Set(),
-    meds: new Set(),
-    ideas: new Set(),
     threads: new Set(),
-    stamps: new Set(),
   },
 };
 
@@ -129,55 +87,31 @@ export const refs = {
   settingsCtl: null,
   shortcutsCtl: null,
   googleSignInCtl: null,
-  composerCtl: null,
-  activeStreamAbort: null,
-  entryAutofillControllers: {},
-  timelineFetchSeq: 0,
-  doseTimerInterval: null,
 };
 
-/**
- * Late-bound cross-module action callbacks registered by `app.js` and view modules
- * so feature modules stay acyclic.
- */
 /** @type {Record<string, (...args: any[]) => any>} */
 export const actions = {
   syncUserScope: () => {},
   queueOwnerHeaders: (owner = state.user?.id || "") => ({ "X-Toolbox-Queue-Owner": owner }),
   loadDashboard: async () => {},
-  switchTab: () => {},
-  updateTabBadges: () => {},
-  dealLabCards: async () => {},
-  loadFullCatalog: async () => {},
-  loadDoctorSummary: async () => {},
-  renderLogTab: () => {},
-  renderPulseMedControls: () => {},
-  syncPulseFormUi: () => {},
-  quickLogMedEvent: async () => {},
+  switchView: () => {},
+  openExperimentDetail: () => {},
+  updateNavBadges: () => {},
+  renderCurrentView: () => {},
+  renderExperimentsView: () => {},
+  renderDetailView: () => {},
+  renderHabitsView: () => {},
   openDailyCheckinDialog: () => {},
   renderDailyCheckinButton: () => {},
-  renderLabActiveExperiments: () => {},
-  renderExperimentsList: () => {},
-  renderRotateReady: () => {},
-  renderHabitsTab: () => {},
-  renderPatternsTab: () => {},
-  renderSetupTab: () => {},
-  renderTodayMoments: () => {},
-  renderDayArc: () => {},
-  openBackfillForHour: () => {},
-  cancelArcBackfill: () => {},
-  openDoctorFrom: () => {},
-  clearTimelineFilters: () => {},
-  drillDownTimelineFromPatterns: async () => {},
-  jumpToDateOnLog: async () => {},
   toggleExperimentCheckin: async () => {},
-  openEditPulseDialog: () => {},
+  recordQuickScaleMetric: async () => {},
+  recordQuickNumberMetric: async () => {},
+  syncHealthNow: async () => {},
+  openDesignWizardDialog: () => {},
+  openAddHabitDialog: () => {},
   openCreateExperimentDialog: () => {},
-  openCreateHabitDialog: () => {},
   openEditExperimentDialog: () => {},
   openVerdictDialog: () => {},
-  openAddMedDialog: () => {},
-  openEditMedDialog: () => {},
   openReminderDialog: () => {},
   openSettingsModal: () => {},
   setAdvisorOpenSafe: () => {},
@@ -187,98 +121,37 @@ export const actions = {
   mountGoogleSignIn: () => {},
 };
 
-export function activeMedications() {
-  return (state.medications || []).filter(
-    (m) => Number(m.active) === 1 && !state.pendingDeletes.meds.has(m.id),
-  );
+export function enabledMetrics() {
+  const list = Array.isArray(state.metricsConfig) ? state.metricsConfig : [];
+  const active = list.filter((m) => m.enabled !== false);
+  return active.length ? active : list.slice(0, 1);
+}
+
+export function metricByKey(key) {
+  return (state.metricsConfig || []).find((m) => m.key === key) || null;
 }
 
 export function facetSpec(slot) {
+  const fromMetrics = (state.metricsConfig || []).find(
+    (m) => m.type === "scale_1_3" && m.slot === slot,
+  );
+  if (fromMetrics) return fromMetrics;
   const base = defaultFacetConfig().facets[slot];
   return state.facetConfig?.facets?.[slot] || base;
 }
 
-export function facetSpecAt(slot, occurredAtIso = "") {
-  const cur = facetSpec(slot);
-  if (!occurredAtIso) return cur;
-  const pMs = Date.parse(occurredAtIso);
-  if (!Number.isFinite(pMs)) return cur;
-  const hist = Array.isArray(state.facetConfig?.history) ? state.facetConfig.history : [];
-  let earliest = null;
-  let earliestMs = Infinity;
-  for (const h of hist) {
-    if (h?.slot !== slot || h?.continuity !== "discontinuous" || !h?.changed_at) continue;
-    const cMs = Date.parse(h.changed_at);
-    if (Number.isFinite(cMs) && cMs > pMs && cMs < earliestMs) {
-      earliestMs = cMs;
-      earliest = h;
-    }
-  }
-  if (earliest && earliest.old_label && earliest.old_options) {
-    return {
-      label: earliest.old_label,
-      options: earliest.old_options,
-      enabled: true,
-      effective_from: "",
-    };
-  }
-  return cur;
+export function tagLabelFor(slug) {
+  const hit = state.userTags.find((t) => t.slug === slug);
+  if (hit) return hit.label;
+  const metaCtx = state.dashboard?.meta?.context_tags?.[slug];
+  if (metaCtx) return metaCtx;
+  return titleCaseLabel(slug);
 }
 
-export function facetOptionText(slot, val, occurredAtIso = "") {
-  const spec = facetSpecAt(slot, occurredAtIso);
-  return spec?.options?.[String(val)] || String(val);
-}
-
-export function shouldShowMedsOnLog() {
-  const pref = state.facetConfig?.show_meds;
-  if (pref === true) return true;
-  if (pref === false) return false;
-  return activeMedications().length > 0;
-}
-
-export function hasAnyMedActivity() {
-  if (shouldShowMedsOnLog()) return true;
-  if ((state.medications || []).length > 0) return true;
-  const mc = state.dashboard?.analytics?.med_comparison;
-  if (!mc) return false;
-  return Boolean(mc.med?.days > 0 || mc.no_med?.days > 0 || (mc.by_medication?.length || 0) > 0);
+export function experimentById(expId) {
+  return (state.dashboard?.analytics?.experiments || []).find((e) => e.id === expId) || null;
 }
 
 export function applyFacetConfigToDom() {
-  for (const slot of FACET_SLOTS) {
-    const spec = facetSpec(slot);
-    const group = $(`facet-group-${slot}`);
-    const legend = $(`facet-legend-${slot}`);
-    if (group) group.hidden = !spec.enabled;
-    if (legend) legend.textContent = spec.label;
-    const row = document.querySelector(`#pulse-form [data-pfield="${slot}"]`);
-    if (row) {
-      for (const btn of /** @type {NodeListOf<HTMLElement>} */ (row.querySelectorAll(".seg-btn"))) {
-        const val = btn.dataset.value;
-        btn.textContent = spec.options?.[val] || val;
-      }
-    }
-  }
-
-  const medsCard = $("meds-card");
-  if (medsCard) medsCard.hidden = !shouldShowMedsOnLog();
-
-  const medChip = $("advisor-chip-meds");
-  if (medChip) medChip.hidden = !hasAnyMedActivity();
-
-  const mSpec = facetSpec("mood");
-  const eSpec = facetSpec("energy");
-  const mwHead = $("mood-watch-heading");
-  if (mwHead) mwHead.textContent = `${mSpec.label} trend (14 days)`;
-  const energyToggle = $("chart-energy-toggle");
-  if (energyToggle) {
-    energyToggle.hidden = !eSpec.enabled;
-    setBtnLabel(energyToggle, `${eSpec.label} line`, { icon: state.showEnergySeries ? "check" : "plus" });
-  }
-}
-
-export function tagLabelFor(slug) {
-  const found = (state.userTags || []).find((t) => t.slug === slug);
-  return found ? found.label : titleCaseLabel(slug);
+  void FACET_SLOTS;
 }

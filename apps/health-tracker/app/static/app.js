@@ -31,16 +31,13 @@ import { consumeShareQueryParams, drainPendingShares, updateAuthShareNote } from
 import { loadPushConfig } from "./js/push.js";
 import { appHooks, state } from "./js/state.js";
 import { renderDoctorSummary, renderMedsLabsProfile } from "./js/views/meds_labs.js";
-import { renderPlaybookTab } from "./js/views/playbook.js";
 import { renderTimeline } from "./js/views/timeline.js";
 import {
   renderDailyGuardrails,
-  renderDailyPlaybook,
   renderEveningCheckinButton,
   renderFrequentChips,
   renderKpis,
   renderOmniNudges,
-  renderRegressionWatch,
 } from "./js/views/today.js";
 import { renderMedStacks } from "./js/views/today_meds.js";
 import { renderTrendsTab } from "./js/views/trends.js";
@@ -379,24 +376,13 @@ function renderAll() {
           revBadge.setAttribute("aria-label", revLabel);
           revBadge.hidden = revCount === 0;
 
-          const regCount = dash.kpis?.regression_count || 0;
-          const regBadge = $("badge-regression");
-          (regBadge.querySelector("span") || regBadge).textContent = String(regCount);
-          const regLabel = `${regCount} slipping ${regCount === 1 ? "habit" : "habits"}`;
-          regBadge.title = regLabel;
-          regBadge.setAttribute("aria-label", regLabel);
-          regBadge.hidden = regCount === 0;
-
-          renderRegressionWatch(dash.regression_alerts || []);
           renderEveningCheckinButton(dash.evening_checkin || {});
           renderOmniNudges(dash.nudges || []);
           renderFrequentChips(dash.frequent_entries || []);
           renderKpis(dash.kpis || {}, prof);
           renderDailyGuardrails(dash.kpis || {}, dash.interventions || [], isEmpty);
-          renderDailyPlaybook(dash.interventions || []);
           renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
           renderTimeline();
-          renderPlaybookTab(dash.interventions || [], state.protocols || []);
           renderTrendsTab(dash);
           renderMedsLabsProfile(prof);
           syncCheckinBar();

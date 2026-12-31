@@ -50,9 +50,21 @@ class StartExperimentPayload(BaseModel):
     goal: str = "custom"
     effort: str = ""
     lift: str = ""
+    kind: str = "lever"
+    target_metric: str = ""
+    track_time: bool = False
     status: str = "active"
     start_date: str = ""
     target_days: int = 7
+
+
+class UpdateMetricsPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    goal_preset: str | None = None
+    goal_statement: str | None = None
+    metrics: list[dict[str, Any]] | None = None
+    apply_preset: bool = False
 
 
 class AddContextTagPayload(BaseModel):
@@ -94,6 +106,9 @@ class AddCatalogIdeaPayload(BaseModel):
     goal: str = "custom"
     effort: str = ""
     lift: str = ""
+    kind: str = "lever"
+    target_metric: str = ""
+    track_time: bool = False
     target_days: int = 7
 
 
@@ -136,6 +151,9 @@ def _apply_start_experiment(
             "why_it_helps": str(payload.why_it_helps or tpl.get("why_it_helps") or ""),
             "goal": str(payload.goal or tpl.get("goal") or "custom"),
             "effort": normalize_effort(payload.effort or payload.lift or tpl.get("effort") or "low"),
+            "kind": str(payload.kind or tpl.get("kind") or "lever"),
+            "target_metric": str(payload.target_metric or tpl.get("target_metric") or ""),
+            "track_time": bool(payload.track_time or tpl.get("track_time")),
             "status": eff_status,
             "start_date": _clean_date(payload.start_date, ctx.today_str),
             "target_days": int(payload.target_days or 7),
@@ -367,6 +385,41 @@ def _undo_update_facets(
     )
 
 
+def _apply_update_metrics(
+    payload: UpdateMetricsPayload,
+    ctx: FocusProposalContext,
+) -> ProposalApplyResult:
+    snapshot = ctx.db.snapshot_metrics_state(ctx.user_id)
+    updated = ctx.db.update_goal_and_metrics(
+        ctx.user_id,
+        goal_preset=payload.goal_preset,
+        goal_statement=payload.goal_statement,
+        metrics=payload.metrics,
+        apply_preset=bool(payload.apply_preset),
+    )
+    return ProposalApplyResult(
+        summary="Updated goal and tracked metrics.",
+        undo_payload={"snapshot": snapshot},
+        data={"goal_and_metrics": updated},
+        refresh_hints=["dashboard", "facets"],
+    )
+
+
+def _undo_update_metrics(
+    undo_payload: dict[str, Any],
+    ctx: FocusProposalContext,
+) -> ProposalApplyResult:
+    snapshot = undo_payload.get("snapshot")
+    if not isinstance(snapshot, dict):
+        raise ProposalError("Undo snapshot is missing metrics state.", status_code=400)
+    restored = ctx.db.restore_metrics_state(ctx.user_id, snapshot)
+    return ProposalApplyResult(
+        summary="Restored previous goal and metrics.",
+        data={"goal_and_metrics": restored},
+        refresh_hints=["dashboard", "facets"],
+    )
+
+
 def _apply_add_catalog_idea(
     payload: AddCatalogIdeaPayload,
     ctx: FocusProposalContext,
@@ -386,6 +439,9 @@ def _apply_add_catalog_idea(
             "why_it_helps": str(payload.why_it_helps or ""),
             "goal": str(payload.goal or "custom"),
             "effort": normalize_effort(payload.effort or payload.lift or "low"),
+            "kind": str(payload.kind or "lever"),
+            "target_metric": str(payload.target_metric or ""),
+            "track_time": bool(payload.track_time),
             "target_days": int(payload.target_days or 7),
             "source": "advisor",
         },
@@ -735,6 +791,15 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
         undo_fn=_undo_tags_mutation,
         risk="low",
         refresh_hints=("dashboard", "tags"),
+    )
+    registry.register(
+        "update_metrics",
+        schema=UpdateMetricsPayload,
+        description="Update goal preset, goal statement, or tracked metrics (tap bars & continuous numbers with lag).",
+        apply_fn=_apply_update_metrics,
+        undo_fn=_undo_update_metrics,
+        risk="low",
+        refresh_hints=("dashboard", "facets"),
     )
     registry.register(
         "update_facets",

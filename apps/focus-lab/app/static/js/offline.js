@@ -5,6 +5,11 @@ import { actions, state } from "./state.js";
 
 export const offlineQueue = createOfflineQueue("focus-lab-offline-v1", "pending_actions");
 
+export function makeClientId(prefix = "act") {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
 export const enqueueOfflineAction = (kind, payload, clientId, owner) =>
   offlineQueue.enqueue(kind, payload, clientId, owner);
 

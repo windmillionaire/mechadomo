@@ -7,6 +7,7 @@ from typing import Any
 
 from app.config import Settings
 from app.db.schema import slugify_tag
+from app.presets import HEALTH_BRIDGE_METRICS, PRESETS, normalize_metric
 from toolbox_core.gemini_extract import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_MAX_MEDIA_BYTES,
@@ -487,6 +488,452 @@ def _build_checkin_tags_prompt(
     )
 
 
+IDEAS_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "ideas": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "rule_text": {"type": "string"},
+                    "why_it_helps": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["tactic", "lever"]},
+                    "target_metric": {"type": "string"},
+                    "track_time": {"type": "boolean"},
+                    "effort": {"type": "string", "enum": ["low", "medium", "high"]},
+                    "target_days": {"type": "integer"},
+                },
+                "required": ["title", "rule_text", "why_it_helps", "kind", "effort"],
+            },
+        }
+    },
+    "required": ["ideas"],
+}
+
+
+def _build_generate_ideas_prompt(
+    *,
+    goal_preset: str,
+    goal_statement: str,
+    metrics: list[dict[str, Any]],
+    active_titles: list[str],
+    habit_titles: list[str],
+    archived_titles: list[str],
+    recent_notes: list[str],
+    user_hint: str = "",
+) -> str:
+    metric_lines = [
+        f"- `{m['key']}`: {m['label']} ({'1-3 scale' if m['type'] == 'scale_1_3' else m.get('unit') or 'number'}, "
+        f"{'next-morning lag' if m.get('lag_days') else 'same-day'})"
+        for m in metrics
+        if m.get("enabled", True)
+    ]
+    notes_txt = "\n".join(f"- {n}" for n in recent_notes[:8]) or "- None yet"
+    hint_line = f"\nUser focus request: {user_hint.strip()[:240]}" if user_hint.strip() else ""
+    return (
+        "Suggest 3 concrete, realistic N-of-1 behavioral experiments tailored to this person's goal.\n"
+        f"Preset: {goal_preset}\n"
+        f"Goal: {goal_statement or 'Build practical habits and notice what actually helps.'}{hint_line}\n"
+        f"Tracked metrics:\n" + ("\n".join(metric_lines) or "- focus (1-3 scale)") + "\n"
+        f"Already testing (do NOT duplicate): {', '.join(active_titles) or 'None'}\n"
+        f"Already kept as habits (do NOT duplicate): {', '.join(habit_titles) or 'None'}\n"
+        f"Archived / rejected (NEVER suggest): {', '.join(archived_titles) or 'None'}\n"
+        f"Recent check-in notes:\n{notes_txt}\n\n"
+        "Rules:\n"
+        "- Return JSON matching the schema with exactly 3 distinct, specific, low-friction ideas.\n"
+        "- Set `kind` honestly:\n"
+        "  - `'tactic'`: in-the-moment technique judged by immediate helpfulness (e.g. breathing reset, brown noise, 2-min start).\n"
+        "  - `'lever'`: daily habit, cutoff, timing change, or supplement/medication routine that can shift a tracked outcome metric.\n"
+        "- Set `target_metric` to one of the tracked metric keys above.\n"
+        "- Set `track_time: true` only when the clock time of doing it matters (e.g., bedtime routine, caffeine cutoff, supplement/medication timing).\n"
+        "- Keep titles short (3–6 words), rules concrete (1 sentence), and `target_days` between 7 and 14."
+    )
+
+
+def normalize_generated_ideas(
+    raw: Any,
+    *,
+    valid_metric_keys: set[str],
+    default_metric_key: str,
+    goal_preset: str = "custom",
+) -> list[dict[str, Any]]:
+    if not isinstance(raw, dict):
+        raise ExtractionError("Model returned an invalid experiment ideas payload.", status_code=502)
+    raw_items = raw.get("ideas")
+    if not isinstance(raw_items, list):
+        raise ExtractionError("Model returned no experiment ideas.", status_code=502)
+
+    goal_map = {"focus": "focus", "sleep": "sleep", "energy": "mood", "custom": "custom"}
+    mapped_goal = goal_map.get(goal_preset, "custom")
+    out: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    for item in raw_items[:5]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()[:120]
+        if not title or title.lower() in seen_titles:
+            continue
+        seen_titles.add(title.lower())
+        rule_text = str(item.get("rule_text") or title).strip()[:300]
+        why = str(item.get("why_it_helps") or "").strip()[:320]
+        kind = str(item.get("kind") or "lever").strip().lower()
+        if kind not in {"tactic", "lever"}:
+            kind = "lever"
+        t_metric = str(item.get("target_metric") or "").strip().lower()
+        if t_metric not in valid_metric_keys:
+            t_metric = default_metric_key
+        effort = str(item.get("effort") or "low").strip().lower()
+        if effort not in {"low", "medium", "high"}:
+            effort = "low"
+        try:
+            td = max(5, min(21, int(item.get("target_days") or 7)))
+        except (TypeError, ValueError):
+            td = 7
+        out.append(
+            {
+                "title": title,
+                "rule_text": rule_text,
+                "why_it_helps": why,
+                "goal": mapped_goal,
+                "effort": effort,
+                "kind": kind,
+                "target_metric": t_metric,
+                "track_time": bool(item.get("track_time")),
+                "target_days": td,
+            }
+        )
+        if len(out) >= 3:
+            break
+    if not out:
+        raise ExtractionError("Could not generate valid experiment ideas.", status_code=502)
+    return out
+
+
+DESIGN_EXPERIMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "summary": {
+            "type": "string",
+            "description": "1 concise sentence summarizing the experimental design approach.",
+        },
+        "confounding_note": {
+            "type": "string",
+            "description": "Short warning if an active experiment already targets the same outcome, else empty string.",
+        },
+        "options": {
+            "type": "array",
+            "description": "2 to 3 concrete, distinct N-of-1 experiment designs ranked with the cleanest option first.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "rule_text": {"type": "string"},
+                    "why_it_helps": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["lever", "tactic"]},
+                    "effort": {"type": "string", "enum": ["low", "medium", "high"]},
+                    "target_days": {"type": "integer"},
+                    "track_time": {"type": "boolean"},
+                    "suggested_reminder_time": {"type": "string"},
+                    "metric_key": {"type": "string"},
+                    "metric_label": {"type": "string"},
+                    "metric_type": {"type": "string", "enum": ["scale_1_3", "number"]},
+                    "metric_unit": {"type": "string"},
+                    "metric_direction": {"type": "string", "enum": ["higher", "lower"]},
+                    "metric_lag_days": {"type": "integer"},
+                    "metric_source": {"type": "string", "enum": ["manual", "health"]},
+                    "metric_health_field": {"type": "string"},
+                    "metric_opt_1": {"type": "string"},
+                    "metric_opt_2": {"type": "string"},
+                    "metric_opt_3": {"type": "string"},
+                },
+                "required": [
+                    "title",
+                    "rule_text",
+                    "why_it_helps",
+                    "kind",
+                    "effort",
+                    "target_days",
+                    "metric_key",
+                    "metric_label",
+                    "metric_type",
+                ],
+            },
+        },
+    },
+    "required": ["summary", "options"],
+}
+
+
+def _build_design_experiment_prompt(
+    *,
+    goal_text: str,
+    preset_hint: str,
+    existing_metrics: list[dict[str, Any]],
+    health_bridge_configured: bool,
+    active_experiments: list[dict[str, Any]],
+    habit_titles: list[str],
+    archived_titles: list[str],
+    recent_notes: list[str],
+) -> str:
+    existing_m_lines = [
+        f"- `{m['key']}`: {m['label']} ({m['type']}, unit={m.get('unit') or '1-3'}, "
+        f"lag={'+1d' if m.get('lag_days') else '0d'}, source={m.get('source', 'manual')})"
+        for m in existing_metrics
+    ]
+    health_lines = (
+        [
+            f"- `{k}`: {v['label']} ({v['unit']}, {v['direction']} is better, lag={'+1d' if v.get('lag_days') else '0d'})"
+            for k, v in HEALTH_BRIDGE_METRICS.items()
+        ]
+        if health_bridge_configured
+        else ["(Health Tracker bridge not connected; use manual metrics.)"]
+    )
+    active_lines = [
+        f"- {e['title']} (kind={e.get('kind', 'lever')}, target_metric={e.get('target_metric') or 'none'})"
+        for e in active_experiments
+    ]
+    notes_txt = "\n".join(f"- {n}" for n in recent_notes[:6]) or "- None"
+    preset_line = f"\nPreset hint: {preset_hint}" if preset_hint else ""
+    return (
+        "You are an N-of-1 experimental designer for a personal Habits app.\n"
+        f"User wants to improve: {goal_text.strip()[:400]}{preset_line}\n\n"
+        "Existing user metrics (REUSE an existing metric_key whenever it fits!):\n"
+        + ("\n".join(existing_m_lines) or "- None")
+        + "\n\nAvailable Health Tracker auto-sync fields (set metric_source='health' & metric_health_field when connected & relevant):\n"
+        + "\n".join(health_lines)
+        + "\n\nCurrently ACTIVE experiments (check for confounding!):\n"
+        + ("\n".join(active_lines) or "- None")
+        + f"\nAlready kept Habits (do NOT duplicate): {', '.join(habit_titles) or 'None'}\n"
+        + f"Archived / rejected (NEVER suggest): {', '.join(archived_titles) or 'None'}\n"
+        + f"Recent notes:\n{notes_txt}\n\n"
+        "Design rules:\n"
+        "- Propose 3 concrete, distinct, realistic options ranked from highest expected leverage / lowest friction first.\n"
+        "- Honestly classify `kind`:\n"
+        "  - `'lever'`: daily habit, timing rule, cutoff, or supplement/med schedule measured against an outcome metric with proper lag (`metric_lag_days: 1` for evening actions affecting next-morning sleep/restedness, else `0`).\n"
+        "  - `'tactic'`: in-the-moment tool (e.g. brown noise, 2-min start, breathing reset) judged directly by Helped/Meh/Didn't rather than noisy daily averages.\n"
+        "- Set `track_time: true` when clock timing matters (supplements, meds, caffeine cutoff, bedtime, morning sunlight).\n"
+        "- Prefer reusing an existing `metric_key` or an auto-synced Health metric (`sleep_hours`, `awakenings`, `hrv_ms`, `resting_hr`, `active_min`) so the user barely has to log manually.\n"
+        "- For a new manual 1-3 tap bar, choose crisp 1-word labels for `metric_opt_1`/`metric_opt_2`/`metric_opt_3` (e.g. Foggy / Okay / Sharp).\n"
+        "- If an active experiment already targets the same metric, explain the potential confounding concisely in `confounding_note`.\n"
+        "- Keep `suggested_reminder_time` in 24h `HH:MM` format (or empty string if no reminder fits). Keep titles 3–6 words and `rule_text` 1 clear sentence."
+    )
+
+
+def normalize_designed_experiment(
+    raw: Any,
+    *,
+    existing_metrics: list[dict[str, Any]],
+    health_bridge_configured: bool,
+    active_experiments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ExtractionError("Model returned an invalid experiment design.", status_code=502)
+    raw_opts = raw.get("options")
+    if not isinstance(raw_opts, list) or not raw_opts:
+        raise ExtractionError("Model returned no experiment design options.", status_code=502)
+
+    existing_by_key = {str(m["key"]): m for m in existing_metrics if m.get("key")}
+    active_targets = {
+        str(e.get("target_metric") or ""): str(e.get("title") or "")
+        for e in active_experiments
+        if e.get("status") == "active" and e.get("target_metric")
+    }
+    hhmm_re = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+    options: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    for item in raw_opts[:4]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()[:120]
+        if not title or title.lower() in seen_titles:
+            continue
+        seen_titles.add(title.lower())
+
+        rule_text = str(item.get("rule_text") or title).strip()[:300]
+        why = str(item.get("why_it_helps") or "").strip()[:320]
+        kind = str(item.get("kind") or "lever").strip().lower()
+        if kind not in {"lever", "tactic"}:
+            kind = "lever"
+        effort = str(item.get("effort") or "low").strip().lower()
+        if effort not in {"low", "medium", "high"}:
+            effort = "low"
+        try:
+            target_days = max(5, min(21, int(item.get("target_days") or 7)))
+        except (TypeError, ValueError):
+            target_days = 7
+        rem_time = str(item.get("suggested_reminder_time") or "").strip()
+        if not hhmm_re.match(rem_time):
+            rem_time = ""
+
+        raw_mkey = slugify_tag(str(item.get("metric_key") or item.get("metric_label") or "focus")) or "focus"
+        raw_hf = str(item.get("metric_health_field") or "").strip().lower()
+        if raw_hf not in HEALTH_BRIDGE_METRICS or not health_bridge_configured:
+            raw_hf = ""
+        if raw_mkey in existing_by_key:
+            m_spec = {**existing_by_key[raw_mkey], "is_existing": True}
+        else:
+            use_health = bool(raw_hf and str(item.get("metric_source") or "").lower() == "health")
+            hm = HEALTH_BRIDGE_METRICS.get(raw_hf) if use_health else None
+            m_type = "number" if (use_health or str(item.get("metric_type") or "") == "number") else "scale_1_3"
+            cand = {
+                "key": raw_hf if use_health else raw_mkey,
+                "label": str(item.get("metric_label") or (hm["label"] if hm else raw_mkey.replace("_", " ").title()))[:24],
+                "type": m_type,
+                "unit": str(item.get("metric_unit") or (hm["unit"] if hm else ""))[:12],
+                "direction": str(item.get("metric_direction") or (hm["direction"] if hm else "higher")),
+                "lag_days": int(item.get("metric_lag_days") if item.get("metric_lag_days") is not None else (hm["lag_days"] if hm else 0)),
+                "source": "health" if use_health else "manual",
+                "health_field": raw_hf if use_health else "",
+                "options": {
+                    "1": str(item.get("metric_opt_1") or "Low").strip()[:20] or "Low",
+                    "2": str(item.get("metric_opt_2") or "Okay").strip()[:20] or "Okay",
+                    "3": str(item.get("metric_opt_3") or "High").strip()[:20] or "High",
+                },
+                "enabled": True,
+            }
+            norm_m = normalize_metric(cand)
+            if norm_m is None:
+                norm_m = next(iter(existing_by_key.values()), None) or normalize_metric({"key": "focus", "label": "Focus"})
+            assert norm_m is not None
+            m_spec = {**norm_m, "is_existing": norm_m["key"] in existing_by_key}
+
+        overlap_title = active_targets.get(m_spec["key"], "")
+        opt_confound = (
+            f"Overlaps active trial \"{overlap_title}\" on {m_spec['label']}."
+            if (kind == "lever" and overlap_title)
+            else ""
+        )
+        options.append(
+            {
+                "title": title,
+                "rule_text": rule_text,
+                "why_it_helps": why,
+                "kind": kind,
+                "effort": effort,
+                "target_days": target_days,
+                "track_time": bool(item.get("track_time")),
+                "suggested_reminder_time": rem_time,
+                "metric": m_spec,
+                "confounding_warning": opt_confound,
+            }
+        )
+        if len(options) >= 3:
+            break
+
+    if not options:
+        raise ExtractionError("Could not build valid experiment options.", status_code=502)
+
+    top_confound = str(raw.get("confounding_note") or "").strip()[:240]
+    if not top_confound:
+        top_confound = next((o["confounding_warning"] for o in options if o["confounding_warning"]), "")
+
+    return {
+        "summary": str(raw.get("summary") or "Pick the easiest trial below to start testing.").strip()[:240],
+        "confounding_note": top_confound,
+        "options": options,
+    }
+
+
+def design_experiment_locally(
+    *,
+    goal_text: str,
+    preset_hint: str,
+    existing_metrics: list[dict[str, Any]],
+    health_bridge_configured: bool,
+    active_experiments: list[dict[str, Any]],
+    exclude_titles: set[str] | None = None,
+) -> dict[str, Any]:
+    """Deterministic local experiment designer fallback when Gemini API key is unavailable."""
+    hay = f"{preset_hint} {goal_text}".lower()
+    if preset_hint in PRESETS and preset_hint != "custom":
+        chosen_preset = preset_hint
+    elif any(w in hay for w in ("sleep", "insomnia", "bed", "wake", "rested", "night", "3am", "nap")):
+        chosen_preset = "sleep"
+    elif any(w in hay for w in ("energy", "mood", "slump", "stress", "calm", "tired", "fatigue", "afternoon")):
+        chosen_preset = "energy"
+    else:
+        chosen_preset = "focus"
+
+    p = PRESETS[chosen_preset]
+    excl = {t.lower() for t in (exclude_titles or set())}
+    existing_by_key = {str(m["key"]): m for m in existing_metrics if m.get("key")}
+    preset_metrics_by_key = {m["key"]: dict(m) for m in (p.get("metrics") or [])}
+    active_targets = {
+        str(e.get("target_metric") or ""): str(e.get("title") or "")
+        for e in active_experiments
+        if e.get("status") == "active" and e.get("target_metric")
+    }
+
+    options: list[dict[str, Any]] = []
+    for idea in p.get("starter_ideas") or []:
+        if str(idea["title"]).lower() in excl:
+            continue
+        tm_key = str(idea.get("target_metric") or "focus")
+        if tm_key in existing_by_key:
+            m_spec = {**existing_by_key[tm_key], "is_existing": True}
+        elif tm_key in preset_metrics_by_key:
+            m_base = dict(preset_metrics_by_key[tm_key])
+            if health_bridge_configured and tm_key in HEALTH_BRIDGE_METRICS and m_base.get("type") == "number":
+                m_base["source"] = "health"
+                m_base["health_field"] = tm_key
+            m_spec = {**m_base, "is_existing": False}
+        else:
+            fallback_m = next(iter(existing_by_key.values()), None) or dict(
+                (p.get("metrics") or [PRESETS["focus"]["metrics"][0]])[0]
+            )
+            m_spec = {**fallback_m, "is_existing": fallback_m["key"] in existing_by_key}
+
+        overlap_title = active_targets.get(m_spec["key"], "")
+        opt_confound = (
+            f"Overlaps active trial \"{overlap_title}\" on {m_spec['label']}."
+            if (idea.get("kind", "lever") == "lever" and overlap_title)
+            else ""
+        )
+        options.append(
+            {
+                "title": idea["title"],
+                "rule_text": idea["rule_text"],
+                "why_it_helps": idea.get("why_it_helps", ""),
+                "kind": str(idea.get("kind") or "lever"),
+                "effort": str(idea.get("effort") or "low"),
+                "target_days": int(idea.get("target_days") or 7),
+                "track_time": bool(idea.get("track_time")),
+                "suggested_reminder_time": "",
+                "metric": m_spec,
+                "confounding_warning": opt_confound,
+            }
+        )
+        if len(options) >= 3:
+            break
+
+    if not options:
+        m_fb = next(iter(existing_by_key.values()), None) or dict(PRESETS["focus"]["metrics"][0])
+        options.append(
+            {
+                "title": goal_text.strip()[:60] or "7-day focused trial",
+                "rule_text": goal_text.strip()[:260] or "Test one concrete change daily for 7 days.",
+                "why_it_helps": "Measures whether one clear change shifts your target metric.",
+                "kind": "lever",
+                "effort": "low",
+                "target_days": 7,
+                "track_time": False,
+                "suggested_reminder_time": "",
+                "metric": {**m_fb, "is_existing": m_fb["key"] in existing_by_key},
+                "confounding_warning": "",
+            }
+        )
+
+    top_confound = next((o["confounding_warning"] for o in options if o["confounding_warning"]), "")
+    return {
+        "summary": f"Starter {p['name'].lower()} designs tailored to your goal.",
+        "confounding_note": top_confound,
+        "options": options,
+    }
+
+
 class FocusExtractor:
     """Direct multimodal Gemini Helium extractor backed by ``toolbox_core.gemini_extract``."""
 
@@ -604,16 +1051,97 @@ class FocusExtractor:
             "model": self.model,
         }
 
+    def generate_experiment_ideas(
+        self,
+        *,
+        goal_preset: str,
+        goal_statement: str,
+        metrics: list[dict[str, Any]],
+        active_titles: list[str],
+        habit_titles: list[str],
+        archived_titles: list[str],
+        recent_notes: list[str],
+        user_hint: str = "",
+    ) -> dict[str, Any]:
+        valid_keys = {str(m["key"]) for m in metrics if m.get("key")}
+        default_key = next((str(m["key"]) for m in metrics if m.get("enabled", True)), "focus")
+        parsed = self._run_extract(
+            system_prompt=_build_generate_ideas_prompt(
+                goal_preset=goal_preset,
+                goal_statement=goal_statement,
+                metrics=metrics,
+                active_titles=active_titles,
+                habit_titles=habit_titles,
+                archived_titles=archived_titles,
+                recent_notes=recent_notes,
+                user_hint=user_hint,
+            ),
+            response_schema=IDEAS_RESPONSE_SCHEMA,
+            snippet_text=user_hint.strip() or goal_statement.strip() or f"Suggest 3 {goal_preset} experiments.",
+            empty_message="Goal context is required.",
+        )
+        return {
+            "ideas": normalize_generated_ideas(
+                parsed,
+                valid_metric_keys=valid_keys,
+                default_metric_key=default_key,
+                goal_preset=goal_preset,
+            ),
+            "model": self.model,
+        }
+
+    def design_experiment(
+        self,
+        *,
+        goal_text: str,
+        preset_hint: str = "",
+        existing_metrics: list[dict[str, Any]],
+        health_bridge_configured: bool,
+        active_experiments: list[dict[str, Any]],
+        habit_titles: list[str],
+        archived_titles: list[str],
+        recent_notes: list[str],
+    ) -> dict[str, Any]:
+        parsed = self._run_extract(
+            system_prompt=_build_design_experiment_prompt(
+                goal_text=goal_text,
+                preset_hint=preset_hint,
+                existing_metrics=existing_metrics,
+                health_bridge_configured=health_bridge_configured,
+                active_experiments=active_experiments,
+                habit_titles=habit_titles,
+                archived_titles=archived_titles,
+                recent_notes=recent_notes,
+            ),
+            response_schema=DESIGN_EXPERIMENT_SCHEMA,
+            snippet_text=goal_text.strip() or f"Design a {preset_hint or 'focus'} experiment.",
+            empty_message="Describe what you want to improve first.",
+        )
+        return {
+            **normalize_designed_experiment(
+                parsed,
+                existing_metrics=existing_metrics,
+                health_bridge_configured=health_bridge_configured,
+                active_experiments=active_experiments,
+            ),
+            "model": self.model,
+        }
+
 
 __all__ = [
     "CHECKIN_TAGS_RESPONSE_SCHEMA",
+    "DESIGN_EXPERIMENT_SCHEMA",
     "EXPERIMENT_RESPONSE_SCHEMA",
     "FocusExtractor",
     "HELIUM_MODEL",
+    "IDEAS_RESPONSE_SCHEMA",
     "MAX_EXTRACT_BYTES",
     "MED_RESPONSE_SCHEMA",
+    "design_experiment_locally",
     "match_checkin_tags_locally",
+    "normalize_designed_experiment",
     "normalize_extracted_checkin_tags",
     "normalize_extracted_experiment",
     "normalize_extracted_medication",
+    "normalize_generated_ideas",
 ]

@@ -78,7 +78,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
     shortcuts: [
       { keys: ["Ctrl/⌘", ".", "or", "A"], description: "Toggle AI Health Advisor" },
       { keys: ["/"], description: "Focus Quick Omni-Log" },
-      { keys: ["1", "–", "5"], description: "Switch section tabs" },
+      { keys: ["1", "–", "4"], description: "Switch section tabs" },
       { keys: [","], description: "Open Settings" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
       { keys: ["?"], description: "Toggle shortcuts help" },
@@ -97,7 +97,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       focusSearch();
       return;
     }
-    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
+    if (/^[1-4]$/.test(e.key) && typeof onTabIndex === "function") {
       e.preventDefault();
       onTabIndex(Number(e.key) - 1);
     }

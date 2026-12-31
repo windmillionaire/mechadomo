@@ -152,47 +152,38 @@ def test_streamlined_log_ui_width_day_arc_and_experiments_badge_contract(tmp_pat
     client = TestClient(app)
 
     html = client.get("/").text
-    # 1. Quick Log has 3 customizable dimensions + Record button + Daily Check-In trigger
-    assert 'id="capture-heading"' in html
+    # 1. Decisions-style topbar slider (Experiments | Habits) + Guided Design Wizard + Daily Check-In
+    assert 'id="nav-switch"' in html
+    assert 'data-nav="experiments"' in html
+    assert 'data-nav="habits"' in html
+    assert 'id="panel-experiments"' in html
+    assert 'id="panel-detail"' in html
+    assert 'id="panel-habits"' in html
+    assert 'id="design-exp-dialog"' in html
     assert 'id="open-daily-checkin-btn"' in html
-    assert 'id="pulse-submit-btn"' in html
-    assert "><span>Record</span></button>" in html
 
-    # 2. Medications lives in its own standalone card underneath Quick Log (not inside pulse-form)
-    assert 'id="meds-card"' in html
-    assert 'id="pulse-med-fieldset"' not in html
-    assert html.index('id="pulse-form"') < html.index('id="meds-card"') < html.index('id="day-arc-card"')
+    # 2. Retired clinical / 5-tab blocks removed from Habits shell
+    assert 'id="meds-card"' not in html
+    assert 'id="day-arc-card"' not in html
+    assert 'id="panel-doctor"' not in html
+    assert 'id="panel-setup"' not in html
+    assert 'id="med-dialog"' not in html
 
-    # 3. Tags wall moved off Quick Log into Daily Check-In modal
-    assert 'id="pulse-tags-fieldset"' not in html
+    # 3. Daily Check-In modal with AI auto-tagging + inline tag add
     assert 'id="daily-checkin-dialog"' in html
-    assert 'id="daily-checkin-text"' in html
-
-    # 4. Active experiments removed from top of Log tab
-    assert 'id="active-exp-container"' not in html
-
-    # 5. Today's entries simplified (no arrows, date picker, or Search & Filter clutter)
-    assert 'id="prev-day-btn"' not in html
-    assert 'id="next-day-btn"' not in html
-    assert 'id="timeline-date-jump"' not in html
-    assert 'id="timeline-filter-bar"' not in html
-    assert 'id="timeline-context-bar"' in html
+    assert 'id="daily-checkin-note"' in html
+    assert 'id="checkin-new-tag-input"' in html
 
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
-    # Desktop width matches Decisions (calc(860px + 2.5rem), no narrow 720px Log cap)
+    # Desktop width matches Decisions (calc(860px + 2.5rem), no narrow 720px cap)
     assert "max-inline-size: calc(860px + 2.5rem);" in css
     assert "max-inline-size: 720px;" not in css
-    # Day-Arc band label halo & interactive legend toggles (no top mg dose pill clutter)
-    assert ".arc-dose-pill-bg" not in css
-    assert ".legend-toggle" in css
-    assert "paint-order: stroke;" in css
 
     charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
-    assert "placeLaneLabels" in charts_js
-    assert "hidesUnderNow" in charts_js
-    assert "extractDoseShortLabel" not in charts_js
-    assert 'drawArcSeries("energy"' in charts_js
+    assert "renderScaleTrendChart" in charts_js
+    assert "renderContinuousChart" in charts_js
+    assert "overlapDates" in charts_js
 
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     assert "needsTodayCheckin" in app_js

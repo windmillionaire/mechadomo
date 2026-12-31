@@ -35,11 +35,16 @@ def test_experiment_dealer_and_full_lifecycle(tmp_path: Path) -> None:
     ).json()["experiment"]
     exp_id = created["id"]
 
-    # Check in 4 days -> ready for verdict
+    # Check in 4 days mid-trial -> NOT ready for verdict until trial window finishes
     for d in ("2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"):
         r = client.put(f"/api/experiments/{exp_id}/checkin", json={"local_date": d, "status": "done"})
         assert r.status_code == 200
 
+    dash_mid = client.get("/api/dashboard?today=2026-12-22").json()
+    exp_mid = next(e for e in dash_mid["analytics"]["experiments"] if e["id"] == exp_id)
+    assert exp_mid["ready_for_verdict"] is False
+
+    # On final day of 7-day trial (day 7) -> ready for verdict
     dash = client.get("/api/dashboard?today=2026-12-24").json()
     exp_view = next(e for e in dash["analytics"]["experiments"] if e["id"] == exp_id)
     assert exp_view["ready_for_verdict"] is True
@@ -78,8 +83,10 @@ def test_active_experiment_partial_backfill_streak_days_remaining_and_impact(tmp
     ).json()["experiment"]
     eid = exp["id"]
 
-    # Seed focus/mood pulses on both on-days and off-days for live impact preview
+    # Seed focus/mood pulses on 4 on-days and 4 off-days for honest noise-guarded impact
     for d, focus, mood in (
+        ("2026-12-16", 1, 1),
+        ("2026-12-17", 1, 1),
         ("2026-12-18", 1, 1),
         ("2026-12-19", 1, 2),
         ("2026-12-20", 3, 3),
@@ -115,8 +122,9 @@ def test_active_experiment_partial_backfill_streak_days_remaining_and_impact(tmp
     assert e1["done_dates"] == ["2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23"]
     assert e1["partial_dates"] == ["2026-12-21"]
     assert e1["impact"]["sufficient"] is True
-    assert e1["impact"]["focus_on"] == 2.75
-    assert e1["impact"]["focus_off"] == 1.0
+    assert e1["impact"]["status"] == "positive"
+    assert e1["impact"]["on_avg"] == 2.75
+    assert e1["impact"]["off_avg"] == 1.0
 
     # Mark today partial -> streak increments to 5
     assert client.put(
@@ -147,91 +155,40 @@ def test_active_experiment_partial_backfill_streak_days_remaining_and_impact(tmp
     assert e4["current_streak"] == 4
 
 
-def test_pattern_matched_lab_deck_recommendations(tmp_path: Path) -> None:
+def test_preset_scoped_lab_deck_prioritizes_custom_ideas(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     app = create_focus_app(cfg)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    vyv = client.post(
-        "/api/medications",
-        json={"name": "Vyvanse", "dose": "30mg", "med_type": "stimulant"},
-    ).json()["medication"]
+    # Switch to Sleep preset -> starter deck deals Sleep-specific starter ideas
+    assert client.patch("/api/metrics", json={"goal_preset": "sleep", "apply_preset": True}).status_code == 200
+    sleep_deal = client.get("/api/catalog/deal?count=3&today=2026-12-24").json()["items"]
+    assert len(sleep_deal) == 3
+    assert all(i["preset"] == "sleep" for i in sleep_deal)
 
-    # Seed signals:
-    # - 4 med + caffeine days with low mood, phone_spiral, and afternoon crashes
-    # - 4 med + no-caffeine days with high mood/focus (clean baseline)
-    for d in ("2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"):
-        assert client.post(
-            "/api/pulses",
-            json={
-                "local_date": d,
-                "occurred_at": f"{d}T08:30:00+00:00",
-                "time_label": "08:30",
-                "focus": 1,
-                "mood": 1,
-                "energy": 3,
-                "med_events": [{"med_id": vyv["id"], "event": "took_med"}],
-                "tags": ["caffeine", "phone_spiral"],
-            },
-        ).status_code == 200
-        assert client.post(
-            "/api/pulses",
-            json={
-                "local_date": d,
-                "occurred_at": f"{d}T15:00:00+00:00",
-                "time_label": "15:00",
-                "focus": 1,
-                "mood": 1,
-                "energy": 1,
-                "med_events": [{"med_id": vyv["id"], "event": "crash"}],
-            },
-        ).status_code == 200
+    # Custom/AI ideas are always dealt ahead of built-in starter ideas
+    custom = client.post(
+        "/api/catalog/ideas",
+        json={
+            "title": "Cool bedroom to 66F",
+            "rule_text": "Drop thermostat 1 hour before bed.",
+            "kind": "lever",
+            "target_metric": "sleep_hours",
+            "effort": "low",
+        },
+    ).json()["idea"]
+    with_custom = client.get("/api/catalog/deal?count=3&today=2026-12-24").json()["items"]
+    assert with_custom[0]["key"] == custom["key"]
+    assert with_custom[0]["is_custom"] is True
 
-    for d in ("2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23"):
-        assert client.post(
-            "/api/pulses",
-            json={
-                "local_date": d,
-                "occurred_at": f"{d}T08:30:00+00:00",
-                "time_label": "08:30",
-                "focus": 3,
-                "mood": 3,
-                "energy": 2,
-                "med_events": [{"med_id": vyv["id"], "event": "took_med"}],
-                "tags": ["ate_protein"],
-            },
-        ).status_code == 200
-
-    deal = client.get(
-        "/api/catalog/deal?goal=all&effort=low_medium&count=3&today=2026-12-24&window_days=30"
-    ).json()
-    items = deal["items"]
-    assert len(items) == 3
-    keys = [i["key"] for i in items]
-    # Top matched recommendations should surface ahead of alphabetical defaults
-    assert "no_caffeine_with_meds" in keys
-    assert "phone_other_room_20m" in keys
-    assert all(i.get("match_reason", "").startswith("Matched:") for i in items)
-
-    # Goal-scoped meds deal surfaces crash & caffeine matched experiments
-    meds_deal = client.get(
-        "/api/catalog/deal?goal=meds&effort=low_medium&count=3&today=2026-12-24&window_days=30"
-    ).json()["items"]
-    meds_keys = [i["key"] for i in meds_deal]
-    assert meds_keys[0] == "no_caffeine_with_meds"
-    assert "afternoon_water_snack" in meds_keys
-    assert all(i.get("match_reason", "").startswith("Matched:") for i in meds_deal)
-
-    # Starting a matched experiment excludes it from future deals
+    # Starting an idea excludes it from future deals
     assert client.post(
         "/api/experiments",
-        json={"catalog_key": "no_caffeine_with_meds", "start_date": "2026-12-24"},
+        json={"catalog_key": custom["key"], "start_date": "2026-12-24"},
     ).status_code == 200
-    after = client.get(
-        "/api/catalog/deal?goal=meds&effort=low_medium&count=3&today=2026-12-24&window_days=30"
-    ).json()["items"]
-    assert all(i["key"] != "no_caffeine_with_meds" for i in after)
+    after = client.get("/api/catalog/deal?count=3&today=2026-12-24").json()["items"]
+    assert all(i["key"] != custom["key"] for i in after)
 
 
 def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: Path) -> None:
@@ -350,14 +307,14 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
 
     assert "btn btn-icon icon-btn" not in html
     assert "@layer app" in css
-    assert 'id="med-mode-toggle"' in html
-    assert 'id="exp-mode-toggle"' in html
-    assert 'id="pulse-form"' in html
+    assert 'id="custom-exp-kind"' in html
+    assert 'id="design-exp-dialog"' in html
+    assert 'id="nav-switch"' in html
     assert "<!-- TOOLBOX_UI_HEAD -->" in html
     assert 'href="/static/styles.css"' in html
     assert 'src="/static/app.js"' in html
-    patterns_js = (static_dir / "js" / "views" / "patterns.js").read_text(encoding="utf-8")
-    assert 'from "../../charts.js"' in patterns_js
+    experiments_js = (static_dir / "js" / "views" / "experiments.js").read_text(encoding="utf-8")
+    assert 'from "../../charts.js"' in experiments_js
     assert "?v=" not in html
     assert "?v=" not in app_js
     for js_file in static_dir.rglob("*.js"):
@@ -367,7 +324,7 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
     assert sw_resp.status_code == 200
     assert "/static/v/" in sw_resp.text
     assert "/js/advisor.js" in sw_resp.text
-    assert "/js/views/patterns.js" in sw_resp.text
+    assert "/js/views/experiments.js" in sw_resp.text
     assert "/_toolbox/ui/v/" in sw_resp.text
 
 
@@ -388,8 +345,8 @@ def test_experiment_matched_7d_pre_trial_baseline_and_fallback(tmp_path: Path) -
             == 200
         )
 
-    # 2. Seed 3 days in the matched 7-day pre-trial window (2026-12-13..2026-12-19) with low scores (1/1/2)
-    for d in ("2026-12-14", "2026-12-16", "2026-12-19"):
+    # 2. Seed 4 days in the pre-trial baseline window (2026-12-10..2026-12-19) with low scores (1/1/2)
+    for d in ("2026-12-14", "2026-12-15", "2026-12-16", "2026-12-19"):
         assert (
             client.post(
                 "/api/pulses",
@@ -398,12 +355,12 @@ def test_experiment_matched_7d_pre_trial_baseline_and_fallback(tmp_path: Path) -
             == 200
         )
 
-    # 3. Start experiment on 2026-12-20 and log 3 done days with high scores (3/3/3)
+    # 3. Start experiment on 2026-12-20 and log 4 done days with high scores (3/3/3)
     exp = client.post(
         "/api/experiments",
         json={"title": "Morning walk", "rule_text": "10m walk", "start_date": "2026-12-20", "target_days": 7},
     ).json()["experiment"]
-    for d in ("2026-12-20", "2026-12-21", "2026-12-22"):
+    for d in ("2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23"):
         assert (
             client.post(
                 "/api/pulses",
@@ -416,8 +373,7 @@ def test_experiment_matched_7d_pre_trial_baseline_and_fallback(tmp_path: Path) -
             == 200
         )
 
-    # 4. Also create a second experiment starting 2026-12-05 whose 7d pre-trial window (Nov 28..Dec 4)
-    #    Wait: pick start_date 2026-12-08 so pre-trial [Dec 1..Dec 7] has 0 logged days -> fallback!
+    # 4. Experiment with <4 on-days reports honest 'gathering' status rather than noisy stats
     exp_fb = client.post(
         "/api/experiments",
         json={"title": "No phone before noon", "rule_text": "Phone away", "start_date": "2026-12-08", "target_days": 7},
@@ -440,33 +396,23 @@ def test_experiment_matched_7d_pre_trial_baseline_and_fallback(tmp_path: Path) -
     dash = client.get("/api/dashboard?today=2026-12-24&window_days=30").json()
     exps_by_id = {e["id"]: e for e in dash["analytics"]["experiments"]}
 
-    # Matched 7-day pre-trial debrief uses ONLY 2026-12-13..2026-12-19 (focus_off == 1.0, not diluted!)
+    # Pre-trial baseline uses 2026-12-10..2026-12-19 (off_avg == 1.0, not diluted by Nov days!)
     m_imp = exps_by_id[exp["id"]]["impact"]
     assert m_imp["sufficient"] is True
-    assert m_imp["baseline_mode"] == "pre_trial_7d"
-    assert m_imp["baseline_label"] == "Pre-trial 7d"
-    assert m_imp["baseline_start"] == "2026-12-13"
-    assert m_imp["baseline_end"] == "2026-12-19"
-    assert m_imp["pre_trial_days"] == 3
-    assert m_imp["off_days"] == 3
-    assert m_imp["on_days"] == 3
-    assert m_imp["focus_on"] == 3.0
-    assert m_imp["focus_off"] == 1.0
-    assert m_imp["focus_delta"] == 2.0
-    assert m_imp["mood_delta"] == 2.0
-    assert m_imp["energy_delta"] == 1.0
+    assert m_imp["status"] == "positive"
+    assert m_imp["baseline_label"] == "Pre-trial baseline"
+    assert m_imp["off_days"] == 4
+    assert m_imp["on_days"] == 4
+    assert m_imp["on_avg"] == 3.0
+    assert m_imp["off_avg"] == 1.0
+    assert m_imp["delta"] == 2.0
     assert exps_by_id[exp["id"]]["target_end_date"] == "2026-12-26"
 
-    # Insufficient pre-trial window (<2 days) falls back cleanly to non-done days with explicit label
+    # Fewer than 4 paired days stays honestly in gathering state
     fb_imp = exps_by_id[exp_fb["id"]]["impact"]
-    assert fb_imp["sufficient"] is True
-    assert fb_imp["baseline_mode"] == "all_off_days"
-    assert fb_imp["baseline_label"] == "Non-done days"
-    assert fb_imp["baseline_start"] == ""
-    assert fb_imp["baseline_end"] == ""
-    assert fb_imp["pre_trial_days"] == 0
+    assert fb_imp["sufficient"] is False
+    assert fb_imp["status"] == "gathering"
     assert fb_imp["on_days"] == 2
-    assert fb_imp["off_days"] >= 4
 
 
 def test_extend_experiment_endpoint_overdue_isolation_and_markup(tmp_path: Path) -> None:
@@ -480,16 +426,16 @@ def test_extend_experiment_endpoint_overdue_isolation_and_markup(tmp_path: Path)
     login_as(client, cfg, "admin@example.com")
 
     today = date.today()
-    start_recent = (today - timedelta(days=5)).isoformat()
+    start_complete = (today - timedelta(days=6)).isoformat()
     exp = client.post(
         "/api/experiments",
-        json={"title": "Desk stretch", "rule_text": "Stretch 5m", "start_date": start_recent, "target_days": 7},
+        json={"title": "Desk stretch", "rule_text": "Stretch 5m", "start_date": start_complete, "target_days": 7},
     ).json()["experiment"]
     eid = exp["id"]
 
-    # Check in 5 days so experiment is ready_for_verdict
+    # Check in 5 days across a completed 7-day trial window -> ready_for_verdict is True
     for offset in range(5):
-        day = (today - timedelta(days=5 - offset)).isoformat()
+        day = (today - timedelta(days=6 - offset)).isoformat()
         assert (
             client.put(f"/api/experiments/{eid}/checkin", json={"local_date": day, "status": "done"}).status_code
             == 200
@@ -506,14 +452,14 @@ def test_extend_experiment_endpoint_overdue_isolation_and_markup(tmp_path: Path)
     ext_body = ext.json()
     assert ext_body["extended_by"] == 7
     assert ext_body["experiment"]["target_days"] == 14
-    expected_end = (date.fromisoformat(start_recent) + timedelta(days=13)).isoformat()
+    expected_end = (date.fromisoformat(start_complete) + timedelta(days=13)).isoformat()
     assert ext_body["target_end_date"] == expected_end
 
     dash_after = client.get(f"/api/dashboard?today={today.isoformat()}").json()
     e_after = next(e for e in dash_after["analytics"]["experiments"] if e["id"] == eid)
     assert e_after["target_days"] == 14
     assert e_after["target_end_date"] == expected_end
-    assert e_after["days_remaining"] == 8
+    assert e_after["days_remaining"] == 7
     assert e_after["ready_for_verdict"] is False
 
     # Overdue experiment (started 20 days ago, target_days=7) extends from elapsed_days (21) + 7 = 28
@@ -544,4 +490,4 @@ def test_extend_experiment_endpoint_overdue_isolation_and_markup(tmp_path: Path)
     html = client.get("/").text
     assert 'id="verdict-dialog"' in html
     assert 'id="verdict-extend-btn"' in html
-    assert "Extend +7d" in html
+    assert "Keep testing (+7d)" in html

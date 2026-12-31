@@ -1,6 +1,6 @@
 /* Health Tracker — Today Tab Views & Quick Actions */
 
-import { focusIfFinePointer, makeUiIcon, scrollIntoViewSafe, showToast, tbIcon } from "toolbox-ui";
+import { focusIfFinePointer, makeUiIcon, scrollIntoViewSafe, showToast } from "toolbox-ui";
 import { startOrOpenDailyCheckin } from "../advisor.js";
 import { apiJson, loadAllData } from "../api.js";
 import {
@@ -10,51 +10,14 @@ import {
   endAppBusy,
   localIsoDate,
   localIsoDatetime,
-  setButtonBusy,
   setChipBusy,
-  weekdayMetaForIso,
 } from "../dom.js";
 import {
-  formatHabitTimingLine,
   formatQuickRepeatMeta,
   formatSignedInt,
   formatWeight,
   formatWeightDelta,
 } from "../format.js";
-import { AUTO_RULE_LABELS, state } from "../state.js";
-
-export function renderRegressionWatch(alerts) {
-  const card = $("regression-watch-card");
-  const list = $("regression-watch-list");
-  list.replaceChildren();
-  if (!alerts.length) {
-    card.hidden = true;
-    return;
-  }
-  card.hidden = false;
-  for (const al of alerts) {
-    const row = document.createElement("div");
-    row.className = "regression-row";
-    const left = document.createElement("div");
-    left.className = "regression-copy";
-    const strong = document.createElement("strong");
-    strong.textContent = al.title;
-    const msg = document.createElement("div");
-    msg.className = "muted";
-    msg.style.fontSize = "0.82rem";
-    msg.textContent = al.message;
-    left.append(strong, msg);
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-ok btn-sm";
-    btn.textContent = "Mark Done";
-    btn.setAttribute("aria-label", `Mark "${al.title}" done today`);
-    btn.addEventListener("click", () => toggleInterventionToday(al.intervention_id, "done", btn));
-    row.append(left, btn);
-    list.append(row);
-  }
-}
 
 export async function quickLogEntryAgain(template, triggerBtn = null) {
   if (!template?.title) return;
@@ -393,11 +356,6 @@ export function renderKpis(kpis, prof) {
       val: kpis.today_kcal_est ? `~${kpis.today_kcal_est} kcal` : "—",
       sub: `~${Math.round(kpis.today_protein_g || 0)}g pro · ~${Math.round(kpis.today_fiber_g || 0)}g fib · ~${kpis.today_sodium_mg || 0}mg Na`,
     },
-    {
-      label: "Active Habits",
-      val: `${kpis.playbook_count || 0} active`,
-      sub: `${kpis.testing_count || 0} testing · ${kpis.regression_count || 0} slipping`,
-    },
   ];
   for (const it of items) {
     const card = document.createElement("div");
@@ -569,236 +527,4 @@ export function renderDailyGuardrails(kpis, interventions, isEmpty) {
     }
     strip.append(cell);
   }
-}
-
-const DOT_STATUS_WORDS = Object.freeze({
-  done: "Done",
-  missed: "Missed",
-  partial: "Partial",
-  on_track: "On track",
-  pre_start: "Before start date",
-  none: "Not logged",
-});
-
-export function buildDots7d(dots, interventionId = "") {
-  const wrap = document.createElement("div");
-  wrap.className = "dots-7d";
-  wrap.title = interventionId ? "Last 7 days adherence — tap any active day to toggle" : "Last 7 days adherence";
-  const todayStr = state.dashboard?.today || localIsoDate();
-
-  for (const d of dots || []) {
-    const cur = d.status || "none";
-    const isToday = d.date === todayStr;
-    const wd = weekdayMetaForIso(d.date);
-    const dayDesc = isToday ? "Today" : wd.short || d.date;
-    const statusWord = DOT_STATUS_WORDS[cur] || cur;
-    const sourceTag = d.source ? ` (${d.source})` : "";
-
-    const col = document.createElement("div");
-    col.className = `dot-day-col${isToday ? " is-today" : ""}`;
-
-    if (cur === "pre_start") {
-      const el = document.createElement("span");
-      el.className = "dot-day pre_start";
-      const tip = `${d.date} (${dayDesc}): Before start date`;
-      el.title = tip;
-      el.setAttribute("aria-label", tip);
-      col.append(el);
-    } else if (interventionId) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const nextStatus =
-        cur === "done"
-          ? "missed"
-          : cur === "missed"
-            ? d.source === "auto"
-              ? "done"
-              : "clear"
-            : "done";
-      const actionDesc = nextStatus === "clear" ? "clear override" : `mark ${nextStatus}`;
-      btn.className = `dot-day dot-day-btn ${cur}${isToday ? " is-today" : ""}`;
-      const tip = `${d.date} (${dayDesc}): ${statusWord}${sourceTag} — tap to ${actionDesc}`;
-      btn.title = tip;
-      btn.setAttribute("aria-label", tip);
-      btn.addEventListener("click", () => toggleInterventionOnDate(interventionId, d.date, nextStatus, btn));
-      col.append(btn);
-    } else {
-      const el = document.createElement("span");
-      el.className = `dot-day ${cur}${isToday ? " is-today" : ""}`;
-      el.title = `${d.date} (${dayDesc}): ${statusWord}${sourceTag}`;
-      col.append(el);
-    }
-
-    const lbl = document.createElement("span");
-    lbl.className = "dot-day-lbl";
-    lbl.setAttribute("aria-hidden", "true");
-    lbl.textContent = isToday ? "Today" : wd.letter;
-    col.append(lbl);
-    wrap.append(col);
-  }
-  return wrap;
-}
-
-export function buildTodayStatusBadge(iv) {
-  const autoDesc =
-    iv.auto_detect_rule && Object.hasOwn(AUTO_RULE_LABELS, iv.auto_detect_rule)
-      ? AUTO_RULE_LABELS[iv.auto_detect_rule]
-      : "today's logs";
-  if (iv.today_status === "on_track") {
-    const b = document.createElement("span");
-    b.className = "pill pill-accent";
-    b.textContent = "On track (Auto)";
-    b.title = `Auto-rule (${autoDesc}) has no violations yet today — tap Done tonight to confirm.`;
-    return b;
-  }
-  if (iv.today_source === "auto" && iv.today_status === "done") {
-    const b = document.createElement("span");
-    b.className = "pill";
-    b.textContent = "Auto-detected";
-    b.title = `Auto-detected as done (${autoDesc}).`;
-    return b;
-  }
-  if (iv.today_source === "auto" && iv.today_status === "missed") {
-    const b = document.createElement("span");
-    b.className = "pill pill-warn";
-    b.textContent = "Auto-flagged";
-    b.title = `Flagged from today's logs (${autoDesc}) — tap Done to override if needed.`;
-    return b;
-  }
-  return null;
-}
-
-export function renderDailyPlaybook(interventions) {
-  const list = $("daily-playbook-list");
-  list.replaceChildren();
-  const pinned = interventions.filter((i) => i.status === "playbook" || i.status === "testing");
-  if (!pinned.length) {
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = "No active habits or experiments.";
-    list.append(p);
-    return;
-  }
-  for (const iv of pinned) {
-    const row = document.createElement("div");
-    row.className = `playbook-item${iv.regression_alert ? " has-regression" : ""}`;
-
-    const top = document.createElement("div");
-    top.className = "habit-row-head";
-
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "habit-row-title";
-    const title = document.createElement("strong");
-    title.textContent = iv.title;
-    const badges = document.createElement("span");
-    badges.className = "habit-row-badges";
-    const badge = document.createElement("span");
-    badge.className = `pill ${iv.status === "playbook" ? "pill-ok" : ""}`;
-    badge.textContent = iv.status === "playbook" ? "Habit" : "Testing";
-    badges.append(badge);
-    const statusBadge = buildTodayStatusBadge(iv);
-    if (statusBadge) badges.append(statusBadge);
-    titleWrap.append(title, badges);
-
-    const actions = document.createElement("div");
-    actions.className = "row-inline habit-row-actions";
-    const isDone = iv.today_status === "done";
-    const isMissed = iv.today_status === "missed";
-    const isManualDone = isDone && iv.today_source === "manual";
-    const isManualMiss = isMissed && iv.today_source === "manual";
-
-    const doneBtn = document.createElement("button");
-    doneBtn.type = "button";
-    doneBtn.className = isDone ? "btn btn-ok btn-sm" : "btn btn-sm";
-    const doneLbl = document.createElement("span");
-    doneLbl.textContent = "Done";
-    if (isDone) {
-      doneBtn.append(tbIcon("check", "sm"), doneLbl);
-    } else {
-      doneBtn.append(doneLbl);
-    }
-    doneBtn.title = isManualDone
-      ? "Marked done manually — tap again to clear override"
-      : iv.today_status === "on_track"
-        ? "Confirm done for today"
-        : "Mark done for today";
-    doneBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done", doneBtn),
-    );
-
-    const missBtn = document.createElement("button");
-    missBtn.type = "button";
-    missBtn.className = isMissed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm";
-    const missLbl = document.createElement("span");
-    missLbl.textContent = "Miss";
-    missBtn.append(missLbl);
-    missBtn.title = isManualMiss
-      ? "Marked missed manually — tap again to clear override"
-      : "Mark missed for today";
-    missBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, isManualMiss ? "clear" : "missed", missBtn),
-    );
-    actions.append(doneBtn, missBtn);
-    top.append(titleWrap, actions);
-
-    const meta = document.createElement("div");
-    meta.className = "habit-meta-row";
-    const leftMeta = document.createElement("div");
-    leftMeta.className = "habit-meta-left";
-    const ruleLine = document.createElement("span");
-    ruleLine.className = "muted";
-    ruleLine.style.fontSize = "0.8rem";
-    ruleLine.textContent = iv.proven_effect_summary || iv.rule_text;
-    const timingLine = document.createElement("span");
-    timingLine.className = "habit-timing-line";
-    timingLine.textContent = formatHabitTimingLine(iv);
-    leftMeta.append(ruleLine, timingLine);
-
-    const rightMeta = document.createElement("div");
-    rightMeta.className = "habit-meta-right";
-    const adhTxt = document.createElement("span");
-    adhTxt.className = "muted num";
-    adhTxt.style.fontSize = "0.78rem";
-    adhTxt.textContent = `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total}`;
-    rightMeta.append(buildDots7d(iv.recent_dots, iv.id), adhTxt);
-    meta.append(leftMeta, rightMeta);
-
-    row.append(top, meta);
-    if (iv.regression_alert) {
-      const warn = document.createElement("div");
-      warn.className = "text-warm regression-alert-line";
-      warn.style.fontSize = "0.8rem";
-      const warnText = document.createElement("span");
-      warnText.textContent = iv.regression_alert.message;
-      warn.append(tbIcon("alert", "sm"), warnText);
-      row.append(warn);
-    }
-    list.append(row);
-  }
-}
-
-export async function toggleInterventionOnDate(id, localDate, status, triggerBtn = null) {
-  const busyTok = beginAppBusy("Updating habit", { immediate: true });
-  const isDot = Boolean(triggerBtn?.classList?.contains("dot-day-btn"));
-  if (isDot) triggerBtn.disabled = true;
-  else if (triggerBtn) setButtonBusy(triggerBtn, true, "Saving…");
-  try {
-    await apiJson(`/api/interventions/${id}/checkin`, {
-      method: "POST",
-      body: JSON.stringify({ local_date: localDate, status }),
-    });
-    const label = status === "clear" ? "Cleared" : `Marked ${status}`;
-    showToast(`${localDate}: ${label}`, { tone: status === "done" ? "ok" : "info" });
-    await loadAllData();
-  } catch (err) {
-    showToast(`Could not update habit check-in: ${err.message}`, { tone: "danger" });
-  } finally {
-    if (isDot && triggerBtn?.isConnected) triggerBtn.disabled = false;
-    else if (triggerBtn?.isConnected) setButtonBusy(triggerBtn, false);
-    endAppBusy(busyTok);
-  }
-}
-
-export async function toggleInterventionToday(id, status, triggerBtn = null) {
-  await toggleInterventionOnDate(id, activeTodayIso(), status, triggerBtn);
 }

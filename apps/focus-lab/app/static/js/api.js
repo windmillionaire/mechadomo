@@ -1,6 +1,31 @@
 import { showToast } from "./dom.js";
 import { localDateIso, tzHeaders } from "./format.js";
 
+function formatApiErrorDetail(detail) {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const msg = item.msg || item.message || "";
+          const loc = Array.isArray(item.loc)
+            ? item.loc.filter((p) => p !== "body").join(".")
+            : "";
+          return loc && msg ? `${loc}: ${msg}` : msg;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("; ");
+  }
+  if (typeof detail === "object") {
+    return String(detail.message || detail.msg || "");
+  }
+  return String(detail);
+}
+
 export async function apiJson(url, options = {}) {
   /** @type {RequestInit} */
   const opts = {
@@ -11,8 +36,12 @@ export async function apiJson(url, options = {}) {
   const resp = await fetch(url, opts);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    const msg =
+      formatApiErrorDetail(data.detail) ||
+      formatApiErrorDetail(data.error) ||
+      `Request failed (${resp.status})`;
     /** @type {any} */
-    const err = new Error(data.detail || data.error || `Request failed (${resp.status})`);
+    const err = new Error(msg);
     err.status = resp.status;
     throw err;
   }

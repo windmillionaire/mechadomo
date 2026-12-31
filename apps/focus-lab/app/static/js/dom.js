@@ -42,7 +42,9 @@ export function showToast(message, /** @type {any} */ opts = {}) {
 }
 
 export function wireDialogs() {
-  for (const dialog of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll("dialog.tb-dialog"))) {
+  for (const dialog of /** @type {NodeListOf<HTMLDialogElement>} */ (
+    document.querySelectorAll("dialog.tb-dialog")
+  )) {
     attachBackdropDismiss(dialog);
   }
 }
@@ -70,14 +72,15 @@ export function syncSuiteMenu(suite = null, user = null) {
   }
 }
 
-export function wireFocusShortcuts({ onTabIndex, focusSearch }) {
+export function wireFocusShortcuts({ onTabIndex, onNewExperiment, focusSearch }) {
   const shortcutsCtl = initShortcutsDialog({
     appShell: $("app-shell"),
     title: "Keyboard Shortcuts",
     shortcuts: [
       { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Advisor (or A)" },
-      { keys: ["1", "–", "5"], description: "Switch sections" },
-      { keys: ["/"], description: "Add note / focus chat" },
+      { keys: ["1", "2"], description: "Switch Experiments / Habits" },
+      { keys: ["N"], description: "New Experiment / Habit" },
+      { keys: ["/"], description: "Daily Check-In / focus chat" },
       { keys: [","], description: "Open Settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer or dialog" },
@@ -90,12 +93,17 @@ export function wireFocusShortcuts({ onTabIndex, focusSearch }) {
     if (isTypingTarget(e.target)) return;
     if (document.querySelector("dialog:modal")) return;
 
+    if ((e.key === "n" || e.key === "N") && typeof onNewExperiment === "function") {
+      e.preventDefault();
+      onNewExperiment();
+      return;
+    }
     if (e.key === "/" && typeof focusSearch === "function") {
       e.preventDefault();
       focusSearch();
       return;
     }
-    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
+    if (/^[1-2]$/.test(e.key) && typeof onTabIndex === "function") {
       e.preventDefault();
       onTabIndex(Number(e.key) - 1);
     }

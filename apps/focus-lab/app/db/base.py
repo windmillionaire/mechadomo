@@ -117,12 +117,72 @@ def _migrate_v5_reminders(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v6_habits_metrics_and_trials(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "user_profile",
+        (
+            ("goal_preset", "TEXT NOT NULL DEFAULT 'focus'"),
+            ("goal_statement", "TEXT NOT NULL DEFAULT ''"),
+            ("metrics_config_json", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "experiments",
+        (
+            ("kind", "TEXT NOT NULL DEFAULT 'lever'"),
+            ("target_metric", "TEXT NOT NULL DEFAULT ''"),
+            ("track_time", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "experiment_checkins",
+        (
+            ("helpful", "TEXT NOT NULL DEFAULT ''"),
+            ("logged_time", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "catalog_ideas",
+        (
+            ("kind", "TEXT NOT NULL DEFAULT 'lever'"),
+            ("target_metric", "TEXT NOT NULL DEFAULT ''"),
+            ("track_time", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    )
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS metric_values (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            local_date TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            metric_key TEXT NOT NULL,
+            value_num REAL NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_metric_values_user_date
+            ON metric_values(user_id, local_date DESC, metric_key);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_values_health_unique
+            ON metric_values(user_id, local_date, metric_key, source)
+            WHERE source = 'health';
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "push_reminders_tables", _migrate_v2_push_tables),
     Migration(3, "medication_changes_table", _migrate_v3_medication_changes),
     Migration(4, "capture_stamps_table", _migrate_v4_capture_stamps),
     Migration(5, "reminders_table", _migrate_v5_reminders),
+    Migration(6, "habits_metrics_and_trials", _migrate_v6_habits_metrics_and_trials),
 )
 
 

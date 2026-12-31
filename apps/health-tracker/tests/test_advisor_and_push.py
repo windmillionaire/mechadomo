@@ -934,6 +934,26 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
         "intended_effect": "",
     }
 
+    # Verify daily telemetry metrics & available_metrics metadata exported alongside med_regimen
+    from datetime import date
+
+    today_s = date.today().isoformat()
+    client.post(
+        "/api/vitals",
+        json={"vital_type": "sleep", "sleep_hours": 7.4, "sleep_quality": 4, "hrv_ms": 58.0, "local_date": today_s},
+    )
+    ctx_metrics = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com", "days": 30},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    ).json()
+    assert ctx_metrics["found"] is True
+    assert any(r["date"] == today_s and r.get("sleep_hours") == 7.4 for r in ctx_metrics["data"]["daily_metrics"])
+    sleep_meta = next(m for m in ctx_metrics["data"]["available_metrics"] if m["key"] == "sleep_hours")
+    assert sleep_meta["unit"] == "hrs"
+    assert sleep_meta["default_lag_days"] == 1
+    assert sleep_meta["sample_days"] >= 1
+
     ctx_missing = client.get(
         "/internal/context",
         params={"email": "nobody@example.com"},
@@ -942,6 +962,7 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
     assert ctx_missing.status_code == 200
     assert ctx_missing.json()["found"] is False
     assert ctx_missing.json()["data"]["med_regimen"] == []
+    assert ctx_missing.json()["data"]["daily_metrics"] == []
 
 
 def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Path) -> None:

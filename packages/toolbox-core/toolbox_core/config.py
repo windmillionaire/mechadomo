@@ -108,7 +108,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
         "order": 5,
     },
     "focus": {
-        "name": "Focus Lab",
+        "name": "Habits",
         "category": "wellbeing",
         "group": "advisor",
         "accent_light": "#4a3b96",

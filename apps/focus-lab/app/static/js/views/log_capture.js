@@ -1,788 +1,429 @@
-import { closeDialog, flashAutofilled, makeUiIcon, openDialog, scrollIntoViewSafe } from "toolbox-ui";
-import { apiJson } from "../api.js";
-import { $, setBtnLabel, showToast } from "../dom.js";
 import {
-  buildOccurredAtIso,
+  closeDialog,
+  focusIfFinePointer,
+  openDialog,
+  tbIcon,
+} from "toolbox-ui";
+import { apiJson } from "../api.js";
+import { $, showToast } from "../dom.js";
+import {
   detectClientTimezone,
-  formatClock,
-  humanDateLabel,
+  fmtMetricVal,
   localDateIso,
   localTimeHHMM,
-  medDisplayName,
+  localTimestampIso,
   prettyShortDate,
 } from "../format.js";
 import {
   buildPendingCheckinMap,
   enqueueOfflineAction,
-  removeOfflineActions,
+  makeClientId,
   updateOfflineBadge,
 } from "../offline.js";
-import {
-  actions,
-  activeMedications,
-  state,
-  tagLabelFor,
-} from "../state.js";
-import {
-  loggedMedStatusForDate,
-  lookupLoggedMedStatus,
-  renderPulseMedControls,
-} from "./med_controls.js";
+import { actions, state, tagLabelFor } from "../state.js";
+
+// ── Inline 1-Tap Metric Recording (for Experiment Cards & Detail Workbench) ──
+
+export async function recordQuickScaleMetric(metric, level) {
+  if (!metric || ![1, 2, 3].includes(Number(level))) return;
+  const dateStr = state.selectedDate || localDateIso();
+  const timeStr = localTimeHHMM();
+  const occurredAt = localTimestampIso(dateStr, timeStr);
+  const val = Number(level);
+  const optLabel = metric.options?.[String(val)] || String(val);
+
+  const payload = {
+    local_date: dateStr,
+    occurred_at: occurredAt,
+    time_label: timeStr,
+    tz: detectClientTimezone(),
+    focus: metric.slot === "focus" ? val : null,
+    mood: metric.slot === "mood" ? val : null,
+    energy: metric.slot === "energy" ? val : null,
+    metric_values: metric.slot ? {} : { [metric.key]: val },
+    note: "",
+    client_id: makeClientId("pls"),
+  };
+
+  try {
+    if (!navigator.onLine) throw new TypeError("offline");
+    const res = await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
+    const createdPulseId = res?.pulse?.id || "";
+    const createdMvId = res?.metric_values?.[0]?.id || "";
+    await actions.loadDashboard();
+    showToast(`Recorded ${metric.label}: ${optLabel}`, {
+      tone: "ok",
+      onUndo:
+        createdPulseId || createdMvId
+          ? async () => {
+              if (createdPulseId) {
+                await apiJson(`/api/pulses/${encodeURIComponent(createdPulseId)}`, {
+                  method: "DELETE",
+                });
+              } else if (createdMvId) {
+                await apiJson(`/api/metric-values/${encodeURIComponent(createdMvId)}`, {
+                  method: "DELETE",
+                });
+              }
+              await actions.loadDashboard();
+            }
+          : undefined,
+    });
+  } catch (err) {
+    if (err instanceof TypeError || !navigator.onLine || (err.status && err.status >= 500)) {
+      await enqueueOfflineAction("pulse", payload, payload.client_id);
+      await updateOfflineBadge();
+      showToast(`Saved ${metric.label}: ${optLabel} offline`, { tone: "warm" });
+    } else {
+      showToast(err.message || "Could not record rating", { tone: "danger" });
+    }
+  }
+}
+
+export async function recordQuickNumberMetric(metric, rawNum) {
+  if (!metric) return;
+  const num = Number(rawNum);
+  if (rawNum === "" || Number.isNaN(num)) {
+    showToast("Enter a number first.", { tone: "warm" });
+    return;
+  }
+  const dateStr = state.selectedDate || localDateIso();
+  try {
+    await apiJson("/api/metric-values", {
+      method: "POST",
+      body: JSON.stringify({
+        local_date: dateStr,
+        metric_key: metric.key,
+        value_num: num,
+        note: "",
+      }),
+    });
+    showToast(`Recorded ${metric.label}: ${fmtMetricVal(num, metric)}`, { tone: "ok" });
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message || "Could not record reading", { tone: "danger" });
+  }
+}
+
+export async function syncHealthNow(btn = null) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson("/api/health-sync", { method: "POST" });
+    showToast(
+      res.synced_points > 0
+        ? `Synced ${res.synced_points} readings from Health`
+        : "Health metrics are up to date",
+      { tone: "ok" },
+    );
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message || "Could not sync from Health", { tone: "warm" });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Daily Check-In Modal (AI Auto-Tagging + Un-reminded Habits + Quick Tag Add) ──
+
+function checkinUnremindedHabits() {
+  const exps = state.dashboard?.analytics?.experiments || [];
+  const remindedIds = new Set(
+    (state.reminders || [])
+      .filter((r) => r.enabled && r.target_id)
+      .map((r) => r.target_id),
+  );
+  return exps.filter((e) => e.status === "playbook" && !remindedIds.has(e.id));
+}
+
+function renderDailyCheckinHabits() {
+  const wrap = $("daily-checkin-habits-wrap");
+  const row = $("daily-checkin-habits-row");
+  if (!wrap || !row) return;
+  row.replaceChildren();
+  const habits = checkinUnremindedHabits();
+  if (!habits.length) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const targetDate = state.dailyCheckin.date || state.selectedDate || localDateIso();
+  const pendingMap = buildPendingCheckinMap();
+  for (const h of habits) {
+    const queued = pendingMap.get(`${h.id}:${targetDate}`);
+    const effStatus =
+      queued !== undefined
+        ? queued === "clear"
+          ? ""
+          : queued
+        : targetDate === localDateIso()
+          ? h.today_status
+          : (h.done_dates || []).includes(targetDate)
+            ? "done"
+            : "";
+    const isDone = effStatus === "done" || effStatus === "partial";
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip-btn chip-btn-xs";
+    chip.setAttribute("aria-pressed", String(isDone));
+    if (isDone) {
+      chip.append(tbIcon("check", "sm"), document.createTextNode(h.title));
+    } else {
+      chip.textContent = h.title;
+    }
+    chip.addEventListener("click", async () => {
+      await toggleExperimentCheckin(h.id, isDone ? "clear" : "done", { dateOverride: targetDate });
+      renderDailyCheckinHabits();
+    });
+    row.append(chip);
+  }
+}
 
 export function renderDailyCheckinButton() {
   const lbl = $("daily-checkin-btn-label");
   const btn = $("open-daily-checkin-btn");
   if (!lbl || !btn) return;
   const log = state.dashboard?.today_log;
-  const tagCount = Array.isArray(log?.context_tags) ? log.context_tags.length : 0;
-  const hasNote = Boolean(String(log?.note || "").trim());
-  if (tagCount > 0) {
-    lbl.textContent = `Check-In · ${tagCount} ${tagCount === 1 ? "tag" : "tags"}`;
-  } else if (hasNote) {
-    lbl.textContent = "Check-In · Saved";
-  } else {
-    lbl.textContent = "Daily Check-In";
-  }
-}
-
-export function renderLogTab() {
-  const headingText = humanDateLabel(state.selectedDate);
-  const sumTitle = $("timeline-summary-title");
-  if (sumTitle) sumTitle.textContent = headingText;
-  renderDailyCheckinButton();
-  if ($("daily-checkin-dialog")?.open) {
-    renderDailyCheckinHabits();
-  }
-  actions.renderDayArc();
-  actions.renderTodayMoments();
-  renderPulseMedControls();
-}
-
-export async function toggleExperimentCheckin(expId, nextStatus, targetDate = state.selectedDate) {
-  const owner = state.user?.id || "";
-  const day = targetDate || state.selectedDate || localDateIso();
-  const payload = {
-    experiment_id: expId,
-    local_date: day,
-    status: nextStatus,
-  };
-  try {
-    if (nextStatus === "clear") {
-      await apiJson(`/api/experiments/${expId}/checkin/${encodeURIComponent(day)}`, {
-        headers: actions.queueOwnerHeaders(owner),
-        method: "DELETE",
-      });
-    } else {
-      await apiJson(`/api/experiments/${expId}/checkin`, {
-        headers: actions.queueOwnerHeaders(owner),
-        method: "PUT",
-        body: JSON.stringify({ local_date: day, status: nextStatus }),
-      });
-    }
-    await actions.loadDashboard();
-  } catch {
-    await enqueueOfflineAction("experiment_checkin", payload, `chk_${expId}_${day}`, owner);
-    state.offlineMode = true;
-    await updateOfflineBadge();
-    actions.updateTabBadges();
-    actions.renderLabActiveExperiments();
-    actions.renderHabitsTab();
-    showToast("Saved offline — will sync when online.", { tone: "warm" });
-  }
-}
-
-export function setPulseNoteOpen(open) {
-  state.pulseDraft.noteOpen = Boolean(open);
-  const wrap = $("pulse-note-wrap");
-  const btn = $("pulse-note-toggle-btn");
-  if (wrap) wrap.hidden = !state.pulseDraft.noteOpen;
-  if (btn) {
-    btn.setAttribute("aria-expanded", String(state.pulseDraft.noteOpen));
-    const hasNote = Boolean($("pulse-note")?.value.trim());
-    if (state.pulseDraft.noteOpen) {
-      setBtnLabel(btn, "Hide note");
-    } else if (hasNote) {
-      setBtnLabel(btn, "Note added", { icon: "check" });
-    } else {
-      setBtnLabel(btn, "Note", { icon: "plus" });
-    }
-  }
-}
-
-export function setPulseCustomTimeOpen(open) {
-  state.pulseDraft.customTimeOpen = Boolean(open);
-  const fields = $("pulse-time-fields");
-  const btn = $("pulse-time-toggle-btn");
-  if (fields) fields.hidden = !state.pulseDraft.customTimeOpen;
-  if (btn) btn.setAttribute("aria-expanded", String(state.pulseDraft.customTimeOpen));
-  if (state.pulseDraft.customTimeOpen) {
-    if (!$("pulse-custom-date").value) $("pulse-custom-date").value = state.selectedDate || localDateIso();
-    if (!$("pulse-custom-time").value) $("pulse-custom-time").value = localTimeHHMM();
-    if (btn) btn.textContent = `${$("pulse-custom-date").value} ${formatClock($("pulse-custom-time").value) || ""}`.trim();
-  } else {
-    state.selectedArcBackfillHour = null;
-    if ($("pulse-custom-date")) $("pulse-custom-date").value = "";
-    if ($("pulse-custom-time")) $("pulse-custom-time").value = "";
-    if (btn) btn.textContent = "Different time?";
-  }
-}
-
-export function openBackfillForHour(dateIso, hourInt) {
-  const safeHour = Math.max(0, Math.min(23, Number(hourInt) || 0));
-  const hhmm = `${String(safeHour).padStart(2, "0")}:00`;
-  state.selectedArcBackfillHour = safeHour;
-  state.selectedArcPulseId = "";
-  setPulseCustomTimeOpen(true);
-  if ($("pulse-custom-date")) $("pulse-custom-date").value = dateIso || state.selectedDate || localDateIso();
-  if ($("pulse-custom-time")) $("pulse-custom-time").value = hhmm;
-  syncPulseFormUi();
-  const fields = $("pulse-time-fields");
-  if (fields) flashAutofilled([fields]);
-  actions.renderDayArc();
-  actions.renderTodayMoments();
-  const form = $("pulse-form");
-  if (form) scrollIntoViewSafe(form, { behavior: "smooth", block: "nearest" });
-}
-
-export function cancelArcBackfill() {
-  state.selectedArcBackfillHour = null;
-  setPulseCustomTimeOpen(false);
-  syncPulseFormUi();
-  actions.renderDayArc();
-}
-
-function hasPulseContentInput() {
-  return (
-    state.pulseDraft.focus != null ||
-    state.pulseDraft.mood != null ||
-    state.pulseDraft.energy != null ||
-    Boolean($("pulse-note")?.value.trim())
+  const sameDay = log && String(log.local_date || "").slice(0, 10) === state.selectedDate;
+  const hasCheckin = Boolean(
+    sameDay && (String(log.note || "").trim() || (log.context_tags || []).length > 0),
   );
+  lbl.textContent = hasCheckin ? "Checked in" : "Daily Check-In";
+  btn.classList.toggle("is-done", hasCheckin);
 }
 
-function hasPulseInput() {
-  return hasPulseContentInput() || state.pulseDraft.customTimeOpen;
-}
+function renderDailyCheckinTags() {
+  const wrap = $("daily-checkin-tags-wrap");
+  const matchedBox = $("daily-checkin-matched-tags");
+  const pickerBox = $("daily-checkin-tag-picker");
+  const allBox = $("daily-checkin-all-tags");
+  if (!wrap || !matchedBox || !pickerBox || !allBox) return;
 
-export function syncPulseFormUi() {
-  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#pulse-form [data-pfield]"))) {
-    const field = row.dataset.pfield;
-    const cur = state.pulseDraft[field];
-    for (const btn of row.querySelectorAll("button")) {
-      btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
-    }
-  }
-  if (state.pulseDraft.customTimeOpen) {
-    const dVal = $("pulse-custom-date").value || localDateIso();
-    const tVal = $("pulse-custom-time").value || localTimeHHMM();
-    $("pulse-time-toggle-btn").textContent = `${dVal} ${formatClock(tVal)}`.trim();
-  }
-  const noteBtn = $("pulse-note-toggle-btn");
-  if (noteBtn && !state.pulseDraft.noteOpen) {
-    if ($("pulse-note")?.value.trim()) {
-      setBtnLabel(noteBtn, "Note added", { icon: "check" });
-    } else {
-      setBtnLabel(noteBtn, "Note", { icon: "plus" });
-    }
-  }
-  $("pulse-clear-btn").hidden = !hasPulseInput();
-}
+  const selected = state.dailyCheckin.tags || [];
+  wrap.hidden = selected.length === 0 && !state.dailyCheckin.pickerOpen;
 
-async function quickSubmitPulseWithUndo(payload, toastLabel) {
-  const owner = state.user?.id || "";
-  try {
-    const res = await apiJson("/api/pulses", {
-      method: "POST",
-      headers: actions.queueOwnerHeaders(owner),
-      body: JSON.stringify(payload),
-    });
-    const createdId = res.pulse?.id || "";
-    state.selectedDate = payload.local_date;
-    state.timelineRangePulses = null;
-    state.labDealt = [];
-    await actions.loadDashboard();
-    showToast(toastLabel, {
-      tone: "ok",
-      durationMs: 5000,
-      onUndo: createdId
-        ? async () => {
-            try {
-              await apiJson(`/api/pulses/${createdId}`, {
-                method: "DELETE",
-                keepalive: true,
-              });
-              state.timelineRangePulses = null;
-              state.labDealt = [];
-              await actions.loadDashboard();
-              showToast("Undid medication log");
-            } catch (err) {
-              showToast(err.message || "Failed to undo", { tone: "danger" });
-            }
-          }
-        : null,
-    });
-  } catch (err) {
-    if (err.status === 400) {
-      showToast(err.message, { tone: "danger" });
-      return;
-    }
-    const offlinePayload = {
-      ...payload,
-      occurred_at: payload.occurred_at || new Date().toISOString(),
-    };
-    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id, owner);
-    state.offlineMode = true;
-    state.selectedDate = payload.local_date;
-    await updateOfflineBadge();
-    renderLogTab();
-    showToast(`${toastLabel} (queued offline)`, {
-      tone: "warm",
-      durationMs: 5000,
-      onUndo: async () => {
-        await removeOfflineActions([payload.client_id], owner);
-        await updateOfflineBadge();
-        renderLogTab();
-        showToast("Removed queued entry");
-      },
-    });
-  }
-}
-
-export async function quickLogMedEvent(med, eventKind) {
-  const chosenDate = state.selectedDate || localDateIso();
-  const chosenTime = localTimeHHMM();
-  const isBackdated = chosenDate !== localDateIso();
-  const disp = med ? medDisplayName(med) : "";
-  const medEventObj = med
-    ? {
-        med_id: med.id,
-        med_name: disp,
-        med_type: med.med_type || "",
-        event: eventKind,
-      }
-    : {
-        med_id: "",
-        med_name: "",
-        med_type: "",
-        event: eventKind,
-      };
-
-  const payload = {
-    local_date: chosenDate,
-    time_label: chosenTime,
-    tz: detectClientTimezone(),
-    focus: null,
-    mood: null,
-    energy: null,
-    med_event: eventKind,
-    med_id: medEventObj.med_id,
-    med_name: medEventObj.med_name,
-    med_events: [medEventObj],
-    tags: [],
-    activity: "",
-    note: "",
-    client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-  };
-  if (isBackdated) {
-    payload.occurred_at = buildOccurredAtIso(chosenDate, chosenTime);
-  }
-
-  let toastLabel = "Logged medication";
-  if (eventKind === "took_med") {
-    toastLabel = disp ? `Took ${disp}` : "Logged medication";
-  } else if (eventKind === "no_med") {
-    toastLabel = disp ? `Skipped ${disp}` : "Marked no med";
-  } else if (eventKind === "wearing_off") {
-    toastLabel = disp ? `${disp} wearing off` : "Logged wearing off";
-  } else if (eventKind === "crash") {
-    toastLabel = disp ? `${disp} crash` : "Logged crash";
-  }
-
-  await quickSubmitPulseWithUndo(payload, toastLabel);
-}
-
-async function handleTookAllMeds() {
-  const chosenDate = state.selectedDate || localDateIso();
-  const loggedMap = loggedMedStatusForDate(chosenDate);
-  const actives = activeMedications();
-  const unlogged = actives.filter((m) => lookupLoggedMedStatus(loggedMap, m)?.event !== "took_med");
-  if (unlogged.length < 2) return;
-
-  const chosenTime = localTimeHHMM();
-  const isBackdated = chosenDate !== localDateIso();
-  const medEvents = unlogged.map((m) => ({
-    med_id: m.id,
-    med_name: medDisplayName(m),
-    med_type: m.med_type || "",
-    event: "took_med",
-  }));
-  const primary = medEvents.find((e) => e.med_type === "stimulant") || medEvents[0];
-  const payload = {
-    local_date: chosenDate,
-    time_label: chosenTime,
-    tz: detectClientTimezone(),
-    focus: null,
-    mood: null,
-    energy: null,
-    med_event: primary.event,
-    med_id: primary.med_id,
-    med_name: primary.med_name,
-    med_events: medEvents,
-    tags: [],
-    activity: "",
-    note: "",
-    client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-  };
-  if (isBackdated) {
-    payload.occurred_at = buildOccurredAtIso(chosenDate, chosenTime);
-  }
-  const namesText = unlogged.map(medDisplayName).join(" + ");
-  await quickSubmitPulseWithUndo(payload, `Took ${namesText}`);
-}
-
-export function resetPulseForm() {
-  state.selectedArcBackfillHour = null;
-  state.pulseDraft = {
-    focus: null,
-    mood: null,
-    energy: null,
-    noteOpen: false,
-    customTimeOpen: false,
-  };
-  if ($("pulse-note")) $("pulse-note").value = "";
-  setPulseNoteOpen(false);
-  setPulseCustomTimeOpen(false);
-  syncPulseFormUi();
-}
-
-async function submitPulse(e) {
-  const owner = state.user?.id || "";
-  e.preventDefault();
-  const note = ($("pulse-note")?.value || "").trim();
-
-  const useCustomTime = state.pulseDraft.customTimeOpen;
-  const chosenDate = useCustomTime && $("pulse-custom-date").value ? $("pulse-custom-date").value : localDateIso();
-  const chosenTime = useCustomTime && $("pulse-custom-time").value ? $("pulse-custom-time").value : localTimeHHMM();
-
-  const payload = {
-    local_date: chosenDate,
-    time_label: chosenTime,
-    tz: detectClientTimezone(),
-    focus: state.pulseDraft.focus,
-    mood: state.pulseDraft.mood,
-    energy: state.pulseDraft.energy,
-    med_event: "",
-    med_id: "",
-    med_name: "",
-    med_events: [],
-    tags: [],
-    activity: "",
-    note,
-    client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-  };
-  if (useCustomTime) {
-    payload.occurred_at = buildOccurredAtIso(chosenDate, chosenTime);
-  }
-
-  if (
-    payload.focus == null &&
-    payload.mood == null &&
-    payload.energy == null &&
-    !payload.note
-  ) {
-    showToast("Tap at least one rating or add a note.", { tone: "warm" });
-    return;
-  }
-
-  const submitBtn = $("pulse-submit-btn");
-  submitBtn.disabled = true;
-  try {
-    const res = await apiJson("/api/pulses", {
-      method: "POST",
-      headers: actions.queueOwnerHeaders(owner),
-      body: JSON.stringify(payload),
-    });
-    const createdId = res.pulse?.id || "";
-    resetPulseForm();
-    state.selectedDate = chosenDate;
-    state.timelineRangePulses = null;
-    state.labDealt = [];
-    $("capture-status").textContent = `Recorded ${formatClock(payload.time_label)}`;
-    setBtnLabel(submitBtn, "Saved", { icon: "check" });
-    setTimeout(() => {
-      setBtnLabel(submitBtn, "Record");
-      if ($("capture-status").textContent.startsWith("Recorded")) $("capture-status").textContent = "";
-    }, 1400);
-    await actions.loadDashboard();
-    showToast("Recorded", {
-      tone: "ok",
-      durationMs: 5000,
-      onUndo: createdId
-        ? async () => {
-            try {
-              await apiJson(`/api/pulses/${createdId}`, {
-                method: "DELETE",
-                keepalive: true,
-              });
-              state.timelineRangePulses = null;
-              state.labDealt = [];
-              await actions.loadDashboard();
-              showToast("Undid entry");
-            } catch (err) {
-              showToast(err.message || "Failed to undo entry", { tone: "danger" });
-            }
-          }
-        : null,
-    });
-  } catch (err) {
-    if (err.status === 400) {
-      showToast(err.message, { tone: "danger" });
-      return;
-    }
-    const offlinePayload = {
-      ...payload,
-      occurred_at: payload.occurred_at || new Date().toISOString(),
-    };
-    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id, owner);
-    state.offlineMode = true;
-    state.selectedDate = chosenDate;
-    resetPulseForm();
-    $("capture-status").textContent = "Queued offline";
-    await updateOfflineBadge();
-    renderLogTab();
-    showToast("Saved offline — will sync later.", {
-      tone: "warm",
-      durationMs: 5000,
-      onUndo: async () => {
-        await removeOfflineActions([payload.client_id], owner);
-        await updateOfflineBadge();
-        renderLogTab();
-        showToast("Removed queued entry");
-      },
-    });
-  } finally {
-    submitBtn.disabled = false;
-  }
-}
-
-// ── Daily Check-In Modal (Freeform Text + Fast AI Tag Matching) ──────────────
-
-function setDailyCheckinStatus(text = "", tone = "") {
-  const el = $("daily-checkin-status");
-  if (!el) return;
-  el.textContent = text;
-  el.hidden = !text;
-  el.className = `daily-checkin-status tiny${tone === "ok" ? " is-ok" : tone === "warm" ? " is-warm" : " muted"}`;
-}
-
-async function persistDailyCheckinTags(nextTags) {
-  const targetDate = state.dailyCheckin.date || state.selectedDate || localDateIso();
-  const noteVal = ($("daily-checkin-text")?.value ?? state.dailyCheckin.note ?? "").trim();
-  const tagBySlug = new Map((state.userTags || []).map((t) => [t.slug, t]));
-  const feelTags = nextTags.filter((slug) => tagBySlug.get(slug)?.category === "feel");
-  try {
-    await apiJson(`/api/daily/${encodeURIComponent(targetDate)}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        note: noteVal,
-        context_tags: nextTags,
-        med_feel_tags: feelTags,
-      }),
-    });
-    state.dailyCheckin.note = noteVal;
-    state.dailyCheckin.tags = [...nextTags];
-    await actions.loadDashboard();
-  } catch (err) {
-    showToast(err.message || "Could not update check-in tags", { tone: "danger" });
-  }
-}
-
-function renderDailyCheckinTags({ flashNewSlugs = [] } = {}) {
-  const box = $("daily-checkin-tags");
-  const pickerWrap = $("daily-checkin-tag-picker");
-  const pickerBox = $("daily-checkin-picker-chips");
-  const toggleBtn = $("daily-checkin-picker-toggle");
-  if (!box) return;
-
-  box.replaceChildren();
-  const currentTags = state.dailyCheckin.tags || [];
-  const flashSet = new Set(flashNewSlugs);
-  const toFlash = [];
-
-  if (!currentTags.length) {
+  matchedBox.replaceChildren();
+  if (!selected.length) {
     const empty = document.createElement("span");
     empty.className = "muted tiny";
-    empty.textContent = "Write a quick recap above to auto-match tags, or add one manually.";
-    box.append(empty);
+    empty.textContent = "No tags matched yet.";
+    matchedBox.append(empty);
   } else {
-    for (const slug of currentTags) {
-      const pill = document.createElement("span");
-      pill.className = "removable-chip";
-      const lbl = document.createElement("span");
-      lbl.className = "checkin-chip-label";
-      lbl.textContent = tagLabelFor(slug);
-      const rm = document.createElement("button");
-      rm.type = "button";
-      rm.className = "btn-chip-close btn-icon-danger chip-x";
-      rm.ariaLabel = `Remove tag ${tagLabelFor(slug)}`;
-      rm.append(makeUiIcon("close", "ui-icon-sm"));
-      rm.addEventListener("click", async () => {
-        const next = (state.dailyCheckin.tags || []).filter((s) => s !== slug);
-        state.dailyCheckin.tags = next;
-        renderDailyCheckinTags();
-        await persistDailyCheckinTags(next);
-      });
-      pill.append(lbl, rm);
-      box.append(pill);
-      if (flashSet.has(slug)) toFlash.push(pill);
+    for (const slug of selected) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip-btn chip-btn-xs";
+      chip.setAttribute("aria-pressed", "true");
+      chip.textContent = tagLabelFor(slug);
+      chip.title = "Tap to remove tag";
+      chip.addEventListener("click", () => toggleCheckinTag(slug));
+      matchedBox.append(chip);
     }
   }
 
-  if (toFlash.length) flashAutofilled(toFlash);
-
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(Boolean(state.dailyCheckin.pickerOpen)));
-    setBtnLabel(toggleBtn, state.dailyCheckin.pickerOpen ? "Hide tags" : "Add tag", {
-      icon: state.dailyCheckin.pickerOpen ? "" : "plus",
-    });
-  }
-  if (pickerWrap && pickerBox) {
-    pickerWrap.hidden = !state.dailyCheckin.pickerOpen;
-    pickerBox.replaceChildren();
-    if (state.dailyCheckin.pickerOpen) {
-      const chosen = new Set(currentTags);
-      const remaining = (state.userTags || []).filter(
-        (t) => !state.pendingDeletes.tags.has(t.slug) && !chosen.has(t.slug),
-      );
-      if (!remaining.length) {
-        const none = document.createElement("span");
-        none.className = "muted tiny";
-        none.textContent = "All tags already added.";
-        pickerBox.append(none);
-      } else {
-        for (const tag of remaining) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "chip-btn chip-btn-xs";
-          btn.textContent = tag.label;
-          btn.addEventListener("click", async () => {
-            const next = [...(state.dailyCheckin.tags || []), tag.slug];
-            state.dailyCheckin.tags = next;
-            renderDailyCheckinTags({ flashNewSlugs: [tag.slug] });
-            await persistDailyCheckinTags(next);
-          });
-          pickerBox.append(btn);
-        }
-      }
+  pickerBox.hidden = !state.dailyCheckin.pickerOpen;
+  if (state.dailyCheckin.pickerOpen) {
+    allBox.replaceChildren();
+    const selSet = new Set(selected);
+    for (const t of state.userTags || []) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip-btn chip-btn-xs";
+      chip.setAttribute("aria-pressed", String(selSet.has(t.slug)));
+      chip.textContent = t.label;
+      chip.addEventListener("click", () => toggleCheckinTag(t.slug));
+      allBox.append(chip);
     }
   }
 }
 
-function unremindedHabits() {
-  const exps = state.dashboard?.analytics?.experiments || [];
-  const activeReminderTargets = new Set(
-    (state.reminders || [])
-      .filter((r) => r.enabled && r.target_id)
-      .map((r) => r.target_id),
-  );
-  return exps.filter((e) => e.status === "playbook" && !activeReminderTargets.has(e.id));
-}
-
-function habitStatusForDate(habit, dateIso, pendingCheckins) {
-  const queued = pendingCheckins.get(`${habit.id}:${dateIso}`);
-  if (queued !== undefined) return queued === "clear" ? "" : queued;
-  if (dateIso === localDateIso()) return habit.today_status || "";
-  const match = (habit.recent_dates || []).find((d) => d.date === dateIso);
-  return match?.status || "";
-}
-
-function renderDailyCheckinHabits({ flashHabitIds = [] } = {}) {
-  const wrap = $("daily-checkin-habits-wrap");
-  const box = $("daily-checkin-habits");
-  if (!wrap || !box) return;
-
-  const habits = unremindedHabits();
-  if (!habits.length) {
-    wrap.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-
-  wrap.hidden = false;
-  box.replaceChildren();
-  const targetDate = state.dailyCheckin.date || state.selectedDate || localDateIso();
-  const pendingCheckins = buildPendingCheckinMap();
-  const flashSet = new Set(flashHabitIds);
-  const toFlash = [];
-
-  for (const habit of habits) {
-    const isDone = habitStatusForDate(habit, targetDate, pendingCheckins) === "done";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "chip-btn checkin-habit-chip";
-    btn.setAttribute("aria-pressed", String(isDone));
-    if (habit.rule_text) btn.title = habit.rule_text;
-    setBtnLabel(btn, habit.title, { icon: isDone ? "check" : "" });
-    btn.addEventListener("click", async () => {
-      const nextStatus = btn.getAttribute("aria-pressed") === "true" ? "clear" : "done";
-      const nowDone = nextStatus === "done";
-      btn.setAttribute("aria-pressed", String(nowDone));
-      setBtnLabel(btn, habit.title, { icon: nowDone ? "check" : "" });
-      await actions.toggleExperimentCheckin(habit.id, nextStatus, targetDate);
+async function toggleCheckinTag(slug) {
+  const cur = new Set(state.dailyCheckin.tags || []);
+  if (cur.has(slug)) cur.delete(slug);
+  else cur.add(slug);
+  state.dailyCheckin.tags = [...cur];
+  renderDailyCheckinTags();
+  try {
+    await apiJson(`/api/daily/${encodeURIComponent(state.dailyCheckin.date)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        note: $("daily-checkin-note")?.value.trim() || state.dailyCheckin.note || "",
+        context_tags: state.dailyCheckin.tags,
+      }),
     });
-    box.append(btn);
-    if (flashSet.has(habit.id)) toFlash.push(btn);
+    await actions.loadDashboard();
+    renderDailyCheckinTags();
+  } catch (err) {
+    showToast(err.message || "Could not update tags", { tone: "danger" });
   }
+}
 
-  if (toFlash.length) flashAutofilled(toFlash);
+async function addInlineTagFromCheckin() {
+  const inp = $("checkin-new-tag-input");
+  const label = inp?.value.trim() || "";
+  if (!label) return;
+  try {
+    const res = await apiJson("/api/tags", {
+      method: "POST",
+      body: JSON.stringify({ label, category: "context" }),
+    });
+    inp.value = "";
+    const createdSlug = res?.tag?.slug || "";
+    if (createdSlug && !state.dailyCheckin.tags.includes(createdSlug)) {
+      await toggleCheckinTag(createdSlug);
+    } else {
+      await actions.loadDashboard();
+      renderDailyCheckinTags();
+    }
+    showToast(`Added tag "${label}"`, { tone: "ok" });
+  } catch (err) {
+    showToast(err.message || "Could not add tag", { tone: "danger" });
+  }
 }
 
 export function openDailyCheckinDialog() {
-  const dlg = $("daily-checkin-dialog");
-  const ta = $("daily-checkin-text");
-  if (!dlg || !ta) return;
-
-  const targetDate = state.selectedDate || localDateIso();
-  const todayLog = state.dashboard?.today_log;
-  const matchesSelected = todayLog && String(todayLog.local_date || "").slice(0, 10) === targetDate;
-  const existingNote = matchesSelected ? String(todayLog.note || "") : "";
-  const existingTags = matchesSelected && Array.isArray(todayLog.context_tags) ? [...todayLog.context_tags] : [];
-
+  const d = state.selectedDate || localDateIso();
+  const log = state.dashboard?.today_log;
+  const sameDay = log && String(log.local_date || "").slice(0, 10) === d;
   state.dailyCheckin = {
-    date: targetDate,
-    note: existingNote,
-    tags: existingTags,
+    date: d,
+    note: sameDay ? String(log.note || "") : "",
+    tags: sameDay && Array.isArray(log.context_tags) ? [...log.context_tags] : [],
     pickerOpen: false,
     busy: false,
   };
-
   const dateEl = $("daily-checkin-date");
-  if (dateEl) dateEl.textContent = prettyShortDate(targetDate);
-  ta.value = existingNote;
-  setDailyCheckinStatus("");
+  if (dateEl) dateEl.textContent = prettyShortDate(d);
+  const noteEl = $("daily-checkin-note");
+  if (noteEl) noteEl.value = state.dailyCheckin.note;
+  const resEl = $("daily-checkin-result");
+  if (resEl) {
+    resEl.hidden = true;
+    resEl.textContent = "";
+  }
   renderDailyCheckinHabits();
   renderDailyCheckinTags();
-  openDialog(dlg, { initialFocus: ta });
+  openDialog($("daily-checkin-dialog"));
+  focusIfFinePointer(noteEl);
 }
 
 async function submitDailyCheckin(e) {
   e.preventDefault();
-  if (state.dailyCheckin.busy) return;
-  const ta = $("daily-checkin-text");
-  const submitBtn = $("daily-checkin-submit-btn");
-  const text = String(ta?.value || "").trim();
-  if (!text) {
-    setDailyCheckinStatus("Write a quick sentence about today first.", "warm");
+  const note = $("daily-checkin-note")?.value.trim() || "";
+  if (!note) {
+    showToast("Write a quick note about today first.", { tone: "warm" });
     return;
   }
-
-  const targetDate = state.dailyCheckin.date || state.selectedDate || localDateIso();
-  state.dailyCheckin.busy = true;
-  if (submitBtn) {
-    submitBtn.disabled = true;
-    submitBtn.dataset.loading = "true";
+  const btn = $("daily-checkin-save-btn");
+  if (btn) {
+    btn.dataset.loading = "true";
+    btn.disabled = true;
   }
-  setDailyCheckinStatus("Matching tags…");
-
   try {
     const res = await apiJson("/api/daily-checkin", {
       method: "POST",
-      body: JSON.stringify({ text, local_date: targetDate }),
+      body: JSON.stringify({ text: note, local_date: state.dailyCheckin.date }),
     });
-    if (Array.isArray(res.user_tags)) {
-      state.userTags = res.user_tags;
+    state.dailyCheckin.note = note;
+    state.dailyCheckin.tags = (res.matched_tags || []).map((t) => t.slug);
+    if (Array.isArray(res.user_tags)) state.userTags = res.user_tags;
+    const resEl = $("daily-checkin-result");
+    if (resEl) {
+      resEl.textContent = res.summary || "Saved check-in.";
+      resEl.hidden = false;
     }
-    const savedTags = Array.isArray(res.daily_log?.context_tags) ? [...res.daily_log.context_tags] : [];
-    state.dailyCheckin.note = text;
-    state.dailyCheckin.tags = savedTags;
-    renderDailyCheckinTags({ flashNewSlugs: savedTags });
-
-    const createdCount = Array.isArray(res.created_tags) ? res.created_tags.length : 0;
-    const completedHabits = Array.isArray(res.completed_habits) ? res.completed_habits : [];
-    const completedIds = completedHabits.map((h) => h.id).filter(Boolean);
-    const statusMsg =
-      res.summary ||
-      (createdCount
-        ? `Matched ${savedTags.length} ${savedTags.length === 1 ? "tag" : "tags"} (${createdCount} new).`
-        : savedTags.length
-          ? `Matched ${savedTags.length} ${savedTags.length === 1 ? "tag" : "tags"}.`
-          : "Saved check-in.");
-    setDailyCheckinStatus(
-      res.used_ai ? statusMsg : `${statusMsg} (local match)`,
-      res.used_ai ? "ok" : "warm",
-    );
     await actions.loadDashboard();
-    if (completedIds.length) {
-      renderDailyCheckinHabits({ flashHabitIds: completedIds });
-    }
-    showToast(statusMsg, { tone: "ok" });
+    renderDailyCheckinHabits();
+    renderDailyCheckinTags();
+    showToast(res.summary || "Daily check-in saved", { tone: "ok" });
   } catch (err) {
-    setDailyCheckinStatus(err.message || "Could not save check-in.", "warm");
     showToast(err.message || "Could not save check-in", { tone: "danger" });
   } finally {
-    state.dailyCheckin.busy = false;
-    if (submitBtn) {
-      submitBtn.disabled = false;
-      submitBtn.dataset.loading = "false";
+    if (btn) {
+      btn.dataset.loading = "false";
+      btn.disabled = false;
+    }
+  }
+}
+
+// ── Experiment / Habit Check-In (Tactics + Timed Levers!) ────────────────────
+
+export async function toggleExperimentCheckin(
+  expId,
+  nextStatus,
+  { dateOverride = "", helpful = "", loggedTime = "" } = {},
+) {
+  const targetDate = dateOverride || localDateIso();
+  const exp = (state.dashboard?.analytics?.experiments || []).find((e) => e.id === expId);
+
+  if (nextStatus === "clear") {
+    try {
+      await apiJson(
+        `/api/experiments/${encodeURIComponent(expId)}/checkin/${encodeURIComponent(targetDate)}`,
+        { method: "DELETE" },
+      );
+      await actions.loadDashboard();
+    } catch (err) {
+      showToast(err.message || "Could not clear check-in", { tone: "danger" });
+    }
+    return;
+  }
+
+  const effectiveTime =
+    loggedTime || (exp?.track_time && nextStatus !== "skipped" ? localTimeHHMM() : "");
+
+  const payload = {
+    local_date: targetDate,
+    status: nextStatus,
+    helpful: helpful || "",
+    logged_time: effectiveTime,
+    note: "",
+  };
+
+  try {
+    if (!navigator.onLine) throw new TypeError("offline");
+    await apiJson(`/api/experiments/${encodeURIComponent(expId)}/checkin`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    await actions.loadDashboard();
+  } catch (err) {
+    if (err instanceof TypeError || !navigator.onLine) {
+      await enqueueOfflineAction(
+        "experiment_checkin",
+        { ...payload, experiment_id: expId },
+        makeClientId("exp"),
+      );
+      await updateOfflineBadge();
+      actions.renderCurrentView();
+      actions.updateNavBadges();
+      showToast("Saved check-in offline.", { tone: "warm" });
+    } else {
+      showToast(err.message || "Could not save check-in", { tone: "danger" });
     }
   }
 }
 
 export function wireLogCaptureEvents() {
-  $("took-all-meds-btn")?.addEventListener("click", handleTookAllMeds);
-
-  for (const row of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#pulse-form [data-pfield]"))) {
-    const field = row.dataset.pfield;
-    for (const btn of row.querySelectorAll("button")) {
-      btn.addEventListener("click", () => {
-        const v = Number(btn.dataset.value);
-        state.pulseDraft[field] = state.pulseDraft[field] === v ? null : v;
-        syncPulseFormUi();
-      });
-    }
-  }
-
-  $("pulse-note-toggle-btn").addEventListener("click", () => {
-    const next = !state.pulseDraft.noteOpen;
-    setPulseNoteOpen(next);
-    if (next) $("pulse-note")?.focus();
-  });
-  $("pulse-time-toggle-btn").addEventListener("click", () => {
-    setPulseCustomTimeOpen(!state.pulseDraft.customTimeOpen);
-    syncPulseFormUi();
-    actions.renderDayArc();
-  });
-  $("pulse-custom-date").addEventListener("input", syncPulseFormUi);
-  $("pulse-custom-time").addEventListener("input", syncPulseFormUi);
-  $("pulse-note").addEventListener("input", syncPulseFormUi);
-  $("pulse-clear-btn").addEventListener("click", resetPulseForm);
-  $("pulse-form").addEventListener("submit", submitPulse);
-  $("jump-meds-btn")?.addEventListener("click", () => actions.switchTab("setup", "setup-meds-card"));
-
-  // Daily Check-In modal wiring
   $("open-daily-checkin-btn")?.addEventListener("click", openDailyCheckinDialog);
   $("daily-checkin-form")?.addEventListener("submit", submitDailyCheckin);
-  $("daily-checkin-habits-link")?.addEventListener("click", () => {
-    closeDialog($("daily-checkin-dialog"), "");
-    actions.switchTab("habits");
-  });
-  $("daily-checkin-picker-toggle")?.addEventListener("click", () => {
+  $("daily-checkin-edit-tags-btn")?.addEventListener("click", () => {
     state.dailyCheckin.pickerOpen = !state.dailyCheckin.pickerOpen;
     renderDailyCheckinTags();
   });
-  $("daily-checkin-text")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+  $("checkin-new-tag-btn")?.addEventListener("click", addInlineTagFromCheckin);
+  $("checkin-new-tag-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
       if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      $("daily-checkin-form")?.requestSubmit();
+      addInlineTagFromCheckin();
     }
   });
-  $("daily-checkin-advisor-btn")?.addEventListener("click", () => {
-    const draftNote = String($("daily-checkin-text")?.value || "").trim();
+  $("daily-checkin-talk-btn")?.addEventListener("click", () => {
+    const note = $("daily-checkin-note")?.value.trim() || state.dailyCheckin.note || "";
     closeDialog($("daily-checkin-dialog"), "");
-    const prompt = draftNote
-      ? `Here's my quick check-in for today: "${draftNote}". Help me notice any patterns or clean up tags if helpful.`
-      : "Let's do a quick daily check-in about how today went and what stood out for my focus and energy.";
+    const prompt = note
+      ? `Here's my check-in for today: "${note}". Help me spot any patterns or small adjustments worth trying.`
+      : "Let's do a quick daily check-in — ask me 1–2 brief questions about how today went.";
     actions.openAdvisorWithPrompt(prompt);
   });
 }

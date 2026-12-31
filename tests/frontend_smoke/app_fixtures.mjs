@@ -377,24 +377,38 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
       case "focus": {
         if (pathname === "/api/dashboard") {
           return jsonResponse({
-            date: "2026-01-15",
+            today: "2026-01-15",
+            goal_preset: "focus",
+            goal_statement: "",
+            metrics_config: [
+              { key: "focus", label: "Focus", type: "scale_1_3", slot: "focus", options: { 1: "Low", 2: "Okay", 3: "High" }, enabled: true, lag_days: 0 },
+              { key: "mood", label: "Mood", type: "scale_1_3", slot: "mood", options: { 1: "Low", 2: "Flat", 3: "Good" }, enabled: true, lag_days: 0 },
+              { key: "energy", label: "Energy", type: "scale_1_3", slot: "energy", options: { 1: "Low", 2: "Steady", 3: "Wired" }, enabled: true, lag_days: 0 },
+            ],
+            presets: [],
+            health_metrics_catalog: [],
+            health_bridge_configured: false,
             profile: { display_name: "Tester", timezone: "UTC" },
-            facets: [],
-            pulses: [],
-            medications: [],
-            doses: [],
-            tags: [],
-            experiments: [],
-            active_experiment: null,
-            insights: {},
+            today_pulses: [],
+            today_metric_values: [],
+            user_tags: [],
+            tag_suggestions: [],
+            reminders: [],
+            analytics: {
+              experiments: [],
+              rotate_ready: [],
+              metric_series: [],
+              tag_signals_by_metric: {},
+              time_of_day: {},
+            },
           });
         }
+        if (pathname === "/api/metrics") return jsonResponse({ goal_preset: "focus", goal_statement: "", metrics: [] });
         if (pathname === "/api/facets") return jsonResponse({ facets: [] });
         if (pathname === "/api/profile") return jsonResponse({ profile: { timezone: "UTC" } });
         if (pathname === "/api/tags") return jsonResponse({ tags: [] });
-        if (pathname === "/api/medications") return jsonResponse({ medications: [] });
         if (pathname === "/api/experiments") return jsonResponse({ experiments: [] });
-        if (pathname === "/api/catalog/all") return jsonResponse({ ideas: [] });
+        if (pathname === "/api/catalog/all") return jsonResponse({ items: [] });
         if (pathname === "/api/catalog/deal") return jsonResponse({ items: [], wrapped: false });
         if (pathname === "/api/push/settings" || pathname === "/api/push/preferences") {
           return jsonResponse(makePushSettings("focus"));
@@ -889,7 +903,7 @@ export const ENTRYPOINTS = [
   },
   {
     key: "focus",
-    name: "Focus Lab",
+    name: "Habits",
     kind: "app",
     htmlPath: "apps/focus-lab/app/static/index.html",
     entryJs: "apps/focus-lab/app/static/app.js",

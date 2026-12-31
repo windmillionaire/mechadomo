@@ -94,7 +94,6 @@
           <button type="button" class="tb-chip" data-quick-prompt="What helps or hurts my sleep most, and what 14-day experiment should I try?"><span>Improve sleep</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Review my weight, meals, and activity. What practical changes could improve my trend?"><span>Lose weight faster</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Compare my AM/PM blood pressure against sodium, activity, alcohol, sleep, and meds. What stands out?"><span>BP drivers</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Review my active habits and experiments. What should graduate, adjust, or pause?"><span>Habits audit</span></button>
         </div>
 
         <div id="checkin-bar" class="checkin-bar" hidden>
@@ -185,10 +184,6 @@
             <button type="button" class="tab-btn" role="tab" id="tab-today" data-tab="today" aria-selected="true">
               <span>Today</span>
               <span id="badge-review" class="tb-count tb-count-accent tab-badge" hidden><span>0</span></span>
-            </button>
-            <button type="button" class="tab-btn" role="tab" id="tab-playbook" data-tab="playbook" aria-selected="false">
-              <span>Habits</span>
-              <span id="badge-regression" class="tb-count tab-badge tab-badge-warn" hidden><span>0</span></span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-trends" data-tab="trends" aria-selected="false">
               <span>Trends</span>
@@ -282,44 +277,19 @@
             </div>
           </div>
 
-          <!-- Regression Watch Alert Strip -->
-          <div id="regression-watch-card" class="card card-warn regression-card" hidden>
-            <div class="row-between card-head">
-              <div>
-                <strong>Habit Regression Watch</strong>
-                <p class="muted regression-sub">Proven habits with recent missed days.</p>
-              </div>
-              <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="playbook"><span>Open Habits</span></button>
-            </div>
-            <div id="regression-watch-list" class="stack-sm"></div>
-          </div>
-
           <!-- KPI Strip -->
           <div class="kpi-grid" id="today-kpis"></div>
 
           <!-- Today's Live Daily Guardrails Strip -->
           <section id="daily-guardrails" class="guardrails-strip" aria-label="Today's daily guardrails" hidden></section>
 
-          <!-- Pinned Daily Habits + Medications -->
-          <div class="two-col-grid">
-            <div class="card">
-              <div class="row-between card-head">
-                <div>
-                  <h3>Daily Habits</h3>
-                  <p class="muted sub-caption">Tap any day to check off.</p>
-                </div>
-                <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="playbook"><span>Manage</span></button>
-              </div>
-              <div id="daily-playbook-list" class="stack-sm"></div>
+          <!-- Medications Check-In -->
+          <div id="meds-checkin-card" class="card meds-checkin-card">
+            <div class="row-between card-head">
+              <h3>Medications</h3>
+              <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="meds"><span>Edit Meds</span></button>
             </div>
-
-            <div id="meds-checkin-card" class="card meds-checkin-card">
-              <div class="row-between card-head">
-                <h3>Medications</h3>
-                <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="meds"><span>Edit Meds</span></button>
-              </div>
-              <div id="med-stacks-list" class="stack-sm"></div>
-            </div>
+            <div id="med-stacks-list" class="stack-sm"></div>
           </div>
 
           <!-- Unified Recent Timeline -->
@@ -352,66 +322,7 @@
           </div>
         </section>
 
-        <!-- TAB 2: HABITS & EXPERIMENTS -->
-        <section id="panel-playbook" role="tabpanel" aria-labelledby="tab-playbook" class="panel-body" hidden>
-          <div class="row-between">
-            <div>
-              <h2>Habits &amp; Experiments</h2>
-              <p class="muted sub-caption">
-                Run time-boxed trials, promote what works to Habits, and archive the rest.
-              </p>
-            </div>
-            <button type="button" id="new-intervention-btn" class="btn btn-primary"><span>+ New Habit / Experiment</span></button>
-          </div>
-
-          <div class="card">
-            <div class="row-between">
-              <h3>Proven</h3>
-              <span class="muted sub-caption">Monitored for slippage · Tap any day to log</span>
-            </div>
-            <div id="playbook-active-list" class="stack-md"></div>
-          </div>
-
-          <div class="card">
-            <div class="row-between">
-              <h3>Active</h3>
-              <span class="muted sub-caption">Baseline vs. trial deltas · Tap any day to log</span>
-            </div>
-            <div id="playbook-testing-list" class="stack-md"></div>
-          </div>
-
-          <div class="card">
-            <div class="row-between card-head">
-              <div>
-                <h3>Ideas / Up Next</h3>
-                <p class="muted sub-caption">Backlog of trials not yet on Today's checklist.</p>
-              </div>
-              <button type="button" id="new-idea-btn" class="btn btn-secondary btn-sm"><span>+ Add Idea</span></button>
-            </div>
-            <div id="playbook-ideas-list" class="stack-md"></div>
-          </div>
-
-          <div class="card">
-            <div class="row-between card-head">
-              <div>
-                <h3>Protocols &amp; Guides</h3>
-                <p class="muted sub-caption">Saved checklists and reference guides.</p>
-              </div>
-              <button type="button" id="new-protocol-btn" class="btn btn-primary btn-sm"><span>+ New Protocol</span></button>
-            </div>
-            <div id="protocols-list" class="stack-md"></div>
-          </div>
-
-          <div class="card">
-            <div class="row-between">
-              <h3>Archived</h3>
-              <span class="muted sub-caption">Excluded from future advisor suggestions.</span>
-            </div>
-            <div id="playbook-archived-list" class="stack-sm"></div>
-          </div>
-        </section>
-
-        <!-- TAB 3: TRENDS & CORRELATIONS -->
+        <!-- TAB 2: TRENDS & CORRELATIONS -->
         <section id="panel-trends" role="tabpanel" aria-labelledby="tab-trends" class="panel-body" hidden>
           <div class="card">
             <div class="row-between">
@@ -446,14 +357,13 @@
           <div id="trends-flowsheet-card" class="card flowsheet-card" hidden>
             <div class="row-between flowsheet-head">
               <div>
-                <h3 id="flowsheet-heading">Active Regimen &amp; Trial Bands</h3>
+                <h3 id="flowsheet-heading">Active Regimen Bands</h3>
                 <p class="muted sub-caption">Select a band to shade its phase across every chart below.</p>
               </div>
               <div class="row-inline flowsheet-controls">
                 <div class="tb-chip-bar" id="flowsheet-layer-filters" role="group" aria-label="Filter flowsheet bands">
                   <button type="button" class="tb-chip" data-band-filter="all" aria-pressed="true"><span>All</span></button>
                   <button type="button" class="tb-chip" data-band-filter="med" aria-pressed="false"><span>Supps &amp; Meds</span></button>
-                  <button type="button" class="tb-chip" data-band-filter="habit" aria-pressed="false"><span>Habits &amp; Trials</span></button>
                 </div>
                 <button type="button" id="flowsheet-clear-btn" class="btn btn-ghost btn-sm" hidden><span>Clear Phase</span></button>
               </div>

@@ -144,12 +144,10 @@ def test_custom_tags_suggestions_medications_and_agent_proposals(tmp_path: Path)
     assert client.post("/api/tags/restore").status_code == 200
     assert any(t["slug"] == "stuck" for t in client.get("/api/tags").json()["tags"])
 
-    # 3. Dashboard includes per-medication breakdown
+    # 3. Dashboard includes generalized metrics_config & goal_preset
     dash = client.get("/api/dashboard?today=2026-12-24").json()
-    by_med = dash["analytics"]["med_comparison"]["by_medication"]
-    assert len(by_med) == 1
-    assert by_med[0]["med_name"] == "Vyvanse 30mg"
-    assert by_med[0]["days"] == 3
+    assert dash["goal_preset"] == "focus"
+    assert len(dash["metrics_config"]) >= 3
 
     # 4. Advisor proposes add_context_tag + add_catalog_idea -> apply both
     th = client.post("/api/advisor/threads", json={"title": "Knobs"}).json()["thread"]
@@ -380,15 +378,15 @@ def test_tag_rename_and_advisor_facets_and_manage_tags_proposals(tmp_path: Path)
     assert len(props) == 2
     assert {pr["action_type"] for pr in props} == {"update_facets", "manage_tags"}
 
-    # Check Turn 1 prompt tone, brevity, habits, no-internal-filename, and facet summary
+    # Check Turn 1 prompt tone, brevity, habits, no-internal-filename, and metrics summary
     prompt_1 = fake_runner.calls[0]["prompt"]
-    assert "teacher or therapist" in prompt_1
+    assert "Habits Advisor" in prompt_1
     assert "2–5 short sentences" in prompt_1
     assert "Never mention internal filenames" in prompt_1
     assert '"Habits"' in prompt_1
-    assert "update_facets" in prompt_1
+    assert "update_metrics" in prompt_1
     assert "manage_tags" in prompt_1
-    assert "Current button bars (1-3):" in prompt_1
+    assert "Tracked metrics:" in prompt_1
 
     # Apply both proposals
     for pr in props:

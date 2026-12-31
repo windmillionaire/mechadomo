@@ -4,7 +4,6 @@ import {
   initSettingsModal,
   initToolboxTimezone,
   preserveViewportState,
-  scrollIntoViewSafe,
   swapPanel,
 } from "toolbox-ui";
 import {
@@ -31,12 +30,10 @@ import {
   syncTimezoneCookie,
 } from "./js/format.js";
 import {
-  openAddMedDialog,
+  openAddHabitDialog,
   openCreateExperimentDialog,
-  openCreateHabitDialog,
+  openDesignWizardDialog,
   openEditExperimentDialog,
-  openEditMedDialog,
-  openEditPulseDialog,
   openReminderDialog,
   openVerdictDialog,
   wireModalEvents,
@@ -47,51 +44,22 @@ import {
   offlineQueue,
   updateOfflineBadge,
 } from "./js/offline.js";
+import { actions, experimentById, refs, state } from "./js/state.js";
 import {
-  actions,
-  applyFacetConfigToDom,
-  refs,
-  state,
-} from "./js/state.js";
-import {
-  dealLabCards,
-  loadFullCatalog,
-  renderExperimentsList,
-  renderHabitsTab,
-  renderLabActiveExperiments,
-  renderRotateReady,
+  renderDetailView,
+  renderExperimentsView,
+  renderHabitsView,
   wireExperimentsEvents,
 } from "./js/views/experiments.js";
 import {
-  cancelArcBackfill,
-  openBackfillForHour,
   openDailyCheckinDialog,
-  quickLogMedEvent,
+  recordQuickNumberMetric,
+  recordQuickScaleMetric,
   renderDailyCheckinButton,
-  renderLogTab,
-  setPulseNoteOpen,
-  syncPulseFormUi,
+  syncHealthNow,
   toggleExperimentCheckin,
   wireLogCaptureEvents,
 } from "./js/views/log_capture.js";
-import {
-  clearTimelineFilters,
-  drillDownTimelineFromPatterns,
-  hasActiveTimelineFilters,
-  jumpToDateOnLog,
-  renderDayArc,
-  renderTodayMoments,
-  wireLogTimelineEvents,
-} from "./js/views/log_timeline.js";
-import { renderPulseMedControls, stopDoseRefreshTimer } from "./js/views/med_controls.js";
-import {
-  loadDoctorSummary,
-  renderPatternsTab,
-  wirePatternsEvents,
-} from "./js/views/patterns.js";
-import { renderSetupTab, wireSetupEvents } from "./js/views/setup.js";
-
-// ── Offline Queue Scope & Ownership ──────────────────────────────────────────
 
 function syncUserScope() {
   offlineQueue.setUserScope(state.user?.id);
@@ -100,8 +68,6 @@ function syncUserScope() {
 function queueOwnerHeaders(owner = state.user?.id || "") {
   return { "X-Toolbox-Queue-Owner": owner };
 }
-
-// ── URL Hash State (§5.5) ────────────────────────────────────────────────────
 
 function readHashState() {
   const raw = window.location.hash.replace(/^#/, "");
@@ -123,24 +89,30 @@ function writeHashState(nextState, { replace = true } = {}) {
   const encoded = params.toString();
   const target = encoded ? `#${encoded}` : window.location.pathname + window.location.search;
   if (window.location.hash === (encoded ? `#${encoded}` : "")) return;
-  if (replace) {
-    history.replaceState(null, "", target);
-  } else {
-    history.pushState(null, "", target);
-  }
+  if (replace) history.replaceState(null, "", target);
+  else history.pushState(null, "", target);
 }
 
 function syncViewHash({ replace = true } = {}) {
-  writeHashState({ tab: state.activeTab, days: state.windowDays }, { replace });
+  const payload = {
+    tab: state.activeView === "detail" ? "experiments" : state.activeView,
+    days: state.windowDays,
+  };
+  if (state.activeView === "detail" && state.activeExperimentId) {
+    payload.exp = state.activeExperimentId;
+  }
+  writeHashState(payload, { replace });
 }
 
 function syncWindowSelects(daysVal) {
-  const str = String(daysVal);
   const topSel = $("days-select");
-  if (topSel) topSel.value = str;
-  for (const el of /** @type {NodeListOf<HTMLSelectElement>} */ (document.querySelectorAll(".window-days-mirror"))) {
-    el.value = str;
-  }
+  if (topSel) topSel.value = String(daysVal);
+}
+
+function normalizeNavTab(raw) {
+  const v = String(raw || "").trim().toLowerCase();
+  if (v === "habits") return "habits";
+  return "experiments";
 }
 
 function restoreInitialViewPrefs() {
@@ -160,11 +132,15 @@ function restoreInitialViewPrefs() {
   state.windowDays = chosenDays;
   syncWindowSelects(chosenDays);
 
-  if (hash.tab && ALL_PANELS.includes(hash.tab)) {
-    state.activeTab = hash.tab;
+  if (hash.exp) {
+    state.activeExperimentId = hash.exp;
+    state.activeView = "detail";
+  } else if (hash.tab) {
+    state.activeView = normalizeNavTab(hash.tab);
   }
   if (hash.checkin === "1") {
-    state.activeTab = "log";
+    state.activeView = "experiments";
+    state.activeExperimentId = "";
     state.pendingOpenCheckin = true;
   }
 }
@@ -176,20 +152,28 @@ function applyFromHash() {
   if (VALID_WINDOWS.has(nextDays) && nextDays !== state.windowDays) {
     state.windowDays = nextDays;
     syncWindowSelects(nextDays);
-    try { localStorage.setItem("focus.windowDays", String(nextDays)); } catch { /* ignore */ }
+    try {
+      localStorage.setItem("focus.windowDays", String(nextDays));
+    } catch {
+      /* ignore */
+    }
     daysChanged = true;
   }
   const wantsCheckin = hash.checkin === "1";
-  const nextTab = wantsCheckin ? "log" : hash.tab && ALL_PANELS.includes(hash.tab) ? hash.tab : "log";
-  if (nextTab !== state.activeTab) {
-    switchTab(nextTab, "", { syncHash: false });
-  }
   if (wantsCheckin) {
+    switchView("experiments", { syncHash: false });
     if (state.dashboard && !daysChanged) {
       syncViewHash({ replace: true });
       openDailyCheckinDialog();
     } else {
       state.pendingOpenCheckin = true;
+    }
+  } else if (hash.exp) {
+    openExperimentDetail(hash.exp, { syncHash: false });
+  } else {
+    const nextView = normalizeNavTab(hash.tab);
+    if (nextView !== state.activeView) {
+      switchView(nextView, { syncHash: false });
     }
   }
   if (daysChanged && state.user) {
@@ -197,14 +181,18 @@ function applyFromHash() {
   }
 }
 
-// ── 5-Tab Navigation & Dashboard Coordinator ─────────────────────────────────
-
-function updateTabBadges() {
+function updateNavBadges() {
   const exps = state.dashboard?.analytics?.experiments || [];
   const todayIso = localDateIso();
   const pendingCheckins = buildPendingCheckinMap();
   let expAttentionCount = 0;
+  let habitsCount = 0;
+
   for (const e of exps) {
+    if (e.status === "playbook") {
+      habitsCount += 1;
+      continue;
+    }
     const needsReview = Boolean(e.ready_for_verdict || e.rotate_ready);
     let needsTodayCheckin = false;
     if (e.status === "active") {
@@ -217,98 +205,115 @@ function updateTabBadges() {
       expAttentionCount += 1;
     }
   }
+
   const revEl = $("badge-review");
   if (revEl) {
     setCountPill(revEl, expAttentionCount);
     revEl.hidden = expAttentionCount === 0;
   }
 
-  const sugCount = state.tagSuggestions.length;
-  const sugEl = $("badge-suggestions");
-  if (sugEl) {
-    setCountPill(sugEl, sugCount);
-    sugEl.hidden = sugCount === 0;
+  const habEl = $("badge-habits");
+  if (habEl) {
+    setCountPill(habEl, habitsCount);
+    habEl.hidden = habitsCount === 0;
   }
 }
 
-function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) {
-  const mapped = tabName === "customize" ? "setup" : tabName;
-  const next = ALL_PANELS.includes(mapped) ? mapped : "log";
-  const changed = next !== state.activeTab;
-  state.activeTab = next;
+function syncNavSliderUi() {
+  const navGroup = state.activeView === "habits" ? "habits" : "experiments";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#nav-switch [data-nav]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.nav === navGroup));
+  }
+  const addBtn = $("topbar-new-btn");
+  if (addBtn) {
+    const isHabits = navGroup === "habits";
+    addBtn.setAttribute("aria-label", isHabits ? "New Habit" : "New Experiment");
+    addBtn.setAttribute("title", isHabits ? "New Habit (n)" : "New Experiment (n)");
+  }
+}
+
+function renderCurrentView() {
+  renderDailyCheckinButton();
+  if (state.activeView === "detail") {
+    if (!experimentById(state.activeExperimentId)) {
+      state.activeView = "experiments";
+      state.activeExperimentId = "";
+      applyPanelVisibility("experiments");
+      renderExperimentsView();
+      return;
+    }
+    renderDetailView();
+  } else if (state.activeView === "habits") {
+    renderHabitsView();
+  } else {
+    renderExperimentsView();
+  }
+}
+
+function applyPanelVisibility(viewName) {
+  swapPanel(/** @type {HTMLElement | null} */ (document.querySelector(".workspace-main")), () => {
+    for (const key of ALL_PANELS) {
+      const panel = $(`panel-${key}`);
+      if (panel) panel.hidden = key !== viewName;
+    }
+  });
+}
+
+function switchView(viewName, { syncHash = true } = {}) {
+  const next = ALL_PANELS.includes(viewName) ? viewName : "experiments";
+  const changed = next !== state.activeView;
+  state.activeView = next;
+  if (next !== "detail") {
+    state.activeExperimentId = "";
+  }
+  syncNavSliderUi();
+  applyPanelVisibility(next);
   if (syncHash) {
     syncViewHash({ replace: !changed });
   }
-  const highlightedTab = next === "doctor" ? (state.doctorReturnTab === "setup" ? "setup" : "patterns") : next;
-  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.tabs-bar [role="tab"]')]);
-  for (const tab of tabs) {
-    const selected = tab.dataset.tab === highlightedTab;
-    tab.setAttribute("aria-selected", String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    if (selected) {
-      scrollIntoViewSafe(tab, { block: "nearest", inline: "nearest" });
-    }
-  }
-  swapPanel(/** @type {HTMLElement | null} */ (document.querySelector(".workspace-main")), () => {
-    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tabpanel"]'))) {
-      panel.hidden = panel.id !== `panel-${next}`;
-    }
-  });
-  if (next === "lab") {
-    renderLabActiveExperiments();
-    renderExperimentsList();
-    renderRotateReady();
-    if (!state.labDealt.length) dealLabCards(false);
-  } else if (next === "habits") {
-    renderHabitsTab();
-  } else if (next === "patterns") {
-    renderPatternsTab();
-  } else if (next === "setup") {
-    renderSetupTab();
-    if (focusScrollTargetId) {
-      const target = $(focusScrollTargetId);
-      if (target) scrollIntoViewSafe(target, { behavior: "smooth", block: "start" });
-    }
-  } else if (next === "doctor") {
-    loadDoctorSummary();
-  }
+  renderCurrentView();
 }
 
-function openDoctorFrom(sourceTab = "patterns") {
-  state.doctorReturnTab = sourceTab === "setup" ? "setup" : "patterns";
-  const lbl = $("doctor-back-label");
-  if (lbl) {
-    lbl.textContent = state.doctorReturnTab === "setup" ? "Back to Customize" : "Back to Patterns";
+function openExperimentDetail(expId, { syncHash = true } = {}) {
+  if (!expId) {
+    switchView("experiments", { syncHash });
+    return;
   }
-  switchTab("doctor");
+  state.activeExperimentId = expId;
+  state.activeView = "detail";
+  syncNavSliderUi();
+  applyPanelVisibility("detail");
+  if (syncHash) {
+    syncViewHash({ replace: false });
+  }
+  renderDetailView();
+  window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 async function loadDashboard() {
   const d = state.selectedDate;
-  const medParam = state.patternsMedId
-    ? `&med_id=${encodeURIComponent(state.patternsMedId)}`
-    : "";
   try {
     const data = await apiJson(
-      `/api/dashboard?today=${encodeURIComponent(d)}&window_days=${state.windowDays}${medParam}`,
+      `/api/dashboard?today=${encodeURIComponent(d)}&window_days=${state.windowDays}`,
     );
     state.dashboard = data;
     state.offlineMode = false;
+    state.goalPreset = data.goal_preset || "focus";
+    state.goalStatement = data.goal_statement || "";
+    state.metricsConfig = Array.isArray(data.metrics_config) ? data.metrics_config : [];
+    state.presets = Array.isArray(data.presets) ? data.presets : [];
+    state.healthMetricsCatalog = Array.isArray(data.health_metrics_catalog)
+      ? data.health_metrics_catalog
+      : [];
+    state.healthBridgeConfigured = Boolean(data.health_bridge_configured);
+    state.healthSync = data.health_sync || null;
     if (data.facet_config) state.facetConfig = normalizeFacetConfig(data.facet_config);
     if (Array.isArray(data.user_tags)) state.userTags = data.user_tags;
     state.tagSuggestions = Array.isArray(data.tag_suggestions) ? data.tag_suggestions : [];
-    state.recentActivities = Array.isArray(data.recent_activities) ? data.recent_activities : [];
     state.hasHiddenDefaults = Boolean(data.has_hidden_defaults);
-    state.medications = Array.isArray(data.medications) ? data.medications : [];
-    state.medicationChanges = Array.isArray(data.medication_changes) ? data.medication_changes : [];
-    state.captureStamps = Array.isArray(data.capture_stamps) ? data.capture_stamps : [];
     state.reminders = Array.isArray(data.reminders) ? data.reminders : [];
-    if (
-      state.patternsMedId &&
-      !state.medications.some((m) => m.id === state.patternsMedId)
-    ) {
-      state.patternsMedId = "";
-    }
 
     await updateOfflineBadge();
     const scroller =
@@ -320,34 +325,17 @@ async function loadDashboard() {
         preserveViewportState(
           scroller,
           () => {
-            updateTabBadges();
-            applyFacetConfigToDom();
-            renderPulseMedControls();
-            if (hasActiveTimelineFilters()) {
-              state.timelineRangePulses = null;
-            }
-            renderLogTab();
-            renderSetupTab();
-            if (state.activeTab === "lab") {
-              renderLabActiveExperiments();
-              renderExperimentsList();
-              renderRotateReady();
-            } else if (state.activeTab === "habits") {
-              renderHabitsTab();
-            } else if (state.activeTab === "patterns") {
-              renderPatternsTab();
-            } else if (state.activeTab === "doctor") {
-              loadDoctorSummary();
-            }
+            updateNavBadges();
+            renderCurrentView();
           },
           { focusContainer: document.querySelector(".workspace-main") },
         );
       },
-      { label: "focus:dashboard" },
+      { label: "habits:dashboard" },
     );
     if (state.pendingOpenCheckin) {
       state.pendingOpenCheckin = false;
-      if (state.activeTab !== "log") switchTab("log", "", { syncHash: false });
+      if (state.activeView !== "experiments") switchView("experiments", { syncHash: false });
       syncViewHash({ replace: true });
       openDailyCheckinDialog();
     }
@@ -359,8 +347,7 @@ async function loadDashboard() {
     }
     state.offlineMode = true;
     await updateOfflineBadge();
-    applyFacetConfigToDom();
-    renderLogTab();
+    renderCurrentView();
     showToast("Offline — entries will queue locally and sync later.", { tone: "warm" });
   }
 }
@@ -370,39 +357,24 @@ function registerActions() {
     syncUserScope,
     queueOwnerHeaders,
     loadDashboard,
-    switchTab,
-    updateTabBadges,
-    dealLabCards,
-    loadFullCatalog,
-    loadDoctorSummary,
-    renderLogTab,
-    renderPulseMedControls,
-    syncPulseFormUi,
-    quickLogMedEvent,
+    switchView,
+    openExperimentDetail,
+    updateNavBadges,
+    renderCurrentView,
+    renderExperimentsView,
+    renderDetailView,
+    renderHabitsView,
     openDailyCheckinDialog,
     renderDailyCheckinButton,
-    renderLabActiveExperiments,
-    renderExperimentsList,
-    renderRotateReady,
-    renderHabitsTab,
-    renderPatternsTab,
-    renderSetupTab,
-    renderTodayMoments,
-    renderDayArc,
-    openBackfillForHour,
-    cancelArcBackfill,
-    openDoctorFrom,
-    clearTimelineFilters,
-    drillDownTimelineFromPatterns,
-    jumpToDateOnLog,
     toggleExperimentCheckin,
-    openEditPulseDialog,
+    recordQuickScaleMetric,
+    recordQuickNumberMetric,
+    syncHealthNow,
+    openDesignWizardDialog,
+    openAddHabitDialog,
     openCreateExperimentDialog,
-    openCreateHabitDialog,
     openEditExperimentDialog,
     openVerdictDialog,
-    openAddMedDialog,
-    openEditMedDialog,
     openReminderDialog,
     openSettingsModal: (opts) => refs.settingsCtl?.open(opts),
     setAdvisorOpenSafe,
@@ -419,12 +391,10 @@ function wireEvents() {
   wireDialogs();
   wireAdvisorEvents();
   wireLogCaptureEvents();
-  wireLogTimelineEvents();
   wireExperimentsEvents();
-  wirePatternsEvents();
-  wireSetupEvents();
   wireModalEvents();
   wireAuthEvents();
+
   refs.settingsCtl = initSettingsModal({
     appShell: $("app-shell"),
     onSuiteSaved: (suitePrefs) => {
@@ -436,32 +406,43 @@ function wireEvents() {
       if (state.user) loadDashboard();
     },
     onDeepLink: ({ tab }) => {
-      if (tab) switchTab(tab);
+      if (tab) switchView(normalizeNavTab(tab));
     },
     onBridgeRefreshed: () => {
       if (state.user) loadDashboard();
     },
   });
-  applyFacetConfigToDom();
 
   refs.shortcutsCtl = wireFocusShortcuts({
     onTabIndex: (idx) => {
-      const targetTab = TAB_ORDER[idx];
-      if (targetTab) switchTab(targetTab);
+      const target = TAB_ORDER[idx];
+      if (target) switchView(target);
+    },
+    onNewExperiment: () => {
+      if (state.activeView === "habits") openAddHabitDialog();
+      else openDesignWizardDialog();
     },
     focusSearch: () => {
-      if (state.activeTab === "log") {
-        setPulseNoteOpen(true);
-        $("pulse-note")?.focus();
-      } else if (state.advisorOpen && state.config.advisor_enabled !== false) {
+      if (state.advisorOpen && state.config.advisor_enabled !== false) {
         $("advisor-input")?.focus();
       } else {
-        switchTab("log");
-        setPulseNoteOpen(true);
-        $("pulse-note")?.focus();
+        openDailyCheckinDialog();
       }
     },
   });
+
+  // Top-bar segmented slider: Experiments | Habits
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#nav-switch [data-nav]")
+  )) {
+    btn.addEventListener("click", () => switchView(btn.dataset.nav || "experiments"));
+  }
+
+  $("topbar-new-btn")?.addEventListener("click", () => {
+    if (state.activeView === "habits") openAddHabitDialog();
+    else openDesignWizardDialog();
+  });
+  $("detail-back-btn")?.addEventListener("click", () => switchView("experiments"));
 
   let lastNavUrl = "";
   let navDedupeTimer = 0;
@@ -478,93 +459,43 @@ function wireEvents() {
   window.addEventListener("popstate", onHistoryNav);
   window.addEventListener("hashchange", onHistoryNav);
   window.addEventListener("pagehide", () => {
-    stopDoseRefreshTimer();
     flushPendingUndoCommits({ keepalive: true });
   });
 
-  // Tablist clicks + accessible arrow-key navigation
-  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.tabs-bar [role="tab"]')]);
-  for (const tab of tabs) {
-    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
-    tab.addEventListener("keydown", (e) => {
-      const idx = tabs.indexOf(tab);
-      let next = -1;
-      if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
-      else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
-      else if (e.key === "Home") next = 0;
-      else if (e.key === "End") next = tabs.length - 1;
-      if (next >= 0) {
-        e.preventDefault();
-        tabs[next].focus();
-        switchTab(tabs[next].dataset.tab);
-      }
-    });
-  }
-
-  // Timeframe selectors (desktop topbar + mobile Patterns/Doctor mirrors)
-  const onWindowChange = (rawVal) => {
-    const val = Number(rawVal) || 30;
+  $("days-select")?.addEventListener("change", (e) => {
+    const val = Number(e.target.value) || 30;
     state.windowDays = VALID_WINDOWS.has(val) ? val : 30;
     syncWindowSelects(state.windowDays);
-    try { localStorage.setItem("focus.windowDays", String(state.windowDays)); } catch { /* ignore */ }
+    try {
+      localStorage.setItem("focus.windowDays", String(state.windowDays));
+    } catch {
+      /* ignore */
+    }
     syncViewHash({ replace: true });
     loadDashboard();
-    dealLabCards(false);
-  };
-  $("days-select").addEventListener("change", (e) => onWindowChange(e.target.value));
-  for (const mirrorSel of /** @type {NodeListOf<HTMLSelectElement>} */ (document.querySelectorAll(".window-days-mirror"))) {
-    mirrorSel.addEventListener("change", () => onWindowChange(mirrorSel.value));
-  }
-
-  // Re-sync when online or tab regains focus
-  window.addEventListener("online", async () => {
-    const flushed = await flushOfflineQueue();
-    if (flushed) await loadDashboard();
   });
 
-  let lastSeenLocalDate = localDateIso();
-  let lastSeenTz = detectClientTimezone();
+  $("sync-queue-btn")?.addEventListener("click", () => flushOfflineQueue());
+  window.addEventListener("online", () => flushOfflineQueue());
 
-  const handleResumeRollover = async () => {
-    if (document.visibilityState && document.visibilityState !== "visible") return;
-    const nowTz = syncTimezoneCookie();
-    const nowDate = localDateIso();
-    const rolledOver = nowDate !== lastSeenLocalDate || nowTz !== lastSeenTz;
-    if (rolledOver) {
-      if (state.selectedDate === lastSeenLocalDate) {
-        state.selectedDate = nowDate;
-      }
-      lastSeenLocalDate = nowDate;
-      lastSeenTz = nowTz;
-    }
-    if (!state.user) return;
-    renderPulseMedControls();
-    const flushed = await flushOfflineQueue();
-    if (flushed || rolledOver) {
-      await loadDashboard();
+  const onVisibleRollover = () => {
+    if (document.hidden || !state.user) return;
+    syncTimezoneCookie();
+    const curToday = localDateIso();
+    if (state.dashboard?.today && curToday !== state.dashboard.today) {
+      state.selectedDate = curToday;
+      loadDashboard();
     }
   };
-
-  document.addEventListener("visibilitychange", handleResumeRollover);
-  window.addEventListener("pageshow", handleResumeRollover);
+  document.addEventListener("visibilitychange", onVisibleRollover);
+  window.addEventListener("pageshow", onVisibleRollover);
 }
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
-  navigator.serviceWorker.addEventListener("message", (event) => {
-    const msg = event.data || {};
-    if (msg.type === "OPEN_URL" && typeof msg.url === "string") {
-      try {
-        const target = new URL(msg.url, window.location.origin);
-        if (target.origin === window.location.origin && target.hash) {
-          window.location.hash = target.hash;
-        }
-      } catch {
-        /* ignore invalid URL */
-      }
-    }
-  });
 }
 
+detectClientTimezone();
+syncTimezoneCookie();
 wireEvents();
 checkAuthAndBoot();

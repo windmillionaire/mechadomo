@@ -235,8 +235,8 @@
       "sample_workspace": true
     },
     "focus": {
-      "name": "Focus Lab",
-      "tagline": "Focus, mood, energy, and medication log with 7-day experiments",
+      "name": "Habits",
+      "tagline": "Quick daily tracking, N-of-1 experiments, and personal habits",
       "category": "wellbeing",
       "path": "apps/focus-lab",
       "group": "advisor",

@@ -6,6 +6,7 @@ from app.db.advisor import AdvisorUsageMixin
 from app.db.base import FocusDBBase
 from app.db.experiments import ExperimentsMixin
 from app.db.logs import LogsPulsesMixin
+from app.db.metrics import MetricsMixin
 from app.db.reminders import RemindersMixin
 from app.db.schema import (
     DEFAULT_FACETS,
@@ -15,9 +16,11 @@ from app.db.schema import (
     SCHEMA_SQL,
     VALID_CHECKIN_STATUS,
     VALID_EFFORT,
+    VALID_EXP_KINDS,
     VALID_EXP_STATUS,
     VALID_GOALS,
     VALID_HELPED,
+    VALID_HELPFUL_RATINGS,
     VALID_LIFTS,
     VALID_MED_CHANGE_TYPES,
     VALID_MED_EVENTS,
@@ -39,6 +42,7 @@ from toolbox_core.push import PushStoreMixin
 
 class FocusDB(
     UsersProfileMixin,
+    MetricsMixin,
     LogsPulsesMixin,
     TagsMedsMixin,
     ExperimentsMixin,
@@ -60,9 +64,11 @@ __all__ = [
     "SCHEMA_SQL",
     "VALID_CHECKIN_STATUS",
     "VALID_EFFORT",
+    "VALID_EXP_KINDS",
     "VALID_EXP_STATUS",
     "VALID_GOALS",
     "VALID_HELPED",
+    "VALID_HELPFUL_RATINGS",
     "VALID_LIFTS",
     "VALID_MED_CHANGE_TYPES",
     "VALID_MED_EVENTS",

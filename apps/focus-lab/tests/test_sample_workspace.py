@@ -64,17 +64,23 @@ def test_focus_sample_workspace_launch_scenarios_push_guard_and_isolation(tmp_pa
     assert boot["user"]["role"] == "member"
     assert boot["sample_workspace"]["scenario"] == "rich"
 
-    # Rich scenario populates pulses, titration meds, 4 experiments, and pending AI Coach proposal
+    # Rich scenario populates continuous Sleep (+1d lag), concurrent overlapping levers, timed lever, tactic, kept habits, reminder & pending AI proposal
     dash = client.get("/api/dashboard?window_days=28").json()
-    assert len(dash["today_pulses"]) == 4
-    assert len(dash["medications"]) == 2
-    assert len(dash["medication_changes"]) >= 2
+    assert len(dash["today_pulses"]) >= 2
+    assert len(dash["today_metric_values"]) >= 1
+    assert len(dash["metrics_config"]) >= 3
+    assert len(dash["reminders"]) == 1
     pulses_resp = client.get("/api/pulses?days=28").json()
-    assert len(pulses_resp["pulses"]) >= 40
+    assert len(pulses_resp["pulses"]) >= 28
     assert all(p.get("note") != "Real user pulse" for p in pulses_resp["pulses"])
-    exps_resp = client.get("/api/experiments").json()
-    exp_statuses = {e["status"] for e in exps_resp["experiments"]}
+    exps_by_title = {e["title"]: e for e in dash["analytics"]["experiments"]}
+    exp_statuses = {e["status"] for e in exps_by_title.values()}
     assert {"active", "playbook", "shelved"}.issubset(exp_statuses)
+    # Concurrent overlapping levers on sleep_hours detect confounding & timing split!
+    assert exps_by_title["No caffeine after 1 PM"]["overlaps"]
+    assert exps_by_title["Evening magnesium"]["impact"]["timing_insight"] is not None
+    assert exps_by_title["Brown noise while working"]["kind"] == "tactic"
+    assert "Helped 4 of 5" in exps_by_title["Brown noise while working"]["impact"]["label"]
 
     # Apply the pre-seeded AI Coach proposal cleanly
     threads = client.get("/api/advisor/threads").json()["threads"]
@@ -97,12 +103,10 @@ def test_focus_sample_workspace_launch_scenarios_push_guard_and_isolation(tmp_pa
         == 403
     )
 
-    # Switch to student_nomed -> custom facets, show_meds=False, zero meds, usage recorded for sample user
+    # Switch to student_nomed -> custom facets, usage recorded for sample user
     sw_stu = client.post("/api/sample-workspace/switch", json={"scenario": "student_nomed"})
     assert sw_stu.status_code == 200
     dash_stu = client.get("/api/dashboard?window_days=14").json()
-    assert dash_stu["medications"] == []
-    assert dash_stu["facet_config"]["show_meds"] is False
     assert dash_stu["facet_config"]["facets"]["mood"]["label"] == "Calm"
     assert client.get("/api/usage").json()["me"]["cost_usd"] > 0
 

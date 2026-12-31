@@ -1,4 +1,4 @@
-"""Curated scenario seeders and clean reset for Focus Lab Sample Workspace."""
+"""Curated scenario seeders and clean reset for Habits Sample Workspace."""
 
 from __future__ import annotations
 
@@ -17,20 +17,20 @@ from toolbox_core.tz import today_in_tz, zoneinfo_or_default
 FOCUS_SAMPLE_SCENARIOS: tuple[SampleScenario, ...] = (
     SampleScenario(
         key="rich",
-        label="28-day meds & patterns",
-        description="28 days of pulses, medication titration flowsheet, active & verdict-ready experiments, and a pending AI Coach proposal",
+        label="Sleep & focus lab (28d)",
+        description="28 days of continuous Sleep (+1d lag), concurrent overlapping levers, a timed lever, an in-the-moment tactic, kept habits, and a pending AI proposal",
         default_role="member",
     ),
     SampleScenario(
         key="student_nomed",
-        label="Student / no-med facets",
-        description="Medication-free UI with custom 3-facet labels, study check-ins, and usage near cap",
+        label="Student focus (14d)",
+        description="Fast 1–3 tap bars, a focus tactic + daily lever, kept habit, and member usage meter",
         default_role="member",
     ),
     SampleScenario(
         key="empty",
         label="Empty state",
-        description="Blank Focus Lab workspace with default tags and facets",
+        description="Blank Habits workspace ready for the guided experiment designer",
         default_role="member",
     ),
 )
@@ -56,13 +56,16 @@ def reset_focus_sample(db: FocusDB, cfg: Settings, user: dict[str, Any]) -> dict
             "user_tags",
             "medications",
             "medication_changes",
+            "capture_stamps",
             "catalog_ideas",
             "dismissed_tag_suggestions",
             "reminders",
+            "metric_values",
         ):
             cur = conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
             removed[table] = cur.rowcount
     db.update_profile(uid, {"timezone": "", "med_name": "", "med_typical_dose": "", "notes": ""})
+    db.update_goal_and_metrics(uid, goal_preset="focus", apply_preset=True)
     db.reset_facet_config(uid)
     db.restore_default_tags(uid)
     ws_parent = cfg.users_dir / uid
@@ -75,299 +78,294 @@ def has_focus_sample_data(db: FocusDB, user: dict[str, Any]) -> bool:
     uid = str(user["id"])
     return bool(
         db.list_pulses(uid, limit=1)
+        or db.list_metric_values(uid, limit=1)
         or db.list_daily_logs(uid, limit=1)
         or db.list_experiments(uid)
-        or db.list_medications(uid)
     )
 
 
 def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[str, int]:
+    """Showcase Habits workspace: continuous Sleep (+1d lag), overlapping levers, timed lever, tactic, kept habits."""
     db.update_profile(
         uid,
         {
             "notes": (
-                "Testing morning protein and 27 mg ER dose stability. "
-                "Watch afternoon wearing-off window around 2:30 PM."
+                "Optimizing deep sleep duration (7.5+ hrs) and afternoon focus stability. "
+                "Testing caffeine cutoff and evening magnesium timing."
             ),
         },
     )
 
-    # 1. Medications + Titration Change (18 mg -> 27 mg 14 days ago for titration flowsheet!)
-    start_day = (today - timedelta(days=27)).isoformat()
-    titrate_day = (today - timedelta(days=13)).isoformat()
-
-    med_stim = db.create_medication(
+    # 1. Mixed metrics: Health-synced Sleep (continuous hrs, +1d lag) + Focus & Energy 1-3 tap bars
+    db.update_goal_and_metrics(
         uid,
-        {
-            "name": "Methylphenidate ER",
-            "dose": "18 mg",
-            "med_type": "stimulant",
-            "active": True,
-            "notes": "Take with breakfast before 8:00 AM",
-        },
-        record_change=True,
-        default_effective_date=start_day,
-    )
-    db.create_medication_change(
-        uid,
-        {
-            "med_id": med_stim["id"],
-            "med_name": "Methylphenidate ER",
-            "change_type": "dose_changed",
-            "prev_dose": "18 mg",
-            "next_dose": "27 mg",
-            "effective_date": titrate_day,
-            "note": "Stepped up to 27 mg after 2 weeks for steadier midday focus",
-        },
-    )
-    db.update_medication(uid, med_stim["id"], {"dose": "27 mg"}, record_change=False)
-
-    med_supp = db.create_medication(
-        uid,
-        {
-            "name": "L-Theanine",
-            "dose": "200 mg",
-            "med_type": "supplement",
-            "active": True,
-            "notes": "Optional with morning coffee to smooth jitters",
-        },
-        record_change=True,
-        default_effective_date=(today - timedelta(days=20)).isoformat(),
-    )
-
-    # Custom tag & custom Lab idea
-    db.add_user_tag(uid, label="Hydrated", category="context")
-    db.add_user_tag(uid, label="Afternoon fog", category="feel")
-    db.create_custom_idea(
-        uid,
-        {
-            "title": "10-minute reset walk at 2:30 PM",
-            "rule_text": "Step outside for 10 minutes right as meds start tapering off.",
-            "why_it_helps": "Separates afternoon transition fatigue from genuine focus drop.",
-            "goal": "meds",
-            "effort": "low",
-            "target_days": 7,
-        },
+        goal_preset="sleep",
+        goal_statement="Get 7.5+ hrs restful sleep and keep afternoon focus steady.",
+        metrics=[
+            {
+                "key": "sleep_hours",
+                "label": "Sleep",
+                "type": "number",
+                "unit": "hrs",
+                "direction": "higher",
+                "lag_days": 1,
+                "source": "health",
+                "health_field": "sleep_hours",
+                "step": 0.25,
+                "min_val": 0.0,
+                "max_val": 16.0,
+                "enabled": True,
+            },
+            {
+                "key": "focus",
+                "label": "Focus",
+                "type": "scale_1_3",
+                "slot": "focus",
+                "options": {"1": "Foggy", "2": "Steady", "3": "Locked in"},
+                "direction": "higher",
+                "lag_days": 0,
+                "enabled": True,
+            },
+            {
+                "key": "energy",
+                "label": "Afternoon Energy",
+                "type": "scale_1_3",
+                "slot": "energy",
+                "options": {"1": "Slump", "2": "Steady", "3": "High"},
+                "direction": "higher",
+                "lag_days": 0,
+                "enabled": True,
+            },
+        ],
+        apply_preset=False,
     )
 
-    # 2. 28 Days of realistic daily logs & timestamped pulses with genuine statistical signals
+    for lbl in ("Late caffeine", "Cool room", "Screens in bed", "Evening walk"):
+        db.add_user_tag(uid, label=lbl, category="context")
+
+    # 2. 28 days of realistic Sleep telemetry (+1d lag), quick Focus/Energy check-ins, and tagged daily reflections
+    #    - Pre-trial baseline (offsets 27..9): frequent late_caffeine -> next-morning sleep ~6.3 hrs
+    #    - Trial window (offsets 8..0): no late caffeine -> next-morning sleep ~7.6–8.2 hrs!
     pulses_created = 0
-    activities_am = ("Deep work", "Writing", "Coding", "Project planning", "Reading")
-    activities_pm = ("Meetings", "Admin & inbox", "Walk", "Errands", "Homework / review")
+    metric_rows: list[tuple[str, str, float]] = []
 
     for offset in range(27, -1, -1):
         d = today - timedelta(days=offset)
         ds = d.isoformat()
         idx = 27 - offset
-        is_higher_dose = idx >= 14
-        is_weekend = d.weekday() >= 5
-        ate_protein = (idx % 3) != 0
-        had_caffeine = (idx % 4) == 0
-        good_sleep = (idx % 5) != 1
 
-        # Deterministic realistic signals:
-        # - Protein + good sleep + 27mg -> smooth, focus=3, mood=3
-        # - Skipped meal + caffeine -> wired/crash afternoon, focus=1-2
-        if is_weekend and idx % 2 == 1:
-            # Occasional med-free weekend day so On-Med vs Off-Med comparison populates!
-            db.upsert_daily_log(
-                uid,
-                ds,
-                {
-                    "focus": 2 if good_sleep else 1,
-                    "mood": 3 if good_sleep else 2,
-                    "energy": 2,
-                    "med_status": "none",
-                    "context_tags": ["got_outside", "good_sleep" if good_sleep else "bad_sleep"],
-                    "note": "Relaxed med-free weekend morning.",
-                },
-            )
-            db.create_pulse(
-                uid,
-                {
-                    "local_date": ds,
-                    "occurred_at": _occurred_at_iso(d, 10, 30, tz_name),
-                    "time_label": "10:30",
-                    "tz": tz_name,
-                    "focus": 2 if good_sleep else 1,
-                    "mood": 3,
-                    "energy": 2,
-                    "med_event": "no_med",
-                    "tags": ["got_outside", "good_sleep" if good_sleep else "bad_sleep"],
-                    "activity": "Walk",
-                    "note": "Off-med weekend check-in",
-                },
-            )
-            pulses_created += 1
-            continue
+        # Evening behaviors on day `d` drive NEXT morning's sleep (`d + 1`)
+        in_caffeine_trial = offset <= 8
+        had_late_caffeine = (not in_caffeine_trial and idx % 2 == 0) or (offset == 5)
+        had_screens_in_bed = (idx % 5 == 1) and offset > 6
+        cool_room = idx % 3 != 0
+        got_outside = idx % 2 == 0
+        ate_protein = idx % 3 != 1
 
-        am_focus = 3 if (is_higher_dose and ate_protein and good_sleep) else (2 if ate_protein else 1)
-        am_mood = 3 if (ate_protein and not had_caffeine) else 2
-        am_energy = 3 if had_caffeine else 2
-        pm_focus = 3 if (is_higher_dose and ate_protein and not had_caffeine) else (2 if is_higher_dose else 1)
-        pm_mood = 2 if (not ate_protein or had_caffeine) else 3
-        pm_energy = 1 if (not ate_protein and had_caffeine) else 2
+        tags: list[str] = []
+        if had_late_caffeine:
+            tags.append("late_caffeine")
+        if had_screens_in_bed:
+            tags.append("screens_in_bed")
+        if cool_room:
+            tags.append("cool_room")
+        if got_outside:
+            tags.append("got_outside")
+        if ate_protein:
+            tags.append("ate_protein")
+        if idx % 4 == 0:
+            tags.append("evening_walk")
 
-        am_tags = [
-            "ate_protein" if ate_protein else "skipped_meal",
-            "good_sleep" if good_sleep else "bad_sleep",
-            "smooth" if (ate_protein and not had_caffeine) else "wired",
-        ]
-        if had_caffeine:
-            am_tags.append("caffeine")
-        if is_higher_dose and ate_protein:
-            am_tags.append("in_flow")
-        if idx % 2 == 0:
-            am_tags.append("hydrated")
+        # Next morning's sleep duration derived from prior evening's habits + realistic variance
+        prev_offset = offset + 1
+        prev_idx = max(0, idx - 1)
+        prev_in_caff_trial = prev_offset <= 8
+        prev_late_caff = (not prev_in_caff_trial and prev_idx % 2 == 0) or (prev_offset == 5)
+        prev_screens = (prev_idx % 5 == 1) and prev_offset > 6
+        prev_early_mag = prev_offset in {5, 4, 2}
+        prev_late_mag = prev_offset in {6, 3, 1}
 
-        pm_tags = ["got_outside"] if idx % 2 == 0 else ["phone_spiral"]
-        if not ate_protein and had_caffeine:
-            pm_tags.extend(["headache", "afternoon_fog"])
-        elif is_higher_dose and ate_protein:
-            pm_tags.append("smooth")
-        else:
-            pm_tags.append("flat")
+        sleep_val = 7.4
+        if prev_late_caff:
+            sleep_val -= 1.15
+        if prev_screens:
+            sleep_val -= 0.45
+        if prev_in_caff_trial and not prev_late_caff:
+            sleep_val += 0.35
+        if prev_early_mag:
+            sleep_val += 0.45
+        elif prev_late_mag:
+            sleep_val -= 0.25
+        sleep_val += ((idx % 3) - 1) * 0.15
+        sleep_val = round(max(5.4, min(8.6, sleep_val)), 2)
+        metric_rows.append((ds, "sleep_hours", sleep_val))
 
+        focus_val = 3 if (sleep_val >= 7.4 and ate_protein) else (2 if sleep_val >= 6.6 else 1)
+        energy_val = 3 if (sleep_val >= 7.5 and got_outside) else (2 if sleep_val >= 6.7 else 1)
+
+        note_text = (
+            "Cut coffee before 1 PM and slept straight through."
+            if (in_caffeine_trial and not had_late_caffeine)
+            else "Had a 3 PM iced coffee — took forever to wind down."
+            if had_late_caffeine
+            else "Solid afternoon block after getting outside."
+        )
         db.upsert_daily_log(
             uid,
             ds,
             {
-                "focus": am_focus,
-                "mood": am_mood,
-                "energy": am_energy,
-                "med_status": "taken",
-                "med_time_slot": "morning",
-                "med_feel_tags": ["smooth"] if (ate_protein and not had_caffeine) else ["wired"],
-                "context_tags": am_tags,
-                "note": "Steady morning block with protein." if ate_protein else "Skipped breakfast; felt choppy later.",
+                "focus": focus_val,
+                "mood": 3 if sleep_val >= 7.3 else 2,
+                "energy": energy_val,
+                "context_tags": tags,
+                "note": note_text,
             },
         )
+        db.create_pulse(
+            uid,
+            {
+                "local_date": ds,
+                "occurred_at": _occurred_at_iso(d, 10, 30, tz_name),
+                "time_label": "10:30",
+                "tz": tz_name,
+                "focus": focus_val,
+                "mood": 3 if sleep_val >= 7.3 else 2,
+                "energy": energy_val,
+                "tags": tags[:3],
+                "note": "Morning check-in",
+            },
+        )
+        pulses_created += 1
 
-        # Morning dose pulse
-        db.create_pulse(
-            uid,
-            {
-                "local_date": ds,
-                "occurred_at": _occurred_at_iso(d, 7, 45, tz_name),
-                "time_label": "07:45",
-                "tz": tz_name,
-                "focus": 2,
-                "mood": am_mood,
-                "energy": 2,
-                "med_event": "took_med",
-                "med_id": med_stim["id"],
-                "tags": ["ate_protein" if ate_protein else "skipped_meal", "good_sleep" if good_sleep else "bad_sleep"],
-                "activity": "Morning routine",
-                "note": "Took dose with breakfast" if ate_protein else "Took dose on empty stomach",
-            },
-        )
-        # Late morning peak pulse
-        db.create_pulse(
-            uid,
-            {
-                "local_date": ds,
-                "occurred_at": _occurred_at_iso(d, 10, 15, tz_name),
-                "time_label": "10:15",
-                "tz": tz_name,
-                "focus": am_focus,
-                "mood": am_mood,
-                "energy": am_energy,
-                "med_event": "peaking",
-                "med_id": med_stim["id"],
-                "tags": am_tags,
-                "activity": activities_am[idx % len(activities_am)],
-                "note": "Locked in on main task" if am_focus == 3 else "Some context switching",
-            },
-        )
-        # Afternoon taper pulse
-        db.create_pulse(
-            uid,
-            {
-                "local_date": ds,
-                "occurred_at": _occurred_at_iso(d, 14, 30, tz_name),
-                "time_label": "14:30",
-                "tz": tz_name,
-                "focus": pm_focus,
-                "mood": pm_mood,
-                "energy": pm_energy,
-                "med_event": "crash" if (not ate_protein and had_caffeine) else "wearing_off",
-                "med_id": med_stim["id"],
-                "tags": pm_tags,
-                "activity": activities_pm[idx % len(activities_pm)],
-                "note": "Noticeable dip after skipping lunch" if (not ate_protein and had_caffeine) else "Gentle taper",
-            },
-        )
-        pulses_created += 3
-
-        # Add a 4th late-afternoon pulse on today so Today's Day Arc is rich
-        if offset == 0:
+        if offset in {0, 1, 2}:
             db.create_pulse(
                 uid,
                 {
                     "local_date": ds,
-                    "occurred_at": _occurred_at_iso(d, 16, 45, tz_name),
-                    "time_label": "16:45",
+                    "occurred_at": _occurred_at_iso(d, 15, 0, tz_name),
+                    "time_label": "15:00",
                     "tz": tz_name,
-                    "focus": 2,
-                    "mood": 3,
-                    "energy": 2,
-                    "med_id": med_supp["id"],
-                    "med_event": "",
-                    "tags": ["got_outside", "moved", "smooth"],
-                    "activity": "Walk",
-                    "note": "Quick walk cleared afternoon fog",
+                    "focus": max(1, focus_val - (0 if ate_protein else 1)),
+                    "energy": energy_val,
+                    "tags": ["got_outside"] if got_outside else [],
+                    "note": "Afternoon check-in",
                 },
             )
             pulses_created += 1
 
-    # 3. Four Experiments across all lifecycle states + check-ins
-    # Active (Day 4 of 7)
-    exp_active = db.create_experiment(
+    db.bulk_upsert_health_metrics(uid, metric_rows)
+
+    # 3. Three Active Concurrent Experiments (showcasing levers, +1d lag, confounding overlaps, timed lever & tactic!)
+    # (a) Lever 1 — Complete & ready for review (Day 10 of 10, 8 done days -> clear Early lift on Sleep + overlaps Lever 2!)
+    exp_caff = db.create_experiment(
         uid,
         {
-            "catalog_key": "protein_first",
-            "title": "Morning protein",
-            "rule_text": "Eat some protein before noon (shake, eggs, PB toast, yogurt, or leftovers).",
-            "why_it_helps": "Steadies energy and often makes meds feel smoother later in the day.",
-            "goal": "meds",
-            "effort": "low",
+            "catalog_key": "sleep_no_caffeine_1pm",
+            "title": "No caffeine after 1 PM",
+            "rule_text": "Finish all coffee, tea, and energy drinks before 1:00 PM.",
+            "why_it_helps": "Caffeine stays active for 8–10 hours and fragments deep sleep.",
+            "goal": "sleep",
+            "effort": "medium",
+            "kind": "lever",
+            "target_metric": "sleep_hours",
+            "track_time": False,
             "status": "active",
-            "start_date": (today - timedelta(days=3)).isoformat(),
-            "target_days": 7,
+            "start_date": (today - timedelta(days=9)).isoformat(),
+            "target_days": 10,
         },
     )
-    for delta, st in ((3, "done"), (2, "done"), (1, "partial"), (0, "done")):
-        db.upsert_experiment_checkin(uid, exp_active["id"], (today - timedelta(days=delta)).isoformat(), st)
+    for delta, st in (
+        (9, "done"),
+        (8, "done"),
+        (7, "done"),
+        (6, "done"),
+        (5, "skipped"),
+        (4, "done"),
+        (3, "done"),
+        (2, "done"),
+        (1, "done"),
+    ):
+        db.upsert_experiment_checkin(uid, exp_caff["id"], (today - timedelta(days=delta)).isoformat(), st)
 
-    # Active — Ready for Verdict (Day 7 of 7!)
-    exp_ready = db.create_experiment(
+    # (b) Lever 2 — Timed lever overlapping Lever 1 on Sleep! (Demonstrates timing split + confounding badge!)
+    exp_mag = db.create_experiment(
+        uid,
+        {
+            "catalog_key": "sleep_magnesium_timing",
+            "title": "Evening magnesium",
+            "rule_text": "Take magnesium glycinate in the evening and log the exact clock time.",
+            "why_it_helps": "Tests whether earlier evening timing improves sleep duration more than right at bedtime.",
+            "goal": "sleep",
+            "effort": "low",
+            "kind": "lever",
+            "target_metric": "sleep_hours",
+            "track_time": True,
+            "status": "active",
+            "start_date": (today - timedelta(days=6)).isoformat(),
+            "target_days": 10,
+        },
+    )
+    for delta, hhmm in (
+        (6, "22:45"),
+        (5, "20:30"),
+        (4, "20:40"),
+        (3, "22:55"),
+        (2, "20:35"),
+        (1, "22:30"),
+    ):
+        db.upsert_experiment_checkin(
+            uid,
+            exp_mag["id"],
+            (today - timedelta(days=delta)).isoformat(),
+            "done",
+            logged_time=hhmm,
+        )
+
+    # (c) Tactic — In-the-moment tool rated directly by Helped / Meh / Didn't
+    exp_noise = db.create_experiment(
         uid,
         {
             "catalog_key": "brown_noise_start",
             "title": "Brown noise while working",
-            "rule_text": "Put steady brown noise on headphones or speakers when you sit down to work.",
-            "why_it_helps": "Blocks out background distractions without lyrics pulling your attention away.",
+            "rule_text": "Put steady brown noise on headphones when starting a focus block.",
+            "why_it_helps": "Masks background noise without lyrics pulling your attention away.",
             "goal": "focus",
             "effort": "low",
+            "kind": "tactic",
+            "target_metric": "focus",
+            "track_time": False,
             "status": "active",
-            "start_date": (today - timedelta(days=7)).isoformat(),
+            "start_date": (today - timedelta(days=4)).isoformat(),
             "target_days": 7,
         },
     )
-    for delta in range(7, 0, -1):
-        st = "done" if delta != 4 else "partial"
-        db.upsert_experiment_checkin(uid, exp_ready["id"], (today - timedelta(days=delta)).isoformat(), st)
+    for delta, rating in (
+        (4, "helped"),
+        (3, "helped"),
+        (2, "meh"),
+        (1, "helped"),
+        (0, "helped"),
+    ):
+        db.upsert_experiment_checkin(
+            uid,
+            exp_noise["id"],
+            (today - timedelta(days=delta)).isoformat(),
+            "done",
+            helpful=rating,
+        )
 
-    # Graduated Playbook habit
-    exp_playbook = db.create_experiment(
+    # 4. Two Kept Habits (one with an active reminder, one un-reminded so Daily Check-In asks about it!)
+    habit_light = db.create_experiment(
         uid,
         {
             "catalog_key": "morning_daylight_2m",
             "title": "2 minutes of daylight",
             "rule_text": "Step outside or sit by an open window for 2 minutes after waking up.",
-            "why_it_helps": "Helps wake your brain up faster and keeps sleep timing steadier.",
-            "goal": "mood",
+            "why_it_helps": "Anchors circadian rhythm and wakes your brain up faster.",
+            "goal": "sleep",
             "effort": "low",
+            "kind": "lever",
+            "target_metric": "sleep_hours",
             "status": "active",
             "start_date": (today - timedelta(days=24)).isoformat(),
             "target_days": 7,
@@ -375,7 +373,7 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
     )
     db.update_experiment(
         uid,
-        exp_playbook["id"],
+        habit_light["id"],
         {
             "status": "playbook",
             "verdict_helped": "helped",
@@ -384,17 +382,63 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
         },
         today_date=today,
     )
+    for delta in (4, 3, 2, 1):
+        db.upsert_experiment_checkin(uid, habit_light["id"], (today - timedelta(days=delta)).isoformat(), "done")
+    db.create_reminder(
+        uid,
+        {
+            "target_type": "habit",
+            "target_id": habit_light["id"],
+            "title": "2 minutes of daylight",
+            "body": "Step outside or sit by an open window for 2 minutes.",
+            "time_hhmm": "07:30",
+            "days_of_week": [1, 2, 3, 4, 5],
+            "skip_if_done": True,
+            "enabled": True,
+            "url": "/#tab=habits",
+        },
+    )
 
-    # Shelved experiment
+    habit_protein = db.create_experiment(
+        uid,
+        {
+            "catalog_key": "protein_first",
+            "title": "Morning protein",
+            "rule_text": "Eat 25g+ protein before noon (eggs, Greek yogurt, or a shake).",
+            "why_it_helps": "Prevents mid-afternoon fog and energy dips.",
+            "goal": "focus",
+            "effort": "low",
+            "kind": "lever",
+            "target_metric": "energy",
+            "status": "active",
+            "start_date": (today - timedelta(days=20)).isoformat(),
+            "target_days": 7,
+        },
+    )
+    db.update_experiment(
+        uid,
+        habit_protein["id"],
+        {
+            "status": "playbook",
+            "verdict_helped": "helped",
+            "verdict_effort": "easy",
+            "verdict_note": "Big difference in 2 PM energy.",
+        },
+        today_date=today,
+    )
+
+    # 5. One Paused experiment
     exp_shelved = db.create_experiment(
         uid,
         {
-            "catalog_key": "afternoon_water_snack",
-            "title": "2pm water and snack",
-            "rule_text": "Have a glass of water and a small snack mid-afternoon even if you aren't hungry.",
-            "why_it_helps": "Checks whether afternoon fog or crankiness is actually hunger or dehydration.",
-            "goal": "meds",
+            "catalog_key": "phone_other_room_20m",
+            "title": "Phone out of reach for 20 min",
+            "rule_text": "Leave phone in another room for the first 20-minute focus block.",
+            "why_it_helps": "Breaks automatic phone checking without willpower.",
+            "goal": "focus",
             "effort": "low",
+            "kind": "tactic",
+            "target_metric": "focus",
             "status": "active",
             "start_date": (today - timedelta(days=18)).isoformat(),
             "target_days": 7,
@@ -407,27 +451,27 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
             "status": "shelved",
             "verdict_helped": "meh",
             "verdict_effort": "medium",
-            "verdict_note": "Hard to remember during back-to-back afternoon blocks.",
+            "verdict_note": "Revisit when work travel wraps up.",
         },
         today_date=today,
     )
 
-    # 4. Pre-seeded AI Coach thread with a live pending proposal card
-    thread = db.create_thread(uid, "Afternoon dip patterns")
+    # 6. Pre-seeded AI Advisor thread with a live pending proposal
+    thread = db.create_thread(uid, "Sleep & timing patterns")
     db.add_message(
         uid,
         thread["id"],
         role="user",
-        content="Why do some afternoons feel smooth on 27 mg while others feel wired or foggy?",
+        content="Does magnesium timing seem to matter, or is the caffeine cutoff doing most of the work?",
     )
     asst_msg = db.add_message(
         uid,
         thread["id"],
         role="assistant",
         content=(
-            "Across the last 4 weeks, your roughest afternoons (`crash` / `wired`) cluster on days "
-            "with both `skipped_meal` and `caffeine`. On days with `ate_protein` and no coffee, "
-            "27 mg holds steady through 2:30 PM. Try testing a caffeine-free week on med days below."
+            "Both show early movement, though they overlapped on 5 nights so it's hard to split them cleanly yet. "
+            "Your earlier magnesium nights (around 8:30–8:45 PM) averaged noticeably longer sleep than 10:30 PM+ nights. "
+            "Once you finish reviewing the caffeine cutoff, you could test a simple bedroom temperature cue next."
         ),
         model="gemini-4-neon-medium",
     )
@@ -438,59 +482,70 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
         [
             {
                 "action": "start_experiment",
-                "title": "Start 7-day no-caffeine-with-meds test",
-                "summary": "Skip coffee on med days for 7 days to test whether afternoon crashes disappear.",
+                "title": "Test cool bedroom (66°F) before bed",
+                "summary": "10-day lever testing whether cooling the bedroom 1 hour before bed adds sleep duration.",
                 "payload": {
-                    "catalog_key": "no_caffeine_with_meds",
-                    "title": "Skip caffeine on med days",
-                    "rule_text": "Skip coffee and energy drinks on days you take meds (water or decaf instead).",
-                    "why_it_helps": "Caffeine on top of stimulants often causes jitters, tension, or a harder drop.",
-                    "goal": "meds",
+                    "title": "Cool bedroom 1 hr before bed",
+                    "rule_text": "Drop bedroom temp to ~66°F (or crack a window) an hour before lights out.",
+                    "why_it_helps": "Core body temperature drop signals sleep onset and reduces 3 AM awakenings.",
+                    "goal": "sleep",
+                    "kind": "lever",
+                    "target_metric": "sleep_hours",
                     "effort": "low",
-                    "target_days": 7,
+                    "target_days": 10,
                 },
             }
         ],
     )
 
     return {
-        "medications": 2,
+        "metric_values": len(metric_rows),
         "pulses": pulses_created,
-        "experiments": 4,
+        "experiments": 6,
+        "reminders": 1,
         "proposals": 1,
     }
 
 
 def _seed_student_nomed(db: FocusDB, cfg: Settings, uid: str, today: date, tz_name: str) -> dict[str, int]:
-    """Medication-free student workspace with custom 3-facet labels and near-cap usage."""
+    """Student focus workspace: fast 1–3 tap bars, 1 tactic + 1 lever, kept habit, near-cap usage meter."""
     db.update_profile(
         uid,
         {
             "notes": "After-school study routine: short blocks, instrumentals, and phone in another room.",
         },
     )
-    db.update_facet_config(
+    db.update_goal_and_metrics(
         uid,
-        {
-            "show_meds": False,
-            "facets": {
-                "focus": {
-                    "label": "Focus",
-                    "options": {"1": "Scattered", "2": "Steady", "3": "Locked in"},
-                    "enabled": True,
-                },
-                "mood": {
-                    "label": "Calm",
-                    "options": {"1": "Stressed", "2": "Okay", "3": "Calm"},
-                    "enabled": True,
-                },
-                "energy": {
-                    "label": "Drive",
-                    "options": {"1": "Tired", "2": "Ready", "3": "Pumped"},
-                    "enabled": True,
-                },
+        goal_preset="focus",
+        goal_statement="Start homework faster and stay locked in for 25-minute blocks.",
+        metrics=[
+            {
+                "key": "focus",
+                "label": "Focus",
+                "type": "scale_1_3",
+                "slot": "focus",
+                "options": {"1": "Scattered", "2": "Steady", "3": "Locked in"},
+                "enabled": True,
             },
-        },
+            {
+                "key": "mood",
+                "label": "Calm",
+                "type": "scale_1_3",
+                "slot": "mood",
+                "options": {"1": "Stressed", "2": "Okay", "3": "Calm"},
+                "enabled": True,
+            },
+            {
+                "key": "energy",
+                "label": "Drive",
+                "type": "scale_1_3",
+                "slot": "energy",
+                "options": {"1": "Tired", "2": "Ready", "3": "Pumped"},
+                "enabled": True,
+            },
+        ],
+        apply_preset=False,
     )
 
     pulses = 0
@@ -503,7 +558,7 @@ def _seed_student_nomed(db: FocusDB, cfg: Settings, uid: str, today: date, tz_na
         focus_val = 1 if phone_spiral else (3 if got_outside else 2)
         mood_val = 2 if phone_spiral else 3
         energy_val = 2 if not phone_spiral else 1
-        tags = ["phone_spiral", "stuck"] if phone_spiral else ["in_flow", "got_outside" if got_outside else "moved"]
+        tags = ["phone_spiral", "distracted"] if phone_spiral else ["got_outside" if got_outside else "moved"]
 
         db.upsert_daily_log(
             uid,
@@ -527,28 +582,70 @@ def _seed_student_nomed(db: FocusDB, cfg: Settings, uid: str, today: date, tz_na
                 "mood": mood_val,
                 "energy": energy_val,
                 "tags": tags,
-                "activity": "Homework" if idx % 2 == 0 else "Project build",
                 "note": "After-school study block",
             },
         )
         pulses += 1
 
-    exp = db.create_experiment(
+    exp_tactic = db.create_experiment(
         uid,
         {
-            "catalog_key": "game_ost_focus",
-            "title": "Game soundtrack for focus",
-            "rule_text": "Play an instrumental video-game soundtrack (no vocals) during focus work.",
-            "why_it_helps": "Game music is built to keep your brain engaged without distracting you.",
-            "goal": "focus",
+            "catalog_key": "two_minute_start",
+            "title": "2-minute start rule",
+            "rule_text": "Open the assignment and do just 2 minutes — you can stop after if you want.",
+            "why_it_helps": "Lowers the activation wall so starting feels easy.",
+            "goal": "start",
+            "kind": "tactic",
+            "target_metric": "focus",
             "effort": "low",
             "status": "active",
             "start_date": (today - timedelta(days=4)).isoformat(),
             "target_days": 7,
         },
     )
-    for delta in (4, 3, 2, 1, 0):
-        db.upsert_experiment_checkin(uid, exp["id"], (today - timedelta(days=delta)).isoformat(), "done")
+    for delta, rating in ((4, "helped"), (3, "helped"), (2, "meh"), (1, "helped"), (0, "helped")):
+        db.upsert_experiment_checkin(
+            uid, exp_tactic["id"], (today - timedelta(days=delta)).isoformat(), "done", helpful=rating
+        )
+
+    exp_lever = db.create_experiment(
+        uid,
+        {
+            "catalog_key": "walk_outside_5m",
+            "title": "5-min walk before homework",
+            "rule_text": "Walk outside for 5 minutes right after getting home before opening laptop.",
+            "why_it_helps": "Resets attention after school.",
+            "goal": "focus",
+            "kind": "lever",
+            "target_metric": "focus",
+            "effort": "low",
+            "status": "active",
+            "start_date": (today - timedelta(days=5)).isoformat(),
+            "target_days": 7,
+        },
+    )
+    for delta in (5, 4, 2, 1):
+        db.upsert_experiment_checkin(uid, exp_lever["id"], (today - timedelta(days=delta)).isoformat(), "done")
+
+    habit = db.create_experiment(
+        uid,
+        {
+            "title": "Game soundtrack while studying",
+            "rule_text": "Play an instrumental video-game soundtrack (no lyrics) during homework.",
+            "goal": "focus",
+            "kind": "tactic",
+            "effort": "low",
+            "status": "active",
+            "start_date": (today - timedelta(days=14)).isoformat(),
+            "target_days": 7,
+        },
+    )
+    db.update_experiment(
+        uid,
+        habit["id"],
+        {"status": "playbook", "verdict_helped": "helped", "verdict_effort": "easy"},
+        today_date=today,
+    )
 
     # Add synthetic usage near member monthly cap so member usage meter is visible
     limits = cfg.effective_limits()
@@ -567,7 +664,7 @@ def _seed_student_nomed(db: FocusDB, cfg: Settings, uid: str, today: date, tz_na
         cost_usd=target_usd,
     )
 
-    return {"pulses": pulses, "experiments": 1, "usage_events": 1}
+    return {"pulses": pulses, "experiments": 3, "usage_events": 1}
 
 
 def seed_focus_sample(
@@ -577,7 +674,7 @@ def seed_focus_sample(
     scenario: str,
     request: Request | None = None,
 ) -> dict[str, int]:
-    """Seed one curated Focus Lab scenario into the sample user's isolated workspace."""
+    """Seed one curated Habits scenario into the sample user's isolated workspace."""
     uid = str(user["id"])
     tz_name = "UTC"
     if request is not None:

@@ -20,11 +20,13 @@ from app.analytics import (
 from app.catalog import EFFORTS, GOALS
 from app.db import VALID_MED_EVENTS
 from app.extractor import match_checkin_tags_locally
+from app.presets import HEALTH_BRIDGE_METRICS, presets_public_summary
 from app.routes.deps import (
     check_usage_limits,
     fire_focus_push_mark_done,
     get_current_user,
     get_runtime,
+    sync_health_metrics_for_user,
     user_tz,
     validate_date,
 )
@@ -65,6 +67,7 @@ class PulseCreateRequest(BaseModel):
     focus: int | None = None
     mood: int | None = None
     energy: int | None = None
+    metric_values: dict[str, float] = Field(default_factory=dict)
     med_event: str = ""
     med_id: str = ""
     med_name: str = ""
@@ -73,6 +76,21 @@ class PulseCreateRequest(BaseModel):
     activity: str = ""
     note: str = ""
     client_id: str = ""
+
+
+class MetricsConfigPatchRequest(BaseModel):
+    goal_preset: str | None = None
+    goal_statement: str | None = None
+    metrics: list[dict[str, Any]] | None = None
+    apply_preset: bool = False
+
+
+class MetricValueCreateRequest(BaseModel):
+    local_date: str = ""
+    occurred_at: str = ""
+    metric_key: str = Field(min_length=1, max_length=40)
+    value_num: float
+    note: str = ""
 
 
 class PulsePatchRequest(BaseModel):
@@ -144,21 +162,30 @@ def get_dashboard(
     today_str = validate_date(today, fallback=today_iso_in_tz(tz))
     since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days + 14))).isoformat()
 
+    gm = rt.db.get_goal_and_metrics(uid)
+    health_bridge_cfg = bool(
+        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
+    )
+    health_sync = (
+        sync_health_metrics_for_user(rt, user, gm["metrics"], force=False)
+        if health_bridge_cfg
+        else {"configured": False, "connected": False, "synced_points": 0, "available_metrics": []}
+    )
+
     daily_logs = rt.db.list_daily_logs(uid, since_date=since, limit=150)
     pulses = rt.db.list_pulses(uid, since_date=since, limit=1200)
+    metric_values = rt.db.list_metric_values(uid, since_date=since, limit=2000)
     experiments = rt.db.list_experiments(uid)
     checkins = rt.db.list_experiment_checkins(uid, since_date=since)
 
     today_log = rt.db.get_daily_log(uid, today_str)
     today_pulses = rt.db.list_pulses(uid, local_date=today_str, limit=50)
+    today_metric_values = rt.db.list_metric_values(uid, local_date=today_str, limit=50)
     all_user_tags = rt.db.list_user_tags(uid, include_inactive=True)
     active_tags = [t for t in all_user_tags if int(t.get("active") or 0) == 1]
     has_hidden_defaults = any(
         t.get("source") == "default" and int(t.get("active") or 0) == 0 for t in all_user_tags
     )
-    medications = rt.db.list_medications(uid)
-    medication_changes = rt.db.list_medication_changes(uid)
-    capture_stamps = rt.db.list_capture_stamps(uid)
     reminders = rt.db.list_reminders(uid)
     facet_config = rt.db.get_facet_config(uid)
     dismissed_slugs = rt.db.list_dismissed_tag_suggestions(uid)
@@ -175,31 +202,33 @@ def get_dashboard(
         today_str=today_str,
         window_days=window_days,
         user_tags=active_tags,
-        medications=medications,
-        medication_changes=medication_changes,
+        metric_values=metric_values,
+        metrics_config=gm["metrics"],
+        goal_preset=gm["goal_preset"],
+        goal_statement=gm["goal_statement"],
         facet_config=facet_config,
         tz_name=tz,
-        filter_med_id=med_id,
     )
 
     f_cfg = facet_config["facets"]
-    health_bridge_cfg = bool(
-        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
-    )
     return {
         "today": today_str,
         "effective_timezone": tz,
         "health_bridge_configured": health_bridge_cfg,
+        "health_sync": health_sync,
+        "goal_preset": gm["goal_preset"],
+        "goal_statement": gm["goal_statement"],
+        "metrics_config": gm["metrics"],
+        "presets": presets_public_summary(health_bridge_available=health_bridge_cfg),
+        "health_metrics_catalog": list(HEALTH_BRIDGE_METRICS.values()),
         "today_log": today_log,
         "today_pulses": today_pulses,
+        "today_metric_values": today_metric_values,
         "recent_daily_logs": daily_logs[:14],
         "recent_activities": recent_activities,
         "user_tags": active_tags,
         "tag_suggestions": tag_suggestions,
         "has_hidden_defaults": has_hidden_defaults,
-        "medications": medications,
-        "medication_changes": medication_changes,
-        "capture_stamps": capture_stamps,
         "reminders": reminders,
         "facet_config": facet_config,
         "analytics": analytics,
@@ -214,6 +243,99 @@ def get_dashboard(
             "med_feel_tags": MED_FEEL_LABELS,
         },
     }
+
+
+@router.get("/api/metrics")
+def get_metrics_config(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    rt = get_runtime(request)
+    gm = rt.db.get_goal_and_metrics(user["id"])
+    health_bridge_cfg = bool(
+        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
+    )
+    return {
+        **gm,
+        "presets": presets_public_summary(health_bridge_available=health_bridge_cfg),
+        "health_metrics_catalog": list(HEALTH_BRIDGE_METRICS.values()),
+    }
+
+
+@router.patch("/api/metrics")
+def patch_metrics_config(
+    request: Request,
+    req: MetricsConfigPatchRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    health_bridge_cfg = bool(
+        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
+    )
+    updated = rt.db.update_goal_and_metrics(
+        user["id"],
+        goal_preset=req.goal_preset,
+        goal_statement=req.goal_statement,
+        metrics=req.metrics,
+        apply_preset=req.apply_preset,
+        health_bridge_available=health_bridge_cfg,
+    )
+    # Trigger immediate Health sync if any Health-sourced metric was configured
+    if health_bridge_cfg and any(m.get("source") == "health" for m in updated["metrics"]):
+        sync_health_metrics_for_user(rt, user, updated["metrics"], force=True)
+    return updated
+
+
+@router.post("/api/health-sync")
+def post_health_sync(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    gm = rt.db.get_goal_and_metrics(user["id"])
+    status = sync_health_metrics_for_user(rt, user, gm["metrics"], force=True)
+    if not status.get("configured"):
+        raise HTTPException(status_code=503, detail="Health Tracker bridge is not configured.")
+    if not status.get("connected"):
+        raise HTTPException(
+            status_code=502,
+            detail=str(status.get("reason") or "Health Tracker is currently unreachable."),
+        )
+    return {"ok": True, **status}
+
+
+@router.post("/api/metric-values")
+def post_metric_value(
+    request: Request,
+    req: MetricValueCreateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    tz = user_tz(rt, request, user["id"])
+    day = validate_date(req.local_date, fallback=today_iso_in_tz(tz))
+    try:
+        saved = rt.db.upsert_metric_value(
+            user["id"],
+            local_date=day,
+            metric_key=req.metric_key,
+            value_num=req.value_num,
+            occurred_at=req.occurred_at,
+            source="manual",
+            note=req.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    fire_focus_push_mark_done(rt, user["email"], day, slot="evening")
+    return {"metric_value": saved}
+
+
+@router.delete("/api/metric-values/{value_id}")
+def delete_metric_value(
+    request: Request,
+    value_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    rt = get_runtime(request)
+    if not rt.db.delete_metric_value(user["id"], value_id):
+        raise HTTPException(status_code=404, detail="Metric value not found.")
+    return {"ok": True}
 
 
 @router.put("/api/daily/{local_date}")
@@ -435,27 +557,49 @@ def create_pulse(
         if isinstance(ev, dict)
     )
     has_valid_med_event = str(data.get("med_event") or "").strip().lower() in (VALID_MED_EVENTS - {""})
-    if (
-        data["focus"] is None
-        and data["mood"] is None
-        and data["energy"] is None
-        and not has_valid_med_event
-        and not has_valid_med_events
-        and not data["tags"]
-        and not str(data["activity"]).strip()
-        and not str(data["note"]).strip()
-    ):
-        raise HTTPException(status_code=400, detail="Select at least one facet, tag, activity, or note.")
-    saved = rt.db.create_pulse(user["id"], data)
-    fire_focus_push_mark_done(rt, user["email"], data["local_date"], slot="evening")
-    took_med = str(data.get("med_event") or "").strip().lower() == "took_med" or any(
-        str(ev.get("event") or "").strip().lower() == "took_med"
-        for ev in (data.get("med_events") or [])
-        if isinstance(ev, dict)
+    raw_mv = data.pop("metric_values", None) or {}
+    clean_mv: dict[str, float] = {}
+    if isinstance(raw_mv, dict):
+        for mk, mv in raw_mv.items():
+            if mv is None:
+                continue
+            try:
+                clean_mv[str(mk)] = float(mv)
+            except (TypeError, ValueError):
+                continue
+
+    has_pulse_fields = any(
+        [
+            data["focus"] is not None,
+            data["mood"] is not None,
+            data["energy"] is not None,
+            has_valid_med_event,
+            has_valid_med_events,
+            bool(data["tags"]),
+            bool(str(data["activity"]).strip()),
+            bool(str(data["note"]).strip()),
+        ]
     )
-    if took_med:
-        fire_focus_push_mark_done(rt, user["email"], data["local_date"], slot="morning")
-    return {"pulse": saved}
+    if not has_pulse_fields and not clean_mv:
+        raise HTTPException(status_code=400, detail="Enter at least one metric, rating, tag, or note.")
+
+    saved_metrics: list[dict[str, Any]] = []
+    for mk, mv in clean_mv.items():
+        saved_metrics.append(
+            rt.db.upsert_metric_value(
+                user["id"],
+                local_date=data["local_date"],
+                metric_key=mk,
+                value_num=mv,
+                occurred_at=str(data.get("occurred_at") or ""),
+                source="manual",
+                note=str(data.get("note") or "") if not has_pulse_fields else "",
+            )
+        )
+
+    saved = rt.db.create_pulse(user["id"], data) if has_pulse_fields else None
+    fire_focus_push_mark_done(rt, user["email"], data["local_date"], slot="evening")
+    return {"pulse": saved, "metric_values": saved_metrics}
 
 
 @router.patch("/api/pulses/{pulse_id}")

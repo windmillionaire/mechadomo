@@ -329,15 +329,16 @@ def test_habits_cleanup_experiments_attention_and_reminder_modal_contract() -> N
     exp_js = (static_dir / "js" / "views" / "experiments.js").read_text(encoding="utf-8")
     styles = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Habits tab has no outer wrapper header; reminders & habits shortcuts live in Customize
+    # Habits view has no outer wrapper header; reminder modal lives on cards & detail
     assert "Practices graduated from experiments." not in html
     assert 'id="habits-heading"' not in html
     assert 'id="reminder-dialog"' in html
     assert 'id="reminder-ask-ai-btn"' in html
-    assert 'id="setup-plan-reminders-btn"' in html
-    assert 'id="open-add-reminder-btn"' in html
     assert 'id="daily-checkin-habits-wrap"' in html
-    assert 'id="daily-checkin-habits-link"' in html
+    assert 'id="daily-checkin-habits-link"' not in html
+    assert 'id="new-experiment-btn"' not in html
+    assert 'id="add-habit-dialog"' in html
+    assert 'id="advisor-scrim" class="drawer-scrim no-print"' in html
 
     # Experiments attention color matching (amber = needs action; partial uses accent tint)
     assert "is-needs-action" in exp_js
@@ -354,13 +355,12 @@ def test_habits_cleanup_experiments_attention_and_reminder_modal_contract() -> N
     assert "await _advisorCtrl.createThread()" in advisor_js
     assert "await _advisorCtrl.send(clean)" in advisor_js
 
-    # Daily Check-In reminder button + compact 1-line mobile reminder footer + deep-link
+    # Compact 1-line mobile reminder footer + Daily Check-In deep-link
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
-    assert 'id="open-checkin-reminder-btn"' in html
-    assert 'id="open-add-habit-btn"' not in html
+    dialogs_js = (static_dir / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
     assert "<span>Plan</span>" in html
     assert "pendingOpenCheckin" in app_js
-    assert "/#tab=log&checkin=1" in (static_dir / "js" / "views" / "setup.js").read_text(encoding="utf-8")
+    assert "/#tab=log&checkin=1" in dialogs_js
 
 
 def test_checkin_reminder_deeplink_and_advisor_direct_habit_creation(tmp_path: Path) -> None:
@@ -549,11 +549,11 @@ def test_v4_database_migrates_to_v5_reminders_table(tmp_path: Path) -> None:
         conn.execute("DROP TABLE reminders")
         conn.execute("PRAGMA user_version = 4")
 
-    # Re-opening FocusDB must run Migration 5 and recreate reminders cleanly
+    # Re-opening FocusDB must run Migrations 5 & 6 and recreate reminders + metric_values cleanly
     db_upgraded = FocusDB(db_path)
     with sqlite3.connect(db_path) as conn:
         ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    assert ver == 5
+    assert ver == 6
     assert db_upgraded.list_reminders(user["id"]) == []
     created = db_upgraded.create_reminder(
         user["id"],

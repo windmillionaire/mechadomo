@@ -29,8 +29,6 @@ import {
   createEntryAutofillController,
   entryAutofillControllers,
   getExtractedLabItems,
-  openNewIdeaDialog,
-  openNewProtocolDialog,
   renderExtractedLabMultiStrip,
   setExtractedLabItems,
   syncCurrentLabFormIntoExtractedList,
@@ -158,11 +156,13 @@ export function wireModalForms() {
         showToast("Enter at least one check-in rating (1–5) or note.", { tone: "warm" });
         return;
       }
-      for (const [label, val] of [
+      /** @type {[string, number | null][]} */
+      const checkinFields = [
         ["Energy", energy],
         ["Mood", mood],
         ["Stress", stress],
-      ]) {
+      ];
+      for (const [label, val] of checkinFields) {
         if (val !== null && (!Number.isInteger(val) || val < 1 || val > 5)) {
           showToast(`${label} must be between 1 and 5.`, { tone: "warm" });
           return;
@@ -264,22 +264,6 @@ export function wireModalForms() {
     }
   });
   $("if-auto")?.addEventListener("change", syncInferredLag);
-  $("new-intervention-btn").addEventListener("click", () => {
-    $("intervention-form").reset();
-    $("int-dialog-title").textContent = "New Intervention";
-    setButtonText($("if-submit-btn"), "Save Intervention");
-    $("if-id").value = "";
-    if ($("if-lag")) $("if-lag").value = "0";
-    if ($("if-start-date")) $("if-start-date").value = localIsoDate();
-    if ($("if-baseline-days")) $("if-baseline-days").value = "14";
-    $("if-days-wrap").hidden = false;
-    $("if-edit-extras").hidden = true;
-    entryAutofillControllers.intervention?.reset({ mode: "autofill" });
-    openDialog($("intervention-dialog"));
-    entryAutofillControllers.intervention?.focusActive();
-  });
-  $("new-idea-btn")?.addEventListener("click", () => openNewIdeaDialog());
-  $("new-protocol-btn")?.addEventListener("click", () => openNewProtocolDialog());
   $("protocol-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const editId = $("pf-id").value.trim();
