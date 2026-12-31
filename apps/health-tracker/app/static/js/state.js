@@ -13,7 +13,6 @@ export const LOWER_IS_BETTER_METRICS = new Set([
   "weight_lb",
   "stress",
   "symptom_count",
-  "glucose_mg_dl",
 ]);
 
 export const WEEKDAY_MAP = {
@@ -50,7 +49,6 @@ export const METRIC_LABELS = {
   stress: "Stress (/5)",
   active_min: "Active Minutes",
   symptom_count: "Daily Symptoms (/day)",
-  glucose_mg_dl: "Blood Glucose (mg/dL)",
 };
 
 export const AUTO_RULE_LABELS = Object.freeze({

@@ -53,6 +53,7 @@ export function wireModalForms() {
     };
     syncNumMetric("ef-kcal", "kcal");
     syncNumMetric("ef-protein", "protein_g");
+    syncNumMetric("ef-fiber", "fiber_g");
     syncNumMetric("ef-sodium", "sodium_mg");
     syncNumMetric("ef-dur", "duration_min");
     const tags = $("ef-tags")
@@ -98,9 +99,13 @@ export function wireModalForms() {
     if (vt === "weight") {
       const units = isMetric() ? "metric" : "us";
       const wLb = displayWeightToLb(numOrNull("vf-weight"), units);
-      if (wLb !== null) body.weight_lb = wLb;
       const bf = numOrNull("vf-bf");
-      if (bf !== null) body.body_fat_pct = bf;
+      if (wLb === null && bf === null) {
+        showToast("Enter weight or body fat percentage.", { tone: "warm" });
+        return;
+      }
+      body.weight_lb = wLb;
+      body.body_fat_pct = bf;
     } else if (vt === "bp") {
       const sys = numOrNull("vf-sys");
       const dia = numOrNull("vf-dia");
@@ -111,19 +116,61 @@ export function wireModalForms() {
       }
       body.systolic = sys;
       body.diastolic = dia;
-      if (pulse !== null) body.pulse = pulse;
+      body.pulse = pulse;
       body.time_of_day = $("vf-tod").value;
     } else if (vt === "sleep") {
       const hrs = numOrNull("vf-sleep-hrs");
       const qual = numOrNull("vf-sleep-qual");
+      const bed = $("vf-bedtime").value.trim();
+      const wake = $("vf-wake-time").value.trim();
       const awk = numOrNull("vf-awakenings");
       const rhr = numOrNull("vf-rhr");
       const hrv = numOrNull("vf-hrv");
-      if (hrs !== null) body.sleep_hours = hrs;
-      if (qual !== null) body.sleep_quality = qual;
-      if (awk !== null) body.awakenings = awk;
-      if (rhr !== null) body.resting_hr = rhr;
-      if (hrv !== null) body.hrv_ms = hrv;
+      if (qual !== null && (!Number.isInteger(qual) || qual < 1 || qual > 5)) {
+        showToast("Sleep quality must be between 1 and 5.", { tone: "warm" });
+        return;
+      }
+      if (
+        hrs === null &&
+        qual === null &&
+        !bed &&
+        !wake &&
+        awk === null &&
+        rhr === null &&
+        hrv === null &&
+        !body.notes
+      ) {
+        showToast("Enter at least one sleep metric or time.", { tone: "warm" });
+        return;
+      }
+      body.sleep_hours = hrs;
+      body.sleep_quality = qual;
+      body.bedtime = bed;
+      body.wake_time = wake;
+      body.awakenings = awk;
+      body.resting_hr = rhr;
+      body.hrv_ms = hrv;
+    } else if (vt === "checkin") {
+      const energy = numOrNull("vf-energy");
+      const mood = numOrNull("vf-mood");
+      const stress = numOrNull("vf-stress");
+      if (energy === null && mood === null && stress === null && !body.notes) {
+        showToast("Enter at least one check-in rating (1–5) or note.", { tone: "warm" });
+        return;
+      }
+      for (const [label, val] of [
+        ["Energy", energy],
+        ["Mood", mood],
+        ["Stress", stress],
+      ]) {
+        if (val !== null && (!Number.isInteger(val) || val < 1 || val > 5)) {
+          showToast(`${label} must be between 1 and 5.`, { tone: "warm" });
+          return;
+        }
+      }
+      body.energy = energy;
+      body.mood = mood;
+      body.stress = stress;
     }
     try {
       await apiJson(`/api/vitals/${id}`, {

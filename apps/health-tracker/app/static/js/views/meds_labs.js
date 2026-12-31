@@ -1113,7 +1113,6 @@ export function renderMedsLabsProfile(prof) {
       const dailyGroup = document.createElement("optgroup");
       dailyGroup.label = "Daily Vitals & Recovery";
       for (const [k, label] of Object.entries(METRIC_LABELS)) {
-        if (k === "glucose_mg_dl") continue;
         const opt = document.createElement("option");
         opt.value = `metric:${k}`;
         opt.textContent = `${label} (${LOWER_IS_BETTER_METRICS.has(k) ? "lower" : "higher"})`;

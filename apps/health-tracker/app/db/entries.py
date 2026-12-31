@@ -188,8 +188,8 @@ class EntriesMixin(BaseDatabase):
                     data.get("pulse"),
                     data.get("sleep_hours"),
                     data.get("sleep_quality"),
-                    str(data.get("bedtime") or ""),
-                    str(data.get("wake_time") or ""),
+                    str(data.get("bedtime") or "").strip()[:10],
+                    str(data.get("wake_time") or "").strip()[:10],
                     data.get("awakenings"),
                     data.get("hrv_ms"),
                     data.get("resting_hr"),
@@ -235,6 +235,13 @@ class EntriesMixin(BaseDatabase):
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [_row_to_vital(r) for r in rows]
+
+    def get_vital(self, user_id: str, vital_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM vitals WHERE id = ? AND user_id = ?", (vital_id, user_id)
+            ).fetchone()
+            return _row_to_vital(row) if row else None
 
     def get_daily_checkin(self, user_id: str, local_date: str) -> dict[str, Any] | None:
         with self.connect() as conn:
@@ -318,14 +325,31 @@ class EntriesMixin(BaseDatabase):
         for k, v in updates.items():
             if k not in allowed:
                 continue
-            if k == "needs_review":
+            if k in {"local_date", "recorded_at"}:
+                clean_s = str(v or "").strip()
+                if not clean_s:
+                    continue
+                cols.append(f"{k} = ?")
+                vals.append(clean_s[:10] if k == "local_date" else clean_s[:32])
+            elif k in {"bedtime", "wake_time"}:
+                cols.append(f"{k} = ?")
+                vals.append(str(v or "").strip()[:10])
+            elif k == "time_of_day":
+                cols.append("time_of_day = ?")
+                vals.append(str(v or "").strip()[:16])
+            elif k == "notes":
+                cols.append("notes = ?")
+                vals.append(str(v or "").strip()[:1000])
+            elif k == "needs_review":
+                if v is None:
+                    continue
                 cols.append("needs_review = ?")
                 vals.append(1 if v else 0)
             else:
                 cols.append(f"{k} = ?")
                 vals.append(v)
         if not cols:
-            return None
+            return self.get_vital(user_id, vital_id)
         cols.append("updated_at = ?")
         vals.append(utc_now())
         vals.extend([vital_id, user_id])

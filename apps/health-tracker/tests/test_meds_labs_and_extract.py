@@ -516,22 +516,24 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     assert lab_body["items"][1]["biomarker"] == "HDL Cholesterol"
     assert lab_body["items"][1]["ref_low"] == 40.0
 
-    # 2. POST /api/interventions/extract (text + screenshot -> 9 normalized fields)
+    # 2. POST /api/interventions/extract (text + screenshot -> 9 normalized fields; phantom glucose_mg_dl removed)
+    from app.extractor import normalize_extracted_intervention
+
     iv_payload = {
         "title": "Walk 30 min after dinner",
         "rule_text": "Take a brisk 30-minute walk within 30 minutes of finishing dinner.",
         "stage": "testing",
-        "target_metric": "glucose_mg_dl",
+        "target_metric": "bp_systolic",
         "goal_direction": "lower",
         "auto_detect_rule": "walk_30m",
-        "outcome_lag_days": 0,
+        "outcome_lag_days": 1,
         "trial_days": 21,
-        "hypothesis": "Post-prandial walking blunts evening glucose spikes.",
+        "hypothesis": "Post-prandial walking lowers next-morning blood pressure.",
     }
     with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(iv_payload)):
         r_iv = client.post(
             "/api/interventions/extract",
-            data={"text": "Doctor suggested walking 30 min after dinner for 3 weeks to lower glucose"},
+            data={"text": "Doctor suggested walking 30 min after dinner for 3 weeks to lower BP"},
         )
     assert r_iv.status_code == 200, r_iv.text
     iv_body = r_iv.json()
@@ -540,12 +542,16 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     ex_iv = iv_body["extracted"]
     assert ex_iv["title"] == "Walk 30 min after dinner"
     assert ex_iv["stage"] == "testing"
-    assert ex_iv["target_metric"] == "glucose_mg_dl"
+    assert ex_iv["target_metric"] == "bp_systolic"
     assert ex_iv["goal_direction"] == "lower"
     assert ex_iv["auto_detect_rule"] == "walk_30m"
-    assert ex_iv["outcome_lag_days"] == 0
+    assert ex_iv["outcome_lag_days"] == 1
     assert ex_iv["trial_days"] == 21
-    assert "glucose" in ex_iv["hypothesis"]
+    assert "blood pressure" in ex_iv["hypothesis"]
+
+    # Legacy/phantom glucose_mg_dl normalizes safely to a populated daily metric
+    norm_legacy = normalize_extracted_intervention({"title": "Legacy", "target_metric": "glucose_mg_dl"})
+    assert norm_legacy["target_metric"] == "sleep_hours"
 
     # 3. POST /api/protocols/extract (discharge / PT handout photo -> title, when_to_use, tags, markdown body)
     proto_payload = {

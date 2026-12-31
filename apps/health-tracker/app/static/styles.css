@@ -4047,6 +4047,13 @@
     font-weight: 600;
   }
 
+  @media (max-width: 480px) {
+    .proposal-diff-table > div {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.1rem;
+    }
+  }
+
   /* ===== Responsive Collapses for HEALTH-1 / HEALTH-2 / HEALTH-3 ===== */
   @container main-pane (width < 600px) {
     .inline-drawer-form,

@@ -68,8 +68,8 @@ class VitalCreateRequest(BaseModel):
     pulse: int | None = None
     sleep_hours: float | None = None
     sleep_quality: int | None = Field(default=None, ge=1, le=5)
-    bedtime: str = ""
-    wake_time: str = ""
+    bedtime: str = Field(default="", max_length=10)
+    wake_time: str = Field(default="", max_length=10)
     awakenings: int | None = None
     hrv_ms: float | None = None
     resting_hr: int | None = None
@@ -90,15 +90,15 @@ class VitalUpdateRequest(BaseModel):
     diastolic: int | None = None
     pulse: int | None = None
     sleep_hours: float | None = None
-    sleep_quality: int | None = None
-    bedtime: str | None = None
-    wake_time: str | None = None
+    sleep_quality: int | None = Field(default=None, ge=1, le=5)
+    bedtime: str | None = Field(default=None, max_length=10)
+    wake_time: str | None = Field(default=None, max_length=10)
     awakenings: int | None = None
     hrv_ms: float | None = None
     resting_hr: int | None = None
-    energy: int | None = None
-    mood: int | None = None
-    stress: int | None = None
+    energy: int | None = Field(default=None, ge=1, le=5)
+    mood: int | None = Field(default=None, ge=1, le=5)
+    stress: int | None = Field(default=None, ge=1, le=5)
     needs_review: bool | None = None
     notes: str | None = None
 

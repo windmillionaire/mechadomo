@@ -50,7 +50,6 @@ VALID_TARGET_METRICS: frozenset[str] = frozenset(
         "stress",
         "active_min",
         "symptom_count",
-        "glucose_mg_dl",
     }
 )
 LOWER_IS_BETTER_METRICS: frozenset[str] = frozenset(
@@ -62,7 +61,6 @@ LOWER_IS_BETTER_METRICS: frozenset[str] = frozenset(
         "weight_lb",
         "stress",
         "symptom_count",
-        "glucose_mg_dl",
     }
 )
 VALID_AUTO_DETECT_RULES: frozenset[str] = frozenset(
@@ -217,7 +215,6 @@ INTERVENTION_RESPONSE_SCHEMA: dict[str, Any] = {
                 "stress",
                 "active_min",
                 "symptom_count",
-                "glucose_mg_dl",
             ],
             "description": "Primary health metric this intervention targets.",
         },
@@ -571,7 +568,7 @@ def _build_intervention_extraction_prompt() -> str:
         "- Write a crisp, memorable `title` and a concrete daily `rule_text` defining what counts as done.\n"
         "- Pick `stage`: 'testing' for a trial/experiment, 'playbook' if described as an established permanent habit, "
         "'idea' if explicitly described as a backlog/future idea.\n"
-        "- Choose the best-matching `target_metric` and `goal_direction` ('lower' for BP, weight, stress, glucose; 'higher' for sleep, energy, mood, active minutes).\n"
+        "- Choose the best-matching `target_metric` and `goal_direction` ('lower' for BP, weight, stress, awakenings, resting HR, symptoms; 'higher' for sleep, HRV, energy, mood, active minutes).\n"
         "- Only set `auto_detect_rule` if the habit clearly matches one of the exact enum rules; otherwise use empty string ''.\n"
         "- Set `outcome_lag_days` to 1 when the habit affects next-night sleep or next-morning BP/weight/energy, else 0.\n"
         "- Set `trial_days` to the mentioned duration (5-90), defaulting to 14.\n"

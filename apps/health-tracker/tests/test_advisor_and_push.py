@@ -1067,3 +1067,205 @@ def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Pat
         "outcome_notes",
     ):
         assert reverted[k] == orig[k], f"Field {k!r} did not revert on undo: {reverted[k]!r} != {orig[k]!r}"
+
+
+def test_polish_health3_update_med_regimen_field_contract_apply_undo_and_bridge(tmp_path: Path) -> None:
+    """CORE-5 + POLISH-HEALTH-3: update_med_regimen parity across DB, registry, prompt, dated dose history, 10s Undo, and /internal/context."""
+    from dataclasses import replace
+
+    from app.db import Database
+    from app.prompts import build_advisor_prompt
+    from app.proposals import UPDATE_MED_REGIMEN_ALLOWED_FIELDS, build_proposal_registry
+    from toolbox_core.testing import assert_proposal_field_contract
+
+    # 1. CORE-5 zero-drift contract check across ProposalRegistry, Database.update_med, and build_advisor_prompt
+    registry = build_proposal_registry()
+    prompt_text = build_advisor_prompt(
+        profile={},
+        dashboard={"today": "2026-03-18", "kpis": {}, "interventions": [], "correlations": [], "regression_alerts": []},
+        user_message="Update my Magnesium Glycinate dose to 400 mg starting March 10.",
+    )
+    assert_proposal_field_contract(
+        registry,
+        "update_med_regimen",
+        db_updater=Database.update_med,
+        executor_fields=UPDATE_MED_REGIMEN_ALLOWED_FIELDS,
+        prompt_text=prompt_text,
+        extra_proposal_fields=("med_id", "effective_on"),
+    )
+
+    # 2. End-to-end dated titration + metadata update + 10s Undo + /internal/context backward compatibility
+    cfg = replace(make_settings(tmp_path), internal_context_token="bridge-tok-polish3")
+    app = create_health_app(cfg, runner=FakeRunner())
+    client = TestClient(app)
+    _login(client, "admin@example.com")
+
+    orig = client.post(
+        "/api/meds",
+        json={
+            "name": "Magnesium Glycinate",
+            "kind": "supplement",
+            "dose": "200 mg",
+            "schedule_slot": "bedtime",
+            "started_on": "2026-02-01",
+            "intended_effect": "Fewer night wakeups",
+            "change_note": "Initial 200 mg",
+            "notes": "30 min before bed",
+        },
+    ).json()
+    med_id = orig["id"]
+    assert len(orig["dose_history"]) == 1
+
+    titrate_reply = (
+        "Here is a 1-click update to record your 400 mg titration step.\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "update_med_regimen",
+                "title": "Step Magnesium Glycinate to 400 mg",
+                "summary": "Record 400 mg bedtime titration effective 2026-03-10.",
+                "payload": {
+                    "med_id": med_id,
+                    "name": "Magnesium Glycinate (Chelated)",
+                    "kind": "supplement",
+                    "dose": "400 mg",
+                    "effective_on": "2026-03-10",
+                    "schedule_slot": "evening",
+                    "intended_effect": "Cut 3 AM awakenings and deepen sleep",
+                    "change_note": "Stepped up after 5 weeks of good tolerance",
+                    "notes": "Take with dinner or 60 min before bed",
+                    "unknown_ignored": "ignored",
+                },
+            }
+        )
+        + "\n```"
+    )
+    app.state.runner = FakeRunner(advisor_text=titrate_reply)
+    th = client.post("/api/advisor/threads", json={"title": "Magnesium titration"}).json()
+    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Log my Mg increase to 400 mg"})
+    assert chat_res.status_code == 200
+    detail = client.get(f"/api/advisor/threads/{th['id']}").json()
+    assert len(detail["proposals"]) == 1
+    prop_id = detail["proposals"][0]["id"]
+
+    ap = client.post(f"/api/advisor/proposals/{prop_id}/apply")
+    assert ap.status_code == 200, ap.text
+    assert ap.json()["undoable"] is True
+
+    meds_after = client.get("/api/meds").json()["meds"]
+    after = next(m for m in meds_after if m["id"] == med_id)
+    assert after["name"] == "Magnesium Glycinate (Chelated)"
+    assert after["dose"] == "400 mg"
+    assert after["schedule_slot"] == "evening"
+    assert after["intended_effect"] == "Cut 3 AM awakenings and deepen sleep"
+    assert after["change_note"] == "Stepped up after 5 weeks of good tolerance"
+    assert after["notes"] == "Take with dinner or 60 min before bed"
+    assert [(s["effective_on"], s["dose"]) for s in after["dose_history"]] == [
+        ("2026-02-01", "200 mg"),
+        ("2026-03-10", "400 mg"),
+    ]
+
+    # Verify GET /internal/context bridge reflects updated active regimen with 100% backward-compatible schema
+    ctx_after = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert ctx_after.status_code == 200
+    assert ctx_after.json()["data"]["med_regimen"] == [
+        {
+            "name": "Magnesium Glycinate (Chelated)",
+            "kind": "supplement",
+            "dose": "400 mg",
+            "schedule_slot": "evening",
+            "notes": "Take with dinner or 60 min before bed",
+            "intended_effect": "Cut 3 AM awakenings and deepen sleep",
+        }
+    ]
+
+    # 10s compensating Undo restores EVERY field AND removes the appended med_dose_history step!
+    un = client.post(f"/api/advisor/proposals/{prop_id}/undo")
+    assert un.status_code == 200, un.text
+    meds_reverted = client.get("/api/meds").json()["meds"]
+    reverted = next(m for m in meds_reverted if m["id"] == med_id)
+    for k in (
+        "name",
+        "kind",
+        "dose",
+        "schedule_slot",
+        "schedule_day",
+        "active",
+        "started_on",
+        "ended_on",
+        "intended_effect",
+        "change_note",
+        "notes",
+    ):
+        assert reverted[k] == orig[k], f"Field {k!r} did not revert on undo: {reverted[k]!r} != {orig[k]!r}"
+    assert [(s["effective_on"], s["dose"]) for s in reverted["dose_history"]] == [("2026-02-01", "200 mg")]
+
+    # 3. Stop regimen via update_med_regimen (auto-sets ended_on from effective_on) + bridge exclusion + Undo restores active
+    stop_reply = (
+        "Marking Magnesium Glycinate stopped.\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "update_med_regimen",
+                "title": "Stop Magnesium Glycinate",
+                "summary": "Pause supplement after completing 30-day trial.",
+                "payload": {
+                    "med_id": med_id,
+                    "active": False,
+                    "effective_on": "2026-03-18",
+                    "change_note": "Trial completed",
+                },
+            }
+        )
+        + "\n```"
+    )
+    app.state.runner = FakeRunner(advisor_text=stop_reply)
+    chat_stop = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Stop Magnesium Glycinate"})
+    assert chat_stop.status_code == 200
+    detail2 = client.get(f"/api/advisor/threads/{th['id']}").json()
+    stop_prop = next(p for p in detail2["proposals"] if p["title"] == "Stop Magnesium Glycinate")
+
+    ap_stop = client.post(f"/api/advisor/proposals/{stop_prop['id']}/apply")
+    assert ap_stop.status_code == 200, ap_stop.text
+    stopped = next(m for m in client.get("/api/meds").json()["meds"] if m["id"] == med_id)
+    assert stopped["active"] is False
+    assert stopped["ended_on"] == "2026-03-18"
+    assert stopped["change_note"] == "Trial completed"
+
+    # Stopped med excluded from active /internal/context feed
+    ctx_stopped = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert ctx_stopped.status_code == 200
+    assert ctx_stopped.json()["data"]["med_regimen"] == []
+
+    # Undo restores active=True, ended_on="", and /internal/context entry
+    un_stop = client.post(f"/api/advisor/proposals/{stop_prop['id']}/undo")
+    assert un_stop.status_code == 200, un_stop.text
+    restored_active = next(m for m in client.get("/api/meds").json()["meds"] if m["id"] == med_id)
+    assert restored_active["active"] is True
+    assert restored_active["ended_on"] == ""
+    ctx_restored = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert len(ctx_restored.json()["data"]["med_regimen"]) == 1
+    assert ctx_restored.json()["data"]["med_regimen"][0]["dose"] == "200 mg"
+
+    # 4. Missing med_id returns clean 404/error
+    bad_apply = client.post(
+        "/api/advisor/proposals/apply",
+        json={
+            "action": "update_med_regimen",
+            "title": "Update missing med",
+            "payload": {"med_id": "med_does_not_exist", "dose": "10 mg"},
+        },
+    )
+    assert bad_apply.status_code == 404

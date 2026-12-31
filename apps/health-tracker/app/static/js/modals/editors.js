@@ -9,6 +9,7 @@ import {
   isMetric,
   lbToDisplay,
   parseInterventionQuickFill,
+  toTimeInputValue,
 } from "../format.js";
 import { LOWER_IS_BETTER_METRICS, appHooks, state } from "../state.js";
 
@@ -388,6 +389,7 @@ export function openEditEntryDialog(entry) {
   const m = entry.metrics || {};
   $("ef-kcal").value = m.kcal ?? "";
   $("ef-protein").value = m.protein_g ?? "";
+  $("ef-fiber").value = m.fiber_g ?? "";
   $("ef-sodium").value = m.sodium_mg ?? "";
   $("ef-dur").value = m.duration_min ?? "";
   $("ef-notes").value = entry.notes || "";
@@ -398,7 +400,8 @@ export function openEditVitalDialog(vital) {
   const dlg = $("edit-vital-dialog");
   const prof = currentProfile();
   const metric = isMetric(prof);
-  $("edit-vital-dialog-title").textContent = `Edit ${formatTimelineTypeLabel(vital.vital_type)} Vital`;
+  $("edit-vital-dialog-title").textContent =
+    vital.vital_type === "checkin" ? "Edit Check-in" : `Edit ${formatTimelineTypeLabel(vital.vital_type)} Vital`;
   $("vf-id").value = vital.id;
   $("vf-type").value = vital.vital_type;
   $("vf-recorded").value = toDatetimeLocalValue(vital.recorded_at, vital.local_date);
@@ -407,6 +410,7 @@ export function openEditVitalDialog(vital) {
   $("vf-weight-fields").hidden = vital.vital_type !== "weight";
   $("vf-bp-fields").hidden = vital.vital_type !== "bp";
   $("vf-sleep-fields").hidden = vital.vital_type !== "sleep";
+  $("vf-checkin-fields").hidden = vital.vital_type !== "checkin";
 
   if (vital.vital_type === "weight") {
     setText("vf-weight-label", metric ? "Weight (kg)" : "Weight (lb)");
@@ -420,9 +424,15 @@ export function openEditVitalDialog(vital) {
   } else if (vital.vital_type === "sleep") {
     $("vf-sleep-hrs").value = vital.sleep_hours ?? "";
     $("vf-sleep-qual").value = vital.sleep_quality ?? "";
+    $("vf-bedtime").value = toTimeInputValue(vital.bedtime);
+    $("vf-wake-time").value = toTimeInputValue(vital.wake_time);
     $("vf-awakenings").value = vital.awakenings ?? "";
     $("vf-rhr").value = vital.resting_hr ?? "";
     $("vf-hrv").value = vital.hrv_ms ?? "";
+  } else if (vital.vital_type === "checkin") {
+    $("vf-energy").value = vital.energy ?? "";
+    $("vf-mood").value = vital.mood ?? "";
+    $("vf-stress").value = vital.stress ?? "";
   }
   openDialog(dlg);
 }
@@ -435,7 +445,11 @@ export function openEditInterventionDialog(iv) {
   $("if-title").value = iv.title || "";
   $("if-rule").value = iv.rule_text || "";
   $("if-status").value = iv.status || "testing";
-  $("if-metric").value = iv.target_metric || "sleep_hours";
+  const metricSel = $("if-metric");
+  metricSel.value =
+    iv.target_metric && metricSel.querySelector(`option[value="${iv.target_metric}"]`)
+      ? iv.target_metric
+      : "sleep_hours";
   $("if-dir").value = iv.target_direction || "higher";
   $("if-auto").value = iv.auto_detect_rule || "";
   if ($("if-lag")) $("if-lag").value = String(Number(iv.outcome_lag_days || 0) >= 1 ? 1 : 0);

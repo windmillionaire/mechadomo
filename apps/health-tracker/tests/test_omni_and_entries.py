@@ -583,3 +583,103 @@ def test_health_sample_profile_restores_only_seeded_values(tmp_path: Path) -> No
         expected = initial if not edits else {**initial, **edits, "height_in": 70}
         for key in ("sample_seeded", "age", "sex", "height_in", "target_weight_lb", "doctor_questions"):
             assert profile[key] == expected[key]
+
+
+def test_polish_health1_and_2_vitals_bedtime_checkin_edit_and_entry_fiber(tmp_path: Path) -> None:
+    """POLISH-HEALTH-1 & POLISH-HEALTH-2: sleep bedtime/wake_time edit+clear, checkin PATCH+clear, and entry fiber_g edit."""
+    from toolbox_core.tz import today_in_tz
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+    today_s = today_in_tz("UTC").isoformat()
+
+    # 1. Sleep vital bedtime & wake_time persisted, updated, and clearable via PATCH /api/vitals/{id}
+    sleep_v = client.post(
+        "/api/vitals",
+        json={
+            "vital_type": "sleep",
+            "local_date": today_s,
+            "recorded_at": f"{today_s}T07:00",
+            "sleep_hours": 7.25,
+            "sleep_quality": 4,
+            "bedtime": "22:45",
+            "wake_time": "06:15",
+            "awakenings": 1,
+        },
+    ).json()
+    assert sleep_v["bedtime"] == "22:45"
+    assert sleep_v["wake_time"] == "06:15"
+
+    patched_sleep = client.patch(
+        f"/api/vitals/{sleep_v['id']}",
+        json={"bedtime": "23:10", "wake_time": "06:40", "awakenings": None},
+    )
+    assert patched_sleep.status_code == 200, patched_sleep.text
+    ps = patched_sleep.json()
+    assert ps["bedtime"] == "23:10"
+    assert ps["wake_time"] == "06:40"
+    assert ps["awakenings"] is None
+    assert ps["sleep_hours"] == 7.25  # omitted field preserved
+
+    cleared_times = client.patch(f"/api/vitals/{sleep_v['id']}", json={"bedtime": "", "wake_time": ""})
+    assert cleared_times.status_code == 200
+    assert cleared_times.json()["bedtime"] == ""
+    assert cleared_times.json()["wake_time"] == ""
+
+    # 2. Check-in vital editable (including clearing optional mood/stress to None) & range-validated (1-5)
+    chk = client.post(
+        "/api/vitals",
+        json={
+            "vital_type": "checkin",
+            "local_date": today_s,
+            "recorded_at": f"{today_s}T20:30",
+            "energy": 4,
+            "mood": 5,
+            "stress": 2,
+            "notes": "Steady day",
+        },
+    ).json()
+    upd_chk = client.patch(
+        f"/api/vitals/{chk['id']}",
+        json={"energy": 3, "mood": None, "stress": 4, "notes": "Late afternoon slump"},
+    )
+    assert upd_chk.status_code == 200, upd_chk.text
+    uc = upd_chk.json()
+    assert uc["energy"] == 3
+    assert uc["mood"] is None
+    assert uc["stress"] == 4
+    assert uc["notes"] == "Late afternoon slump"
+
+    assert client.patch(f"/api/vitals/{chk['id']}", json={"energy": 6}).status_code == 422
+
+    # BP PATCH still guards against clearing systolic/diastolic to null
+    bp_v = client.post(
+        "/api/vitals",
+        json={"vital_type": "bp", "local_date": today_s, "systolic": 124, "diastolic": 78, "pulse": 65},
+    ).json()
+    assert client.patch(f"/api/vitals/{bp_v['id']}", json={"systolic": None}).status_code == 400
+    bp_no_pulse = client.patch(f"/api/vitals/{bp_v['id']}", json={"pulse": None})
+    assert bp_no_pulse.status_code == 200
+    assert bp_no_pulse.json()["pulse"] is None
+
+    # 3. Entry fiber_g updates cleanly via PATCH /api/entries/{id} and feeds today_fiber_g guardrail KPI
+    meal = client.post(
+        "/api/entries",
+        json={
+            "entry_type": "meal",
+            "title": "Lentil bowl",
+            "local_date": today_s,
+            "occurred_at": f"{today_s}T12:30",
+            "metrics": {"kcal": 520, "protein_g": 28, "sodium_mg": 480},
+        },
+    ).json()
+    meal_upd = client.patch(
+        f"/api/entries/{meal['id']}",
+        json={"metrics": {"kcal": 520, "protein_g": 28, "fiber_g": 15.5, "sodium_mg": 480}},
+    )
+    assert meal_upd.status_code == 200
+    assert meal_upd.json()["metrics"]["fiber_g"] == 15.5
+
+    dash = client.get("/api/dashboard?days=14").json()
+    assert dash["kpis"]["today_fiber_g"] == 15.5

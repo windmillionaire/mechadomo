@@ -23,10 +23,47 @@ ALLOWED_HEALTH_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
         "add_doctor_question",
         "update_health_notes",
         "add_med_regimen",
+        "update_med_regimen",
         "log_checkin_items",
         "set_nudge",
     }
 )
+
+UPDATE_MED_REGIMEN_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    {
+        "med_id",
+        "name",
+        "kind",
+        "dose",
+        "effective_on",
+        "schedule_slot",
+        "schedule_day",
+        "active",
+        "started_on",
+        "ended_on",
+        "intended_effect",
+        "change_note",
+        "notes",
+    }
+)
+
+_UPDATE_MED_REGIMEN_UNDO_KEYS: tuple[str, ...] = (
+    "name",
+    "kind",
+    "dose",
+    "schedule_slot",
+    "schedule_day",
+    "active",
+    "started_on",
+    "ended_on",
+    "intended_effect",
+    "change_note",
+    "notes",
+)
+
+_VALID_MED_KINDS = frozenset({"medication", "supplement"})
+_VALID_MED_SLOTS = frozenset({"morning", "evening", "bedtime", "with_meals", "weekly", "prn"})
+_VALID_MED_DAYS = frozenset({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"})
 
 UPDATE_INTERVENTION_ALLOWED_FIELDS: frozenset[str] = frozenset(
     {
@@ -430,6 +467,163 @@ def _undo_add_med_regimen(undo_payload: dict[str, Any], ctx: HealthProposalConte
     return ProposalApplyResult(
         summary=f'Removed "{name}" from regimen.' if deleted else f'"{name}" was already removed.',
         data={"deleted": deleted, "med_id": mid},
+        refresh_hints=["dashboard", "meds"],
+    )
+
+
+def _coerce_optional_bool(raw: Any) -> bool | None:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in {"true", "1", "yes", "active"}:
+            return True
+        if low in {"false", "0", "no", "stopped", "inactive"}:
+            return False
+    return None
+
+
+def _apply_update_med_regimen(
+    payload: dict[str, Any],
+    ctx: HealthProposalContext,
+    *,
+    registry: ProposalRegistry | None = None,
+) -> ProposalApplyResult:
+    med_id = str(payload.get("med_id") or payload.get("regimen_id") or "").strip()
+    prev = ctx.db.get_med(ctx.user_id, med_id) if med_id else None
+    if not prev:
+        raise ProposalError("Target medication/supplement not found.", status_code=404)
+
+    if registry is not None:
+        raw_upd = registry.filter_allowed_fields("update_med_regimen", payload, exclude=("med_id",))
+    else:
+        raw_upd = {
+            k: v
+            for k, v in payload.items()
+            if k in UPDATE_MED_REGIMEN_ALLOWED_FIELDS and k != "med_id"
+        }
+
+    eff_on = str(raw_upd.pop("effective_on", "") or "").strip()[:10]
+    upd: dict[str, Any] = {}
+    for k, v in raw_upd.items():
+        if v is None:
+            continue
+        if k == "name":
+            clean_name = str(v).strip()[:120]
+            if clean_name:
+                upd["name"] = clean_name
+        elif k == "kind":
+            clean_kind = str(v).strip().lower()
+            if clean_kind in _VALID_MED_KINDS:
+                upd["kind"] = clean_kind
+        elif k == "dose":
+            upd["dose"] = str(v).strip()[:80]
+        elif k == "schedule_slot":
+            clean_slot = str(v).strip().lower()
+            if clean_slot in _VALID_MED_SLOTS:
+                upd["schedule_slot"] = clean_slot
+        elif k == "schedule_day":
+            clean_day = str(v).strip().lower()
+            if clean_day == "" or clean_day in _VALID_MED_DAYS:
+                upd["schedule_day"] = clean_day
+        elif k == "active":
+            parsed_active = _coerce_optional_bool(v)
+            if parsed_active is not None:
+                upd["active"] = parsed_active
+        elif k == "started_on":
+            clean_start = str(v).strip()[:10]
+            if clean_start:
+                upd["started_on"] = clean_start
+        elif k == "ended_on":
+            upd["ended_on"] = str(v).strip()[:10]
+        elif k == "intended_effect":
+            upd["intended_effect"] = str(v).strip()[:300]
+        elif k == "change_note":
+            upd["change_note"] = str(v).strip()[:300]
+        elif k == "notes":
+            upd["notes"] = str(v).strip()[:1000]
+
+    effective_slot = str(upd.get("schedule_slot") or prev.get("schedule_slot") or "morning").strip().lower()
+    if effective_slot != "weekly":
+        if "schedule_slot" in upd or "schedule_day" in upd:
+            upd["schedule_day"] = ""
+
+    prev_active = bool(prev.get("active", True))
+    if "active" in upd:
+        if prev_active and not upd["active"] and not str(upd.get("ended_on") or "").strip():
+            upd["ended_on"] = eff_on or ctx.today_dt.isoformat()
+        elif not prev_active and upd["active"] and "ended_on" not in upd:
+            upd["ended_on"] = ""
+
+    prev_step_ids = {str(s["id"]) for s in (prev.get("dose_history") or []) if s.get("id")}
+    prev_dose = str(prev.get("dose") or "").strip()
+    next_dose = str(upd.get("dose") or "").strip() if "dose" in upd else ""
+    recorded_step = False
+    if "dose" in upd and next_dose and next_dose != prev_dose:
+        step_date = eff_on or ctx.today_dt.isoformat()
+        step_reason = str(upd.get("change_note") or ctx.proposal_summary or "").strip()
+        step_res = ctx.db.record_med_dose_change(
+            ctx.user_id,
+            med_id,
+            dose=next_dose,
+            effective_on=step_date,
+            change_reason=step_reason,
+        )
+        if not step_res:
+            raise ProposalError("Target medication/supplement not found.", status_code=404)
+        recorded_step = True
+        upd.pop("dose", None)
+        if not str(upd.get("change_note") or "").strip():
+            upd.pop("change_note", None)
+
+    updated = ctx.db.update_med(ctx.user_id, med_id, upd) if upd else ctx.db.get_med(ctx.user_id, med_id)
+    if not updated:
+        raise ProposalError("Target medication/supplement not found.", status_code=404)
+
+    added_step_ids = [
+        str(s["id"])
+        for s in (updated.get("dose_history") or [])
+        if s.get("id") and str(s["id"]) not in prev_step_ids
+    ]
+    previous_snapshot = {key: prev.get(key) for key in _UPDATE_MED_REGIMEN_UNDO_KEYS}
+
+    if prev_active and not updated.get("active"):
+        summary = f'Stopped "{updated["name"]}".'
+    elif not prev_active and updated.get("active"):
+        summary = f'Reactivated "{updated["name"]}".'
+    elif recorded_step:
+        summary = f'Updated "{updated["name"]}" dose to {updated["dose"]}.'
+    else:
+        summary = f'Updated "{updated["name"]}".'
+
+    return ProposalApplyResult(
+        summary=summary,
+        undo_payload={
+            "med_id": med_id,
+            "previous": previous_snapshot,
+            "added_step_ids": added_step_ids,
+        },
+        data={"med": updated},
+        refresh_hints=["dashboard", "meds"],
+    )
+
+
+def _undo_update_med_regimen(undo_payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
+    med_id = str(undo_payload.get("med_id") or "").strip()
+    previous = undo_payload.get("previous")
+    if not med_id or not isinstance(previous, dict):
+        raise ProposalError("Undo snapshot is incomplete.", status_code=400)
+    added_step_ids = undo_payload.get("added_step_ids")
+    if isinstance(added_step_ids, list) and added_step_ids:
+        ctx.db.delete_med_dose_history_steps(ctx.user_id, [str(s) for s in added_step_ids])
+    restored = ctx.db.update_med(ctx.user_id, med_id, previous)
+    if not restored:
+        raise ProposalError("Target medication/supplement no longer exists.", status_code=404)
+    return ProposalApplyResult(
+        summary=f'Restored "{restored["name"]}" to previous state.',
+        data={"med": restored},
         refresh_hints=["dashboard", "meds"],
     )
 
@@ -888,6 +1082,15 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthPropo
         undo_fn=_undo_add_med_regimen,
         risk="low",
         refresh_hints=("dashboard", "meds"),
+    )
+    registry.register(
+        "update_med_regimen",
+        description="Update a medication or supplement regimen item (dated dose titration, schedule, intended effect, notes, or stop/reactivate).",
+        apply_fn=lambda payload, ctx: _apply_update_med_regimen(payload, ctx, registry=registry),
+        undo_fn=_undo_update_med_regimen,
+        risk="low",
+        refresh_hints=("dashboard", "meds"),
+        allowed_fields=UPDATE_MED_REGIMEN_ALLOWED_FIELDS,
     )
     registry.register(
         "log_checkin_items",

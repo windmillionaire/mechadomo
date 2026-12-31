@@ -147,11 +147,58 @@ export function formatTimelineTags(tags, entryType = "") {
   return out;
 }
 
+export function toTimeInputValue(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m24 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) {
+    const hh = Number(m24[1]);
+    const mm = Number(m24[2]);
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    }
+    return "";
+  }
+  const m12 = s.match(/^(\d{1,2}):(\d{2})\s*([ap]\.?m\.?)$/i);
+  if (m12) {
+    let hh = Number(m12[1]);
+    const mm = Number(m12[2]);
+    const isPm = m12[3].toLowerCase().startsWith("p");
+    if (hh >= 1 && hh <= 12 && mm >= 0 && mm <= 59) {
+      if (isPm && hh !== 12) hh += 12;
+      if (!isPm && hh === 12) hh = 0;
+      return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    }
+  }
+  return "";
+}
+
+export function formatClockTime(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const norm24 = toTimeInputValue(s);
+  if (!norm24) return s;
+  const hh = Number(norm24.slice(0, 2));
+  const mm = norm24.slice(3, 5);
+  const ampm = hh >= 12 ? "PM" : "AM";
+  const h12 = hh % 12 || 12;
+  return `${h12}:${mm} ${ampm}`;
+}
+
 export function formatSleepSummary(v) {
   const bits = [];
   if (v.sleep_hours !== null && v.sleep_hours !== undefined && v.sleep_hours !== "") {
     const hrs = Number(v.sleep_hours);
     bits.push(`${v.sleep_hours} ${hrs === 1 ? "hr" : "hrs"}`);
+  }
+  const bed = formatClockTime(v.bedtime);
+  const wake = formatClockTime(v.wake_time);
+  if (bed && wake) {
+    bits.push(`${bed}–${wake}`);
+  } else if (bed) {
+    bits.push(`bed ${bed}`);
+  } else if (wake) {
+    bits.push(`woke ${wake}`);
   }
   if (v.sleep_quality) bits.push(`quality ${v.sleep_quality}/5`);
   if (v.awakenings) {
@@ -161,6 +208,14 @@ export function formatSleepSummary(v) {
   if (v.hrv_ms !== null && v.hrv_ms !== undefined && v.hrv_ms !== "") bits.push(`HRV ${v.hrv_ms} ms`);
   if (v.resting_hr !== null && v.resting_hr !== undefined && v.resting_hr !== "") bits.push(`RHR ${v.resting_hr}`);
   return bits.length ? bits.join(" · ") : "Incomplete sleep log — click Edit";
+}
+
+export function formatCheckinSummary(v) {
+  const bits = [];
+  if (v?.energy !== null && v?.energy !== undefined && v?.energy !== "") bits.push(`Energy ${v.energy}/5`);
+  if (v?.mood !== null && v?.mood !== undefined && v?.mood !== "") bits.push(`Mood ${v.mood}/5`);
+  if (v?.stress !== null && v?.stress !== undefined && v?.stress !== "") bits.push(`Stress ${v.stress}/5`);
+  return bits.length ? bits.join(" · ") : "Incomplete check-in — click Edit";
 }
 
 export const MED_SCHEDULE_LABELS = Object.freeze({
@@ -560,7 +615,6 @@ export function parseInterventionQuickFill(rawText) {
 
   const pickMetric = (txt) => {
     const t = txt.toLowerCase();
-    if (/\b(glucose|blood\s+sugar|glycemic|a1c|cgm)\b/.test(t)) return "glucose_mg_dl";
     if (/\b(awakenings?|wake\s*ups?|3\s*am|middle\s+of\s+(?:the\s+)?night)\b/.test(t)) return "awakenings";
     if (/\bhrv\b/.test(t)) return "hrv_ms";
     if (/\b(resting\s+hr|resting\s+heart|rhr)\b/.test(t)) return "resting_hr";

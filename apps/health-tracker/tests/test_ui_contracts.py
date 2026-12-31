@@ -87,13 +87,15 @@ def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) ->
     trends_html = html[html.index('id="panel-trends"') : html.index('id="panel-meds"')]
     assert 'id="days-select"' in trends_html
 
-    # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles, glucose option, inline marker legend
+    # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles, recovery metrics (zero phantom glucose), inline marker legend
     assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
     for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"', 'id="pf-mode-toggle"'):
         assert toggle_id in html
     assert 'id="med-quickfill-box"' not in html
     assert 'id="if-quickfill-box"' not in html
-    assert 'value="glucose_mg_dl"' in html
+    assert 'value="glucose_mg_dl"' not in html
+    for metric_val in ('value="awakenings"', 'value="hrv_ms"', 'value="resting_hr"', 'value="symptom_count"'):
+        assert metric_val in html
     assert 'id="trends-marker-legend"' in html
 
     # Interactive touch/keyboard chart tooltips (no <title>-only hover, pixel-clamped bounds)
@@ -585,3 +587,108 @@ assert.ok(formatHabitTimingLine({{ target_biomarker: "Vitamin D, 25-OH", target_
 """
     res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node HEALTH-1..3 helper check failed: {res.stderr}"
+
+
+def test_polish_health_1_to_3_ui_and_node_contracts() -> None:
+    """Verify POLISH-HEALTH-1..3 DOM/JS/CSS contracts and Node formatter helpers."""
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    timeline_js = (static_dir / "js" / "views" / "timeline.js").read_text(encoding="utf-8")
+    editors_js = (static_dir / "js" / "modals" / "editors.js").read_text(encoding="utf-8")
+    forms_js = (static_dir / "js" / "modals" / "forms.js").read_text(encoding="utf-8")
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    state_js = (static_dir / "js" / "state.js").read_text(encoding="utf-8")
+    format_js = (static_dir / "js" / "format.js").read_text(encoding="utf-8")
+    meds_labs_js = (static_dir / "js" / "views" / "meds_labs.js").read_text(encoding="utf-8")
+
+    # POLISH-HEALTH-1: Sleep bedtime/wake_time + Check-in vitals in timeline and #edit-vital-dialog
+    for dom_id in (
+        'id="vf-bedtime"',
+        'id="vf-wake-time"',
+        'id="vf-checkin-fields"',
+        'id="vf-energy"',
+        'id="vf-mood"',
+        'id="vf-stress"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+    assert 'v.vital_type === "checkin" ||' not in timeline_js
+    assert "formatCheckinSummary(v)" in timeline_js
+    assert '$("vf-bedtime").value' in editors_js
+    assert '$("vf-wake-time").value' in editors_js
+    assert '$("vf-checkin-fields").hidden' in editors_js
+    assert '$("vf-energy").value' in editors_js
+    assert "body.bedtime" in forms_js and "body.wake_time" in forms_js
+    assert "body.energy = energy;" in forms_js and "body.mood = mood;" in forms_js and "body.stress = stress;" in forms_js
+
+    # POLISH-HEALTH-2: fiber_g in #entry-form & zero phantom glucose_mg_dl in static UI
+    assert 'id="ef-fiber"' in html
+    assert '$("ef-fiber").value' in editors_js
+    assert 'syncNumMetric("ef-fiber", "fiber_g")' in forms_js
+    for fname, text in (
+        ("index.html", html),
+        ("state.js", state_js),
+        ("format.js", format_js),
+        ("meds_labs.js", meds_labs_js),
+    ):
+        assert "glucose_mg_dl" not in text, f"Phantom glucose_mg_dl should be removed from {fname}"
+
+    # POLISH-HEALTH-3: update_med_regimen diff preview in advisor.js + 360px responsive stack
+    assert 'pr.action === "update_med_regimen"' in advisor_js
+    assert "renderProposalDiffTable(" in advisor_js
+    assert "Effective date" in advisor_js
+    assert "Intended effect" in advisor_js
+    assert "Change note" in advisor_js
+    assert ".proposal-diff-table > div" in css
+
+    # Node verification of formatClockTime, toTimeInputValue, formatSleepSummary (bedtime/wake_time), and formatCheckinSummary
+    format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
+    node_check = f"""
+import assert from "node:assert/strict";
+import {{
+  formatClockTime,
+  toTimeInputValue,
+  formatSleepSummary,
+  formatCheckinSummary,
+  parseInterventionQuickFill,
+}} from {format_uri!r};
+
+assert.equal(toTimeInputValue("22:45"), "22:45");
+assert.equal(toTimeInputValue("6:30"), "06:30");
+assert.equal(toTimeInputValue("10:45 PM"), "22:45");
+assert.equal(toTimeInputValue("12:15 AM"), "00:15");
+assert.equal(toTimeInputValue("12:30 PM"), "12:30");
+assert.equal(toTimeInputValue(""), "");
+
+assert.equal(formatClockTime("22:45"), "10:45 PM");
+assert.equal(formatClockTime("06:30"), "6:30 AM");
+assert.equal(formatClockTime("00:05"), "12:05 AM");
+assert.equal(formatClockTime("12:00"), "12:00 PM");
+
+assert.equal(
+  formatSleepSummary({{ sleep_hours: 7.5, bedtime: "22:45", wake_time: "06:30", sleep_quality: 4, awakenings: 1 }}),
+  "7.5 hrs · 10:45 PM–6:30 AM · quality 4/5 · 1 wakeup",
+);
+assert.equal(
+  formatSleepSummary({{ sleep_hours: 7, bedtime: "23:00" }}),
+  "7 hrs · bed 11:00 PM",
+);
+assert.equal(
+  formatSleepSummary({{ wake_time: "06:15" }}),
+  "woke 6:15 AM",
+);
+
+assert.equal(
+  formatCheckinSummary({{ energy: 4, mood: 5, stress: 2 }}),
+  "Energy 4/5 · Mood 5/5 · Stress 2/5",
+);
+assert.equal(formatCheckinSummary({{ energy: 3 }}), "Energy 3/5");
+assert.equal(formatCheckinSummary({{}}), "Incomplete check-in — click Edit");
+
+const parsed = parseInterventionQuickFill("Post-dinner walk for lower glucose");
+assert.notEqual(parsed.target_metric, "glucose_mg_dl");
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node POLISH-HEALTH-1..3 helper check failed: {res.stderr}"

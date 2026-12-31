@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
@@ -286,6 +287,18 @@ class MedsLabsMixin(BaseDatabase):
             med_dict["dose_history"] = [self._format_dose_step(s) for s in step_rows]
             new_step = next((s for s in med_dict["dose_history"] if s["id"] == step_id), None)
             return {"med": med_dict, "step": new_step}
+
+    def delete_med_dose_history_steps(self, user_id: str, step_ids: Sequence[str]) -> int:
+        clean_ids = [str(s).strip() for s in step_ids if str(s).strip()]
+        if not clean_ids:
+            return 0
+        placeholders = ", ".join("?" for _ in clean_ids)
+        with self.connect() as conn:
+            cur = conn.execute(
+                f"DELETE FROM med_dose_history WHERE user_id = ? AND id IN ({placeholders})",
+                [user_id, *clean_ids],
+            )
+            return cur.rowcount
 
     def delete_med(self, user_id: str, med_id: str) -> bool:
         with self.connect() as conn:

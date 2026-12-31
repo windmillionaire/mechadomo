@@ -8,6 +8,7 @@ import {
   createTimelineTypeBadge,
   currentProfile,
   formatBpReading,
+  formatCheckinSummary,
   formatDistance,
   formatSleepSummary,
   formatTimelineTags,
@@ -113,11 +114,13 @@ export function renderTimeline() {
     combined.push({ kind: "entry", sortKey: e.occurred_at || e.local_date, data: e });
   }
   for (const v of state.vitals) {
-    if (v.vital_type === "checkin" || pendingDeletes.has(`vital:${v.id}`)) continue;
+    if (pendingDeletes.has(`vital:${v.id}`)) continue;
     if (searchQ) {
       const weightText = v.weight_lb != null ? formatWeight(v.weight_lb, prof) : "";
+      const sleepText = v.vital_type === "sleep" ? formatSleepSummary(v) : "";
+      const checkinText = v.vital_type === "checkin" ? formatCheckinSummary(v) : "";
       const hay =
-        `${v.vital_type} ${v.weight_lb ?? ""} ${weightText} ${v.systolic ?? ""}/${v.diastolic ?? ""} ${v.pulse ?? ""} ${v.sleep_hours ?? ""} ${v.notes || ""} ${v.local_date || ""}`.toLowerCase();
+        `${v.vital_type} ${formatTimelineTypeLabel(v.vital_type)} ${v.weight_lb ?? ""} ${weightText} ${v.systolic ?? ""}/${v.diastolic ?? ""} ${v.pulse ?? ""} ${v.sleep_hours ?? ""} ${v.bedtime || ""} ${v.wake_time || ""} ${sleepText} ${checkinText} ${v.notes || ""} ${v.local_date || ""}`.toLowerCase();
       if (!hay.includes(searchQ)) continue;
     }
     combined.push({ kind: "vital", sortKey: v.recorded_at || v.local_date, data: v });
@@ -366,6 +369,8 @@ export function renderTimeline() {
           summary.textContent = formatBpReading(v.systolic, v.diastolic, v.pulse);
         } else if (v.vital_type === "sleep") {
           summary.textContent = formatSleepSummary(v);
+        } else if (v.vital_type === "checkin") {
+          summary.textContent = formatCheckinSummary(v);
         }
         left.append(pill, summary);
         const shortTime = formatTimelineShortTime(v.recorded_at);

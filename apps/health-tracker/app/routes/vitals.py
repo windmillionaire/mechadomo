@@ -85,7 +85,19 @@ def update_vital(
     request: Request, vital_id: str, req: VitalUpdateRequest, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
     db = get_db(request)
-    updated = db.update_vital(user["id"], vital_id, req.model_dump(exclude_none=True))
+    existing = db.get_vital(user["id"], vital_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Vital not found.")
+    updates = req.model_dump(exclude_unset=True)
+    if existing.get("vital_type") == "bp":
+        next_sys = updates["systolic"] if "systolic" in updates else existing.get("systolic")
+        next_dia = updates["diastolic"] if "diastolic" in updates else existing.get("diastolic")
+        if next_sys is None or next_dia is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Blood pressure readings require both systolic and diastolic values.",
+            )
+    updated = db.update_vital(user["id"], vital_id, updates)
     if not updated:
         raise HTTPException(status_code=404, detail="Vital not found.")
     fire_push_daily_summary(db, get_push(request), user["id"], user_tz(request, db, user["id"]))

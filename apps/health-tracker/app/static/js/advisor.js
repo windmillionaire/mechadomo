@@ -11,7 +11,12 @@ import {
 } from "toolbox-ui";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "./api.js";
 import { $, activeTodayIso, localIsoDate, localIsoDatetime, setText, tzHeaders } from "./dom.js";
-import { extractDefaultTitleFromMarkdown, formatWeight, getBubbleSelectedText } from "./format.js";
+import {
+  extractDefaultTitleFromMarkdown,
+  formatMedScheduleLabel,
+  formatWeight,
+  getBubbleSelectedText,
+} from "./format.js";
 import { openNewIdeaDialog, openNewProtocolDialog } from "./modals/editors.js";
 import { AUTO_RULE_LABELS, METRIC_LABELS, appHooks, pendingDeletes, state } from "./state.js";
 
@@ -95,6 +100,36 @@ export async function streamSse(url, opts, onEvent) {
     },
     { signal: opts?.signal || null },
   );
+}
+
+/** @param {Array<{ label: string, oldVal: string, newVal: string }>} diffRows */
+function renderProposalDiffTable(diffRows) {
+  if (!diffRows.length) return null;
+  const dl = document.createElement("dl");
+  dl.className = "proposal-payload-preview proposal-diff-table";
+  for (const row of diffRows) {
+    const item = document.createElement("div");
+    const dt = document.createElement("dt");
+    dt.textContent = row.label;
+    const dd = document.createElement("dd");
+    if (row.oldVal) {
+      const oldSpan = document.createElement("span");
+      oldSpan.className = "proposal-diff-old";
+      oldSpan.textContent = row.oldVal;
+      const newSpan = document.createElement("span");
+      newSpan.className = "proposal-diff-new";
+      newSpan.textContent = row.newVal;
+      dd.append(oldSpan, document.createTextNode(" → "), newSpan);
+    } else {
+      const newSpan = document.createElement("span");
+      newSpan.className = "proposal-diff-new";
+      newSpan.textContent = row.newVal;
+      dd.append(newSpan);
+    }
+    item.append(dt, dd);
+    dl.append(item);
+  }
+  return dl;
 }
 
 /** @param {import("toolbox-ui").ProposalEnvelope} pr */
@@ -182,32 +217,7 @@ export function buildProposalPreview(pr) {
     if (p.outcome_notes !== undefined && p.outcome_notes !== null) {
       addDiff("Notes", targetIv?.outcome_notes, p.outcome_notes);
     }
-    if (!diffRows.length) return null;
-    const dl = document.createElement("dl");
-    dl.className = "proposal-payload-preview proposal-diff-table";
-    for (const row of diffRows) {
-      const item = document.createElement("div");
-      const dt = document.createElement("dt");
-      dt.textContent = row.label;
-      const dd = document.createElement("dd");
-      if (row.oldVal) {
-        const oldSpan = document.createElement("span");
-        oldSpan.className = "proposal-diff-old";
-        oldSpan.textContent = row.oldVal;
-        const newSpan = document.createElement("span");
-        newSpan.className = "proposal-diff-new";
-        newSpan.textContent = row.newVal;
-        dd.append(oldSpan, document.createTextNode(" → "), newSpan);
-      } else {
-        const newSpan = document.createElement("span");
-        newSpan.className = "proposal-diff-new";
-        newSpan.textContent = row.newVal;
-        dd.append(newSpan);
-      }
-      item.append(dt, dd);
-      dl.append(item);
-    }
-    return dl;
+    return renderProposalDiffTable(diffRows);
   } else if (pr.action === "add_doctor_question") {
     rows.push(["Question", p.question || pr.summary || pr.title]);
   } else if (pr.action === "update_health_notes") {
@@ -222,9 +232,63 @@ export function buildProposalPreview(pr) {
     if (p.name) rows.push(["Name", `${p.name}${p.dose ? ` (${p.dose})` : ""}`]);
     if (p.kind) rows.push(["Type", p.kind]);
     if (p.schedule_slot) {
-      rows.push(["Schedule", p.schedule_slot === "weekly" && p.schedule_day ? `weekly (${p.schedule_day})` : p.schedule_slot]);
+      rows.push(["Schedule", formatMedScheduleLabel(p.schedule_slot, p.schedule_day || "")]);
     }
+    if (p.intended_effect) rows.push(["Intended effect", p.intended_effect]);
     if (p.notes) rows.push(["Notes", p.notes]);
+  } else if (pr.action === "update_med_regimen") {
+    const medId = String(p.med_id || p.regimen_id || "").trim();
+    const targetMed = (state.meds || []).find((m) => m.id === medId);
+    /** @type {Array<{ label: string, oldVal: string, newVal: string }>} */
+    const diffRows = [];
+    const addDiff = (label, oldRaw, newRaw) => {
+      const nextStr = String(newRaw ?? "").trim();
+      const prevStr = String(oldRaw ?? "").trim();
+      diffRows.push({ label, oldVal: prevStr && prevStr !== nextStr ? prevStr : "", newVal: nextStr || "—" });
+    };
+    const fmtKind = (k) => (k === "supplement" ? "Supplement" : k === "medication" ? "Medication" : String(k || ""));
+    const fmtActive = (v) => (v ? "Active" : "Stopped");
+
+    if (targetMed && p.name === undefined) {
+      diffRows.push({ label: "Regimen", oldVal: "", newVal: targetMed.name });
+    }
+    if (p.name !== undefined && p.name !== null) addDiff("Name", targetMed?.name, p.name);
+    if (p.kind !== undefined && p.kind !== null) addDiff("Type", targetMed ? fmtKind(targetMed.kind) : "", fmtKind(p.kind));
+    if (p.dose !== undefined && p.dose !== null) addDiff("Dose", targetMed?.dose, p.dose);
+    if (p.effective_on !== undefined && p.effective_on !== null && String(p.effective_on).trim()) {
+      addDiff("Effective date", "", p.effective_on);
+    }
+    if (
+      (p.schedule_slot !== undefined && p.schedule_slot !== null) ||
+      (p.schedule_day !== undefined && p.schedule_day !== null)
+    ) {
+      const nextSlot = p.schedule_slot ?? targetMed?.schedule_slot ?? "morning";
+      const nextDay =
+        nextSlot === "weekly" ? (p.schedule_day ?? targetMed?.schedule_day ?? "") : "";
+      const prevSched = targetMed ? formatMedScheduleLabel(targetMed.schedule_slot, targetMed.schedule_day) : "";
+      addDiff("Schedule", prevSched, formatMedScheduleLabel(nextSlot, nextDay));
+    }
+    if (p.active !== undefined && p.active !== null) {
+      const parsedNext =
+        typeof p.active === "boolean"
+          ? p.active
+          : !["false", "0", "no", "stopped", "inactive"].includes(String(p.active).trim().toLowerCase());
+      addDiff("Status", targetMed ? fmtActive(targetMed.active) : "", fmtActive(parsedNext));
+    }
+    if (p.started_on !== undefined && p.started_on !== null) addDiff("Started on", targetMed?.started_on, p.started_on);
+    if (p.ended_on !== undefined && p.ended_on !== null) {
+      addDiff("Ended on", targetMed?.ended_on, String(p.ended_on).trim() || "Cleared");
+    }
+    if (p.intended_effect !== undefined && p.intended_effect !== null) {
+      addDiff("Intended effect", targetMed?.intended_effect, p.intended_effect);
+    }
+    if (p.change_note !== undefined && p.change_note !== null) {
+      addDiff("Change note", targetMed?.change_note, p.change_note);
+    }
+    if (p.notes !== undefined && p.notes !== null) {
+      addDiff("Notes", targetMed?.notes, p.notes);
+    }
+    return renderProposalDiffTable(diffRows);
   } else if (pr.action === "log_checkin_items") {
     if (p.local_date) rows.push(["Date", p.local_date]);
     if (Array.isArray(p.entries) && p.entries.length) {
@@ -241,6 +305,7 @@ export function buildProposalPreview(pr) {
           if (m.duration_min != null) bits.push(`${m.duration_min}m`);
           if (m.kcal != null) bits.push(`~${m.kcal} kcal`);
           if (m.protein_g != null) bits.push(`${m.protein_g}g P`);
+          if (m.fiber_g != null) bits.push(`${m.fiber_g}g F`);
           if (m.sodium_mg != null) bits.push(`${m.sodium_mg}mg Na`);
           return bits.length ? `${lbl} (${bits.join(", ")})` : lbl;
         })

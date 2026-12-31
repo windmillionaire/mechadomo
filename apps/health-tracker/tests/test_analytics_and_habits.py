@@ -1112,3 +1112,17 @@ def test_health3_verdict_splits_editable_dates_and_doctor_recent_changes(tmp_pat
     assert "## Recent Regimen & Trial Changes" in doc["markdown"]
     assert "Clinician titration" in doc["markdown"]
     assert "Keep systolic BP under 125" in doc["markdown"]
+
+
+def test_polish_health2_metric_meta_has_no_unpopulated_phantom_metrics() -> None:
+    """POLISH-HEALTH-2: every METRIC_META target metric must be populated by build_daily_series (no phantom glucose_mg_dl)."""
+    from datetime import date
+
+    from app.analytics.series import METRIC_META, build_daily_series
+
+    assert "glucose_mg_dl" not in METRIC_META
+    series = build_daily_series([], [], [], days=3, end_date=date(2026, 3, 25))
+    assert series
+    series_keys = set(series[0].keys())
+    missing = sorted(set(METRIC_META.keys()) - series_keys)
+    assert missing == [], f"Unpopulated phantom metrics in METRIC_META: {missing}"
