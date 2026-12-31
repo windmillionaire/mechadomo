@@ -74,6 +74,12 @@
       "attributes": ["modal-title", "endpoint", "placeholder", "save-label"],
       "methods": ["configure(opts)", "open(opts)", "close()", "setMode(mode)"],
       "module": "autofill.js"
+    },
+    "tb-sample-banner": {
+      "dom": "light",
+      "attributes": [],
+      "methods": ["setSampleState(state)"],
+      "module": "sample_banner.js"
     }
   },
   "icons": {
@@ -110,7 +116,8 @@
       "undo",
       "settings",
       "bell",
-      "share"
+      "share",
+      "flask"
     ],
     "forbidden": ["sparkles", "star"]
   },
@@ -130,6 +137,7 @@
     "markdown.js": ["renderMarkdown", "renderInlineMarkdown", "copyText"],
     "url.js": ["safeHttpUrl"],
     "auth.js": ["initGoogleSignIn", "fetchBootstrap"],
+    "sample_banner.js": ["TbSampleBannerElement", "registerSampleBannerElement", "syncSampleBanner", "enterSampleWorkspace", "getSampleWorkspaceState"],
     "offline_queue.js": ["createOfflineQueue", "checkServerAwake", "purgeOnSignOut"],
     "sw-runtime.js": ["self.toolboxSw.init", "self.toolboxSw.fetchWithTimeout", "self.toolboxSw.isOriginUnavailable", "self.toolboxSw.clearUserCaches"]
   },

@@ -33,6 +33,7 @@ export const ICON_NAMES = Object.freeze([
   "settings",
   "bell",
   "share",
+  "flask",
 ]);
 
 /**

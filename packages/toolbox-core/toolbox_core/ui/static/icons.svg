@@ -151,4 +151,10 @@
     <circle cx="12" cy="12.5" r="1.75"/>
     <path d="M5.55 7.1l4.9-2.7M5.55 8.9l4.9 2.7"/>
   </symbol>
+
+  <symbol id="tb-icon-flask" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5.75 2.5h4.5"/>
+    <path d="M6.75 2.5v3.4l-3.45 5.65A1.35 1.35 0 0 0 4.45 13.5h7.1a1.35 1.35 0 0 0 1.15-1.95L9.25 5.9V2.5"/>
+    <path d="M5.1 9.5h5.8"/>
+  </symbol>
 </svg>

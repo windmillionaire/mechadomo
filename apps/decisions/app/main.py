@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from app.agent_runner import DecisionsAgentRunner
 from app.config import Settings, load_settings
 from app.db import DecisionsDB
+from app.db.sample_data import build_decisions_sample_provider
 from app.db.schema import VALID_MODES
 from app.guided import GuidedAdvisor
 from app.priorities_gen import GeminiPriorityGenerator
@@ -215,6 +216,7 @@ def create_decisions_app(
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_decisions_sample_provider(db, cfg),
     )
 
     push_status_builder = register_push_routes(

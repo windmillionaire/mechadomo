@@ -39,7 +39,7 @@
   <div id="feedback-view" class="portal-shell portal-shell-wide" hidden>
     <header class="portal-topbar">
       <div class="portal-topbar-brand">
-        <h1 id="feedback-heading">Agent Feedback</h1>
+        <h1 id="feedback-heading">Feedback</h1>
         <span id="feedback-user-email" class="portal-topbar-user"></span>
       </div>
       <nav class="portal-topbar-nav" aria-label="Primary">
@@ -98,6 +98,10 @@
             <span class="collapse-label">Collapse all</span>
           </button>
           <button id="refresh-btn" type="button" class="btn btn-sm">Refresh</button>
+          <button id="add-issue-btn" type="button" class="btn btn-primary btn-sm">
+            <tb-icon name="plus" size="sm"></tb-icon>
+            <span>Add Issue</span>
+          </button>
         </div>
       </div>
 
@@ -116,6 +120,7 @@
           </select>
           <select id="filter-trigger" aria-label="Filter by trigger">
             <option value="">All triggers</option>
+            <option value="manual">Manual</option>
             <option value="user_request">User Request</option>
             <option value="agent_observation">Agent Observation</option>
           </select>
@@ -146,7 +151,135 @@
     </main>
   </div>
 
-  <!-- Confirm Delete Feedback Item Dialog -->
+  <!-- Add Issue Modal Dialog -->
+  <dialog id="add-issue-dialog" class="tb-dialog" closedby="any" aria-labelledby="add-issue-title">
+    <form id="add-issue-form" class="modal-shell" autocomplete="off" novalidate>
+      <div class="modal-head">
+        <h2 id="add-issue-title" class="modal-title">Add Issue</h2>
+        <button id="add-issue-close" type="button" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="fb-issue-meta-grid">
+          <div class="field">
+            <label for="issue-app">App</label>
+            <select id="issue-app" name="app_key"></select>
+          </div>
+          <div class="field">
+            <label for="issue-category">Category</label>
+            <select id="issue-category" name="category">
+              <option value="bug_or_parser" selected>Bug / Parser</option>
+              <option value="ux_friction">UX Friction</option>
+              <option value="feature_idea">Feature Idea</option>
+              <option value="missing_tool">Missing Tool</option>
+              <option value="prompt_or_context">Prompt / Context</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="issue-severity">Severity</label>
+            <select id="issue-severity" name="severity">
+              <option value="low">Low</option>
+              <option value="medium" selected>Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="issue-detail">Details</label>
+          <textarea
+            id="issue-detail"
+            name="detail"
+            rows="4"
+            maxlength="1600"
+            placeholder="Describe what needs to be done…"
+            aria-invalid="false"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+
+        <div class="field">
+          <label for="issue-files">Screenshots</label>
+          <div id="issue-dropzone" class="tb-dropzone fb-dropzone">
+            <span id="issue-dropzone-label">Drop, paste, or choose up to 4 images</span>
+            <button id="issue-pick-files-btn" type="button" class="btn btn-sm">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Add Image</span>
+            </button>
+            <input
+              id="issue-files"
+              name="screenshots"
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div id="issue-attachments-preview" class="fb-thumb-grid" hidden></div>
+        </div>
+
+        <div class="field">
+          <label for="issue-title">Title (optional)</label>
+          <input
+            id="issue-title"
+            name="title"
+            type="text"
+            maxlength="140"
+            placeholder="Auto-filled from details"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+
+        <div id="add-issue-error" class="banner" data-tone="danger" role="alert" hidden></div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="add-issue-cancel" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="add-issue-submit" type="submit" class="btn btn-primary btn-loadable">
+          <span class="btn-content"><span>Save Issue</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Saving"></progress>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Screenshot Lightbox Dialog -->
+  <dialog id="lightbox-dialog" class="tb-dialog tb-dialog-xl fb-lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <form method="dialog" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="lightbox-title" class="modal-title fb-lightbox-title">Screenshot</h2>
+        <div class="fb-lightbox-head-actions">
+          <a id="lightbox-download" class="btn btn-sm" href="#" download>
+            <tb-icon name="download" size="sm"></tb-icon>
+            <span>Download</span>
+          </a>
+          <button type="submit" value="cancel" class="btn-icon" aria-label="Close dialog" autofocus>
+            <tb-icon name="close"></tb-icon>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body fb-lightbox-body">
+        <img id="lightbox-img" class="fb-lightbox-img" alt="">
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete Feedback Item / Attachment Dialog -->
   <dialog id="delete-feedback-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="delete-feedback-title">
     <form method="dialog" class="modal-shell" autocomplete="off">
       <div class="modal-head">
@@ -160,7 +293,7 @@
       </div>
       <div class="modal-foot">
         <button type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
-        <button type="submit" value="delete" class="btn btn-danger">Delete</button>
+        <button id="delete-feedback-confirm" type="submit" value="delete" class="btn btn-danger">Delete</button>
       </div>
     </form>
   </dialog>

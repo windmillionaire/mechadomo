@@ -1,5 +1,7 @@
 /* Personal Toolbox Shared UI Chassis — Live-Reactive Dark-Mode Google Sign-In & Bootstrap Auth */
 
+import { syncSampleBanner } from "./sample_banner.js";
+
 /**
  * @typedef {object} GoogleCredentialResponse
  * @property {string} [credential]
@@ -49,6 +51,7 @@
  * @property {Record<string, any> | null} suite
  * @property {Record<string, any> | null} suite_prefs
  * @property {Record<string, any> | null} app
+ * @property {Record<string, any> | null} [sample_workspace]
  * @property {Record<string, any>} capabilities
  * @property {string | null} ui_version
  * @property {Record<string, any> | null} raw
@@ -155,6 +158,7 @@ export async function fetchBootstrap({
       });
 
       if (resp.status === 401 || resp.status === 403) {
+        syncSampleBanner(null);
         return {
           authenticated: false,
           status: resp.status,
@@ -202,17 +206,25 @@ export async function fetchBootstrap({
       const suitePrefs =
         data.suite_prefs && typeof data.suite_prefs === "object" ? data.suite_prefs : null;
 
-      return {
+      const sampleWorkspace =
+        data.sample_workspace && typeof data.sample_workspace === "object"
+          ? data.sample_workspace
+          : null;
+
+      const result = {
         authenticated: Boolean(user || data.authenticated),
         status: resp.status,
         user,
         suite: data.suite || null,
         suite_prefs: suitePrefs,
         app: data.app || null,
+        sample_workspace: sampleWorkspace,
         capabilities: data.capabilities || {},
         ui_version: data.ui_version || null,
         raw: data,
       };
+      syncSampleBanner(result);
+      return result;
     } catch (err) {
       lastError = err;
     }

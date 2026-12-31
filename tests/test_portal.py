@@ -1938,3 +1938,85 @@ def test_gcs_feedback_store_releases_lock_during_slow_io_coalesces_and_retries()
     assert ingest_out == [{"accepted": 1, "merged": 0, "deduped": 0, "rejected": 0}]
     assert blob.upload_calls == 2
     assert fb_store.load().summary_counts()["total"] == 1
+
+
+def test_portal_sample_launch_ticket_and_super_admins_allowlist_sync(tmp_path: Path) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    from host.allowlist_sync import derive_sample_launch_key as host_derive
+    from toolbox_core.sample_workspace import verify_sample_launch_ticket
+
+    store = _seed_store(tmp_path)
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings=settings,
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+
+    # /internal/allowlists exposes super_admins for host allowlist_sync
+    sync_resp = client.get(
+        "/internal/allowlists",
+        headers={"Authorization": f"Bearer {settings.sync_token}"},
+    )
+    assert sync_resp.status_code == 200
+    assert sync_resp.json()["super_admins"] == ["super@example.com"]
+
+    # Non-super-admin cannot mint a sample launch ticket
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/sample-launch",
+            json={"app_key": "study", "role": "member"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 403
+    )
+
+    # Super-admin can mint a short-lived signed launch URL verifiable by host-derived key
+    me = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:super@example.com"},
+        headers=CSRF_HEADERS,
+    )
+    assert me.status_code == 200
+    assert me.json()["catalog_apps"]["decisions"]["sample_workspace"] is True
+    assert me.json()["catalog_apps"]["focus"]["sample_workspace"] is True
+    assert isinstance(me.json()["all_apps"], list)
+
+    # CSRF header is enforced
+    assert (
+        client.post("/api/sample-launch", json={"app_key": "study", "role": "member"}).status_code
+        == 403
+    )
+
+    launch = client.post(
+        "/api/sample-launch",
+        json={"app_key": "study", "role": "member", "scenario": "rich"},
+        headers=CSRF_HEADERS,
+    )
+    assert launch.status_code == 200
+    data = launch.json()
+    assert data["ok"] is True
+    parsed = urlsplit(data["launch_url"])
+    assert parsed.path == "/api/auth/sample-launch"
+    ticket = parse_qs(parsed.query)["ticket"][0]
+
+    verified = verify_sample_launch_ticket(
+        host_derive(settings.sync_token),
+        ticket,
+        expected_app_key="study",
+    )
+    assert verified["actor"] == "super@example.com"
+    assert verified["role"] == "member"
+    assert verified["scenario"] == "rich"
+

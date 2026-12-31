@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from portal.store import AppConfigStore
 from suite.feedback import (
     append_feedback_instructions,
     create_turn_feedback_dir,
+    download_feedback_attachments,
     ingest_turn_feedback,
     list_feedback,
     resolve_configured_allowlist_dir,
@@ -871,3 +873,375 @@ def test_partial_feedback_rejection_quarantines_only_rejected_event(tmp_path: Pa
     assert not (quarantine / "first.json").exists()
     assert json.loads((quarantine / "second.json").read_text()) == rejected
     assert "detail" in (quarantine / "second.json.reason.txt").read_text()
+
+
+# Minimal valid raster image bytes (magic headers + minimal payload)
+_TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n"
+    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
+    b"\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+_TINY_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+_TINY_WEBP = b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00\x30\x01\x00\x9d\x01\x2a\x01\x00"
+
+
+def test_manual_issue_create_attachments_security_and_cleanup(tmp_path: Path) -> None:
+    client, _store = _make_portal_client(tmp_path)
+    auth_h = {"Authorization": "Bearer sync-secret-123"}
+    png_b64 = base64.b64encode(_TINY_PNG).decode("ascii")
+    jpg_b64 = base64.b64encode(_TINY_JPEG).decode("ascii")
+    webp_b64 = base64.b64encode(_TINY_WEBP).decode("ascii")
+
+    # Unauthenticated create blocked
+    assert (
+        client.post(
+            "/api/admin/feedback",
+            json={"detail": "Fix mobile layout"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 401
+    )
+
+    # Non-super-admin blocked
+    fam = TestClient(client.app)
+    assert (
+        fam.post(
+            "/api/auth/google",
+            json={"credential": "valid:family@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        fam.post(
+            "/api/admin/feedback",
+            json={"detail": "Fix mobile layout"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 403
+    )
+
+    # Sign in as super-admin
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:super@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    # Missing CSRF rejected
+    assert client.post("/api/admin/feedback", json={"detail": "Missing CSRF"}).status_code == 403
+
+    # Empty issue (no text and no screenshot) rejected
+    assert (
+        client.post(
+            "/api/admin/feedback",
+            json={"app_key": "spending", "title": "", "detail": "", "attachments": []},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 400
+    )
+
+    # SVG / non-raster upload rejected (XSS prevention)
+    svg_b64 = base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>").decode("ascii")
+    bad_svg = client.post(
+        "/api/admin/feedback",
+        json={
+            "app_key": "spending",
+            "detail": "Try SVG upload",
+            "attachments": [{"filename": "evil.svg", "data_base64": svg_b64}],
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert bad_svg.status_code == 400
+    assert "Unsupported image format" in bad_svg.json()["detail"]
+
+    # Too many attachments (> 4) rejected
+    too_many = client.post(
+        "/api/admin/feedback",
+        json={
+            "app_key": "spending",
+            "detail": "Five screenshots",
+            "attachments": [{"filename": f"s{i}.png", "data_base64": png_b64} for i in range(5)],
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert too_many.status_code == 400
+
+    # Create manual issue with text + 2 screenshots (title auto-derived from first line)
+    created_resp = client.post(
+        "/api/admin/feedback",
+        json={
+            "app_key": "spending",
+            "category": "ux_friction",
+            "severity": "high",
+            "detail": "Header overlaps chart on mobile\nHappens when rotating to landscape.",
+            "attachments": [
+                {"filename": "../../weird name.jpg", "data_base64": png_b64},
+                {"filename": "second.jpeg", "data_base64": f"data:image/jpeg;base64,{jpg_b64}"},
+            ],
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert created_resp.status_code == 201
+    created = created_resp.json()["item"]
+    assert created["trigger"] == "manual"
+    assert created["status"] == "new"
+    assert created["title"] == "Header overlaps chart on mobile"
+    assert created["app_key"] == "spending"
+    assert created["meta"]["release"] == "wake-hub"
+    assert len(created["attachments"]) == 2
+    att1, att2 = created["attachments"]
+    # Extension forced from sniffed PNG magic bytes despite .jpg filename, path traversal stripped
+    assert att1["content_type"] == "image/png"
+    assert att1["filename"] == "weird-name.png"
+    assert att1["size_bytes"] == len(_TINY_PNG)
+    assert att2["content_type"] == "image/jpeg"
+    assert att2["filename"] == "second.jpg"
+
+    counts = created_resp.json()["counts"]
+    assert counts["open"] == 1
+    assert counts["new"] == 1
+    assert counts["user_requests_open"] == 1
+    assert counts["by_trigger"]["manual"] == 1
+
+    # Stored attachment files exist on disk with 0600 permissions
+    att_dir = tmp_path / "feedback-attachments"
+    att1_file = att_dir / f"{att1['id']}.png"
+    att2_file = att_dir / f"{att2['id']}.jpg"
+    assert att1_file.is_file()
+    assert (att1_file.stat().st_mode & 0o777) == 0o600
+    assert att1_file.read_bytes() == _TINY_PNG
+    assert att2_file.read_bytes() == _TINY_JPEG
+
+    # Super-admin can fetch attachment; non-super-admin & unauthenticated blocked
+    get_att = client.get(f"/api/admin/feedback/{created['id']}/attachments/{att1['id']}")
+    assert get_att.status_code == 200
+    assert get_att.content == _TINY_PNG
+    assert get_att.headers["content-type"] == "image/png"
+    assert get_att.headers["x-content-type-options"] == "nosniff"
+    assert "private" in get_att.headers["cache-control"]
+    assert fam.get(f"/api/admin/feedback/{created['id']}/attachments/{att1['id']}").status_code == 403
+    assert TestClient(client.app).get(
+        f"/api/admin/feedback/{created['id']}/attachments/{att1['id']}"
+    ).status_code == 401
+    assert client.get(f"/api/admin/feedback/{created['id']}/attachments/..%2Fapps.json").status_code == 404
+
+    # Internal attachment endpoint enforces sync token
+    assert client.get(f"/internal/feedback/{created['id']}/attachments/{att1['id']}").status_code == 401
+    int_att = client.get(
+        f"/internal/feedback/{created['id']}/attachments/{att1['id']}",
+        headers=auth_h,
+    )
+    assert int_att.status_code == 200
+    assert int_att.content == _TINY_PNG
+
+    # Append 2 more screenshots (reaches cap of 4); 5th rejected
+    add_more = client.post(
+        f"/api/admin/feedback/{created['id']}/attachments",
+        json={
+            "attachments": [
+                {"filename": "third.webp", "data_base64": webp_b64},
+                {"filename": "fourth.png", "data_base64": png_b64},
+            ]
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert add_more.status_code == 200
+    assert len(add_more.json()["item"]["attachments"]) == 4
+
+    over_cap = client.post(
+        f"/api/admin/feedback/{created['id']}/attachments",
+        json={"attachments": [{"filename": "fifth.png", "data_base64": png_b64}]},
+        headers=CSRF_HEADERS,
+    )
+    assert over_cap.status_code == 400
+
+    # Delete a single attachment removes metadata and disk file
+    del_att = client.delete(
+        f"/api/admin/feedback/{created['id']}/attachments/{att1['id']}",
+        headers=CSRF_HEADERS,
+    )
+    assert del_att.status_code == 200
+    assert len(del_att.json()["item"]["attachments"]) == 3
+    assert not att1_file.exists()
+    assert att2_file.exists()
+
+    # Screenshot-only issue works cleanly with auto-generated title & detail
+    shot_only = client.post(
+        "/api/admin/feedback",
+        json={
+            "app_key": "suite",
+            "attachments": [{"filename": "snap.png", "data_base64": png_b64}],
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert shot_only.status_code == 201
+    shot_item = shot_only.json()["item"]
+    assert shot_item["title"] == "Screenshot issue"
+    assert shot_item["detail"] == "See attached screenshot."
+    assert len(shot_item["attachments"]) == 1
+
+    # Deleting the issue cleans up all its remaining attachment files on disk
+    del_item = client.delete(f"/api/admin/feedback/{created['id']}", headers=CSRF_HEADERS)
+    assert del_item.status_code == 200
+    assert not att2_file.exists()
+    # Screenshot-only item's attachment remains untouched
+    shot_att_id = shot_item["attachments"][0]["id"]
+    assert (att_dir / f"{shot_att_id}.png").is_file()
+
+
+def test_gcs_feedback_attachments_roundtrip_rollback_and_delete() -> None:
+    class FakeNotFound(Exception):
+        pass
+
+    FakeNotFound.__name__ = "NotFound"
+
+    class FakeMemoryBlob:
+        def __init__(self, store_map: dict[str, bytes], name: str, *, fail_uploads: dict[str, bool]) -> None:
+            self._store = store_map
+            self._name = name
+            self._fail_uploads = fail_uploads
+            self.generation = 0
+
+        def download_as_bytes(self) -> bytes:
+            if self._name not in self._store:
+                raise FakeNotFound(self._name)
+            return self._store[self._name]
+
+        def upload_from_string(self, payload: bytes, **_kwargs: Any) -> None:
+            if self._fail_uploads.get(self._name):
+                raise RuntimeError("Simulated GCS failure")
+            self._store[self._name] = bytes(payload)
+            self.generation += 1
+
+        def delete(self) -> None:
+            if self._name not in self._store:
+                raise FakeNotFound(self._name)
+            del self._store[self._name]
+
+    blobs: dict[str, bytes] = {}
+    fail_uploads: dict[str, bool] = {}
+    main_blob = FakeMemoryBlob(blobs, "nested/feedback.json", fail_uploads=fail_uploads)
+
+    fb_store = FeedbackStore(
+        gcs_bucket="unit-test-bucket",
+        gcs_object="nested/feedback.json",
+        cache_ttl_sec=0.0,
+    )
+    fb_store._get_gcs_blob = lambda: main_blob  # type: ignore[method-assign]
+    fb_store._get_gcs_attachment_blob = lambda blob_name: FakeMemoryBlob(  # type: ignore[method-assign]
+        blobs, blob_name, fail_uploads=fail_uploads
+    )
+
+    png_b64 = base64.b64encode(_TINY_PNG).decode("ascii")
+
+    # Rollback: if feedback.json upload fails, newly uploaded attachment blob is cleaned up
+    fail_uploads["nested/feedback.json"] = True
+    with pytest.raises(RuntimeError, match="Simulated GCS failure"):
+        fb_store.create_item(
+            app_key="radar",
+            detail="Should roll back attachment",
+            attachments=[{"filename": "rollback.png", "data_base64": png_b64}],
+        )
+    assert blobs == {}
+    fail_uploads["nested/feedback.json"] = False
+
+    # Successful create writes attachment under nested/feedback-attachments/<id>.png
+    created = fb_store.create_item(
+        app_key="radar",
+        detail="Check map zoom level",
+        attachments=[{"filename": "map.png", "data_base64": png_b64}],
+    )
+    att = created["attachments"][0]
+    expected_blob = f"nested/feedback-attachments/{att['id']}.png"
+    assert blobs[expected_blob] == _TINY_PNG
+
+    loaded = fb_store.get_attachment(created["id"], att["id"])
+    assert loaded is not None
+    assert loaded[0]["filename"] == "map.png"
+    assert loaded[1] == _TINY_PNG
+
+    assert fb_store.delete_item(created["id"]) is True
+    assert expected_blob not in blobs
+
+
+def test_cli_download_feedback_attachments_remote_and_local(tmp_path: Path) -> None:
+    att_id = "att_0123456789abcdef"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.headers.get("Authorization") != "Bearer tok-dl":
+                self.send_response(401)
+                self.end_headers()
+                return
+            if self.path.startswith("/internal/feedback/fb_dl_1/attachments/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(_TINY_PNG)))
+                self.end_headers()
+                self.wfile.write(_TINY_PNG)
+                return
+            payload = {
+                "items": [
+                    {
+                        "id": "fb_dl_1",
+                        "app_key": "spending",
+                        "category": "ux_friction",
+                        "severity": "medium",
+                        "trigger": "manual",
+                        "status": "new",
+                        "title": "Mobile layout issue",
+                        "detail": "See screenshot.",
+                        "occurrences": 1,
+                        "attachments": [
+                            {
+                                "id": att_id,
+                                "filename": "mobile.png",
+                                "content_type": "image/png",
+                                "size_bytes": len(_TINY_PNG),
+                                "created_at": "2026-12-31T04:00:00Z",
+                            }
+                        ],
+                    }
+                ],
+                "counts": {"new": 1, "open": 1, "user_requests_open": 1, "total": 1},
+            }
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        out_dir = tmp_path / "downloaded"
+        res = download_feedback_attachments(
+            tmp_path,
+            "fb_dl_1",
+            out_dir=out_dir,
+            hub_url=f"http://127.0.0.1:{port}",
+            sync_token="tok-dl",
+            outbox_dir=tmp_path / "outbox",
+        )
+        assert res["ok"] is True
+        assert res["source"] == "wake_hub"
+        assert len(res["files"]) == 1
+        saved = Path(res["files"][0]["path"])
+        assert saved.is_file()
+        assert saved.name == "mobile.png"
+        assert saved.read_bytes() == _TINY_PNG
+        assert (saved.stat().st_mode & 0o777) == 0o600
+    finally:
+        server.shutdown()
+        server.server_close()

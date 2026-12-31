@@ -64,6 +64,7 @@ _CORE_SW_UI_ASSETS: tuple[str, ...] = (
     "markdown.js",
     "url.js",
     "auth.js",
+    "sample_banner.js",
     "offline_queue.js",
     "sw-runtime.js",
 )

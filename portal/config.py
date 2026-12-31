@@ -21,18 +21,20 @@ VALID_TRUSTED_PROXY_MODES: frozenset[str] = frozenset({"cloud_run", "cloudflare"
 DEFAULT_ACCENT_LIGHT = "#5c626b"
 DEFAULT_ACCENT_DARK = "#9aa3b2"
 
-_FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
+_FALLBACK_CATALOG_APPS: dict[str, dict[str, Any]] = {
     "decisions": {
         "name": "Decisions",
         "accent_light": "#0e6478",
         "accent_dark": "#67d4ec",
         "tagline": "Guided decision workbench with pairwise ranking and calibration log",
+        "sample_workspace": True,
     },
     "focus": {
         "name": "Focus Lab",
         "accent_light": "#4a3b96",
         "accent_dark": "#a89cf2",
         "tagline": "Timestamped focus/mood/energy/meds notebook and AI Coach",
+        "sample_workspace": True,
     },
     "giving": {
         "name": "Giving Planner",
@@ -110,28 +112,31 @@ def _safe_hex_color(raw: Any, default: str) -> str:
     return default
 
 
-def load_portal_catalog(root_dir: Path | None = None) -> dict[str, dict[str, str]]:
+def load_portal_catalog(root_dir: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load app metadata & jewel accents from catalog.json (+ optional catalog.local.json).
 
-    Returns ``{key: {name, accent_light, accent_dark, tagline}}`` containing strictly
-    non-secret, non-URL catalog metadata safe for public UI accent rendering.
+    Returns ``{key: {name, accent_light, accent_dark, tagline[, sample_workspace]}}``
+    containing strictly non-secret, non-URL catalog metadata safe for public UI rendering.
     """
     root = (root_dir or Path(__file__).resolve().parents[1]).resolve()
     descriptors = load_catalog_suite_apps(root)
     if not descriptors:
         return {k: dict(v) for k, v in _FALLBACK_CATALOG_APPS.items()}
 
-    out: dict[str, dict[str, str]] = {}
+    out: dict[str, dict[str, Any]] = {}
     for entry in descriptors:
         key = str(entry.get("key") or "").strip().lower()
         if not _APP_KEY_RE.match(key):
             continue
-        out[key] = {
+        item: dict[str, Any] = {
             "name": str(entry.get("name") or key.replace("-", " ").title()).strip(),
             "accent_light": _safe_hex_color(entry.get("accent_light"), DEFAULT_ACCENT_LIGHT),
             "accent_dark": _safe_hex_color(entry.get("accent_dark"), DEFAULT_ACCENT_DARK),
             "tagline": str(entry.get("tagline") or "").strip(),
         }
+        if bool(entry.get("sample_workspace", False)):
+            item["sample_workspace"] = True
+        out[key] = item
     return out
 
 

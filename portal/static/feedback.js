@@ -1,20 +1,36 @@
-/* Wake Hub Agent Feedback Triage Controller */
+/* Wake Hub Feedback & Issue Triage Controller */
 
 import {
+  announce,
   apiFetch,
+  closeDialog,
   copyPromptText,
   createAccentStore,
   createBannerController,
   createPortalSignIn,
   disableAutofill,
   openDialog,
+  scrollIntoViewSafe,
   setCountPill,
+  showToast,
   tbIcon,
   wirePortalDialogs,
   wireToggleAllControl,
 } from "./portal_common.js";
 
 const APP_ACCENT_VARS = /** @type {const} */ (["--app-accent-light", "--app-accent-dark"]);
+
+const MAX_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 1600;
+const PASSTHROUGH_IMAGE_BYTES = 450 * 1024;
+const PASSTHROUGH_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|bmp|avif)$/i;
+
+const SPECIAL_APP_NAMES = {
+  suite: "Suite / General",
+  "wake-hub": "Wake Hub",
+};
 
 const CATEGORY_LABELS = {
   missing_tool: "Missing Tool",
@@ -38,6 +54,12 @@ const SEVERITY_LABELS = {
   low: "Low",
 };
 
+const TRIGGER_LABELS = {
+  manual: "Manual",
+  user_request: "User Request",
+  agent_observation: "Agent Observation",
+};
+
 const OPEN_STATUSES = new Set(["new", "triaged", "planned"]);
 
 const accents = createAccentStore();
@@ -56,7 +78,10 @@ const state = {
     query: "",
   },
   openIds: new Set(),
-  pendingDeleteId: null,
+  pendingDelete: /** @type {{ kind: "item", itemId: string } | { kind: "attachment", itemId: string, attachmentId: string } | null} */ (null),
+  pendingAttachments: /** @type {Array<{ localId: string, filename: string, contentType: string, sizeBytes: number, dataBase64: string, previewUrl: string }>} */ ([]),
+  submittingIssue: false,
+  localAttachmentSeq: 0,
 };
 
 const els = {
@@ -81,6 +106,7 @@ const els = {
   copyVisibleBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("copy-visible-btn")),
   toggleAllBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("toggle-all-btn")),
   refreshBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("refresh-btn")),
+  addIssueBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-issue-btn")),
   filterForm: /** @type {HTMLFormElement | null} */ (document.getElementById("filter-form")),
   filterApp: /** @type {HTMLSelectElement | null} */ (document.getElementById("filter-app")),
   filterCategory: /** @type {HTMLSelectElement | null} */ (document.getElementById("filter-category")),
@@ -90,8 +116,30 @@ const els = {
   listContainer: document.getElementById("feedback-list-container"),
   empty: document.getElementById("feedback-empty"),
   emptyMsg: document.getElementById("feedback-empty-msg"),
+  addIssueDialog: /** @type {HTMLDialogElement | null} */ (document.getElementById("add-issue-dialog")),
+  addIssueForm: /** @type {HTMLFormElement | null} */ (document.getElementById("add-issue-form")),
+  addIssueClose: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-issue-close")),
+  addIssueCancel: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-issue-cancel")),
+  addIssueSubmit: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-issue-submit")),
+  addIssueError: document.getElementById("add-issue-error"),
+  issueApp: /** @type {HTMLSelectElement | null} */ (document.getElementById("issue-app")),
+  issueCategory: /** @type {HTMLSelectElement | null} */ (document.getElementById("issue-category")),
+  issueSeverity: /** @type {HTMLSelectElement | null} */ (document.getElementById("issue-severity")),
+  issueDetail: /** @type {HTMLTextAreaElement | null} */ (document.getElementById("issue-detail")),
+  issueTitle: /** @type {HTMLInputElement | null} */ (document.getElementById("issue-title")),
+  issueDropzone: document.getElementById("issue-dropzone"),
+  issueDropzoneLabel: document.getElementById("issue-dropzone-label"),
+  issuePickFilesBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("issue-pick-files-btn")),
+  issueFiles: /** @type {HTMLInputElement | null} */ (document.getElementById("issue-files")),
+  issueAttachmentsPreview: document.getElementById("issue-attachments-preview"),
+  lightboxDialog: /** @type {HTMLDialogElement | null} */ (document.getElementById("lightbox-dialog")),
+  lightboxTitle: document.getElementById("lightbox-title"),
+  lightboxDownload: /** @type {HTMLAnchorElement | null} */ (document.getElementById("lightbox-download")),
+  lightboxImg: /** @type {HTMLImageElement | null} */ (document.getElementById("lightbox-img")),
   deleteDialog: /** @type {HTMLDialogElement | null} */ (document.getElementById("delete-feedback-dialog")),
+  deleteTitle: document.getElementById("delete-feedback-title"),
   deleteMessage: document.getElementById("delete-feedback-message"),
+  deleteConfirmBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("delete-feedback-confirm")),
 };
 
 wirePortalDialogs();
@@ -124,6 +172,7 @@ function appDisplayName(appKey) {
   return (
     state.appNames[appKey] ||
     accents.map[appKey]?.name ||
+    SPECIAL_APP_NAMES[appKey] ||
     appKey.charAt(0).toUpperCase() + appKey.slice(1)
   );
 }
@@ -135,10 +184,201 @@ function formatShortDate(iso) {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${Math.max(0, Math.round(n))} B`;
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function attachmentUrl(itemId, attachmentId) {
+  return `/api/admin/feedback/${encodeURIComponent(itemId)}/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+function isImageFile(file) {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase();
+  if (mime === "image/svg+xml") return false;
+  if (mime.startsWith("image/")) return true;
+  return IMAGE_EXT_RE.test(String(file.name || ""));
+}
+
+function replaceExtension(filename, newExt) {
+  const base = String(filename || "screenshot")
+    .replace(/\.[^.]+$/, "")
+    .trim();
+  return `${base || "screenshot"}.${newExt}`;
+}
+
+function extForMime(mime) {
+  if (mime === "image/jpeg") return "jpg";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/gif") return "gif";
+  return "png";
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function canvasToBlob(canvas, mime, quality) {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), mime, quality);
+  });
+}
+
+async function decodeImageSource(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => bitmap.close(),
+      };
+    } catch {
+      // Fall back to HTMLImageElement below
+    }
+  }
+  const objUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not decode image."));
+      el.src = objUrl;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      close: () => URL.revokeObjectURL(objUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objUrl);
+    throw err;
+  }
+}
+
+async function prepareImageFile(file) {
+  if (!isImageFile(file)) {
+    throw new Error(`"${file?.name || "File"}" is not a supported image (use PNG, JPEG, WebP, or GIF).`);
+  }
+  const rawMime = String(file.type || "").toLowerCase();
+  const rawName = file.name && file.name !== "image.png" ? file.name : `screenshot-${Date.now()}.${extForMime(rawMime || "image/png")}`;
+
+  // Preserve animated/static GIFs directly when within size cap
+  if (rawMime === "image/gif") {
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`"${rawName}" exceeds the 5 MB image limit.`);
+    }
+    const dataBase64 = await blobToBase64(file);
+    return {
+      filename: replaceExtension(rawName, "gif"),
+      contentType: "image/gif",
+      sizeBytes: file.size,
+      dataBase64,
+      previewUrl: URL.createObjectURL(file),
+    };
+  }
+
+  let finalBlob = /** @type {Blob} */ (file);
+  let finalMime = PASSTHROUGH_MIMES.has(rawMime) ? rawMime : "";
+
+  const decoded = await decodeImageSource(file).catch(() => null);
+  if (decoded) {
+    try {
+      const { source, width, height } = decoded;
+      const longest = Math.max(width, height);
+      const shouldKeepOriginal =
+        Boolean(finalMime) &&
+        longest <= MAX_IMAGE_DIMENSION &&
+        file.size <= PASSTHROUGH_IMAGE_BYTES;
+
+      if (!shouldKeepOriginal && width > 0 && height > 0) {
+        const scale = longest > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / longest : 1;
+        const targetW = Math.max(1, Math.round(width * scale));
+        const targetH = Math.max(1, Math.round(height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(source, 0, 0, targetW, targetH);
+
+          let encoded = await canvasToBlob(canvas, "image/webp", 0.86);
+          if (!encoded || (encoded.type === "image/png" && encoded.size > 700 * 1024)) {
+            const jpeg = await canvasToBlob(canvas, "image/jpeg", 0.86);
+            if (jpeg && (!encoded || jpeg.size < encoded.size)) {
+              encoded = jpeg;
+            }
+          }
+          if (encoded && PASSTHROUGH_MIMES.has(encoded.type)) {
+            const canUseOrig =
+              Boolean(finalMime) &&
+              longest <= MAX_IMAGE_DIMENSION &&
+              file.size <= MAX_ATTACHMENT_BYTES;
+            if (!canUseOrig || encoded.size < file.size) {
+              finalBlob = encoded;
+              finalMime = encoded.type;
+            }
+          }
+        }
+      }
+    } finally {
+      decoded.close();
+    }
+  } else if (!finalMime) {
+    throw new Error(`Could not read "${rawName}". Use PNG, JPEG, WebP, or GIF.`);
+  }
+
+  if (!finalMime) {
+    finalMime = "image/png";
+  }
+  if (finalBlob.size > MAX_ATTACHMENT_BYTES) {
+    throw new Error(`"${rawName}" is still larger than 5 MB after compression.`);
+  }
+
+  const dataBase64 = await blobToBase64(finalBlob);
+  return {
+    filename: replaceExtension(rawName, extForMime(finalMime)),
+    contentType: finalMime,
+    sizeBytes: finalBlob.size,
+    dataBase64,
+    previewUrl: URL.createObjectURL(finalBlob),
+  };
+}
+
+function openLightbox(url, filename, sizeBytes) {
+  if (!els.lightboxDialog || !els.lightboxImg) return;
+  const label = sizeBytes ? `${filename} (${formatBytes(sizeBytes)})` : filename;
+  if (els.lightboxTitle) els.lightboxTitle.textContent = label;
+  els.lightboxImg.src = url;
+  els.lightboxImg.alt = filename;
+  if (els.lightboxDownload) {
+    els.lightboxDownload.href = url;
+    els.lightboxDownload.download = filename;
+  }
+  openDialog(els.lightboxDialog);
+}
+
 function formatItemAsPrompt(item) {
+  const triggerLabel = TRIGGER_LABELS[item.trigger] || item.trigger;
   const lines = [
     `### [${appDisplayName(item.app_key)}] ${item.title}`,
-    `- **App:** \`${item.app_key}\` | **Category:** ${CATEGORY_LABELS[item.category] || item.category} | **Severity:** ${item.severity} | **Trigger:** ${item.trigger === "user_request" ? "User request" : "Agent observation"}${item.occurrences > 1 ? ` | **Occurrences:** ${item.occurrences}` : ""}`,
+    `- **App:** \`${item.app_key}\` | **Category:** ${CATEGORY_LABELS[item.category] || item.category} | **Severity:** ${item.severity} | **Trigger:** ${triggerLabel}${item.occurrences > 1 ? ` | **Occurrences:** ${item.occurrences}` : ""}`,
     `- **Detail:** ${item.detail}`,
   ];
   if (item.user_context) {
@@ -149,6 +389,11 @@ function formatItemAsPrompt(item) {
   }
   if (item.admin_notes) {
     lines.push(`- **Notes:** ${item.admin_notes}`);
+  }
+  const atts = Array.isArray(item.attachments) ? item.attachments : [];
+  if (atts.length > 0) {
+    const attDesc = atts.map((a) => `${a.filename} (${formatBytes(a.size_bytes)})`).join(", ");
+    lines.push(`- **Screenshots:** ${attDesc} — download with \`./setup.sh feedback download ${item.id}\``);
   }
   if (item.meta?.release || item.meta?.active_tab) {
     const bits = [item.meta.release, item.meta.active_tab ? `tab=${item.meta.active_tab}` : ""].filter(Boolean);
@@ -175,6 +420,7 @@ function getFilteredItems() {
         item.admin_notes,
         item.app_key,
         appDisplayName(item.app_key),
+        ...(item.attachments || []).map((a) => a.filename),
       ]
         .join(" ")
         .toLowerCase();
@@ -222,6 +468,187 @@ function populateAppFilter() {
   state.filters.app = els.filterApp.value;
 }
 
+function populateIssueAppSelect(preferredKey = "") {
+  if (!els.issueApp) return;
+  const appKeys = new Set([
+    ...Object.keys(state.appNames),
+    ...Object.keys(accents.map),
+    ...state.items.map((i) => i.app_key),
+  ]);
+  appKeys.delete("suite");
+  appKeys.delete("wake-hub");
+  const sortedApps = [...appKeys].sort((a, b) => appDisplayName(a).localeCompare(appDisplayName(b)));
+
+  els.issueApp.textContent = "";
+  const addOpt = (value, label) => {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label;
+    els.issueApp.append(opt);
+  };
+
+  addOpt("suite", SPECIAL_APP_NAMES.suite);
+  addOpt("wake-hub", SPECIAL_APP_NAMES["wake-hub"]);
+  for (const key of sortedApps) {
+    addOpt(key, appDisplayName(key));
+  }
+
+  const target = preferredKey && (preferredKey === "suite" || preferredKey === "wake-hub" || appKeys.has(preferredKey))
+    ? preferredKey
+    : "suite";
+  els.issueApp.value = target;
+}
+
+function showAddIssueError(msg) {
+  if (!els.addIssueError) return;
+  if (!msg) {
+    els.addIssueError.hidden = true;
+    els.addIssueError.textContent = "";
+    return;
+  }
+  els.addIssueError.textContent = msg;
+  els.addIssueError.hidden = false;
+}
+
+function clearPendingAttachments() {
+  for (const att of state.pendingAttachments) {
+    if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+  }
+  state.pendingAttachments = [];
+  if (els.issueFiles) els.issueFiles.value = "";
+  renderPendingAttachments();
+}
+
+function renderPendingAttachments() {
+  const container = els.issueAttachmentsPreview;
+  if (!container) return;
+  container.textContent = "";
+  const count = state.pendingAttachments.length;
+  container.hidden = count === 0;
+
+  if (els.issueDropzoneLabel) {
+    const remaining = MAX_ATTACHMENTS - count;
+    els.issueDropzoneLabel.textContent =
+      remaining <= 0
+        ? `Maximum ${MAX_ATTACHMENTS} images attached`
+        : count === 0
+          ? `Drop, paste, or choose up to ${MAX_ATTACHMENTS} images`
+          : `${count}/${MAX_ATTACHMENTS} attached — drop, paste, or add ${remaining} more`;
+  }
+  if (els.issuePickFilesBtn) {
+    els.issuePickFilesBtn.disabled = count >= MAX_ATTACHMENTS;
+  }
+
+  for (const att of state.pendingAttachments) {
+    const card = document.createElement("div");
+    card.className = "fb-attachment-card";
+
+    const thumbBtn = document.createElement("button");
+    thumbBtn.type = "button";
+    thumbBtn.className = "fb-attachment-thumb-btn";
+    thumbBtn.setAttribute("aria-label", `Preview ${att.filename}`);
+    thumbBtn.addEventListener("click", () => {
+      openLightbox(att.previewUrl, att.filename, att.sizeBytes);
+    });
+
+    const img = document.createElement("img");
+    img.className = "fb-attachment-thumb-img";
+    img.src = att.previewUrl;
+    img.alt = att.filename;
+    thumbBtn.append(img);
+
+    const meta = document.createElement("div");
+    meta.className = "fb-attachment-meta";
+
+    const info = document.createElement("div");
+    info.className = "fb-attachment-info";
+    const nameEl = document.createElement("span");
+    nameEl.className = "fb-attachment-name";
+    nameEl.textContent = att.filename;
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "fb-attachment-size num";
+    sizeEl.textContent = formatBytes(att.sizeBytes);
+    info.append(nameEl, sizeEl);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn-chip-close btn-icon-danger";
+    removeBtn.setAttribute("aria-label", `Remove ${att.filename}`);
+    removeBtn.append(tbIcon("close", "sm"));
+    removeBtn.addEventListener("click", () => {
+      URL.revokeObjectURL(att.previewUrl);
+      state.pendingAttachments = state.pendingAttachments.filter((a) => a.localId !== att.localId);
+      renderPendingAttachments();
+      showAddIssueError("");
+    });
+
+    meta.append(info, removeBtn);
+    card.append(thumbBtn, meta);
+    container.append(card);
+  }
+}
+
+async function addPendingFiles(fileList, { fromPaste = false } = {}) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (files.length === 0) return;
+
+  showAddIssueError("");
+  const remaining = MAX_ATTACHMENTS - state.pendingAttachments.length;
+  if (remaining <= 0) {
+    showAddIssueError(`You can attach up to ${MAX_ATTACHMENTS} screenshots per issue.`);
+    return;
+  }
+
+  const batch = files.slice(0, remaining);
+  const errors = [];
+  let added = 0;
+
+  for (const file of batch) {
+    try {
+      const prepared = await prepareImageFile(file);
+      state.localAttachmentSeq += 1;
+      state.pendingAttachments.push({
+        localId: `local_${state.localAttachmentSeq}`,
+        ...prepared,
+      });
+      added += 1;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : "Could not attach image.");
+    }
+  }
+
+  if (files.length > remaining) {
+    errors.push(`Only the first ${remaining} image${remaining === 1 ? "" : "s"} fit (max ${MAX_ATTACHMENTS}).`);
+  }
+
+  renderPendingAttachments();
+  if (els.issueDetail) {
+    els.issueDetail.setAttribute("aria-invalid", "false");
+  }
+  if (errors.length > 0) {
+    showAddIssueError(errors.join(" "));
+  } else if (added > 0) {
+    const msg = fromPaste
+      ? "Screenshot pasted."
+      : `Attached ${added} screenshot${added === 1 ? "" : "s"}.`;
+    announce(msg, els.announcer);
+    if (fromPaste) showToast(msg, { tone: "ok", durationMs: 2200 });
+  }
+}
+
+function openAddIssueDialog() {
+  if (!els.addIssueDialog || !els.addIssueForm) return;
+  els.addIssueForm.reset();
+  clearPendingAttachments();
+  showAddIssueError("");
+  if (els.issueDetail) els.issueDetail.setAttribute("aria-invalid", "false");
+  populateIssueAppSelect(state.filters.app || "suite");
+  if (els.issueCategory && state.filters.category) {
+    els.issueCategory.value = state.filters.category;
+  }
+  openDialog(els.addIssueDialog, { initialFocus: els.issueDetail });
+}
+
 function makeBadge(text, modifier = "") {
   const el = document.createElement("span");
   el.className = modifier ? `badge ${modifier}` : "badge";
@@ -242,6 +669,19 @@ function severityBadgeModifier(sev) {
   return "";
 }
 
+function applyItemUpdate(updatedItem, counts) {
+  if (updatedItem) {
+    const idx = state.items.findIndex((x) => x.id === updatedItem.id);
+    if (idx !== -1) state.items[idx] = updatedItem;
+  }
+  if (counts) {
+    state.counts = counts;
+  }
+  updateCountsUI();
+  populateAppFilter();
+  renderList();
+}
+
 async function patchItem(itemId, patch) {
   banners.clear();
   const resp = await apiFetch(`/api/admin/feedback/${encodeURIComponent(itemId)}`, {
@@ -254,17 +694,64 @@ async function patchItem(itemId, patch) {
     return null;
   }
   const data = await resp.json();
-  const idx = state.items.findIndex((x) => x.id === itemId);
-  if (idx !== -1 && data.item) {
-    state.items[idx] = data.item;
-  }
-  if (data.counts) {
-    state.counts = data.counts;
-  }
-  updateCountsUI();
-  populateAppFilter();
-  renderList();
+  applyItemUpdate(data.item, data.counts);
   return data.item;
+}
+
+async function uploadAttachmentsToItem(item, fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (files.length === 0) return;
+
+  const existingCount = (item.attachments || []).length;
+  const remaining = MAX_ATTACHMENTS - existingCount;
+  if (remaining <= 0) {
+    banners.showError(`This issue already has the maximum of ${MAX_ATTACHMENTS} screenshots.`);
+    return;
+  }
+
+  banners.clear();
+  const prepared = [];
+  try {
+    for (const file of files.slice(0, remaining)) {
+      const img = await prepareImageFile(file);
+      URL.revokeObjectURL(img.previewUrl);
+      prepared.push({ filename: img.filename, data_base64: img.dataBase64 });
+    }
+  } catch (err) {
+    banners.showError(err instanceof Error ? err.message : "Could not process screenshot.");
+    return;
+  }
+
+  try {
+    const resp = await apiFetch(`/api/admin/feedback/${encodeURIComponent(item.id)}/attachments`, {
+      method: "POST",
+      body: JSON.stringify({ attachments: prepared }),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      banners.showError(data.detail || "Failed to upload screenshot.");
+      return;
+    }
+    const data = await resp.json();
+    applyItemUpdate(data.item, data.counts);
+    banners.showBanner(
+      prepared.length === 1 ? "Screenshot attached." : `${prepared.length} screenshots attached.`,
+      "ok",
+    );
+  } catch {
+    banners.showError("Network error while uploading screenshot.");
+  }
+}
+
+function promptConfirmDelete({ kind, itemId, attachmentId = "", title, message, confirmLabel }) {
+  state.pendingDelete =
+    kind === "attachment"
+      ? { kind: "attachment", itemId, attachmentId }
+      : { kind: "item", itemId };
+  if (els.deleteTitle) els.deleteTitle.textContent = title;
+  if (els.deleteMessage) els.deleteMessage.textContent = message;
+  if (els.deleteConfirmBtn) els.deleteConfirmBtn.textContent = confirmLabel;
+  openDialog(els.deleteDialog);
 }
 
 function buildFeedbackRow(item, { hideAppTag = false } = {}) {
@@ -317,7 +804,17 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
   const trail = document.createElement("span");
   trail.className = "disclosure-trail";
 
-  if (item.trigger === "user_request") {
+  const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+  if (attachments.length > 0) {
+    trail.append(
+      makeBadge(
+        attachments.length === 1 ? "1 image" : `${attachments.length} images`,
+      ),
+    );
+  }
+  if (item.trigger === "manual") {
+    trail.append(makeBadge("Manual", "badge-accent"));
+  } else if (item.trigger === "user_request") {
     trail.append(makeBadge("User Request", "badge-accent"));
   }
   trail.append(makeBadge(CATEGORY_LABELS[item.category] || item.category));
@@ -346,6 +843,117 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
   detailSec.append(detailLbl, detailText);
   body.append(detailSec);
 
+  const addFileInput = document.createElement("input");
+  addFileInput.type = "file";
+  addFileInput.accept = "image/*";
+  addFileInput.multiple = true;
+  addFileInput.hidden = true;
+  disableAutofill(addFileInput);
+  addFileInput.addEventListener("change", async () => {
+    const picked = addFileInput.files;
+    if (picked && picked.length > 0) {
+      await uploadAttachmentsToItem(item, picked);
+    }
+    addFileInput.value = "";
+  });
+  body.append(addFileInput);
+
+  if (attachments.length > 0) {
+    const attSec = document.createElement("div");
+    attSec.className = "fb-section";
+
+    const attHead = document.createElement("div");
+    attHead.className = "fb-attachments-head";
+    const attLbl = document.createElement("div");
+    attLbl.className = "fb-section-label";
+    attLbl.textContent = attachments.length === 1 ? "Screenshot" : `Screenshots (${attachments.length})`;
+    attHead.append(attLbl);
+
+    if (attachments.length < MAX_ATTACHMENTS) {
+      const addMoreBtn = document.createElement("button");
+      addMoreBtn.type = "button";
+      addMoreBtn.className = "btn btn-sm";
+      const addMoreLbl = document.createElement("span");
+      addMoreLbl.textContent = "Add Image";
+      addMoreBtn.append(tbIcon("plus", "sm"), addMoreLbl);
+      addMoreBtn.addEventListener("click", () => addFileInput.click());
+      attHead.append(addMoreBtn);
+    }
+    attSec.append(attHead);
+
+    const attGrid = document.createElement("div");
+    attGrid.className = "fb-attachment-grid";
+
+    for (const att of attachments) {
+      const url = attachmentUrl(item.id, att.id);
+      const card = document.createElement("div");
+      card.className = "fb-attachment-card";
+
+      const thumbBtn = document.createElement("button");
+      thumbBtn.type = "button";
+      thumbBtn.className = "fb-attachment-thumb-btn";
+      thumbBtn.setAttribute("aria-label", `View ${att.filename} full size`);
+      thumbBtn.addEventListener("click", () => {
+        openLightbox(url, att.filename, att.size_bytes);
+      });
+
+      const img = document.createElement("img");
+      img.className = "fb-attachment-thumb-img";
+      img.src = url;
+      img.alt = att.filename;
+      img.loading = "lazy";
+      img.decoding = "async";
+      thumbBtn.append(img);
+
+      const meta = document.createElement("div");
+      meta.className = "fb-attachment-meta";
+
+      const info = document.createElement("div");
+      info.className = "fb-attachment-info";
+      const nameEl = document.createElement("span");
+      nameEl.className = "fb-attachment-name";
+      nameEl.textContent = att.filename;
+      const sizeEl = document.createElement("span");
+      sizeEl.className = "fb-attachment-size num";
+      sizeEl.textContent = formatBytes(att.size_bytes);
+      info.append(nameEl, sizeEl);
+
+      const actions = document.createElement("div");
+      actions.className = "fb-attachment-actions";
+
+      const dlLink = document.createElement("a");
+      dlLink.className = "fb-attachment-download";
+      dlLink.href = url;
+      dlLink.download = att.filename;
+      dlLink.setAttribute("aria-label", `Download ${att.filename}`);
+      dlLink.append(tbIcon("download", "sm"));
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn-chip-close btn-icon-danger";
+      rmBtn.setAttribute("aria-label", `Remove ${att.filename}`);
+      rmBtn.append(tbIcon("close", "sm"));
+      rmBtn.addEventListener("click", () => {
+        promptConfirmDelete({
+          kind: "attachment",
+          itemId: item.id,
+          attachmentId: att.id,
+          title: "Remove screenshot?",
+          message: `Permanently delete "${att.filename}" from "${item.title}"?`,
+          confirmLabel: "Remove",
+        });
+      });
+
+      actions.append(dlLink, rmBtn);
+      meta.append(info, actions);
+      card.append(thumbBtn, meta);
+      attGrid.append(card);
+    }
+
+    attSec.append(attGrid);
+    body.append(attSec);
+  }
+
   if (item.user_context) {
     const ctxSec = document.createElement("div");
     ctxSec.className = "fb-section";
@@ -373,9 +981,16 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
     body.append(sugSec);
   }
 
+  const sourceText =
+    item.trigger === "manual"
+      ? "Source: Added in Wake Hub"
+      : item.trigger === "user_request"
+        ? "Source: User Request (logged by agent)"
+        : "Source: Agent Observation";
+
   const metaBits = [
     `App: ${item.app_key}`,
-    item.trigger === "user_request" ? "Source: User Request (logged by agent)" : "Source: Agent Observation",
+    sourceText,
     item.meta?.model ? `Model: ${item.meta.model}` : "",
     item.meta?.release ? `Release: ${item.meta.release}` : "",
     item.meta?.user_role ? `Role: ${item.meta.user_role}` : "",
@@ -462,6 +1077,19 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
     }
   });
 
+  if (attachments.length === 0) {
+    const attachBtn = document.createElement("button");
+    attachBtn.type = "button";
+    attachBtn.className = "btn btn-sm";
+    const attachLbl = document.createElement("span");
+    attachLbl.textContent = "Add Image";
+    attachBtn.append(tbIcon("upload", "sm"), attachLbl);
+    attachBtn.addEventListener("click", () => addFileInput.click());
+    leftActions.append(saveNotesBtn, attachBtn);
+  } else {
+    leftActions.append(saveNotesBtn);
+  }
+
   const copyWrap = document.createElement("span");
   copyWrap.className = "copy-wrap";
   const copyBtn = document.createElement("button");
@@ -478,7 +1106,7 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
   copyTip.setAttribute("role", "status");
   copyWrap.append(copyBtn, copyTip);
 
-  leftActions.append(saveNotesBtn, copyWrap);
+  leftActions.append(copyWrap);
 
   const rightActions = document.createElement("div");
   rightActions.className = "fb-actions-group";
@@ -497,9 +1125,13 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
   delBtn.textContent = "Delete";
   delBtn.setAttribute("aria-label", `Delete feedback "${item.title}"`);
   delBtn.addEventListener("click", () => {
-    state.pendingDeleteId = item.id;
-    els.deleteMessage.textContent = `Permanently delete "${item.title}" (${appDisplayName(item.app_key)})?`;
-    openDialog(els.deleteDialog);
+    promptConfirmDelete({
+      kind: "item",
+      itemId: item.id,
+      title: "Delete feedback item?",
+      message: `Permanently delete "${item.title}" (${appDisplayName(item.app_key)})?`,
+      confirmLabel: "Delete",
+    });
   });
 
   rightActions.append(quickStatusBtn, delBtn);
@@ -518,7 +1150,7 @@ function renderList() {
   if (visible.length === 0) {
     els.emptyMsg.textContent =
       state.items.length === 0
-        ? "No feedback logged yet."
+        ? "No feedback logged yet. Add an issue to save a to-do."
         : "No feedback items match the current filter.";
     toggleAll.sync();
     return;
@@ -633,6 +1265,14 @@ async function enterFeedbackIfAllowed() {
   els.userEmail.textContent = `${state.session.user.email} (Super Admin)`;
   showView("feedback");
   await loadFeedback();
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("new") === "1") {
+    params.delete("new");
+    const nextSearch = params.toString();
+    window.history.replaceState({}, "", `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`);
+    openAddIssueDialog();
+  }
 }
 
 els.statusPills.addEventListener("click", (e) => {
@@ -678,17 +1318,217 @@ els.copyVisibleBtn.addEventListener("click", () => {
 });
 
 els.refreshBtn.addEventListener("click", loadFeedback);
+els.addIssueBtn?.addEventListener("click", openAddIssueDialog);
+
+// Add Issue Modal interactions
+els.addIssueClose?.addEventListener("click", () => {
+  if (!state.submittingIssue) closeDialog(els.addIssueDialog, "cancel");
+});
+els.addIssueCancel?.addEventListener("click", () => {
+  if (!state.submittingIssue) closeDialog(els.addIssueDialog, "cancel");
+});
+
+els.addIssueDialog?.addEventListener("cancel", (e) => {
+  if (state.submittingIssue) e.preventDefault();
+});
+
+els.addIssueDialog?.addEventListener("close", () => {
+  clearPendingAttachments();
+  showAddIssueError("");
+});
+
+els.issuePickFilesBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  els.issueFiles?.click();
+});
+
+els.issueDropzone?.addEventListener("click", (e) => {
+  const target = e.target;
+  if (target instanceof Element && target.closest("button, input")) return;
+  if (state.pendingAttachments.length < MAX_ATTACHMENTS) {
+    els.issueFiles?.click();
+  }
+});
+
+els.issueFiles?.addEventListener("change", async () => {
+  if (els.issueFiles?.files?.length) {
+    await addPendingFiles(els.issueFiles.files);
+    els.issueFiles.value = "";
+  }
+});
+
+els.issueDetail?.addEventListener("input", () => {
+  if (els.issueDetail?.getAttribute("aria-invalid") === "true") {
+    els.issueDetail.setAttribute("aria-invalid", "false");
+    showAddIssueError("");
+  }
+});
+
+// Paste screenshot directly anywhere inside the Add Issue dialog
+els.addIssueDialog?.addEventListener("paste", async (e) => {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  const imageFiles = [];
+  for (const item of items) {
+    if (item.kind === "file") {
+      const file = item.getAsFile();
+      if (file && isImageFile(file)) {
+        imageFiles.push(file);
+      }
+    }
+  }
+  if (imageFiles.length > 0) {
+    e.preventDefault();
+    await addPendingFiles(imageFiles, { fromPaste: true });
+  }
+});
+
+// Drag-and-drop image files onto the Add Issue dialog
+els.addIssueDialog?.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  els.issueDropzone?.classList.add("is-dragover");
+});
+
+els.addIssueDialog?.addEventListener("dragleave", (e) => {
+  if (e.target === els.addIssueDialog || e.target === els.issueDropzone) {
+    els.issueDropzone?.classList.remove("is-dragover");
+  }
+});
+
+els.addIssueDialog?.addEventListener("drop", async (e) => {
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  els.issueDropzone?.classList.remove("is-dragover");
+  await addPendingFiles(e.dataTransfer.files);
+});
+
+els.addIssueForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (state.submittingIssue) return;
+
+  showAddIssueError("");
+  const appKey = String(els.issueApp?.value || "suite").trim().toLowerCase();
+  const category = String(els.issueCategory?.value || "bug_or_parser").trim();
+  const severity = String(els.issueSeverity?.value || "medium").trim();
+  const detail = String(els.issueDetail?.value || "").trim();
+  const title = String(els.issueTitle?.value || "").trim();
+
+  if (!detail && !title && state.pendingAttachments.length === 0) {
+    showAddIssueError("Enter a note or attach a screenshot first.");
+    els.issueDetail?.setAttribute("aria-invalid", "true");
+    els.issueDetail?.focus();
+    return;
+  }
+
+  state.submittingIssue = true;
+  if (els.addIssueSubmit) {
+    els.addIssueSubmit.disabled = true;
+    els.addIssueSubmit.dataset.loading = "true";
+    els.addIssueSubmit.setAttribute("aria-busy", "true");
+  }
+
+  try {
+    const resp = await apiFetch("/api/admin/feedback", {
+      method: "POST",
+      body: JSON.stringify({
+        app_key: appKey,
+        category,
+        severity,
+        title,
+        detail,
+        attachments: state.pendingAttachments.map((att) => ({
+          filename: att.filename,
+          data_base64: att.dataBase64,
+        })),
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showAddIssueError(data.detail || "Failed to save issue.");
+      return;
+    }
+
+    const created = data.item;
+    if (created) {
+      state.items.unshift(created);
+      state.openIds.add(created.id);
+      // Ensure active filters do not hide the newly saved issue
+      if (state.filters.status !== "all" && state.filters.status !== "open" && state.filters.status !== "new") {
+        state.filters.status = "open";
+      }
+      if (state.filters.app && state.filters.app !== created.app_key) {
+        state.filters.app = "";
+        els.filterApp.value = "";
+      }
+      if (state.filters.category && state.filters.category !== created.category) {
+        state.filters.category = "";
+        els.filterCategory.value = "";
+      }
+      if (state.filters.trigger && state.filters.trigger !== created.trigger) {
+        state.filters.trigger = "";
+        els.filterTrigger.value = "";
+      }
+      if (state.filters.query) {
+        state.filters.query = "";
+        els.filterQuery.value = "";
+      }
+    }
+    if (data.counts) state.counts = data.counts;
+    closeDialog(els.addIssueDialog, "saved");
+    updateCountsUI();
+    populateAppFilter();
+    renderList();
+    if (created) {
+      const rowEl = els.listContainer.querySelector(`details[data-item-id="${CSS.escape(created.id)}"]`);
+      scrollIntoViewSafe(rowEl, { block: "nearest" });
+    }
+    banners.showBanner("Issue saved.", "ok");
+  } catch {
+    showAddIssueError("Network error while saving issue.");
+  } finally {
+    state.submittingIssue = false;
+    if (els.addIssueSubmit) {
+      els.addIssueSubmit.disabled = false;
+      els.addIssueSubmit.dataset.loading = "false";
+      els.addIssueSubmit.removeAttribute("aria-busy");
+    }
+  }
+});
+
+els.lightboxDialog?.addEventListener("close", () => {
+  if (els.lightboxImg) {
+    els.lightboxImg.removeAttribute("src");
+    els.lightboxImg.alt = "";
+  }
+});
 
 els.deleteDialog.addEventListener("close", async () => {
   const choice = els.deleteDialog.returnValue;
   els.deleteDialog.returnValue = "";
-  const targetId = state.pendingDeleteId;
-  state.pendingDeleteId = null;
-  if (choice !== "delete" || !targetId) return;
+  const pending = state.pendingDelete;
+  state.pendingDelete = null;
+  if (choice !== "delete" || !pending) return;
 
   banners.clear();
   try {
-    const resp = await apiFetch(`/api/admin/feedback/${encodeURIComponent(targetId)}`, {
+    if (pending.kind === "attachment") {
+      const resp = await apiFetch(
+        `/api/admin/feedback/${encodeURIComponent(pending.itemId)}/attachments/${encodeURIComponent(pending.attachmentId)}`,
+        { method: "DELETE" },
+      );
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        banners.showError(data.detail || "Failed to remove screenshot.");
+        return;
+      }
+      const data = await resp.json();
+      applyItemUpdate(data.item, data.counts);
+      banners.showBanner("Screenshot removed.", "ok");
+      return;
+    }
+
+    const resp = await apiFetch(`/api/admin/feedback/${encodeURIComponent(pending.itemId)}`, {
       method: "DELETE",
     });
     if (!resp.ok) {
@@ -697,15 +1537,15 @@ els.deleteDialog.addEventListener("close", async () => {
       return;
     }
     const data = await resp.json();
-    state.items = state.items.filter((x) => x.id !== targetId);
-    state.openIds.delete(targetId);
+    state.items = state.items.filter((x) => x.id !== pending.itemId);
+    state.openIds.delete(pending.itemId);
     if (data.counts) state.counts = data.counts;
     updateCountsUI();
     populateAppFilter();
     renderList();
     banners.showBanner("Feedback item deleted.", "ok");
   } catch {
-    banners.showError("Network error while deleting feedback item.");
+    banners.showError("Network error while deleting.");
   }
 });
 

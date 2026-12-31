@@ -54,6 +54,7 @@ EXPECTED_STATIC_FILES = {
     "markdown.js",
     "url.js",
     "auth.js",
+    "sample_banner.js",
     "offline_queue.js",
     "sw-runtime.js",
     "ui.js",
@@ -91,6 +92,7 @@ EXPECTED_ICONS = {
     "settings",
     "bell",
     "share",
+    "flask",
 }
 
 

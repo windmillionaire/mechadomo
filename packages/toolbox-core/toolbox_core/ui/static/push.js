@@ -25,6 +25,7 @@ import { detectBrowserTimezone, getTimezoneHeaders } from "./tz.js";
  * @typedef {object} PushSettingsPayload
  * @property {boolean} [supported]
  * @property {boolean} [configured]
+ * @property {boolean} [sample_disabled]
  * @property {string} [vapid_public_key]
  * @property {string} [effective_timezone]
  * @property {number} [subscriptions_count]
@@ -611,15 +612,21 @@ export function renderPushSettingsSection(
         ? window.Notification.permission
         : "unsupported";
     const serverConfigured = Boolean(cfg?.configured);
+    const sampleDisabled = Boolean(cfg?.sample_disabled);
     const subCount = Number(cfg?.subscriptions_count || 0);
     const tzTxt = String(cfg?.effective_timezone || detectBrowserTimezone() || "UTC");
 
-    iosHint.hidden = !iosNeedsInstall;
+    iosHint.hidden = sampleDisabled || !iosNeedsInstall;
+    uncfgHint.textContent = sampleDisabled
+      ? "Push reminders are disabled in Sample Workspace."
+      : "Run ./setup.sh push-setup on your host to configure Web Push keys.";
     uncfgHint.hidden = serverConfigured || !cfg;
 
-    summaryEl.textContent = subCount
-      ? `${subCount} subscribed device${subCount === 1 ? "" : "s"} · ${tzTxt}`
-      : `No devices subscribed · ${tzTxt}`;
+    summaryEl.textContent = sampleDisabled
+      ? "Disabled while previewing sample data"
+      : subCount
+        ? `${subCount} subscribed device${subCount === 1 ? "" : "s"} · ${tzTxt}`
+        : `No devices subscribed · ${tzTxt}`;
 
     statusPill.className = "pill";
     if (!cfg) {
@@ -627,6 +634,12 @@ export function renderPushSettingsSection(
       statusPill.classList.add("pill-warn");
       enableBtn.disabled = true;
       enableBtn.hidden = false;
+      testBtn.hidden = true;
+      disableBtn.hidden = true;
+    } else if (sampleDisabled) {
+      statusPill.textContent = "Sample Mode";
+      enableBtn.disabled = true;
+      enableBtn.hidden = true;
       testBtn.hidden = true;
       disableBtn.hidden = true;
     } else if (!serverConfigured) {

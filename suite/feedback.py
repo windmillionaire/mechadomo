@@ -28,6 +28,14 @@ logger = logging.getLogger("toolbox.feedback")
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EVENT_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{4,80}$")
+ATTACHMENT_ID_RE = re.compile(r"^att_[a-f0-9]{16}$")
+ALLOWED_ATTACHMENT_TYPES: dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 VALID_CATEGORIES = frozenset(
     {
         "missing_tool",
@@ -38,7 +46,8 @@ VALID_CATEGORIES = frozenset(
     }
 )
 VALID_SEVERITIES = frozenset({"low", "medium", "high"})
-VALID_TRIGGERS = frozenset({"agent_observation", "user_request"})
+VALID_TRIGGERS = frozenset({"agent_observation", "user_request", "manual"})
+USER_INITIATED_TRIGGERS = frozenset({"user_request", "manual"})
 VALID_STATUSES = frozenset({"new", "triaged", "planned", "done", "wontfix"})
 OPEN_STATUSES = frozenset({"new", "triaged", "planned"})
 MERGEABLE_STATUSES = frozenset({"new", "triaged", "planned"})
@@ -491,6 +500,50 @@ def _normalize_event_for_store(raw: Any) -> dict[str, Any] | None:
     }
 
 
+def _sanitize_attachment_filename(raw_name: Any, ext: str) -> str:
+    base = Path(str(raw_name or "")).name
+    base = _CTRL_RE.sub("", base).strip()
+    base = _SAFE_FILENAME_RE.sub("-", base)
+    base = re.sub(r"\s+", "-", base)
+    base = re.sub(r"-{2,}", "-", base).strip(".- ")
+    stem = Path(base).stem if base else ""
+    stem = stem.strip(".- ") or "screenshot"
+    max_stem = max(1, 72 - len(ext) - 1)
+    if len(stem) > max_stem:
+        stem = stem[:max_stem].rstrip(".- ") or "screenshot"
+    return f"{stem}.{ext}"
+
+
+def _normalize_stored_attachments(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        att_id = str(entry.get("id") or "").strip()
+        mime = str(entry.get("content_type") or "").strip().lower()
+        ext = ALLOWED_ATTACHMENT_TYPES.get(mime)
+        if not ATTACHMENT_ID_RE.match(att_id) or not ext or att_id in seen:
+            continue
+        seen.add(att_id)
+        try:
+            size_bytes = max(0, int(entry.get("size_bytes") or 0))
+        except (TypeError, ValueError):
+            size_bytes = 0
+        out.append(
+            {
+                "id": att_id,
+                "filename": _sanitize_attachment_filename(entry.get("filename"), ext),
+                "content_type": mime,
+                "size_bytes": size_bytes,
+                "created_at": str(entry.get("created_at") or "")[:32],
+            }
+        )
+    return out
+
+
 def _normalize_stored_item(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -545,6 +598,7 @@ def _normalize_stored_item(raw: Any) -> dict[str, Any] | None:
         "last_seen_at": last_seen_at,
         "updated_at": updated_at,
         "meta": _sanitize_meta(raw.get("meta")),
+        "attachments": _normalize_stored_attachments(raw.get("attachments")),
     }
 
 
@@ -599,7 +653,7 @@ def _detailed_counts(items: list[dict[str, Any]]) -> dict[str, Any]:
         c: 0
         for c in ("missing_tool", "ux_friction", "bug_or_parser", "feature_idea", "prompt_or_context")
     }
-    by_trigger = {"agent_observation": 0, "user_request": 0}
+    by_trigger = {"agent_observation": 0, "user_request": 0, "manual": 0}
     by_app: dict[str, int] = {}
     open_by_app: dict[str, int] = {}
     for item in items:
@@ -608,7 +662,7 @@ def _detailed_counts(items: list[dict[str, Any]]) -> dict[str, Any]:
             new_count += 1
         if st in OPEN_STATUSES:
             open_count += 1
-            if item.get("trigger") == "user_request":
+            if item.get("trigger") in USER_INITIATED_TRIGGERS:
                 user_req_open += 1
         by_status[st] = by_status.get(st, 0) + 1
         by_category[item["category"]] = by_category.get(item["category"], 0) + 1
@@ -762,6 +816,7 @@ def ingest_outbox_to_local_store(
                     "last_seen_at": ev["created_at"],
                     "updated_at": now_iso,
                     "meta": ev["meta"],
+                    "attachments": [],
                 }
                 items.append(new_item)
                 open_by_fp[ev["fingerprint"]] = new_item
@@ -976,6 +1031,167 @@ def patch_remote_feedback(
         raise RuntimeError(f"Feedback update HTTP {exc.code}: {exc.reason}{detail}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Feedback update network error: {exc.reason}") from exc
+
+
+def fetch_remote_feedback_attachment(
+    *,
+    hub_url: str,
+    sync_token: str,
+    item_id: str,
+    attachment_id: str,
+    timeout_sec: float = 15.0,
+) -> tuple[bytes, str]:
+    """Download a feedback screenshot via GET /internal/feedback/{item_id}/attachments/{attachment_id}."""
+    clean_item = (item_id or "").strip()
+    clean_att = (attachment_id or "").strip()
+    if not clean_item or not ATTACHMENT_ID_RE.match(clean_att):
+        raise ValueError("Valid item_id and attachment_id are required.")
+    url = (
+        f"{hub_url.rstrip('/')}/internal/feedback/"
+        f"{urllib.parse.quote(clean_item, safe='')}/attachments/"
+        f"{urllib.parse.quote(clean_att, safe='')}"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {sync_token}",
+            "Accept": "image/*",
+            "User-Agent": "toolbox-cli/1.0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            content_type = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            return resp.read(), content_type
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"Attachment fetch HTTP {exc.code}: {exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Attachment fetch network error: {exc.reason}") from exc
+
+
+def _atomic_write_bytes_private(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path.parent, 0o700)
+    fd, tmp_name = tempfile.mkstemp(prefix=".att.", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(tmp_name).unlink(missing_ok=True)
+        raise
+    os.replace(tmp_name, path)
+
+
+def download_feedback_attachments(
+    root_dir: Path | str | None,
+    item_id: str,
+    *,
+    out_dir: Path | str | None = None,
+    hub_url: str | None = None,
+    sync_token: str | None = None,
+    outbox_dir: Path | str | None = None,
+    store_path: Path | str | None = None,
+    timeout_sec: float = 15.0,
+) -> dict[str, Any]:
+    """Download all screenshot attachments for a feedback item into a local directory."""
+    clean_id = (item_id or "").strip()
+    if not clean_id or not re.match(r"^[A-Za-z0-9._-]{3,80}$", clean_id):
+        raise ValueError(f"Invalid feedback item_id: {item_id!r}")
+
+    listed = list_feedback(
+        root_dir,
+        status="all",
+        limit=500,
+        hub_url=hub_url,
+        sync_token=sync_token,
+        outbox_dir=outbox_dir,
+        store_path=store_path,
+        timeout_sec=timeout_sec,
+    )
+    items = listed.get("items") or []
+    target = next((it for it in items if it.get("id") == clean_id), None)
+    if target is None:
+        raise KeyError(f"Feedback item not found: {clean_id!r}")
+
+    source = str(listed.get("source") or "local")
+    attachments = _normalize_stored_attachments(target.get("attachments"))
+
+    if out_dir:
+        dest_dir = Path(out_dir).expanduser().resolve()
+    elif root_dir is not None:
+        dest_dir = (Path(root_dir).expanduser().resolve() / ".setup" / "feedback-attachments" / clean_id)
+    else:
+        dest_dir = Path(tempfile.gettempdir()) / f"toolbox-feedback-{clean_id}"
+
+    if not attachments:
+        return {
+            "ok": True,
+            "source": source,
+            "item_id": clean_id,
+            "out_dir": str(dest_dir),
+            "files": [],
+        }
+
+    eff_hub_url, eff_sync_token = _resolve_mode_credentials(
+        root_dir,
+        hub_url=hub_url,
+        sync_token=sync_token,
+    )
+    eff_store = (
+        Path(listed["store_path"])
+        if listed.get("store_path")
+        else resolve_local_feedback_store_path(root_dir, explicit_store=store_path, outbox_dir=outbox_dir)
+    )
+
+    downloaded: list[dict[str, Any]] = []
+    used_names: set[str] = set()
+    for att in attachments:
+        att_id = att["id"]
+        mime = att["content_type"]
+        ext = ALLOWED_ATTACHMENT_TYPES[mime]
+        if source == "wake_hub":
+            raw_bytes, _resp_mime = fetch_remote_feedback_attachment(
+                hub_url=eff_hub_url,
+                sync_token=eff_sync_token,
+                item_id=clean_id,
+                attachment_id=att_id,
+                timeout_sec=timeout_sec,
+            )
+        else:
+            local_file = eff_store.parent / "feedback-attachments" / f"{att_id}.{ext}"
+            if not local_file.is_file():
+                raise FileNotFoundError(f"Local attachment file missing: {local_file}")
+            raw_bytes = local_file.read_bytes()
+
+        fname = att["filename"]
+        if fname in used_names:
+            stem = Path(fname).stem
+            fname = f"{stem}-{att_id[-4:]}.{ext}"
+        used_names.add(fname)
+        dest_path = dest_dir / fname
+        _atomic_write_bytes_private(dest_path, raw_bytes)
+        downloaded.append(
+            {
+                "id": att_id,
+                "filename": fname,
+                "path": str(dest_path),
+                "content_type": mime,
+                "size_bytes": len(raw_bytes),
+            }
+        )
+
+    return {
+        "ok": True,
+        "source": source,
+        "item_id": clean_id,
+        "out_dir": str(dest_dir),
+        "files": downloaded,
+    }
 
 
 def list_feedback(

@@ -1181,7 +1181,33 @@ def register_push_routes(
             _invoke_cb(on_after_sync, user, tz, request, user=user, tz=tz, request=request)
         return synced_count
 
+    def _reject_if_sample(user: Mapping[str, Any]) -> None:
+        from toolbox_core.sample_workspace import is_sample_user
+
+        if is_sample_user(user):
+            raise HTTPException(
+                status_code=403,
+                detail="Push reminders are disabled in Sample Workspace.",
+            )
+
     def build_push_status(user: Mapping[str, Any], request: Request) -> dict[str, Any]:
+        from toolbox_core.sample_workspace import is_sample_user
+
+        if is_sample_user(user):
+            return {
+                "supported": True,
+                "configured": False,
+                "sample_disabled": True,
+                "vapid_public_key": "",
+                "effective_timezone": _effective_tz(request, user),
+                "quiet_hours_start": "",
+                "quiet_hours_end": "",
+                "preferences": {},
+                "slots": [],
+                "subscriptions_count": 0,
+                "pruned_expired": 0,
+                "devices": [],
+            }
         owner = _owner_key(user)
         raw_prefs = store.get_push_preferences(owner)
         subs = store.list_push_subscriptions(owner)
@@ -1227,7 +1253,9 @@ def register_push_routes(
         }
 
     def resync_user_subscriptions(user: Mapping[str, Any], request: Request) -> int:
-        if not getattr(push_client, "configured", False):
+        from toolbox_core.sample_workspace import is_sample_user
+
+        if is_sample_user(user) or not getattr(push_client, "configured", False):
             return 0
         owner = _owner_key(user)
         subs = store.list_push_subscriptions(owner)
@@ -1255,6 +1283,7 @@ def register_push_routes(
         req: _PushSubscribeRequest,
         user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
+        _reject_if_sample(user)
         endpoint = req.endpoint.strip()
         if not endpoint.startswith("https://"):
             raise HTTPException(status_code=400, detail="Push endpoint must use HTTPS.")
@@ -1298,6 +1327,7 @@ def register_push_routes(
         req: _PushPreferencesRequest,
         user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
+        _reject_if_sample(user)
         owner = _owner_key(user)
         raw_dump = req.model_dump(exclude_none=True)
         # Validate times and mirror slots <-> flat compatibility keys so both PushStoreMixin
@@ -1366,6 +1396,7 @@ def register_push_routes(
         sub_id: str = Query(default=""),
         user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
+        _reject_if_sample(user)
         owner = _owner_key(user)
         removed_ids = store.delete_push_subscription(
             owner,
@@ -1386,6 +1417,7 @@ def register_push_routes(
         req: _PushTestRequest | None = _OPTIONAL_BODY,
         user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
+        _reject_if_sample(user)
         owner = _owner_key(user)
         subs = store.list_push_subscriptions(owner)
         if not subs:

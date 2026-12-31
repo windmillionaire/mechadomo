@@ -125,12 +125,19 @@ def build_bootstrap_payload(
     extra: Mapping[str, Any] | None = None,
     suite_prefs: Mapping[str, Any] | None = None,
     suite_prefs_db: SuitePrefsDB | Path | str | None = None,
+    sample_workspace: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the canonical authenticated bootstrap payload for a Personal Toolbox app."""
     clean_key = (app_key or "").strip().lower()
     clean_email = (user_email or "").strip().lower()
     role = (user_role or "").strip().lower() or ("admin" if is_admin else "member")
     effective_is_admin = bool(is_admin) or role == "admin"
+    is_sample_ws = bool(user_extra and user_extra.get("is_sample_workspace") is True)
+    actor_email = (
+        str(user_extra.get("actor_email") or "").strip().lower()
+        if isinstance(user_extra, Mapping)
+        else ""
+    )
 
     meta = get_catalog_app_meta(clean_key, root_dir=root_dir)
     app_info: dict[str, Any] = {
@@ -146,6 +153,8 @@ def build_bootstrap_payload(
 
     if suite is not None:
         suite_payload = dict(suite)
+        if is_sample_ws:
+            suite_payload["is_admin"] = effective_is_admin
     else:
         suite_payload = build_suite_switcher_payload(
             clean_email,
@@ -156,6 +165,8 @@ def build_bootstrap_payload(
             base_domain=base_domain,
             root_dir=root_dir,
             user_role=role,
+            actor_email=actor_email if is_sample_ws else "",
+            sample_role=role if is_sample_ws else "",
         )
 
     # Keep app-local admin authority strictly scoped to the current app (suite.is_admin
@@ -183,6 +194,8 @@ def build_bootstrap_payload(
         "capabilities": dict(capabilities) if capabilities is not None else {},
         "ui_version": _get_ui_version_hash_lazy(),
     }
+    if sample_workspace is not None:
+        payload["sample_workspace"] = dict(sample_workspace)
     if extra:
         for k, v in extra.items():
             if k == "authenticated":
@@ -200,6 +213,7 @@ def register_bootstrap_routes(
     capabilities: Mapping[str, Any] | Callable[..., Mapping[str, Any]] | None = None,
     extra_builder: Callable[..., Mapping[str, Any] | None] | None = None,
     suite_builder: Callable[..., Mapping[str, Any]] | None = None,
+    sample_workspace_builder: Callable[..., Mapping[str, Any] | None] | None = None,
     also_auth_me: bool = False,
     allowlist_file: Path | str | None = None,
     allowlist_dir: Path | str | None = None,
@@ -221,14 +235,27 @@ def register_bootstrap_routes(
         else:
             resolved_caps = dict(capabilities) if capabilities is not None else {}
 
+        suite_user = user
+        if (
+            isinstance(user, Mapping)
+            and user.get("is_sample_workspace") is True
+            and user.get("actor_email")
+        ):
+            suite_user = {**user, "email": str(user["actor_email"]).strip().lower()}
+
         resolved_suite = (
-            _invoke_optional_callback(suite_builder, user, request)
+            _invoke_optional_callback(suite_builder, suite_user, request)
             if callable(suite_builder)
             else None
         )
         resolved_extra = (
             _invoke_optional_callback(extra_builder, user, request)
             if callable(extra_builder)
+            else None
+        )
+        resolved_sample = (
+            _invoke_optional_callback(sample_workspace_builder, user, request)
+            if callable(sample_workspace_builder)
             else None
         )
         state_prefs_db = getattr(app.state, "suite_prefs_db", None)
@@ -255,6 +282,7 @@ def register_bootstrap_routes(
             capabilities=resolved_caps,
             extra=resolved_extra,
             suite_prefs_db=effective_prefs_db,
+            sample_workspace=resolved_sample,
         )
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 

@@ -6,6 +6,7 @@ import {
   initToolboxTimezone,
   purgeOnSignOut,
   syncPushSubscriptionOnLoad,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { $, syncSuiteMenu } from "./dom.js";
@@ -19,6 +20,7 @@ export function showAuthGate(errMsg = "") {
   state.user = null;
   actions.syncUserScope();
   state.suite = null;
+  syncSampleBanner(null);
   syncSuiteMenu(null, null);
   $("auth-view").hidden = false;
   $("app-shell").hidden = true;
@@ -53,6 +55,7 @@ export function mountGoogleSignIn() {
           state.suite = authRes.suite || null;
           state.suitePrefs = authRes.suite_prefs || null;
           state.capabilities = authRes.capabilities || {};
+          syncSampleBanner(authRes);
           initToolboxTimezone(state.suitePrefs);
           await bootstrapAuthenticated();
         } catch (err) {
@@ -100,13 +103,18 @@ export async function bootstrapAuthenticated() {
     actions.loadAdvisorThreads();
   }
 
-  await offlineQueue.claimUnowned(state.user?.email);
-  await flushOfflineQueue();
+  const isSample = Boolean(state.user?.is_sample_workspace);
+  if (!isSample) {
+    await offlineQueue.claimUnowned(state.user?.email);
+    await flushOfflineQueue();
+  }
   await updateOfflineBadge();
   await actions.loadDashboard();
   await actions.dealLabCards(false);
   actions.switchTab(state.activeTab, "", { syncHash: false });
-  syncPushSubscriptionOnLoad().catch(() => {});
+  if (!isSample) {
+    syncPushSubscriptionOnLoad().catch(() => {});
+  }
 }
 
 export async function checkAuthAndBoot() {
@@ -146,9 +154,12 @@ export async function checkAuthAndBoot() {
 
 export async function handleLogout() {
   flushPendingUndoCommits({ keepalive: true });
-  await disablePushOnThisDevice({ silent: true }).catch(() => {});
+  if (!state.user?.is_sample_workspace) {
+    await disablePushOnThisDevice({ silent: true }).catch(() => {});
+  }
   await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
   await purgeOnSignOut({ queue: offlineQueue, dataCachePrefix: "focus-data-" });
+  syncSampleBanner(null);
   state.user = null;
   actions.syncUserScope();
   state.suite = null;
@@ -188,6 +199,7 @@ export function wireAuthEvents() {
       state.suite = res.suite || null;
       state.suitePrefs = res.suite_prefs || null;
       state.capabilities = res.capabilities || {};
+      syncSampleBanner(res);
       initToolboxTimezone(state.suitePrefs);
       await bootstrapAuthenticated();
     } catch (err) {

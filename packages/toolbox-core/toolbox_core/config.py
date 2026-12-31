@@ -362,6 +362,7 @@ def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str
                 ).strip(),
                 "provides_bridge": provides_bridge,
                 "consumes_bridges": consumes_bridges,
+                "sample_workspace": bool(entry.get("sample_workspace", False)),
             }
         )
 
@@ -396,6 +397,7 @@ def get_catalog_app_meta(app_key: str, *, root_dir: Path | str | None = None) ->
         "dev_bypass_env": "",
         "provides_bridge": None,
         "consumes_bridges": [],
+        "sample_workspace": False,
     }
 
 
@@ -793,18 +795,25 @@ def build_suite_switcher_payload(
     base_domain: str = "",
     root_dir: Path | str | None = None,
     user_role: str = "",
+    actor_email: str = "",
+    sample_role: str = "",
 ) -> dict[str, Any]:
     """Build the standard ``{"suite_apps", "wake_origin", "is_admin"}`` response object."""
     effective_dir = allowlist_dir if allowlist_dir is not None else allowlist_file
+    lookup_email = (actor_email or email or "").strip().lower()
     apps = get_suite_apps_for_user(
-        email,
+        lookup_email,
         current_app_key,
         allowlist_dir=effective_dir,
         wake_origin=wake_origin,
         base_domain=base_domain,
         root_dir=root_dir,
     )
-    is_admin = any(a.get("role") == "admin" for a in apps) or (user_role or "").strip().lower() == "admin"
+    clean_sample_role = (sample_role or "").strip().lower()
+    if clean_sample_role in {"admin", "member"}:
+        is_admin = clean_sample_role == "admin"
+    else:
+        is_admin = any(a.get("role") == "admin" for a in apps) or (user_role or "").strip().lower() == "admin"
     return {
         "suite_apps": apps,
         "wake_origin": (wake_origin or "").strip().rstrip("/"),
@@ -1358,6 +1367,12 @@ class BaseToolboxSettings:
 
     def role_for_email(self, email: str) -> str | None:
         return self._policy_cache.role_for_email(email)
+
+    def is_super_admin(self, email: str) -> bool:
+        from toolbox_core.sample_workspace import load_super_admins
+
+        norm = (email or "").strip().lower()
+        return bool(norm and norm in load_super_admins(self))
 
     def effective_limits(self) -> dict[str, int | float]:
         return self._policy_cache.effective_limits()

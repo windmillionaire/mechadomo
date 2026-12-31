@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from portal.auth import (
     SESSION_COOKIE,
@@ -30,6 +30,13 @@ from portal.vm import GCEVMController, VMController, probe_health_urls
 from toolbox_core.csp import CSPPolicy, build_csp_header
 from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from toolbox_core.runtime import install_gzip_middleware
+from toolbox_core.sample_workspace import (
+    DEFAULT_SAMPLE_LAUNCH_TTL_SEC,
+    VALID_SAMPLE_ROLES,
+    SampleLaunchError,
+    derive_sample_launch_key,
+    sign_sample_launch_ticket,
+)
 from toolbox_core.ui import (
     collect_modulepreload_urls,
     mount_app_static,
@@ -164,6 +171,25 @@ class FeedbackPatchRequest(BaseModel):
     admin_notes: str | None = None
 
 
+class FeedbackAttachmentUpload(BaseModel):
+    filename: str = ""
+    data_base64: str
+
+
+class FeedbackCreateRequest(BaseModel):
+    app_key: str = "suite"
+    category: str = "bug_or_parser"
+    severity: str = "medium"
+    title: str = ""
+    detail: str = ""
+    admin_notes: str = ""
+    attachments: list[FeedbackAttachmentUpload] = Field(default_factory=list)
+
+
+class FeedbackAddAttachmentsRequest(BaseModel):
+    attachments: list[FeedbackAttachmentUpload] = Field(default_factory=list)
+
+
 class InternalFeedbackPatchRequest(BaseModel):
     """Strictly scoped internal update payload (status + PII-scrubbed admin_notes only)."""
 
@@ -176,6 +202,12 @@ class InternalFeedbackPatchRequest(BaseModel):
 class FeedbackBulkRequest(BaseModel):
     ids: list[str]
     status: str
+
+
+class SampleLaunchRequest(BaseModel):
+    app_key: str
+    role: str = "member"
+    scenario: str = ""
 
 
 def create_app(
@@ -194,7 +226,7 @@ def create_app(
     cfg.validate_runtime()
     resolved_catalog_root = catalog_root or cfg.catalog_root
 
-    def _catalog_metadata() -> dict[str, dict[str, str]]:
+    def _catalog_metadata() -> dict[str, dict[str, Any]]:
         return load_portal_catalog(resolved_catalog_root)
 
     config_store = store or AppConfigStore(
@@ -341,6 +373,15 @@ def create_app(
             "accents": catalog_apps,
         }
         if is_super:
+            payload["all_apps"] = [
+                {
+                    "key": key,
+                    "name": entry["name"],
+                    "description": entry["description"],
+                    "url": entry["url"],
+                }
+                for key, entry in snap.apps.items()
+            ]
             try:
                 payload["feedback_counts"] = fb_store.summary_counts()
             except Exception:
@@ -490,6 +531,50 @@ def create_app(
             raise HTTPException(status_code=502, detail="Unable to start VM.") from exc
         return {"vm_status": vm_status}
 
+    @app.post("/api/sample-launch", dependencies=[Depends(require_csrf)])
+    def api_sample_launch(
+        body: SampleLaunchRequest,
+        request: Request,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        user, _ = session
+        _enforce_rate_limit("auth", f"sample:{user['email']}:{_request_client_ip(request)}")
+        snap = config_store.load(force_refresh=True)
+        app_key = (body.app_key or "").strip().lower()
+        app_entry = snap.apps.get(app_key)
+        if not app_entry:
+            raise HTTPException(status_code=404, detail=f"App {app_key!r} is not configured.")
+        role = (body.role or "member").strip().lower()
+        if role not in VALID_SAMPLE_ROLES:
+            raise HTTPException(status_code=400, detail="Role must be 'member' or 'admin'.")
+        launch_key = derive_sample_launch_key(cfg.sync_token)
+        if not launch_key:
+            raise HTTPException(
+                status_code=503,
+                detail="Wake Hub SYNC_TOKEN is not configured for sample workspace handoff.",
+            )
+        scenario = (body.scenario or "").strip().lower()
+        try:
+            ticket = sign_sample_launch_ticket(
+                launch_key,
+                app_key=app_key,
+                actor_email=user["email"],
+                actor_name=user.get("name") or "",
+                role=role,
+                scenario=scenario,
+            )
+        except SampleLaunchError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        app_url = str(app_entry["url"]).rstrip("/")
+        return {
+            "ok": True,
+            "app_key": app_key,
+            "role": role,
+            "scenario": scenario,
+            "launch_url": f"{app_url}/api/auth/sample-launch?ticket={ticket}",
+            "expires_in": DEFAULT_SAMPLE_LAUNCH_TTL_SEC,
+        }
+
     @app.get("/api/admin/config")
     def admin_get_config(
         session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
@@ -555,8 +640,9 @@ def create_app(
     def internal_allowlists(request: Request, response: Response) -> Any:
         snap = config_store.load(force_refresh=True)
         payload = snap.allowlists_payload()
+        payload["super_admins"] = sorted(cfg.super_admin_emails)
         # Hash the served payload (not the stored doc) so payload-shape upgrades
-        # (e.g. adding display names) invalidate host caches without a config edit.
+        # (e.g. adding display names or super_admins) invalidate host caches without a config edit.
         sync_etag = _compute_etag(payload)
         if request.headers.get("If-None-Match") == sync_etag:
             return Response(status_code=304, headers={"ETag": sync_etag})
@@ -617,6 +703,24 @@ def create_app(
             raise HTTPException(status_code=404, detail="Feedback item not found.")
         return {"ok": True, "item": updated, "counts": fb_store.load().detailed_counts()}
 
+    @app.get(
+        "/internal/feedback/{item_id}/attachments/{attachment_id}",
+        dependencies=[Depends(_require_sync_token)],
+    )
+    def internal_get_feedback_attachment(item_id: str, attachment_id: str) -> Response:
+        found = fb_store.get_attachment(item_id, attachment_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Feedback attachment not found.")
+        meta, raw_bytes = found
+        return Response(
+            content=raw_bytes,
+            media_type=meta["content_type"],
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'inline; filename="{meta["filename"]}"',
+            },
+        )
+
     @app.get("/api/admin/feedback")
     def admin_list_feedback(
         status: str = "",
@@ -645,6 +749,86 @@ def create_app(
             "catalog_apps": catalog_apps,
             "accents": catalog_apps,
         }
+
+    @app.post(
+        "/api/admin/feedback",
+        status_code=201,
+        dependencies=[Depends(require_csrf)],
+    )
+    def admin_create_feedback(
+        body: FeedbackCreateRequest,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        try:
+            created = fb_store.create_item(
+                app_key=body.app_key,
+                category=body.category,
+                severity=body.severity,
+                title=body.title,
+                detail=body.detail,
+                admin_notes=body.admin_notes,
+                attachments=[att.model_dump() for att in body.attachments],
+            )
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"item": created, "counts": fb_store.load().detailed_counts()}
+
+    @app.post(
+        "/api/admin/feedback/{item_id}/attachments",
+        dependencies=[Depends(require_csrf)],
+    )
+    def admin_add_feedback_attachments(
+        item_id: str,
+        body: FeedbackAddAttachmentsRequest,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        try:
+            updated = fb_store.add_attachments(
+                item_id,
+                [att.model_dump() for att in body.attachments],
+            )
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Feedback item not found.")
+        return {"item": updated, "counts": fb_store.load().detailed_counts()}
+
+    @app.get("/api/admin/feedback/{item_id}/attachments/{attachment_id}")
+    def admin_get_feedback_attachment(
+        item_id: str,
+        attachment_id: str,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> Response:
+        _user, _ = session
+        found = fb_store.get_attachment(item_id, attachment_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Feedback attachment not found.")
+        meta, raw_bytes = found
+        return Response(
+            content=raw_bytes,
+            media_type=meta["content_type"],
+            headers={
+                "Cache-Control": "private, max-age=86400, immutable",
+                "Content-Disposition": f'inline; filename="{meta["filename"]}"',
+            },
+        )
+
+    @app.delete(
+        "/api/admin/feedback/{item_id}/attachments/{attachment_id}",
+        dependencies=[Depends(require_csrf)],
+    )
+    def admin_delete_feedback_attachment(
+        item_id: str,
+        attachment_id: str,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        updated = fb_store.delete_attachment(item_id, attachment_id)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Feedback attachment not found.")
+        return {"item": updated, "counts": fb_store.load().detailed_counts()}
 
     @app.patch("/api/admin/feedback/{item_id}", dependencies=[Depends(require_csrf)])
     def admin_patch_feedback(

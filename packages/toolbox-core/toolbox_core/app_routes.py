@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import html as html_lib
 import inspect
 import io
 import json
@@ -26,13 +27,14 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from toolbox_core.agent_runner import (
     ToolboxAgentRunner,
     format_recovery_transcript,
     format_sse_event,
+    suppress_feedback_scope,
 )
 from toolbox_core.auth import (
     AuthError,
@@ -66,6 +68,18 @@ from toolbox_core.proposals import (
 )
 from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from toolbox_core.runtime import install_gzip_middleware
+from toolbox_core.sample_workspace import (
+    DEFAULT_SAMPLE_LAUNCH_TTL_SEC,
+    VALID_SAMPLE_ROLES,
+    NonceReplayCache,
+    SampleLaunchError,
+    SampleWorkspaceProvider,
+    is_sample_actor_authorized,
+    is_sample_user,
+    load_sample_launch_key,
+    make_sample_email,
+    verify_sample_launch_ticket,
+)
 from toolbox_core.ui import (
     _resolve_extra_sw_routes_file,
     collect_modulepreload_urls,
@@ -166,10 +180,23 @@ def _suite_for_user(
     request: Request | None,
     suite_builder: Callable[..., Mapping[str, Any]] | None,
 ) -> dict[str, Any] | None:
+    is_sample = is_sample_user(user)
+    actor_email = str(user.get("actor_email") or "").strip().lower() if is_sample else ""
+    sim_role = str(user.get("role") or "").strip().lower()
     if callable(suite_builder):
-        return dict(_invoke_cb(suite_builder, user, request, request=request))
+        builder_user: Mapping[str, Any] = (
+            {**user, "email": actor_email} if (is_sample and actor_email) else user
+        )
+        out = dict(_invoke_cb(suite_builder, builder_user, request, request=request))
+        if is_sample:
+            out["is_admin"] = sim_role == "admin"
+        return out
     if hasattr(settings, "suite_payload"):
-        return dict(settings.suite_payload(str(user["email"]), str(user["role"])))
+        lookup_email = actor_email if (is_sample and actor_email) else str(user["email"])
+        out = dict(settings.suite_payload(lookup_email, str(user["role"])))
+        if is_sample:
+            out["is_admin"] = sim_role == "admin"
+        return out
     return None
 
 
@@ -198,6 +225,55 @@ def make_current_user_dependency(
     def current_user(request: Request, response: Response) -> dict[str, Any]:
         claims = signer.read_session_from_request(request)
         revoked_clear_header: str | None = None
+        if claims and claims.get("sample") is True:
+            actor_email = str(claims.get("actor_email") or "").strip().lower()
+            sample_email = str(claims.get("email") or "").strip().lower()
+            expected_sample = ""
+            if actor_email and "@" in actor_email:
+                try:
+                    expected_sample = make_sample_email(actor_email)
+                except ValueError:
+                    expected_sample = ""
+            if (
+                actor_email
+                and expected_sample
+                and sample_email == expected_sample
+                and is_sample_actor_authorized(settings, actor_email)
+            ):
+                raw_role = str(claims.get("role") or "member").strip().lower()
+                sim_role = raw_role if raw_role in VALID_SAMPLE_ROLES else "member"
+                scenario = str(claims.get("sample_scenario") or "").strip().lower()
+                actor_name = str(claims.get("actor_name") or actor_email.split("@")[0]).strip()
+                touch_activity(settings.activity_file, data_dir=settings.data_dir)
+                user: dict[str, Any] = {
+                    "email": sample_email,
+                    "name": str(claims.get("name") or f"{actor_name} (Sample)"),
+                    "role": sim_role,
+                    "is_admin": sim_role == "admin",
+                    "is_sample_workspace": True,
+                    "actor_email": actor_email,
+                    "actor_name": actor_name,
+                    "sample_scenario": scenario,
+                }
+                if claims.get("uid"):
+                    user["uid"] = str(claims["uid"])
+                finalized = _finalize_user(user, request)
+                finalized["role"] = sim_role
+                finalized["is_admin"] = sim_role == "admin"
+                finalized["is_sample_workspace"] = True
+                finalized["actor_email"] = actor_email
+                finalized["actor_name"] = actor_name
+                finalized["sample_scenario"] = scenario
+                return finalized
+
+            signer.clear_session_cookie(response, secure=settings.secure_cookies)
+            revoked_clear_header = signer.build_clear_cookie_header(secure=settings.secure_cookies)
+            raise HTTPException(
+                status_code=401,
+                detail="Sample workspace session expired or unauthorized.",
+                headers={"Set-Cookie": revoked_clear_header},
+            )
+
         if claims:
             email = str(claims.get("email") or "").strip().lower()
             role = _role_for_email(settings, email)
@@ -385,6 +461,44 @@ class _DevLoginPayload(BaseModel):
     email: str = ""
 
 
+class _SampleEnterPayload(BaseModel):
+    role: str = "member"
+    scenario: str = ""
+
+
+class _SampleSwitchPayload(BaseModel):
+    role: str | None = None
+    scenario: str | None = None
+
+
+class _SampleResetPayload(BaseModel):
+    scenario: str | None = None
+
+
+def _render_sample_launch_error_html(detail: str, wake_origin: str = "") -> HTMLResponse:
+    safe_msg = html_lib.escape(detail or "Unable to open sample workspace.")
+    back_href = html_lib.escape(wake_origin or "/")
+    back_label = "Return to Wake Hub" if wake_origin else "Return to app"
+    doc = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<meta name='color-scheme' content='light dark'>"
+        "<title>Sample Workspace</title>"
+        "<style>body{font-family:system-ui,sans-serif;margin:0;min-height:100svh;display:grid;"
+        "place-items:center;padding:1.5rem;background:Canvas;color:CanvasText}"
+        "main{max-width:28rem;padding:1.5rem;border:1px solid color-mix(in oklab,CanvasText 16%,transparent);"
+        "border-radius:12px}h1{margin:0 0 .5rem;font-size:1.15rem}p{margin:0 0 1rem;opacity:.85}"
+        "a{color:LinkText;font-weight:600}</style></head><body><main>"
+        f"<h1>Could not open sample workspace</h1><p>{safe_msg}</p>"
+        f"<a href='{back_href}'>{back_label}</a></main></body></html>"
+    )
+    return HTMLResponse(
+        content=doc,
+        status_code=403,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 def register_auth_routes(
     app: FastAPI,
     *,
@@ -406,6 +520,8 @@ def register_auth_routes(
     auth_rate_limit: tuple[int, float] | None = (20, 60.0),
     rate_limiter: SlidingWindowRateLimiter | None = None,
     suite_prefs_db: SuitePrefsDB | Path | str | None = None,
+    sample_provider: SampleWorkspaceProvider | None = None,
+    sample_launch_max_age: int = DEFAULT_SAMPLE_LAUNCH_TTL_SEC,
 ) -> None:
     """Register ``/api/public-config``, ``/api/auth/{google,dev,logout}``, and ``/api/bootstrap`` + ``/api/me``."""
     verifier = google_verifier or verify_google_id_token
@@ -417,6 +533,9 @@ def register_auth_routes(
         else (existing_limiter if isinstance(existing_limiter, SlidingWindowRateLimiter) else SlidingWindowRateLimiter())
     )
     app.state.rate_limiter = limiter
+    app.state.sample_provider = sample_provider
+    replay_cache = NonceReplayCache(ttl_sec=max(120.0, float(sample_launch_max_age) * 2.0))
+    app.state.sample_launch_replay_cache = replay_cache
 
     def _effective_prefs_db() -> SuitePrefsDB | Path | str:
         if suite_prefs_db is not None:
@@ -425,6 +544,31 @@ def register_auth_routes(
         if isinstance(state_db, SuitePrefsDB):
             return state_db
         return resolve_settings_suite_prefs_db(settings)
+
+    def _sample_workspace_payload(user: Mapping[str, Any], _request: Request | None = None) -> dict[str, Any] | None:
+        if sample_provider is None:
+            return None
+        scenarios = [s.to_dict() for s in sample_provider.normalized_scenarios()]
+        if is_sample_user(user):
+            return {
+                "active": True,
+                "can_enter": True,
+                "actor_email": str(user.get("actor_email") or ""),
+                "sample_email": str(user.get("email") or ""),
+                "role": str(user.get("role") or "member"),
+                "scenario": str(user.get("sample_scenario") or sample_provider.default_scenario_key),
+                "default_scenario": sample_provider.default_scenario_key,
+                "scenarios": scenarios,
+            }
+        email = str(user.get("email") or "").strip().lower()
+        if is_sample_actor_authorized(settings, email):
+            return {
+                "active": False,
+                "can_enter": True,
+                "default_scenario": sample_provider.default_scenario_key,
+                "scenarios": scenarios,
+            }
+        return None
 
     register_bootstrap_routes(
         app,
@@ -436,6 +580,7 @@ def register_auth_routes(
         or (lambda user: settings.suite_payload(user["email"], user["role"]))
         if hasattr(settings, "suite_payload")
         else None,
+        sample_workspace_builder=_sample_workspace_payload if sample_provider is not None else None,
         also_auth_me=also_auth_me,
         allowlist_file=settings.allowlist_file,
         wake_origin=settings.wake_origin,
@@ -475,6 +620,7 @@ def register_auth_routes(
             capabilities=resolved_caps,
             extra=resolved_extra,
             suite_prefs_db=_effective_prefs_db(),
+            sample_workspace=_sample_workspace_payload(user, request),
         )
 
     def public_config(request: Request) -> dict[str, Any]:
@@ -588,6 +734,314 @@ def register_auth_routes(
     def auth_logout(response: Response) -> dict[str, bool]:
         signer.clear_session_cookie(response, secure=settings.secure_cookies)
         return {"ok": True}
+
+    if sample_provider is not None:
+        sample_user_dep = Depends(get_current_user)
+
+        def _provision_sample_user(
+            *,
+            actor_email: str,
+            actor_name: str,
+            role: str,
+            scenario: str,
+            request: Request,
+        ) -> dict[str, Any]:
+            sample_email = make_sample_email(actor_email)
+            display_name = f"{(actor_name or actor_email.split('@')[0]).strip()} (Sample)"
+            sample_user: dict[str, Any] = {
+                "email": sample_email,
+                "name": display_name,
+                "picture": "",
+                "role": role,
+            }
+            if on_login is not None:
+                updated = _invoke_cb(on_login, sample_user, request, request=request)
+                if isinstance(updated, Mapping):
+                    sample_user = dict(updated)
+            sample_user["role"] = role
+            sample_user["is_admin"] = role == "admin"
+            sample_user["is_sample_workspace"] = True
+            sample_user["actor_email"] = actor_email
+            sample_user["actor_name"] = (actor_name or actor_email.split("@")[0]).strip()
+            sample_user["sample_scenario"] = scenario
+            return sample_user
+
+        def _sign_sample_cookie(response: Response, sample_user: Mapping[str, Any]) -> None:
+            uid = str(sample_user.get("uid") or sample_user.get("id") or sample_user["email"])
+            token = signer.sign_session(
+                uid,
+                str(sample_user["email"]),
+                str(sample_user["role"]),
+                name=str(sample_user.get("name") or ""),
+                sample=True,
+                actor_email=str(sample_user["actor_email"]),
+                actor_name=str(sample_user.get("actor_name") or ""),
+                sample_scenario=str(sample_user.get("sample_scenario") or ""),
+            )
+            signer.set_session_cookie(response, token, secure=settings.secure_cookies)
+
+        def _apply_sample_seed(
+            sample_user: dict[str, Any],
+            scenario_key: str,
+            request: Request,
+            *,
+            force_reset: bool,
+        ) -> dict[str, Any]:
+            already_has_data = False
+            if not force_reset and callable(sample_provider.has_data):
+                already_has_data = bool(_invoke_cb(sample_provider.has_data, sample_user, request, request=request))
+            if already_has_data and not force_reset:
+                return {}
+            _invoke_cb(sample_provider.reset, sample_user, request, request=request)
+            if scenario_key == "empty":
+                return {}
+            res = _invoke_cb(sample_provider.seed, sample_user, scenario_key, request, request=request)
+            return dict(res) if isinstance(res, Mapping) else {}
+
+        @app.get("/api/auth/sample-launch")
+        def auth_sample_launch(
+            request: Request,
+            ticket: str = Query(default=""),
+        ) -> Response:
+            accept = (request.headers.get("accept") or "").lower()
+            wants_html = "text/html" in accept and "application/json" not in accept
+
+            def _launch_error(status: int, detail: str, headers: dict[str, str] | None = None) -> Response:
+                if wants_html:
+                    resp = _render_sample_launch_error_html(detail, getattr(settings, "wake_origin", ""))
+                    resp.status_code = status
+                    if headers:
+                        for k, v in headers.items():
+                            resp.headers[k] = v
+                    return resp
+                raise HTTPException(status_code=status, detail=detail, headers=headers)
+
+            if auth_rate_limit is not None:
+                limit, window_sec = auth_rate_limit
+                client_ip = extract_client_ip(request)
+                allowed, retry_after = limiter.check_and_record(
+                    f"sample_launch:{client_ip}",
+                    limit=int(limit),
+                    window_sec=float(window_sec),
+                )
+                if not allowed:
+                    return _launch_error(
+                        429,
+                        "Too many sample launch attempts. Please try again shortly.",
+                        headers={"Retry-After": str(retry_after)},
+                    )
+
+            launch_key = load_sample_launch_key(settings)
+            try:
+                verified = verify_sample_launch_ticket(
+                    launch_key,
+                    ticket,
+                    expected_app_key=settings.app_key,
+                    replay_cache=replay_cache,
+                    max_age_sec=sample_launch_max_age,
+                )
+            except SampleLaunchError as exc:
+                return _launch_error(403, str(exc))
+
+            actor_email = verified["actor"]
+            if not is_sample_actor_authorized(settings, actor_email):
+                return _launch_error(403, "This account is not authorized to launch a sample workspace.")
+
+            explicit_scenario = verified["scenario"]
+            try:
+                sc = sample_provider.resolve_scenario(explicit_scenario or None)
+            except ValueError:
+                sc = sample_provider.resolve_scenario(None)
+                explicit_scenario = ""
+
+            sample_user = _provision_sample_user(
+                actor_email=actor_email,
+                actor_name=verified["actor_name"],
+                role=verified["role"],
+                scenario=sc.key,
+                request=request,
+            )
+            _apply_sample_seed(
+                sample_user,
+                sc.key,
+                request,
+                force_reset=bool(explicit_scenario),
+            )
+            touch_activity(settings.activity_file, data_dir=settings.data_dir)
+            redirect = RedirectResponse(
+                url="/",
+                status_code=303,
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
+            _sign_sample_cookie(redirect, sample_user)
+            return redirect
+
+        @app.get("/api/sample-workspace/state")
+        def sample_workspace_state(
+            request: Request,
+            user: dict[str, Any] = sample_user_dep,
+        ) -> dict[str, Any]:
+            return _sample_workspace_payload(user, request) or {
+                "active": False,
+                "can_enter": False,
+                "scenarios": [],
+            }
+
+        @app.post("/api/sample-workspace/enter")
+        def sample_workspace_enter(
+            request: Request,
+            response: Response,
+            body: _SampleEnterPayload | None = _OPTIONAL_BODY,
+            user: dict[str, Any] = sample_user_dep,
+        ) -> dict[str, Any]:
+            actor_email = (
+                str(user.get("actor_email") or "").strip().lower()
+                if is_sample_user(user)
+                else str(user.get("email") or "").strip().lower()
+            )
+            actor_name = (
+                str(user.get("actor_name") or "").strip()
+                if is_sample_user(user)
+                else str(user.get("name") or "").strip()
+            ) or actor_email.split("@")[0]
+            if not is_sample_actor_authorized(settings, actor_email):
+                raise HTTPException(status_code=403, detail="Admin access is required for Sample Workspace.")
+
+            raw_role = (body.role if body is not None else "member").strip().lower() or "member"
+            if raw_role not in VALID_SAMPLE_ROLES:
+                raise HTTPException(status_code=400, detail="Role must be 'member' or 'admin'.")
+            explicit_scenario = (body.scenario if body is not None else "").strip().lower()
+            try:
+                sc = sample_provider.resolve_scenario(explicit_scenario or None)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            sample_user = _provision_sample_user(
+                actor_email=actor_email,
+                actor_name=actor_name,
+                role=raw_role,
+                scenario=sc.key,
+                request=request,
+            )
+            _apply_sample_seed(
+                sample_user,
+                sc.key,
+                request,
+                force_reset=bool(explicit_scenario),
+            )
+            _sign_sample_cookie(response, sample_user)
+            touch_activity(settings.activity_file, data_dir=settings.data_dir)
+            return _build_login_payload(sample_user, request)
+
+        @app.post("/api/sample-workspace/switch")
+        def sample_workspace_switch(
+            request: Request,
+            response: Response,
+            body: _SampleSwitchPayload,
+            user: dict[str, Any] = sample_user_dep,
+        ) -> dict[str, Any]:
+            if not is_sample_user(user):
+                raise HTTPException(status_code=403, detail="Not currently in a Sample Workspace.")
+            actor_email = str(user.get("actor_email") or "").strip().lower()
+            actor_name = str(user.get("actor_name") or actor_email.split("@")[0]).strip()
+            if not is_sample_actor_authorized(settings, actor_email):
+                raise HTTPException(status_code=403, detail="Sample workspace authorization revoked.")
+
+            next_role = str(user.get("role") or "member").strip().lower()
+            if body.role is not None:
+                cand_role = body.role.strip().lower()
+                if cand_role not in VALID_SAMPLE_ROLES:
+                    raise HTTPException(status_code=400, detail="Role must be 'member' or 'admin'.")
+                next_role = cand_role
+
+            cur_scenario = str(user.get("sample_scenario") or sample_provider.default_scenario_key).strip().lower()
+            scenario_changed = False
+            next_scenario = cur_scenario
+            if body.scenario is not None and body.scenario.strip():
+                try:
+                    sc = sample_provider.resolve_scenario(body.scenario)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                next_scenario = sc.key
+                scenario_changed = next_scenario != cur_scenario
+
+            sample_user = _provision_sample_user(
+                actor_email=actor_email,
+                actor_name=actor_name,
+                role=next_role,
+                scenario=next_scenario,
+                request=request,
+            )
+            if scenario_changed:
+                _apply_sample_seed(sample_user, next_scenario, request, force_reset=True)
+            _sign_sample_cookie(response, sample_user)
+            touch_activity(settings.activity_file, data_dir=settings.data_dir)
+            return _build_login_payload(sample_user, request)
+
+        @app.post("/api/sample-workspace/reset")
+        def sample_workspace_reset(
+            request: Request,
+            response: Response,
+            body: _SampleResetPayload | None = _OPTIONAL_BODY,
+            user: dict[str, Any] = sample_user_dep,
+        ) -> dict[str, Any]:
+            if not is_sample_user(user):
+                raise HTTPException(status_code=403, detail="Not currently in a Sample Workspace.")
+            actor_email = str(user.get("actor_email") or "").strip().lower()
+            actor_name = str(user.get("actor_name") or actor_email.split("@")[0]).strip()
+            raw_scenario = (
+                body.scenario.strip().lower()
+                if body is not None and body.scenario is not None and body.scenario.strip()
+                else str(user.get("sample_scenario") or sample_provider.default_scenario_key)
+            )
+            try:
+                sc = sample_provider.resolve_scenario(raw_scenario)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            sample_user = _provision_sample_user(
+                actor_email=actor_email,
+                actor_name=actor_name,
+                role=str(user.get("role") or "member"),
+                scenario=sc.key,
+                request=request,
+            )
+            counts = _apply_sample_seed(sample_user, sc.key, request, force_reset=True)
+            _sign_sample_cookie(response, sample_user)
+            touch_activity(settings.activity_file, data_dir=settings.data_dir)
+            return {"ok": True, "scenario": sc.key, "counts": counts}
+
+        @app.post("/api/sample-workspace/exit")
+        def sample_workspace_exit(
+            request: Request,
+            response: Response,
+            user: dict[str, Any] = sample_user_dep,
+        ) -> dict[str, Any]:
+            if not is_sample_user(user):
+                raise HTTPException(status_code=403, detail="Not currently in a Sample Workspace.")
+            actor_email = str(user.get("actor_email") or "").strip().lower()
+            actor_name = str(user.get("actor_name") or actor_email.split("@")[0]).strip()
+            real_role = _role_for_email(settings, actor_email)
+            if real_role:
+                real_user: dict[str, Any] = {
+                    "email": actor_email,
+                    "name": actor_name,
+                    "picture": "",
+                    "role": real_role,
+                }
+                if on_login is not None:
+                    updated = _invoke_cb(on_login, real_user, request, request=request)
+                    if isinstance(updated, Mapping):
+                        real_user = dict(updated)
+                uid = str(real_user.get("uid") or real_user.get("id") or actor_email)
+                session_name = str(real_user.get("name") or actor_name)
+                token = signer.sign_session(uid, actor_email, real_role, name=session_name)
+                signer.set_session_cookie(response, token, secure=settings.secure_cookies)
+                return {"ok": True, "restored": True, "redirect": "/"}
+
+            signer.clear_session_cookie(response, secure=settings.secure_cookies)
+            wake_url = str(getattr(settings, "wake_origin", "") or "").strip().rstrip("/")
+            return {"ok": True, "restored": False, "redirect": wake_url or "/"}
 
 
 @dataclass
@@ -1083,113 +1537,114 @@ def register_advisor_routes(
                         except (TypeError, ValueError):
                             pass
 
-                async for ev in runner.stream_turn(**stream_kwargs):
-                    ev_type = ev.get("type")
-                    if ev_type == "proposals":
-                        filtered_items = _filter_proposals(ev.get("items") or [])
-                        for prop in filtered_items:
-                            await asyncio.to_thread(_remember_proposal, owner_key, prop)
-                        yield format_sse_event({**ev, "items": filtered_items})
-                    elif ev_type == "done":
-                        if has_threads and ev.get("conversation_id"):
-                            conv_id = str(ev["conversation_id"])
-                            if hasattr(store, "update_thread_conversation_id"):
-                                await asyncio.to_thread(
-                                    store.update_thread_conversation_id,
+                with suppress_feedback_scope(is_sample_user(user)):
+                    async for ev in runner.stream_turn(**stream_kwargs):
+                        ev_type = ev.get("type")
+                        if ev_type == "proposals":
+                            filtered_items = _filter_proposals(ev.get("items") or [])
+                            for prop in filtered_items:
+                                await asyncio.to_thread(_remember_proposal, owner_key, prop)
+                            yield format_sse_event({**ev, "items": filtered_items})
+                        elif ev_type == "done":
+                            if has_threads and ev.get("conversation_id"):
+                                conv_id = str(ev["conversation_id"])
+                                if hasattr(store, "update_thread_conversation_id"):
+                                    await asyncio.to_thread(
+                                        store.update_thread_conversation_id,
+                                        owner_key,
+                                        thread_id,
+                                        conv_id,
+                                    )
+                                elif hasattr(store, "update_thread"):
+                                    await asyncio.to_thread(
+                                        store.update_thread,
+                                        owner_key,
+                                        thread_id,
+                                        conversation_id=conv_id,
+                                    )
+
+                            raw_props = _filter_proposals(ev.get("proposals") or [])
+                            if raw_props and enrich_proposals is not None:
+                                enriched = await _call_offloaded(
+                                    enrich_proposals,
+                                    raw_props,
+                                    user,
+                                    request,
+                                    request=request,
+                                )
+                                final_props = list(enriched) if enriched is not None else raw_props
+                            else:
+                                final_props = raw_props
+
+                            clean_text = str(ev.get("clean_text") or ev.get("text") or "")
+                            steps = list(ev.get("steps") or [])
+                            used_model = str(ev.get("model") or model)
+                            usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+
+                            saved_msg = None
+                            persisted_props = final_props
+                            if has_threads:
+                                saved_msg = await asyncio.to_thread(
+                                    store.append_message,
                                     owner_key,
                                     thread_id,
-                                    conv_id,
+                                    role="assistant",
+                                    content=clean_text,
+                                    proposals=final_props,
+                                    tool_trace=steps,
+                                    model=used_model,
+                                    usage=usage,
                                 )
-                            elif hasattr(store, "update_thread"):
-                                await asyncio.to_thread(
-                                    store.update_thread,
-                                    owner_key,
-                                    thread_id,
-                                    conversation_id=conv_id,
+                                if isinstance(saved_msg, Mapping) and isinstance(saved_msg.get("proposals"), list):
+                                    persisted_props = list(saved_msg["proposals"])
+                                for prop in persisted_props:
+                                    if isinstance(prop, Mapping):
+                                        _cache_proposal(owner_key, prop)
+                            else:
+                                for prop in final_props:
+                                    if isinstance(prop, Mapping):
+                                        await asyncio.to_thread(_remember_proposal, owner_key, prop)
+
+                            if usage and record_usage is not None:
+                                ev_auth_mode = str(ev.get("auth_mode") or _resolve_auth_mode(user))
+                                await _call_offloaded(
+                                    record_usage,
+                                    user,
+                                    used_model,
+                                    usage,
+                                    request,
+                                    request=request,
+                                    auth_mode=ev_auth_mode,
+                                    body=body,
                                 )
 
-                        raw_props = _filter_proposals(ev.get("proposals") or [])
-                        if raw_props and enrich_proposals is not None:
-                            enriched = await _call_offloaded(
-                                enrich_proposals,
-                                raw_props,
-                                user,
-                                request,
-                                request=request,
-                            )
-                            final_props = list(enriched) if enriched is not None else raw_props
+                            done_ev: dict[str, Any] = {
+                                **ev,
+                                "clean_text": clean_text,
+                                "proposals": persisted_props,
+                            }
+                            if has_threads:
+                                refreshed = await asyncio.to_thread(_get_existing_thread, owner_key, thread_id)
+                                done_ev["thread"] = refreshed if refreshed is not None else thread
+                                done_ev["message"] = saved_msg
+                            if prep_extra_done_data:
+                                done_ev.update(prep_extra_done_data)
+                            if on_turn_done is not None:
+                                extra_done = await _call_offloaded(
+                                    on_turn_done,
+                                    user,
+                                    body,
+                                    done_ev,
+                                    done_ev.get("thread"),
+                                    workspace_dir,
+                                    request,
+                                    request=request,
+                                )
+                                if isinstance(extra_done, Mapping):
+                                    done_ev.update(dict(extra_done))
+                            yield format_sse_event(done_ev)
                         else:
-                            final_props = raw_props
-
-                        clean_text = str(ev.get("clean_text") or ev.get("text") or "")
-                        steps = list(ev.get("steps") or [])
-                        used_model = str(ev.get("model") or model)
-                        usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
-
-                        saved_msg = None
-                        persisted_props = final_props
-                        if has_threads:
-                            saved_msg = await asyncio.to_thread(
-                                store.append_message,
-                                owner_key,
-                                thread_id,
-                                role="assistant",
-                                content=clean_text,
-                                proposals=final_props,
-                                tool_trace=steps,
-                                model=used_model,
-                                usage=usage,
-                            )
-                            if isinstance(saved_msg, Mapping) and isinstance(saved_msg.get("proposals"), list):
-                                persisted_props = list(saved_msg["proposals"])
-                            for prop in persisted_props:
-                                if isinstance(prop, Mapping):
-                                    _cache_proposal(owner_key, prop)
-                        else:
-                            for prop in final_props:
-                                if isinstance(prop, Mapping):
-                                    await asyncio.to_thread(_remember_proposal, owner_key, prop)
-
-                        if usage and record_usage is not None:
-                            ev_auth_mode = str(ev.get("auth_mode") or _resolve_auth_mode(user))
-                            await _call_offloaded(
-                                record_usage,
-                                user,
-                                used_model,
-                                usage,
-                                request,
-                                request=request,
-                                auth_mode=ev_auth_mode,
-                                body=body,
-                            )
-
-                        done_ev: dict[str, Any] = {
-                            **ev,
-                            "clean_text": clean_text,
-                            "proposals": persisted_props,
-                        }
-                        if has_threads:
-                            refreshed = await asyncio.to_thread(_get_existing_thread, owner_key, thread_id)
-                            done_ev["thread"] = refreshed if refreshed is not None else thread
-                            done_ev["message"] = saved_msg
-                        if prep_extra_done_data:
-                            done_ev.update(prep_extra_done_data)
-                        if on_turn_done is not None:
-                            extra_done = await _call_offloaded(
-                                on_turn_done,
-                                user,
-                                body,
-                                done_ev,
-                                done_ev.get("thread"),
-                                workspace_dir,
-                                request,
-                                request=request,
-                            )
-                            if isinstance(extra_done, Mapping):
-                                done_ev.update(dict(extra_done))
-                        yield format_sse_event(done_ev)
-                    else:
-                        yield format_sse_event(ev)
+                            yield format_sse_event(ev)
             except Exception as exc:  # noqa: BLE001
                 yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
 
@@ -2151,7 +2606,7 @@ def register_settings_routes(
             "custom_prompt": {
                 "exists": prompt_exists,
                 "content": prompt_content,
-                "editable": bool(allow_admin_prompt_edit),
+                "editable": bool(allow_admin_prompt_edit) and not is_sample_user(user),
                 "max_length": _MAX_CUSTOM_PROMPT_LEN,
             },
             "custom_hooks": hooks,
@@ -2390,6 +2845,11 @@ def register_settings_routes(
     ) -> JSONResponse:
         if not _user_is_admin(user):
             raise HTTPException(status_code=403, detail="Admin access required.")
+        if is_sample_user(user):
+            raise HTTPException(
+                status_code=403,
+                detail="System prompt cannot be edited from a Sample Workspace.",
+            )
         if not allow_admin_prompt_edit:
             raise HTTPException(status_code=403, detail="Custom prompt editing is disabled.")
         if data_dir is None:

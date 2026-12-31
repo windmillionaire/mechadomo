@@ -8,6 +8,7 @@ import {
   renderVmStatusBadge,
   setCountPill,
   showToast,
+  tbIcon,
 } from "./portal_common.js";
 
 const APP_ACCENT_VARS = /** @type {const} */ (["--app-accent-light", "--app-accent-dark"]);
@@ -68,6 +69,35 @@ function stopPolling() {
 function getRequestedNextKey() {
   const params = new URLSearchParams(window.location.search);
   return (params.get("next") || "").trim().toLowerCase();
+}
+
+function getRequestedSampleParams() {
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get("sample") || "").trim().toLowerCase();
+  const enabled = raw === "1" || raw === "true" || raw === "yes";
+  const rawRole = (params.get("role") || "member").trim().toLowerCase();
+  const role = rawRole === "admin" ? "admin" : "member";
+  const scenario = (params.get("scenario") || "").trim().toLowerCase();
+  return { enabled, role, scenario };
+}
+
+function supportsSampleWorkspace(appKey) {
+  if (!state.session?.is_super_admin) return false;
+  const meta =
+    state.session?.catalog_apps?.[appKey] || state.publicConfig?.catalog_apps?.[appKey] || null;
+  return Boolean(meta?.sample_workspace);
+}
+
+async function requestSampleLaunchUrl(appKey, { role = "member", scenario = "" } = {}) {
+  const resp = await apiFetch("/api/sample-launch", {
+    method: "POST",
+    body: JSON.stringify({ app_key: appKey, role, scenario }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data?.launch_url) {
+    throw new Error(data?.detail || "Could not prepare sample workspace link.");
+  }
+  return String(data.launch_url);
 }
 
 const signIn = createPortalSignIn({
@@ -204,7 +234,38 @@ function renderAppList() {
       }
     });
 
-    actions.append(badge, actionBtn);
+    actions.append(badge);
+    if (supportsSampleWorkspace(app.key)) {
+      const sampleBtn = document.createElement("button");
+      sampleBtn.type = "button";
+      sampleBtn.className = "btn btn-sm";
+      sampleBtn.setAttribute("aria-label", `Open ${app.name} sample workspace`);
+      sampleBtn.append(tbIcon("flask", "sm"));
+      const sampleText = document.createElement("span");
+      sampleText.textContent = "Sample";
+      sampleBtn.append(sampleText);
+      sampleBtn.addEventListener("click", async () => {
+        if (state.status.apps?.[app.key]?.healthy) {
+          sampleBtn.disabled = true;
+          try {
+            const launchUrl = await requestSampleLaunchUrl(app.key, { role: "member" });
+            window.location.assign(launchUrl);
+          } catch (err) {
+            sampleBtn.disabled = false;
+            showToast(err instanceof Error ? err.message : "Could not launch sample workspace.", {
+              tone: "danger",
+            });
+          }
+        } else {
+          startWakeAndRedirect(app, {
+            allowBackToChooser: true,
+            sampleLaunch: { role: "member", scenario: "" },
+          });
+        }
+      });
+      actions.append(sampleBtn);
+    }
+    actions.append(actionBtn);
     li.append(main, actions);
     els.appList.append(li);
   }
@@ -240,12 +301,13 @@ async function refreshChooserStatus({ scheduleNext = false } = {}) {
   }
 }
 
-async function startWakeAndRedirect(app, { allowBackToChooser }) {
+async function startWakeAndRedirect(app, { allowBackToChooser, sampleLaunch = null }) {
   stopPolling();
   state.wakingTarget = app;
   showView("waking");
-  document.title = `Opening ${app.name} | ${state.publicConfig.hub_title}`;
-  els.wakingTitle.textContent = `Opening ${app.name}`;
+  const titleSuffix = sampleLaunch ? " (Sample)" : "";
+  document.title = `Opening ${app.name}${titleSuffix} | ${state.publicConfig.hub_title}`;
+  els.wakingTitle.textContent = `Opening ${app.name}${titleSuffix}`;
   els.wakingMessage.textContent = "Checking server status…";
   els.wakingError.hidden = true;
   els.wakingProgress.hidden = false;
@@ -261,6 +323,13 @@ async function startWakeAndRedirect(app, { allowBackToChooser }) {
       const status = await fetchStatus();
       if (!status) return;
       if (status.apps?.[app.key]?.healthy) {
+        if (sampleLaunch) {
+          els.wakingMessage.textContent = "Preparing sample workspace…";
+          const launchUrl = await requestSampleLaunchUrl(app.key, sampleLaunch);
+          announce(`${app.name} sample workspace is ready. Redirecting.`, els.announcer);
+          window.location.replace(launchUrl);
+          return;
+        }
         els.wakingMessage.textContent = "Ready. Redirecting…";
         announce(`${app.name} is ready. Redirecting.`, els.announcer);
         window.location.replace(app.url);
@@ -313,9 +382,21 @@ async function showChooser() {
 async function routeAuthenticatedUser() {
   const { apps, is_super_admin: isSuperAdmin } = state.session;
   const nextKey = getRequestedNextKey();
+  const sampleParams = getRequestedSampleParams();
   const canShowChooser = isSuperAdmin || apps.length !== 1;
 
   if (nextKey) {
+    if (sampleParams.enabled && isSuperAdmin) {
+      const allApps = Array.isArray(state.session.all_apps) ? state.session.all_apps : apps;
+      const requestedSample = allApps.find((a) => a.key === nextKey);
+      if (requestedSample) {
+        await startWakeAndRedirect(requestedSample, {
+          allowBackToChooser: true,
+          sampleLaunch: { role: sampleParams.role, scenario: sampleParams.scenario },
+        });
+        return;
+      }
+    }
     const requested = apps.find((a) => a.key === nextKey);
     if (requested) {
       await startWakeAndRedirect(requested, { allowBackToChooser: canShowChooser });
@@ -334,6 +415,9 @@ async function routeAuthenticatedUser() {
 els.wakingBackBtn.addEventListener("click", () => {
   const cleanUrl = new URL(window.location.href);
   cleanUrl.searchParams.delete("next");
+  cleanUrl.searchParams.delete("sample");
+  cleanUrl.searchParams.delete("role");
+  cleanUrl.searchParams.delete("scenario");
   window.history.replaceState({}, "", cleanUrl.pathname);
   showChooser();
 });

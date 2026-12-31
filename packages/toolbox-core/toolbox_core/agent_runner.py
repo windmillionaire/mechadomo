@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import errno
 import inspect
 import json
@@ -25,7 +26,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -53,6 +54,21 @@ from toolbox_core.sandbox import (
 )
 
 logger = logging.getLogger("toolbox_core.agent_runner")
+
+_SUPPRESS_FEEDBACK: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "toolbox_suppress_feedback",
+    default=False,
+)
+
+
+@contextlib.contextmanager
+def suppress_feedback_scope(enabled: bool = True) -> Generator[None, None, None]:
+    """Temporarily suppress agent feedback outbox capture in the current async/thread context."""
+    token = _SUPPRESS_FEEDBACK.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _SUPPRESS_FEEDBACK.reset(token)
 
 CANONICAL_SSE_EVENTS: frozenset[str] = frozenset(
     {
@@ -1259,7 +1275,7 @@ class ToolboxAgentRunner:
         created_env_files: list[Path] = []
         egress_proxy: SandboxEgressProxy | None = None
         turn_completed = False
-        fb_mod = self._get_feedback_module()
+        fb_mod = None if _SUPPRESS_FEEDBACK.get() else self._get_feedback_module()
         feedback_dir: Path | None = None
         feedback_ingested = False
         resolved_model = model or (DEFAULT_GEMINI_MODEL if effective_backend == "gemini_api" else "")

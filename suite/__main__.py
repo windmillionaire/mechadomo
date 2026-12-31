@@ -53,7 +53,12 @@ from suite.dev_tools import (
     run_wake_setup,
 )
 from suite.doctor import run_doctor
-from suite.feedback import VALID_STATUSES, list_feedback, resolve_feedback
+from suite.feedback import (
+    VALID_STATUSES,
+    download_feedback_attachments,
+    list_feedback,
+    resolve_feedback,
+)
 from suite.process_ctl import (
     logs_app,
     reload_apps,
@@ -118,7 +123,7 @@ _DEFAULT_NESTED_ACTIONS: dict[str, tuple[str, frozenset[str], frozenset[str]]] =
     ),
     "feedback": (
         "list",
-        frozenset({"list", "resolve"}),
+        frozenset({"list", "resolve", "download"}),
         frozenset({"--app", "--status", "--category", "--trigger", "--limit"}),
     ),
     "deploy": (
@@ -1169,6 +1174,24 @@ def _build_parser() -> _JSONArgumentParser:
         help="Force updating the local feedback store instead of Wake Hub.",
     )
 
+    p_fb_download = fb_sub.add_parser(
+        "download",
+        parents=[json_parent],
+        help="Download screenshot attachments for a feedback item.",
+    )
+    p_fb_download.add_argument("item_id", help="Feedback item ID (e.g. fb_...).")
+    p_fb_download.add_argument(
+        "--out-dir",
+        default="",
+        help="Directory to save screenshots (default: .setup/feedback-attachments/<item_id>).",
+    )
+    p_fb_download.add_argument(
+        "--local",
+        action="store_true",
+        default=False,
+        help="Force reading from the local feedback store instead of Wake Hub.",
+    )
+
     return parser
 
 
@@ -1425,7 +1448,14 @@ def _print_feedback_list_human(payload: dict[str, Any]) -> None:
     local_queued = payload.get("local_outbox_queued") or []
     print(f"Mechadomo Feedback ({source}) — {len(items)} item(s)")
     for item in items:
-        trig = " [User Request]" if item.get("trigger") == "user_request" else ""
+        trig_val = item.get("trigger")
+        trig = (
+            " [Manual]"
+            if trig_val == "manual"
+            else " [User Request]"
+            if trig_val == "user_request"
+            else ""
+        )
         occ = f" ({item['occurrences']}x)" if int(item.get("occurrences") or 1) > 1 else ""
         item_id = item.get("id", "")
         id_prefix = f"{item_id} " if item_id else ""
@@ -1440,6 +1470,15 @@ def _print_feedback_list_human(payload: dict[str, Any]) -> None:
             print(f"      Suggestion:   {item['suggested_fix']}")
         if item.get("admin_notes"):
             print(f"      Notes:        {item['admin_notes']}")
+        atts = item.get("attachments") or []
+        if atts:
+            summary = ", ".join(
+                f"{a.get('filename', a.get('id', 'image'))} ({max(1, round(int(a.get('size_bytes') or 0) / 1024))} KB)"
+                for a in atts
+            )
+            print(f"      Screenshots:  {summary}")
+            if item_id:
+                print(f"                    -> ./setup.sh feedback download {item_id}")
     if local_queued:
         outbox_dir = payload.get("outbox_dir", "")
         print(f"\nLocal outbox (pending sync): {len(local_queued)} item(s) in {outbox_dir}")
@@ -1453,6 +1492,17 @@ def _print_feedback_resolve_human(payload: dict[str, Any]) -> None:
     )
     if item.get("admin_notes"):
         print(f"  Notes: {item['admin_notes']}")
+
+
+def _print_feedback_download_human(payload: dict[str, Any]) -> None:
+    files = payload.get("files") or []
+    item_id = payload.get("item_id", "")
+    if not files:
+        print(f"No screenshots attached to {item_id}.")
+        return
+    print(f"[OK] Downloaded {len(files)} screenshot(s) for {item_id} -> {payload.get('out_dir', '')}")
+    for entry in files:
+        print(f"  - {entry.get('path')} ({max(1, round(int(entry.get('size_bytes') or 0) / 1024))} KB)")
 
 
 def _print_secrets_human(action: str, payload: dict[str, Any]) -> None:
@@ -2114,6 +2164,15 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
                 sync_token=tok_override,
             )
             return _status_to_exit_code(payload), payload, False
+        if args.feedback_action == "download":
+            payload = download_feedback_attachments(
+                root,
+                args.item_id,
+                out_dir=args.out_dir or None,
+                hub_url=hub_override,
+                sync_token=tok_override,
+            )
+            return _status_to_exit_code(payload), payload, False
         if args.limit < 0:
             raise ValueError("--limit must be 0 or greater.")
         payload = list_feedback(
@@ -2150,6 +2209,8 @@ def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
     elif cmd == "feedback":
         if args.feedback_action == "resolve":
             _print_feedback_resolve_human(payload)
+        elif args.feedback_action == "download":
+            _print_feedback_download_human(payload)
         else:
             _print_feedback_list_human(payload)
     elif cmd in {

@@ -246,3 +246,91 @@ def test_portal_overlay_never_imports_old_roles_on_a_fresh_host(
     assert result["ok"]
     assert result["restored_overlay"]["allowlists_skipped"] == "managed_by_wake_portal"
     assert not destination.exists()
+
+
+def test_sync_writes_sample_launch_key_and_super_admins_and_backup_excludes_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import urllib.request
+
+    from host.allowlist_sync import (
+        SAMPLE_LAUNCH_KEY_FILENAME,
+        SUPER_ADMINS_FILENAME,
+        derive_sample_launch_key,
+        sync_allowlists,
+    )
+    from suite.backup import run_backup
+    from toolbox_core.sample_workspace import derive_sample_launch_key as core_derive
+
+    class _FakeResp:
+        def __init__(self, status: int, body: bytes, etag: str = '"e1"') -> None:
+            self.status = status
+            self._body = body
+            self.headers = {"ETag": etag}
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    payload = {
+        "updated_at": "2026-12-31T00:00:00Z",
+        "super_admins": ["Super@Example.com"],
+        "apps": {
+            "decisions": {"admins": ["admin@example.com"], "members": ["kid@example.com"]},
+        },
+    }
+    calls = {"n": 0}
+
+    def _fake_urlopen(req: Any, timeout: float = 10.0) -> _FakeResp:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeResp(200, json.dumps(payload).encode("utf-8"), etag='"e1"')
+        return _FakeResp(304, b"", etag='"e1"')
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    out_dir = tmp_path / "allowlists"
+    res1 = sync_allowlists(
+        hub_url="https://wake.example.com",
+        sync_token="sync-secret-xyz",
+        output_dir=out_dir,
+    )
+    assert res1["status"] == "updated"
+
+    key_file = out_dir / SAMPLE_LAUNCH_KEY_FILENAME
+    super_file = out_dir / SUPER_ADMINS_FILENAME
+    assert key_file.is_file()
+    assert super_file.is_file()
+    expected_key = derive_sample_launch_key("sync-secret-xyz")
+    assert expected_key == core_derive("sync-secret-xyz")
+    assert key_file.read_text(encoding="utf-8").strip() == expected_key
+    assert json.loads(super_file.read_text(encoding="utf-8"))["super_admins"] == ["super@example.com"]
+
+    # Deleting .sample-launch.key and syncing a 304 still recreates the derived key
+    key_file.unlink()
+    res2 = sync_allowlists(
+        hub_url="https://wake.example.com",
+        sync_token="sync-secret-xyz",
+        output_dir=out_dir,
+    )
+    assert res2["status"] == "unchanged"
+    assert key_file.read_text(encoding="utf-8").strip() == expected_key
+
+    # Backup overlay MUST NEVER copy .sample-launch.key or .super-admins.json
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    (repo / "apps/decisions").mkdir(parents=True)
+    (repo / "catalog.json").write_bytes((Path(__file__).resolve().parents[1] / "catalog.json").read_bytes())
+    (repo / "apps/decisions/.env").write_text(f"ALLOWLIST_FILE={out_dir / 'decisions.json'}\n")
+    backup_dir = tmp_path / "backup"
+    run_backup(repo, backend="local", target=str(backup_dir), apps=["decisions"])
+
+    copied_files = [p.name for p in backup_dir.rglob("*") if p.is_file()]
+    assert SAMPLE_LAUNCH_KEY_FILENAME not in copied_files
+    assert SUPER_ADMINS_FILENAME not in copied_files
+

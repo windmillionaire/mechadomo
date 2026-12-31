@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -97,6 +98,7 @@ def _atomic_write_bytes(target: Path, payload: bytes, *, prefix: str) -> None:
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EVENT_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{4,80}$")
+ATTACHMENT_ID_RE = re.compile(r"^att_[a-f0-9]{16}$")
 
 VALID_CATEGORIES = (
     "missing_tool",
@@ -106,12 +108,26 @@ VALID_CATEGORIES = (
     "prompt_or_context",
 )
 VALID_SEVERITIES = ("low", "medium", "high")
-VALID_TRIGGERS = ("agent_observation", "user_request")
+VALID_TRIGGERS = ("agent_observation", "user_request", "manual")
 VALID_STATUSES = ("new", "triaged", "planned", "done", "wontfix")
+
+ALLOWED_ATTACHMENT_TYPES: dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+MAX_ATTACHMENTS_PER_ITEM = 4
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+MAX_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024
+_MAX_ATTACHMENT_B64_CHARS = ((MAX_ATTACHMENT_BYTES * 4) // 3) + 256
+_DATA_URL_PREFIX_RE = re.compile(r"^data:[^;,]+;base64,", re.IGNORECASE)
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 
 _SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2}
 OPEN_STATUSES = frozenset({"new", "triaged", "planned"})
 MERGEABLE_STATUSES = frozenset({"new", "triaged", "planned"})
+USER_INITIATED_TRIGGERS = frozenset({"user_request", "manual"})
 MAX_ITEMS = 1000
 MAX_SEEN_IDS_PER_ITEM = 50
 INTERNAL_ADMIN_NOTES_MAX_LEN = 1000
@@ -150,6 +166,146 @@ def compute_fingerprint(app_key: str, category: str, title: str) -> str:
     norm_title = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
     digest = hashlib.sha256(f"{app_key}|{category}|{norm_title}".encode()).hexdigest()
     return digest[:16]
+
+
+def detect_image_type(raw: bytes) -> tuple[str, str] | None:
+    """Detect allowed raster image types from magic bytes (strictly excludes SVG/HTML)."""
+    if len(raw) >= 8 and raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", "png")
+    if len(raw) >= 3 and raw.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", "jpg")
+    if len(raw) >= 6 and (raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a")):
+        return ("image/gif", "gif")
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ("image/webp", "webp")
+    return None
+
+
+def _sanitize_attachment_filename(raw_name: Any, ext: str) -> str:
+    base = Path(str(raw_name or "")).name
+    base = _CTRL_RE.sub("", base).strip()
+    base = _SAFE_FILENAME_RE.sub("-", base)
+    base = re.sub(r"\s+", "-", base)
+    base = re.sub(r"-{2,}", "-", base).strip(".- ")
+    stem = Path(base).stem if base else ""
+    stem = stem.strip(".- ")
+    if not stem:
+        stem = "screenshot"
+    max_stem = max(1, 72 - len(ext) - 1)
+    if len(stem) > max_stem:
+        stem = stem[:max_stem].rstrip(".- ") or "screenshot"
+    return f"{stem}.{ext}"
+
+
+def _derive_manual_title(detail: str, *, attachment_count: int) -> str:
+    first_line = ""
+    for line in detail.splitlines():
+        cleaned = line.strip()
+        if cleaned:
+            first_line = cleaned
+            break
+    if not first_line:
+        return "Screenshot issue" if attachment_count == 1 else f"Screenshot issue ({attachment_count})"
+    if len(first_line) <= 84:
+        return first_line
+    cut = first_line[:83].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    if len(cut) < 20:
+        cut = first_line[:83].rstrip()
+    return cut + "…"
+
+
+def _decode_incoming_attachments(raw_list: Any) -> list[tuple[dict[str, Any], bytes]]:
+    if raw_list is None:
+        return []
+    if not isinstance(raw_list, list):
+        raise FeedbackValidationError("'attachments' must be a list.")
+    if len(raw_list) > MAX_ATTACHMENTS_PER_ITEM:
+        raise FeedbackValidationError(
+            f"At most {MAX_ATTACHMENTS_PER_ITEM} screenshots per issue."
+        )
+
+    decoded: list[tuple[dict[str, Any], bytes]] = []
+    total_bytes = 0
+    now_iso = _utc_now_iso()
+
+    for idx, entry in enumerate(raw_list):
+        if not isinstance(entry, dict):
+            raise FeedbackValidationError("Each attachment must be an object.")
+        raw_b64 = str(entry.get("data_base64") or "").strip()
+        if not raw_b64:
+            raise FeedbackValidationError(f"Attachment #{idx + 1} is empty.")
+        raw_b64 = _DATA_URL_PREFIX_RE.sub("", raw_b64, count=1)
+        raw_b64 = re.sub(r"\s+", "", raw_b64)
+        if len(raw_b64) > _MAX_ATTACHMENT_B64_CHARS:
+            raise FeedbackValidationError(
+                f"Attachment #{idx + 1} exceeds the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit."
+            )
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception as exc:
+            raise FeedbackValidationError(f"Attachment #{idx + 1} is not valid base64 data.") from exc
+        if not raw_bytes:
+            raise FeedbackValidationError(f"Attachment #{idx + 1} is empty.")
+        if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+            raise FeedbackValidationError(
+                f"Attachment #{idx + 1} exceeds the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit."
+            )
+        total_bytes += len(raw_bytes)
+        if total_bytes > MAX_TOTAL_ATTACHMENT_BYTES:
+            raise FeedbackValidationError(
+                f"Total attachment size exceeds {MAX_TOTAL_ATTACHMENT_BYTES // (1024 * 1024)} MB."
+            )
+
+        detected = detect_image_type(raw_bytes)
+        if detected is None:
+            raise FeedbackValidationError(
+                "Unsupported image format. Use PNG, JPEG, WebP, or GIF screenshots."
+            )
+        mime, ext = detected
+        att_id = f"att_{secrets.token_hex(8)}"
+        filename = _sanitize_attachment_filename(entry.get("filename"), ext)
+        meta = {
+            "id": att_id,
+            "filename": filename,
+            "content_type": mime,
+            "size_bytes": len(raw_bytes),
+            "created_at": now_iso,
+        }
+        decoded.append((meta, raw_bytes))
+
+    return decoded
+
+
+def _normalize_stored_attachments(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        att_id = str(entry.get("id") or "").strip()
+        mime = str(entry.get("content_type") or "").strip().lower()
+        ext = ALLOWED_ATTACHMENT_TYPES.get(mime)
+        if not ATTACHMENT_ID_RE.match(att_id) or not ext or att_id in seen:
+            continue
+        seen.add(att_id)
+        try:
+            size_bytes = max(0, int(entry.get("size_bytes") or 0))
+        except (TypeError, ValueError):
+            size_bytes = 0
+        out.append(
+            {
+                "id": att_id,
+                "filename": _sanitize_attachment_filename(entry.get("filename"), ext),
+                "content_type": mime,
+                "size_bytes": size_bytes,
+                "created_at": str(entry.get("created_at") or "")[:32],
+            }
+        )
+        if len(out) >= MAX_ATTACHMENTS_PER_ITEM:
+            break
+    return out
 
 
 def _default_doc() -> dict[str, Any]:
@@ -296,6 +452,7 @@ def _normalize_stored_item(raw: Any) -> dict[str, Any] | None:
         "last_seen_at": last_seen_at,
         "updated_at": updated_at,
         "meta": _sanitize_meta(raw.get("meta")),
+        "attachments": _normalize_stored_attachments(raw.get("attachments")),
     }
 
 
@@ -303,9 +460,9 @@ def _public_item(item: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in item.items() if k != "seen_event_ids"}
 
 
-def _trim_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _trim_items(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if len(items) <= MAX_ITEMS:
-        return items
+        return items, []
     # Keep all open items first, then newest closed items up to MAX_ITEMS
     open_items = [it for it in items if it["status"] in OPEN_STATUSES]
     closed_items = [it for it in items if it["status"] not in OPEN_STATUSES]
@@ -315,7 +472,9 @@ def _trim_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if len(combined) > MAX_ITEMS:
         combined.sort(key=lambda x: x.get("last_seen_at", ""), reverse=True)
         combined = combined[:MAX_ITEMS]
-    return combined
+    kept_ids = {it["id"] for it in combined}
+    dropped = [it for it in items if it["id"] not in kept_ids]
+    return combined, dropped
 
 
 @dataclass(frozen=True)
@@ -338,7 +497,7 @@ class FeedbackSnapshot:
                 new_count += 1
             if st in OPEN_STATUSES:
                 open_count += 1
-                if item.get("trigger") == "user_request":
+                if item.get("trigger") in USER_INITIATED_TRIGGERS:
                     user_req_open += 1
         return {
             "new": new_count,
@@ -410,7 +569,7 @@ class FeedbackStore:
         self._seq += 1
         return self._seq
 
-    def _get_gcs_blob(self) -> Any:
+    def _get_gcs_client(self) -> Any:
         client = self._gcs_client
         if client is None:
             with self._client_lock:
@@ -420,7 +579,90 @@ class FeedbackStore:
 
                     client = storage.Client()
                     self._gcs_client = client
-        return client.bucket(self._gcs_bucket).blob(self._gcs_object)
+        return client
+
+    def _get_gcs_blob(self) -> Any:
+        return self._get_gcs_client().bucket(self._gcs_bucket).blob(self._gcs_object)
+
+    def _get_gcs_attachment_blob(self, blob_name: str) -> Any:
+        return self._get_gcs_client().bucket(self._gcs_bucket).blob(blob_name)
+
+    def _attachment_blob_name(self, att_id: str, content_type: str) -> str:
+        ext = ALLOWED_ATTACHMENT_TYPES.get(content_type)
+        if not ATTACHMENT_ID_RE.match(att_id) or not ext:
+            raise FeedbackValidationError("Invalid attachment reference.")
+        if "/" in self._gcs_object:
+            parent = self._gcs_object.rsplit("/", 1)[0].strip("/")
+            prefix = f"{parent}/feedback-attachments" if parent else "feedback-attachments"
+        else:
+            prefix = "feedback-attachments"
+        return f"{prefix}/{att_id}.{ext}"
+
+    def _local_attachment_path(self, att_id: str, content_type: str) -> Path:
+        ext = ALLOWED_ATTACHMENT_TYPES.get(content_type)
+        if not ATTACHMENT_ID_RE.match(att_id) or not ext:
+            raise FeedbackValidationError("Invalid attachment reference.")
+        assert self._local_path is not None
+        return self._local_path.parent / "feedback-attachments" / f"{att_id}.{ext}"
+
+    def _write_attachment_bytes(self, att_meta: dict[str, Any], raw_bytes: bytes) -> None:
+        att_id = att_meta["id"]
+        mime = att_meta["content_type"]
+        if self._gcs_bucket:
+            blob_name = self._attachment_blob_name(att_id, mime)
+            blob = self._get_gcs_attachment_blob(blob_name)
+            blob.upload_from_string(raw_bytes, content_type=mime)
+            return
+        path = self._local_attachment_path(att_id, mime)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        _atomic_write_bytes(path, raw_bytes, prefix=".att.")
+
+    def _read_attachment_bytes(self, att_meta: dict[str, Any]) -> bytes | None:
+        att_id = att_meta["id"]
+        mime = att_meta["content_type"]
+        if self._gcs_bucket:
+            blob_name = self._attachment_blob_name(att_id, mime)
+            blob = self._get_gcs_attachment_blob(blob_name)
+            try:
+                return bytes(blob.download_as_bytes())
+            except Exception as exc:
+                if _is_not_found(exc):
+                    return None
+                raise
+        path = self._local_attachment_path(att_id, mime)
+        if not path.is_file():
+            return None
+        return path.read_bytes()
+
+    def _delete_attachment_bytes(self, att_meta: dict[str, Any]) -> None:
+        att_id = att_meta.get("id", "")
+        mime = att_meta.get("content_type", "")
+        if not ATTACHMENT_ID_RE.match(att_id) or mime not in ALLOWED_ATTACHMENT_TYPES:
+            return
+        try:
+            if self._gcs_bucket:
+                blob_name = self._attachment_blob_name(att_id, mime)
+                blob = self._get_gcs_attachment_blob(blob_name)
+                try:
+                    blob.delete()
+                except Exception as exc:
+                    if not _is_not_found(exc):
+                        raise
+                return
+            if self._local_path is None:
+                return
+            path = self._local_attachment_path(att_id, mime)
+            path.unlink(missing_ok=True)
+        except Exception:
+            logger.warning("Failed to delete feedback attachment %s", att_id, exc_info=True)
+
+    def _cleanup_attachments(self, attachments: list[dict[str, Any]]) -> None:
+        for att in attachments:
+            self._delete_attachment_bytes(att)
 
     def _parse_doc(self, raw_bytes: bytes) -> dict[str, Any]:
         parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -464,7 +706,8 @@ class FeedbackStore:
         return FeedbackSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
 
     def _write_doc(self, doc: dict[str, Any], expected_generation: str) -> FeedbackSnapshot:
-        doc["items"] = _trim_items(doc["items"])
+        kept, dropped = _trim_items(doc["items"])
+        doc["items"] = kept
         doc["items"].sort(key=lambda x: x.get("last_seen_at", ""), reverse=True)
         doc["updated_at"] = _utc_now_iso()
         payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -495,6 +738,10 @@ class FeedbackStore:
                 self._cached = snap
                 self._cached_at = time.monotonic()
                 self._cached_from_seq = self._next_seq_locked()
+
+        for dropped_item in dropped:
+            self._cleanup_attachments(list(dropped_item.get("attachments") or []))
+
         return snap
 
     def _mutate_with_retry(self, mutator: Any) -> Any:
@@ -516,7 +763,17 @@ class FeedbackStore:
                     doc_copy = {
                         "version": snap.doc.get("version", 1),
                         "updated_at": snap.doc.get("updated_at", ""),
-                        "items": [dict(item) for item in snap.items],
+                        "items": [
+                            {
+                                **item,
+                                "seen_event_ids": list(item.get("seen_event_ids") or []),
+                                "meta": dict(item.get("meta") or {}),
+                                "attachments": [
+                                    dict(att) for att in (item.get("attachments") or [])
+                                ],
+                            }
+                            for item in snap.items
+                        ],
                     }
                     result, changed = mutator(doc_copy)
                     if not changed:
@@ -708,6 +965,7 @@ class FeedbackStore:
                         "last_seen_at": ev["created_at"],
                         "updated_at": now_iso,
                         "meta": ev["meta"],
+                        "attachments": [],
                     }
                     items.append(new_item)
                     open_by_fp[ev["fingerprint"]] = new_item
@@ -789,11 +1047,221 @@ class FeedbackStore:
 
         return self._mutate_with_retry(_apply)
 
+    def create_item(
+        self,
+        *,
+        app_key: str = "suite",
+        category: str = "bug_or_parser",
+        severity: str = "medium",
+        title: str = "",
+        detail: str = "",
+        admin_notes: str = "",
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        clean_app = str(app_key or "suite").strip().lower()
+        if not APP_KEY_RE.match(clean_app):
+            raise FeedbackValidationError(f"Invalid app_key: {clean_app!r}")
+
+        clean_cat = str(category or "bug_or_parser").strip().lower()
+        if clean_cat not in VALID_CATEGORIES:
+            raise FeedbackValidationError(f"Invalid category: {clean_cat!r}")
+
+        clean_sev = str(severity or "medium").strip().lower()
+        if clean_sev not in VALID_SEVERITIES:
+            raise FeedbackValidationError(f"Invalid severity: {clean_sev!r}")
+
+        clean_title = scrub_text(title, max_len=140)
+        clean_detail = scrub_text(detail, max_len=1600)
+        clean_notes = scrub_text(admin_notes, max_len=2000)
+        decoded_atts = _decode_incoming_attachments(attachments)
+
+        if not clean_title and not clean_detail and not decoded_atts:
+            raise FeedbackValidationError("Enter a note or attach at least one screenshot.")
+
+        if not clean_title:
+            clean_title = _derive_manual_title(clean_detail, attachment_count=len(decoded_atts))
+
+        if not clean_detail:
+            if clean_title and not (not detail and decoded_atts and clean_title.startswith("Screenshot issue")):
+                clean_detail = clean_title
+            else:
+                clean_detail = (
+                    "See attached screenshot."
+                    if len(decoded_atts) == 1
+                    else f"See {len(decoded_atts)} attached screenshots."
+                )
+
+        if len(clean_title) < 3:
+            if decoded_atts:
+                clean_title = (
+                    f"Screenshot issue: {clean_title}" if clean_title else "Screenshot issue"
+                )
+            else:
+                raise FeedbackValidationError("Enter at least 3 characters for the issue summary.")
+
+        uploaded_metas: list[dict[str, Any]] = []
+        try:
+            for meta, raw_bytes in decoded_atts:
+                self._write_attachment_bytes(meta, raw_bytes)
+                uploaded_metas.append(meta)
+
+            now_iso = _utc_now_iso()
+            item_id = f"fb_{secrets.token_hex(8)}"
+            new_item = {
+                "id": item_id,
+                "app_key": clean_app,
+                "category": clean_cat,
+                "severity": clean_sev,
+                "trigger": "manual",
+                "status": "new",
+                "title": clean_title,
+                "detail": clean_detail,
+                "user_context": "",
+                "suggested_fix": "",
+                "admin_notes": clean_notes,
+                "fingerprint": compute_fingerprint(clean_app, clean_cat, clean_title),
+                "occurrences": 1,
+                "seen_event_ids": [],
+                "created_at": now_iso,
+                "last_seen_at": now_iso,
+                "updated_at": now_iso,
+                "meta": {
+                    "model": "",
+                    "release": "wake-hub",
+                    "user_role": "admin",
+                    "active_tab": "",
+                },
+                "attachments": [dict(m) for m in uploaded_metas],
+            }
+
+            def _apply(doc: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+                doc["items"].append(dict(new_item))
+                return _public_item(new_item), True
+
+            return self._mutate_with_retry(_apply)
+        except BaseException:
+            if uploaded_metas:
+                self._cleanup_attachments(uploaded_metas)
+            raise
+
+    def get_attachment(self, item_id: str, attachment_id: str) -> tuple[dict[str, Any], bytes] | None:
+        if not ATTACHMENT_ID_RE.match(str(attachment_id or "").strip()):
+            return None
+
+        def _find(snap: FeedbackSnapshot) -> dict[str, Any] | None:
+            for item in snap.items:
+                if item["id"] != item_id:
+                    continue
+                for att in item.get("attachments") or []:
+                    if att.get("id") == attachment_id:
+                        return dict(att)
+            return None
+
+        att_meta = _find(self.load())
+        if att_meta is None:
+            att_meta = _find(self.load(force_refresh=True))
+        if att_meta is None:
+            return None
+        raw_bytes = self._read_attachment_bytes(att_meta)
+        if raw_bytes is None:
+            return None
+        return att_meta, raw_bytes
+
+    def add_attachments(
+        self,
+        item_id: str,
+        raw_attachments: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        decoded_atts = _decode_incoming_attachments(raw_attachments)
+        if not decoded_atts:
+            raise FeedbackValidationError("Attach at least one screenshot.")
+
+        snap = self.load(force_refresh=True)
+        existing_item = next((it for it in snap.items if it["id"] == item_id), None)
+        if existing_item is None:
+            return None
+        existing_count = len(existing_item.get("attachments") or [])
+        if existing_count + len(decoded_atts) > MAX_ATTACHMENTS_PER_ITEM:
+            raise FeedbackValidationError(
+                f"At most {MAX_ATTACHMENTS_PER_ITEM} screenshots per issue."
+            )
+
+        uploaded_metas: list[dict[str, Any]] = []
+        try:
+            for meta, raw_bytes in decoded_atts:
+                self._write_attachment_bytes(meta, raw_bytes)
+                uploaded_metas.append(meta)
+
+            def _apply(doc: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+                for item in doc["items"]:
+                    if item["id"] != item_id:
+                        continue
+                    current = list(item.get("attachments") or [])
+                    if len(current) + len(uploaded_metas) > MAX_ATTACHMENTS_PER_ITEM:
+                        raise FeedbackValidationError(
+                            f"At most {MAX_ATTACHMENTS_PER_ITEM} screenshots per issue."
+                        )
+                    item["attachments"] = current + [dict(m) for m in uploaded_metas]
+                    item["updated_at"] = _utc_now_iso()
+                    return _public_item(item), True
+                return None, False
+
+            updated = self._mutate_with_retry(_apply)
+            if updated is None:
+                self._cleanup_attachments(uploaded_metas)
+            return updated
+        except BaseException:
+            if uploaded_metas:
+                self._cleanup_attachments(uploaded_metas)
+            raise
+
+    def delete_attachment(self, item_id: str, attachment_id: str) -> dict[str, Any] | None:
+        if not ATTACHMENT_ID_RE.match(str(attachment_id or "").strip()):
+            return None
+
+        removed_meta: list[dict[str, Any]] = []
+
+        def _apply(doc: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+            removed_meta.clear()
+            for item in doc["items"]:
+                if item["id"] != item_id:
+                    continue
+                current = list(item.get("attachments") or [])
+                kept: list[dict[str, Any]] = []
+                for att in current:
+                    if att.get("id") == attachment_id:
+                        removed_meta.append(dict(att))
+                    else:
+                        kept.append(att)
+                if not removed_meta:
+                    return None, False
+                item["attachments"] = kept
+                item["updated_at"] = _utc_now_iso()
+                return _public_item(item), True
+            return None, False
+
+        updated = self._mutate_with_retry(_apply)
+        if updated is not None and removed_meta:
+            self._cleanup_attachments(removed_meta)
+        return updated
+
     def delete_item(self, item_id: str) -> bool:
+        removed_attachments: list[dict[str, Any]] = []
+
         def _apply(doc: dict[str, Any]) -> tuple[bool, bool]:
-            before = len(doc["items"])
-            doc["items"] = [it for it in doc["items"] if it["id"] != item_id]
-            removed = len(doc["items"]) < before
+            removed_attachments.clear()
+            kept: list[dict[str, Any]] = []
+            removed = False
+            for it in doc["items"]:
+                if it["id"] == item_id:
+                    removed = True
+                    removed_attachments.extend(list(it.get("attachments") or []))
+                else:
+                    kept.append(it)
+            doc["items"] = kept
             return removed, removed
 
-        return self._mutate_with_retry(_apply)
+        removed = self._mutate_with_retry(_apply)
+        if removed and removed_attachments:
+            self._cleanup_attachments(removed_attachments)
+        return removed

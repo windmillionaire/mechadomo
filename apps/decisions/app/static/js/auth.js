@@ -7,6 +7,7 @@ import {
   initToolboxTimezone,
   purgeOnSignOut,
   syncPushSubscriptionOnLoad,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { api, refreshDecisions } from "./api.js";
 import { $ } from "./dom.js";
@@ -87,6 +88,7 @@ export function showAuthGate() {
   runtime.frameNoteTimers.clear();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  syncSampleBanner(null);
   $("suite-menu")?.setSuite?.({}, null);
   $("dev-login-wrap").hidden = !state.devBypass;
   ensureGoogleSignIn();
@@ -94,7 +96,9 @@ export function showAuthGate() {
 
 export async function signOut() {
   flushPendingUndoCommits({ keepalive: true });
-  await disablePushOnThisDevice({ silent: true }).catch(() => {});
+  if (!state.user?.is_sample_workspace) {
+    await disablePushOnThisDevice({ silent: true }).catch(() => {});
+  }
   try {
     await api("/api/auth/logout", { method: "POST", allowUnauth: true });
   } catch {
@@ -106,6 +110,8 @@ export async function signOut() {
 
 export async function onAuthenticated(payload) {
   const raw = payload?.raw && typeof payload.raw === "object" ? payload.raw : payload || {};
+  const sampleWorkspace = payload?.sample_workspace || raw.sample_workspace || null;
+  syncSampleBanner(payload);
   state.user = payload?.user || raw.user || null;
   state.profile = payload?.profile || raw.profile || {};
   state.suite = payload?.suite || raw.suite || null;
@@ -124,7 +130,10 @@ export async function onAuthenticated(payload) {
 
   const suiteMenu = $("suite-menu");
   if (suiteMenu && typeof suiteMenu.setSuite === "function") {
-    suiteMenu.setSuite(state.suite || {}, state.user);
+    suiteMenu.setSuite(
+      { ...state.suite, sample_workspace: sampleWorkspace },
+      state.user,
+    );
   }
 
   const [tplData] = await Promise.all([api("/api/templates"), refreshDecisions()]);
@@ -139,7 +148,7 @@ export async function onAuthenticated(payload) {
 
   await appHooks.applyUrlHash({ resetDefaults: false });
   appHooks.renderWorkbench();
-  if (state.capabilities?.push_configured) {
+  if (state.capabilities?.push_configured && !state.user?.is_sample_workspace) {
     syncPushSubscriptionOnLoad().catch(() => {});
   }
 }

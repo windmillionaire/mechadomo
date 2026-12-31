@@ -6,6 +6,8 @@ Standard-library only so it can run directly with system python3 on the host VM.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -19,8 +21,45 @@ from pathlib import Path
 from typing import Any
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+SAMPLE_LAUNCH_KEY_FILENAME = ".sample-launch.key"
+SUPER_ADMINS_FILENAME = ".super-admins.json"
+SAMPLE_LAUNCH_DERIVE_CONTEXT = b"mechadomo:sample-launch-key:v1"
 
 logger = logging.getLogger("wake_hub.sync")
+
+
+def derive_sample_launch_key(sync_token: str) -> str:
+    """Derive the purpose-scoped HMAC key matching ``toolbox_core.sample_workspace``."""
+    clean = (sync_token or "").strip()
+    if not clean:
+        return ""
+    return hmac.new(
+        clean.encode("utf-8"),
+        SAMPLE_LAUNCH_DERIVE_CONTEXT,
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _write_if_changed(path: Path, encoded: bytes, mode: int) -> bool:
+    if path.is_file():
+        try:
+            if path.read_bytes() == encoded:
+                return False
+        except OSError:
+            pass
+    _atomic_write(path, encoded, mode)
+    return True
+
+
+def _sync_sample_launch_key(output_dir: Path, sync_token: str, file_mode: int) -> bool:
+    derived = derive_sample_launch_key(sync_token)
+    if not derived:
+        return False
+    return _write_if_changed(
+        output_dir / SAMPLE_LAUNCH_KEY_FILENAME,
+        (derived + "\n").encode("utf-8"),
+        file_mode,
+    )
 
 
 def _atomic_write(path: Path, data: bytes, mode: int) -> None:
@@ -117,22 +156,36 @@ def sync_allowlists(
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
+            _sync_sample_launch_key(output_dir, sync_token, file_mode)
             return {"status": "unchanged", "written": [], "pruned": []}
         raise RuntimeError(f"Allowlist sync HTTP {exc.code}: {exc.reason}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Allowlist sync network error: {exc.reason}") from exc
 
     if status == 304:
+        _sync_sample_launch_key(output_dir, sync_token, file_mode)
         return {"status": "unchanged", "written": [], "pruned": []}
 
     payload = json.loads(raw.decode("utf-8"))
     updated_at, apps = _validate_payload(payload)
+    raw_super = payload.get("super_admins") if isinstance(payload, dict) else None
+    super_admins = (
+        sorted({str(e).strip().lower() for e in raw_super if str(e).strip()})
+        if isinstance(raw_super, list)
+        else []
+    )
 
     # A directory remains portal-managed even if its final app is pruned, or
     # the portal doesn't send an ETag. Publish this before removing any file.
     marker = output_dir / ".wake-hub"
     if not marker.is_file():
         _atomic_write(marker, b"managed\n", file_mode)
+
+    _sync_sample_launch_key(output_dir, sync_token, file_mode)
+    super_doc = (
+        json.dumps({"super_admins": super_admins, "updated_at": updated_at}, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    _write_if_changed(output_dir / SUPER_ADMINS_FILENAME, super_doc, file_mode)
 
     written: list[str] = []
     for key, roles in apps.items():

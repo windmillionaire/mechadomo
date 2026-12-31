@@ -209,7 +209,38 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDecisionsDB):
             return self.get_proposal(user_id, proposal_id)
 
     def monthly_usage(self, user_id: str | None = None, *, month_key: str | None = None) -> dict[str, Any]:
-        return self.get_monthly_usage(user_id, month_key=month_key)
+        if user_id is not None:
+            return self.get_monthly_usage(user_id, month_key=month_key)
+        from datetime import UTC, datetime
+
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(e.input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(e.output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(e.total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(e.est_usd), 0.0) AS total_usd,
+                       COUNT(*) AS calls
+                FROM usage_events e
+                JOIN users u ON u.id = e.user_id
+                WHERE e.created_at LIKE ?
+                  AND LOWER(u.email) NOT LIKE '%+sample@%'
+                  AND LOWER(u.email) NOT LIKE '%-sample@%'
+                """,
+                (f"{month}%",),
+            ).fetchone()
+        assert row is not None
+        total_usd = round(float(row["total_usd"] or 0.0), 6)
+        return {
+            "month": month,
+            "input_tokens": int(row["input_tokens"] or 0),
+            "output_tokens": int(row["output_tokens"] or 0),
+            "total_tokens": int(row["total_tokens"] or 0),
+            "total_usd": total_usd,
+            "cost_usd": total_usd,
+            "calls": int(row["calls"] or 0),
+        }
 
     def monthly_usage_by_user(self, month_key: str | None = None) -> list[dict[str, Any]]:
         from datetime import UTC, datetime
@@ -225,6 +256,8 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDecisionsDB):
                 FROM usage_events e
                 JOIN users u ON u.id = e.user_id
                 WHERE e.created_at LIKE ?
+                  AND LOWER(u.email) NOT LIKE '%+sample@%'
+                  AND LOWER(u.email) NOT LIKE '%-sample@%'
                 GROUP BY u.email
                 ORDER BY cost_usd DESC, total_tokens DESC
                 """,

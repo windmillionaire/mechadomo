@@ -14,6 +14,7 @@ export * from "./advisor.js";
 export * from "./markdown.js";
 export * from "./url.js";
 export * from "./auth.js";
+export * from "./sample_banner.js";
 export * from "./offline_queue.js";
 
 import { registerAutofillModalElement } from "./autofill.js";
@@ -22,6 +23,7 @@ import { registerIconElement, tbIcon } from "./icons.js";
 import { copyText } from "./markdown.js";
 import { initViewportSync } from "./motion.js";
 import { watchToolboxServiceWorkerUpdates } from "./offline_queue.js";
+import { registerSampleBannerElement } from "./sample_banner.js";
 import { registerSettingsModalElement } from "./settings.js";
 import { registerSuiteMenuElement } from "./suite.js";
 import { ariaNotify, registerToastHostElement } from "./toast.js";
@@ -770,6 +772,7 @@ export function wireCopyButtons(
 export function initToolboxUI() {
   registerIconElement();
   registerSuiteMenuElement();
+  registerSampleBannerElement();
   registerSettingsModalElement();
   registerToastHostElement();
   registerAutofillModalElement();

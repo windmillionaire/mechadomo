@@ -3348,6 +3348,121 @@
       flex-wrap: wrap;
     }
   }
+
+  /* ===== Sample Workspace Banner (<tb-sample-banner>) ===== */
+  tb-sample-banner,
+  .tb-sample-banner-host {
+    display: block;
+    flex-shrink: 0;
+    inline-size: 100%;
+    position: sticky;
+    inset-block-start: 0;
+    z-index: calc(var(--z-topbar, 25) + 1);
+  }
+
+  tb-sample-banner[hidden],
+  .tb-sample-banner-host[hidden] {
+    display: none;
+  }
+
+  .tb-sample-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: safe center;
+    justify-content: space-between;
+    gap: 0.4rem 0.75rem;
+    min-block-size: 38px;
+    padding-block: 0.32rem;
+    padding-inline: max(0.85rem, env(safe-area-inset-left, 0px))
+      max(0.85rem, env(safe-area-inset-right, 0px));
+    background: color-mix(in oklab, var(--warm) 14%, var(--surface));
+    border-bottom: 1px solid color-mix(in oklab, var(--warm) 36%, var(--border));
+    color: var(--text);
+    font-size: 0.8125rem;
+  }
+
+  .tb-sample-banner-lead {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+
+  .tb-sample-banner-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.16rem 0.5rem;
+    border-radius: var(--radius-sm, 6px);
+    background: color-mix(in oklab, var(--warm) 20%, var(--surface));
+    border: 1px solid color-mix(in oklab, var(--warm) 42%, var(--border));
+    color: var(--text);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .tb-sample-banner-meta {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tb-sample-banner-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-inline-start: auto;
+  }
+
+  .tb-sample-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin: 0;
+  }
+
+  .tb-sample-control-label {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .tb-sample-select {
+    min-block-size: 32px;
+    padding: 0.15rem 0.45rem;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 1rem;
+    max-inline-size: 13rem;
+  }
+
+  @media (pointer: fine) {
+    .tb-sample-select {
+      min-block-size: 28px;
+      font-size: 0.8125rem;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .tb-sample-banner-meta {
+      display: none;
+    }
+
+    .tb-sample-banner-controls {
+      margin-inline-start: 0;
+    }
+
+    .tb-sample-control-label {
+      display: none;
+    }
+  }
 }
 
 @layer toolbox.utilities {

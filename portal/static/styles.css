@@ -405,11 +405,39 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: flex-end;
-    gap: 0.5rem;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
     margin-top: 1rem;
     padding-top: 0.85rem;
     border-top: 1px solid var(--border);
+  }
+
+  .disclosure-footer > .btn-danger-ghost:only-child {
+    margin-inline-start: auto;
+  }
+
+  .admin-sample-bar {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .admin-sample-role {
+    min-block-size: 32px;
+    padding: 0.2rem 0.55rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 1rem;
+  }
+
+  @media (pointer: fine) {
+    .admin-sample-role {
+      min-block-size: 30px;
+      font-size: 0.82rem;
+    }
   }
 
   @media (max-width: 640px) {
@@ -791,6 +819,196 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.45rem;
+  }
+
+  /* Add Issue Modal & Screenshot Attachments */
+  .fb-issue-meta-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.85fr);
+    gap: 0.65rem;
+  }
+
+  @media (max-width: 540px) {
+    .fb-issue-meta-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .fb-issue-meta-grid > .field:first-child {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .fb-dropzone {
+    cursor: pointer;
+  }
+
+  .fb-dropzone:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .fb-thumb-grid,
+  .fb-attachment-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr));
+    gap: 0.65rem;
+    margin-top: 0.45rem;
+  }
+
+  .fb-attachment-card {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    overflow: hidden;
+    min-inline-size: 0;
+  }
+
+  .fb-attachment-thumb-btn {
+    appearance: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    background: var(--surface-2);
+    cursor: zoom-in;
+    display: block;
+    inline-size: 100%;
+    aspect-ratio: 16 / 10;
+    overflow: hidden;
+  }
+
+  .fb-attachment-thumb-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .fb-attachment-thumb-img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .fb-attachment-thumb-img {
+      transition: transform var(--dur-fast) var(--ease-standard);
+    }
+
+    .fb-attachment-thumb-btn:hover .fb-attachment-thumb-img {
+      transform: scale(1.03);
+    }
+  }
+
+  .fb-attachment-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    padding: 0.35rem 0.45rem;
+    border-top: 1px solid var(--border);
+    min-inline-size: 0;
+  }
+
+  .fb-attachment-info {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .fb-attachment-name {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fb-attachment-size {
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+
+  .fb-attachment-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    flex-shrink: 0;
+  }
+
+  .fb-attachment-download {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: var(--radius-xs);
+    color: var(--muted);
+    text-decoration: none;
+  }
+
+  .fb-attachment-download:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .fb-attachment-download:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  @media (pointer: coarse) {
+    .fb-attachment-download {
+      min-inline-size: 36px;
+      min-block-size: 36px;
+    }
+  }
+
+  .fb-attachments-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.25rem;
+  }
+
+  .fb-attachments-head .fb-section-label {
+    margin: 0;
+  }
+
+  /* Lightbox Dialog */
+  .fb-lightbox-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-inline-size: 0;
+  }
+
+  .fb-lightbox-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+  }
+
+  .fb-lightbox-body {
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    padding: 0.75rem;
+  }
+
+  .fb-lightbox-img {
+    display: block;
+    max-inline-size: 100%;
+    max-block-size: calc(var(--tb-dialog-max-h, 88dvh) - 6.5rem);
+    inline-size: auto;
+    block-size: auto;
+    object-fit: contain;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
   }
 
   /* Accessible copy-button feedback bubble */

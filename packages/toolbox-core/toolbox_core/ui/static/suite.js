@@ -2,6 +2,7 @@
 
 import { tbIcon } from "./icons.js";
 import { animateExit, canTransitionTopLayerExit, rafThrottle } from "./motion.js";
+import { enterSampleWorkspace, getSampleWorkspaceState } from "./sample_banner.js";
 import { safeHttpUrl } from "./url.js";
 
 /**
@@ -31,6 +32,7 @@ import { safeHttpUrl } from "./url.js";
  * @property {boolean} [is_admin]
  * @property {SuiteUser | null} [user]
  * @property {string} [email]
+ * @property {Record<string, any> | null} [sample_workspace]
  */
 
 /**
@@ -263,6 +265,9 @@ export function initSuiteSwitcher({
     const suite = payload?.suite || payload || {};
     const apps = Array.isArray(suite.suite_apps) ? suite.suite_apps : [];
     const email = String(user?.email || payload?.user?.email || payload?.email || "").trim();
+    const sampleState =
+      (payload && typeof payload.sample_workspace === "object" && payload.sample_workspace) ||
+      getSampleWorkspaceState();
 
     const frag = document.createDocumentFragment();
 
@@ -362,6 +367,27 @@ export function initSuiteSwitcher({
       utilsSec.append(btn);
     }
 
+    if (sampleState?.can_enter && !sampleState?.active) {
+      const sampleBtn = document.createElement("button");
+      sampleBtn.type = "button";
+      sampleBtn.id = "suite-sample-enter-btn";
+      sampleBtn.className = "suite-row";
+      const smMain = document.createElement("span");
+      smMain.className = "suite-row-main";
+      const smLabel = document.createElement("span");
+      smLabel.textContent = "Open Sample Workspace";
+      smMain.append(tbIcon("flask", "md"), smLabel);
+      sampleBtn.append(smMain);
+      sampleBtn.addEventListener("click", () => {
+        hidePopoverSafe(popover);
+        void enterSampleWorkspace({
+          role: "member",
+          scenario: String(sampleState.default_scenario || ""),
+        });
+      });
+      utilsSec.append(sampleBtn);
+    }
+
     const shortcutsBtn = document.createElement("button");
     shortcutsBtn.type = "button";
     shortcutsBtn.id = "suite-shortcuts-btn";
@@ -388,7 +414,12 @@ export function initSuiteSwitcher({
     const emailEl = document.createElement("span");
     emailEl.id = "suite-account-user";
     emailEl.className = "suite-email";
-    emailEl.textContent = email || "Signed in";
+    if (sampleState?.active) {
+      const simRole = String(sampleState.role || user?.role || "member");
+      emailEl.textContent = `Sample workspace (${simRole})`;
+    } else {
+      emailEl.textContent = email || "Signed in";
+    }
     acctSec.append(emailEl);
 
     const logoutBtn = document.createElement("button");

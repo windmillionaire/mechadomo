@@ -717,6 +717,65 @@ function renderApps() {
 
     const footer = document.createElement("div");
     footer.className = "disclosure-footer";
+
+    const catMeta =
+      state.config.catalog_apps?.[key] || state.session?.catalog_apps?.[key] || null;
+    if (catMeta?.sample_workspace) {
+      const sampleBar = document.createElement("div");
+      sampleBar.className = "admin-sample-bar";
+
+      const roleSel = document.createElement("select");
+      roleSel.className = "admin-sample-role";
+      roleSel.setAttribute("aria-label", `Sample workspace role for ${app.name}`);
+      disableAutofill(roleSel);
+      for (const [val, txt] of [
+        ["member", "Member view"],
+        ["admin", "Admin view"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = txt;
+        roleSel.append(opt);
+      }
+
+      const sampleBtn = document.createElement("button");
+      sampleBtn.type = "button";
+      sampleBtn.className = "btn btn-sm";
+      sampleBtn.setAttribute("aria-label", `Open ${app.name} sample workspace`);
+      sampleBtn.append(tbIcon("flask", "sm"));
+      const sampleTxt = document.createElement("span");
+      sampleTxt.textContent = "Open Sample";
+      sampleBtn.append(sampleTxt);
+      sampleBtn.addEventListener("click", async () => {
+        const role = roleSel.value === "admin" ? "admin" : "member";
+        if (state.status.apps?.[key]?.healthy) {
+          sampleBtn.disabled = true;
+          try {
+            const resp = await apiFetch("/api/sample-launch", {
+              method: "POST",
+              body: JSON.stringify({ app_key: key, role }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data?.launch_url) {
+              throw new Error(data?.detail || "Could not launch sample workspace.");
+            }
+            window.location.assign(String(data.launch_url));
+          } catch (err) {
+            sampleBtn.disabled = false;
+            banners.showError(
+              err instanceof Error ? err.message : "Could not launch sample workspace.",
+            );
+          }
+        } else {
+          const params = new URLSearchParams({ next: key, sample: "1", role });
+          window.location.assign(`/?${params.toString()}`);
+        }
+      });
+
+      sampleBar.append(roleSel, sampleBtn);
+      footer.append(sampleBar);
+    }
+
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
     removeBtn.className = "btn btn-danger-ghost btn-sm";
