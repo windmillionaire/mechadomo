@@ -1368,13 +1368,18 @@ export function initAddDialog() {
       } else if (e.key === "End" && _acOpen && _acSuggestions.length) {
         e.preventDefault();
         _setAcActiveIndex(_acSuggestions.length - 1);
-      } else if (e.key === "Enter" && _acOpen) {
-        if (_acActiveIndex >= 0 && _acSuggestions[_acActiveIndex]) {
-          e.preventDefault();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (_acOpen && _acActiveIndex >= 0 && _acSuggestions[_acActiveIndex]) {
           void selectAutocompleteSuggestion(_acSuggestions[_acActiveIndex]);
-        } else if (_acSuggestions.length === 1) {
-          e.preventDefault();
+        } else if (_acOpen && _acSuggestions.length > 0) {
           void selectAutocompleteSuggestion(_acSuggestions[0]);
+        } else if (acInput.value.trim().length >= 2) {
+          if (_acTimer) {
+            clearTimeout(_acTimer);
+            _acTimer = null;
+          }
+          void runAutocompleteQuery(acInput.value);
         }
       } else if (e.key === "Escape" && _acOpen) {
         e.preventDefault();

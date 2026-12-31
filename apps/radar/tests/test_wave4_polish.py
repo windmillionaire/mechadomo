@@ -746,6 +746,11 @@ const idTags = [
   ["place-detail-share-btn", "button"],
   ["place-detail-edit-btn", "button"],
   ["place-detail-delete-btn", "button"],
+  ["place-detail-verify-btn", "button"],
+  ["place-notes-toggle-btn", "button"],
+  ["place-notes-cancel-btn", "button"],
+  ["visit-toggle-btn", "button"],
+  ["visit-cancel-btn", "button"],
   ["places-city-select", "select"],
   ["places-area-select", "select"],
   ["places-neighborhood-select", "select"],
@@ -856,7 +861,7 @@ const {{
   runExtractToManual,
 }} = await import({json.dumps(add_uri)});
 const {{ openEditDialog }} = await import({json.dumps(edit_uri)});
-const {{ openPlaceDetailDialog }} = await import({json.dumps(pl_detail_uri)});
+const {{ initPlaceDetailDialog, openPlaceDetailDialog }} = await import({json.dumps(pl_detail_uri)});
 const {{ buildPlaceCard }} = await import({json.dumps(places_uri)});
 const {{
   computeScopedSourceRow,
@@ -992,21 +997,36 @@ assert.equal(optBtns.length, 2);
 assert.match(optBtns[0].allText(), /Fresh Bakery/);
 assert.equal(byId.get("add-place-search-input").getAttribute("aria-expanded"), "true");
 
-// Keyboard navigation: ArrowDown highlights option 0, Escape closes dropdown without closing dialog
+// Keyboard navigation: Enter with >=2 suggestions & no highlighted item prevents form submit & selects first;
+// ArrowDown highlights option 0, Escape closes dropdown without closing dialog;
+// Enter when dropdown is closed triggers immediate search without submitting form.
 const acInput = byId.get("add-place-search-input");
+const enterOpenEv = acInput.dispatch("keydown", {{ key: "Enter", isComposing: false }});
+assert.equal(enterOpenEv.defaultPrevented, true);
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(byId.get("add-manual-name").value, "Fresh Bakery");
+assert.equal(byId.get("add-manual-neighborhood").value, "Prospect Heights");
+assert.equal(byId.get("add-manual-google-place-id").value, "g_fresh");
+assert.equal(byId.get("add-manual-more-details").open, true);
+
+// Enter while dropdown is closed triggers immediate autocomplete query without submitting add-form
+acInput.value = "Fresh";
+const acCallsBeforeEnter = seenUrls.filter((u) => u.includes("/api/places/autocomplete")).length;
+const enterClosedEv = acInput.dispatch("keydown", {{ key: "Enter", isComposing: false }});
+assert.equal(enterClosedEv.defaultPrevented, true);
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(
+  seenUrls.filter((u) => u.includes("/api/places/autocomplete")).length,
+  acCallsBeforeEnter + 1,
+);
+assert.equal(byId.get("add-place-suggestions").hidden, false);
+
 acInput.dispatch("keydown", {{ key: "ArrowDown", isComposing: false }});
 assert.equal(acInput.getAttribute("aria-activedescendant"), "add-ac-opt-0");
 const escEv = acInput.dispatch("keydown", {{ key: "Escape", isComposing: false }});
 assert.equal(escEv.defaultPrevented, true);
 assert.equal(byId.get("add-place-suggestions").hidden, true);
 assert.equal(byId.get("add-dialog").open, true);
-
-// Selecting Google Places suggestion fetches /api/places/google-details & populates Manual fields
-await selectAutocompleteSuggestion({{ source: "google_places", google_place_id: "g_fresh", name: "Fresh Bakery" }});
-assert.equal(byId.get("add-manual-name").value, "Fresh Bakery");
-assert.equal(byId.get("add-manual-neighborhood").value, "Prospect Heights");
-assert.equal(byId.get("add-manual-google-place-id").value, "g_fresh");
-assert.equal(byId.get("add-manual-more-details").open, true);
 
 // Selecting OSM suggestion populates directly without google-details call
 const detailsCallsBefore = seenUrls.filter((u) => u.includes("google-details")).length;
@@ -1073,11 +1093,29 @@ assert.match(card.allText(), /Pass reason: Too loud inside/);
 assert.match(card.allText(), /Last visited/);
 assert.match(card.allText(), /Eater NY/);
 
+initPlaceDetailDialog();
 await openPlaceDetailDialog("p_passed");
 assert.match(byId.get("place-detail-sub").textContent, /Last visited/);
 assert.match(byId.get("place-detail-meta").allText(), /Pass reason: Too loud inside/);
 assert.equal(byId.get("place-pass-reason-form").hidden, false);
 assert.equal(byId.get("place-pass-reason-input").value, "Too loud inside");
+
+// Failed pass-reason PATCH is caught cleanly with no unhandled rejection
+let unhandledRejection = null;
+const onUnhandled = (err) => {{ unhandledRejection = err; }};
+process.on("unhandledRejection", onUnhandled);
+const prevFetchForPassErr = globalThis.fetch;
+globalThis.fetch = async (url, opts = {{}}) => {{
+  if (String(url).includes("/api/places/p_passed") && opts.method === "PATCH") {{
+    return Response.json({{ detail: "Simulated save failure" }}, {{ status: 500 }});
+  }}
+  return prevFetchForPassErr(url, opts);
+}};
+byId.get("place-pass-reason-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 20));
+process.off("unhandledRejection", onUnhandled);
+globalThis.fetch = prevFetchForPassErr;
+assert.equal(unhandledRejection, null, "Pass reason submit error must be caught cleanly");
 
 openEditDialog({{
   editPlace: {{

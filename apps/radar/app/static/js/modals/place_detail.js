@@ -298,14 +298,18 @@ export function initPlaceDetailDialog() {
   $("place-pass-reason-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!state.activeDetailPlaceId) return;
-    await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ pass_reason: $("place-pass-reason-input").value.trim() }),
-    });
-    const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
-    renderPlaceDetail(detail.place, detail.events || []);
-    showToast("Saved pass reason.", { tone: "ok" });
-    await appHooks.refreshAllData();
+    try {
+      await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ pass_reason: $("place-pass-reason-input").value.trim() }),
+      });
+      const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
+      renderPlaceDetail(detail.place, detail.events || []);
+      showToast("Saved pass reason.", { tone: "ok" });
+      await appHooks.refreshAllData();
+    } catch (err) {
+      showToast(err?.message || "Could not save pass reason.", { tone: "danger" });
+    }
   });
 
   $("place-detail-verify-btn").addEventListener("click", async () => {
