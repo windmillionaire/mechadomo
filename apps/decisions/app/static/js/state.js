@@ -140,6 +140,8 @@ export const runtime = {
   guidedPendingTitle: null,
   guidedFieldTimers: new Map(),
   gutNoteTimers: new Map(),
+  gutCheckEpoch: 0,
+  gutOptEpochs: new Map(),
   pendingStep1Saves: new Set(),
   frameNoteTimers: new Map(),
   pendingRankSave: null,

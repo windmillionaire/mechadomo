@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -187,6 +189,9 @@ def test_polish_decisions_1_soft_eliminate_restore_cleanliness_and_gut_note(tmp_
     assert "/eliminate" in opt_js and "/restore" in opt_js and "eliminated" in opt_js
     assert "/eliminate" in quick_js and "/restore" in quick_js and "eliminated" in quick_js
     assert "gut_note" in scoring_js and "gut-note-input" in scoring_js
+    assert "gutCheckEpoch" in scoring_js and "gutOptEpochs" in scoring_js
+    api_js = (STATIC_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    assert "runtime.gutNoteTimers" in api_js and "runtime.gutCheckEpoch" in api_js
 
 
 # ── POLISH-DECISIONS-2: Guided Step 1 Disclosure Parity ──────────────────────
@@ -509,6 +514,99 @@ def test_polish_decisions_3_multi_due_consolidation_reviewed_skip_and_expired_pr
         assert push_stub.sent[0]["url"] == "/#tab=journal"
         # Expired subscription was pruned automatically
         assert app.state.db.list_push_subscriptions("admin@example.com") == []
+
+
+def test_polish_decisions_3_concurrent_revisit_dispatch_is_serialized(tmp_path: Path) -> None:
+    """Overlapping periodic loop + event-driven checks must never double-send a revisit push."""
+    first_send_entered = threading.Event()
+    allow_send_finish = threading.Event()
+    second_started = threading.Event()
+
+    class _SlowPushClient(_FakePushClient):
+        def __init__(self, *, configured: bool = True) -> None:
+            super().__init__(configured=configured)
+            self.gate_send = False
+
+        def send_test(self, **kwargs: Any) -> dict[str, Any]:
+            if self.gate_send:
+                first_send_entered.set()
+                allow_send_finish.wait(timeout=5.0)
+            return super().send_test(**kwargs)
+
+    push_stub = _SlowPushClient(configured=True)
+    client, app = _make_client_with_stubs(tmp_path, push_client=push_stub)
+    assert (
+        client.patch("/api/suite/settings", json={"timezone_mode": "pinned", "timezone": "UTC"}).status_code == 200
+    )
+    assert (
+        client.post(
+            "/api/push/subscribe",
+            json={
+                "endpoint": "https://fcm.googleapis.com/fcm/send/dec-race-1",
+                "p256dh": "B" * 87,
+                "auth": "A" * 22,
+                "device_label": "Desktop Browser",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/push/preferences",
+            json={"enabled": True, "revisit_enabled": True, "revisit_time": "09:00"},
+        ).status_code
+        == 200
+    )
+    dec = client.post(
+        "/api/decisions",
+        json={"title": "Concurrent push check", "options": [{"title": "A"}, {"title": "B"}]},
+    ).json()["decision"]
+    assert (
+        client.post(
+            f"/api/decisions/{dec['id']}/commit",
+            json={"chosen_option_id": dec["options"][0]["id"], "revisit_date": "2026-08-01"},
+        ).status_code
+        == 200
+    )
+    app.state.push_dispatcher.flush(timeout=5.0)
+    push_stub.sent.clear()
+    with app.state.db._connect() as conn:
+        conn.execute("DELETE FROM revisit_push_log")
+
+    user_row = app.state.db.list_users_with_push_subscriptions()[0]
+    check_time = datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
+    push_stub.gate_send = True
+
+    def _run_second() -> dict[str, int]:
+        second_started.set()
+        return dispatch_all_due_revisit_pushes(
+            app.state.db,
+            push_stub,
+            app.state.suite_prefs_db,
+            now_utc=check_time,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut1 = pool.submit(
+            dispatch_due_revisit_pushes_for_user,
+            app.state.db,
+            push_stub,
+            app.state.suite_prefs_db,
+            user_row,
+            now_utc=check_time,
+        )
+        assert first_send_entered.wait(timeout=5.0)
+        fut2 = pool.submit(_run_second)
+        assert second_started.wait(timeout=5.0)
+        # While fut1 holds the per-user dispatch lock inside send_test, fut2 must block rather than double-send
+        assert not fut2.done()
+        allow_send_finish.set()
+        res1 = fut1.result(timeout=5.0)
+        res2 = fut2.result(timeout=5.0)
+
+    assert res1["sent"] == 1 and res1["marked"] == 1
+    assert res2["sent"] == 0 and res2["marked"] == 0
+    assert len(push_stub.sent) == 1
 
 
 # ── POLISH-DECISIONS-4: Read-only Shared Decision Brief ──────────────────────

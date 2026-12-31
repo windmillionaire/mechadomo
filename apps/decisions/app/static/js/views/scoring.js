@@ -851,8 +851,10 @@ export function renderGutCheckCard(container, dec) {
       if (clean === lastSavedNote || clean === inFlightNote) return;
       inFlightNote = clean;
       opt.gut_note = clean;
+      const myEpoch = ++runtime.gutCheckEpoch;
+      runtime.gutOptEpochs.set(opt.id, myEpoch);
       try {
-        const data = await api(
+        await api(
           `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`,
           {
             method: "PATCH",
@@ -860,13 +862,19 @@ export function renderGutCheckCard(container, dec) {
           },
         );
         lastSavedNote = clean;
-        if (state.currentDecision?.id === dec.id) {
-          const keepStep = state.currentDecision.current_step;
-          setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
-          renderDecisionPrintSheet($("decision-print-sheet"), state.currentDecision, state.currentAnalysis);
+        if (state.currentDecision?.id !== dec.id) return;
+        if (runtime.gutOptEpochs.get(opt.id) !== myEpoch) return;
+        const curOpt = (state.currentDecision.options || []).find((o) => o.id === opt.id);
+        if (curOpt) curOpt.gut_note = clean;
+        const liveInput = $(noteId);
+        if (liveInput && document.activeElement !== liveInput && liveInput.value.trim() !== clean) {
+          liveInput.value = clean;
         }
+        renderDecisionPrintSheet($("decision-print-sheet"), state.currentDecision, state.currentAnalysis);
       } catch (err) {
-        showToast(err.message || "Could not save gut note.");
+        if (state.currentDecision?.id === dec.id && runtime.gutOptEpochs.get(opt.id) === myEpoch) {
+          showToast(err.message || "Could not save gut note.");
+        }
       } finally {
         if (inFlightNote === clean) inFlightNote = null;
       }
@@ -922,15 +930,32 @@ export function renderGutCheckCard(container, dec) {
         }
         const nextVal = active ? "" : val;
         const cleanNote = noteIn.value.trim().slice(0, 300);
+        const myEpoch = ++runtime.gutCheckEpoch;
+        runtime.gutOptEpochs.set(opt.id, myEpoch);
         try {
           const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
             method: "PATCH",
             body: { gut_reaction: nextVal, gut_note: cleanNote },
           });
-          setCurrentBundle(data.decision, data.analysis);
-          appHooks.renderWorkbench();
+          lastSavedNote = cleanNote;
+          if (state.currentDecision?.id !== dec.id) return;
+          if (myEpoch === runtime.gutCheckEpoch) {
+            setCurrentBundle(data.decision, data.analysis);
+            appHooks.renderWorkbench();
+          } else if (runtime.gutOptEpochs.get(opt.id) === myEpoch) {
+            const curOpt = (state.currentDecision.options || []).find((o) => o.id === opt.id);
+            if (curOpt) {
+              curOpt.gut_reaction = nextVal;
+              curOpt.gut_note = cleanNote;
+            }
+            const curRank = (state.currentAnalysis?.rankings || []).find((r) => r.option_id === opt.id);
+            if (curRank) curRank.gut_reaction = nextVal;
+            appHooks.renderWorkbench();
+          }
         } catch (err) {
-          showToast(err.message || "Could not update gut check.");
+          if (state.currentDecision?.id === dec.id && runtime.gutOptEpochs.get(opt.id) === myEpoch) {
+            showToast(err.message || "Could not update gut check.");
+          }
         }
       });
       seg.append(b);

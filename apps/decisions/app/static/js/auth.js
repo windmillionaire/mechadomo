@@ -81,6 +81,8 @@ export function showAuthGate() {
   runtime.guidedFieldTimers.clear();
   for (const entry of runtime.gutNoteTimers.values()) clearTimeout(entry.timer);
   runtime.gutNoteTimers.clear();
+  runtime.gutOptEpochs.clear();
+  runtime.gutCheckEpoch += 1;
   for (const entry of runtime.frameNoteTimers.values()) clearTimeout(entry.timer);
   runtime.frameNoteTimers.clear();
   $("app-shell").hidden = true;

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import weakref
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -23,6 +26,38 @@ from toolbox_core.tz import normalize_tz, today_iso_in_tz
 logger = logging.getLogger("decisions.push_reminders")
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+class _UserDispatchLock:
+    """Weak-referenceable lock wrapper serializing revisit push dispatch per (db, user)."""
+
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> _UserDispatchLock:
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._lock.release()
+
+
+_DISPATCH_LOCKS_GUARD = threading.Lock()
+_DISPATCH_LOCKS: weakref.WeakValueDictionary[tuple[str, str], _UserDispatchLock] = weakref.WeakValueDictionary()
+
+
+def _get_user_dispatch_lock(db: DecisionsDB, user_id: str) -> _UserDispatchLock:
+    raw_path = getattr(db, "db_path", None)
+    db_key = str(Path(raw_path).resolve()) if raw_path else str(id(db))
+    key = (db_key, user_id)
+    with _DISPATCH_LOCKS_GUARD:
+        holder = _DISPATCH_LOCKS.get(key)
+        if holder is None:
+            holder = _UserDispatchLock()
+            _DISPATCH_LOCKS[key] = holder
+        return holder
 
 DECISIONS_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
     PushReminderSlot(
@@ -191,6 +226,30 @@ def dispatch_due_revisit_pushes_for_user(
     if not uid or not email:
         return {"sent": 0, "marked": 0, "skipped_reason": "missing_user"}
 
+    with _get_user_dispatch_lock(db, uid):
+        return _dispatch_due_revisit_pushes_for_user_locked(
+            db,
+            push_client,
+            suite_prefs_db,
+            uid,
+            email,
+            user,
+            tz_override=tz_override,
+            now_utc=now_utc,
+        )
+
+
+def _dispatch_due_revisit_pushes_for_user_locked(
+    db: DecisionsDB,
+    push_client: Any,
+    suite_prefs_db: SuitePrefsDB | None,
+    uid: str,
+    email: str,
+    user: Mapping[str, Any],
+    *,
+    tz_override: str = "",
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
     subs = db.list_push_subscriptions(email)
     if not subs:
         return {"sent": 0, "marked": 0, "skipped_reason": "no_subscriptions"}

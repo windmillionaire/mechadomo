@@ -66,6 +66,9 @@ export function setCurrentBundle(decision, analysis) {
     state.whatIfOpen = false;
     state.whatIfWeights = null;
     state.whatIfSavedSig = savedSig;
+    for (const entry of runtime.gutNoteTimers.values()) clearTimeout(entry.timer);
+    runtime.gutNoteTimers.clear();
+    runtime.gutOptEpochs.clear();
   } else if (state.whatIfSavedSig !== savedSig) {
     state.whatIfWeights = null;
     state.whatIfSavedSig = savedSig;
@@ -76,6 +79,7 @@ export function setCurrentBundle(decision, analysis) {
       state.standingsHighlightCriterionId = "";
     }
   }
+  runtime.gutCheckEpoch += 1;
   state.currentDecision = decision;
   state.currentAnalysis = analysis;
   const activeOpts = (decision.options || []).filter((o) => o.status === "active");
