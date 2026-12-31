@@ -226,3 +226,118 @@ def test_learn_share_skips_nested_symlinks_and_supports_revocation(tmp_path: Pat
     assert member_client.post(f"/api/shares/{share_to_revoke['id']}/open").status_code == 404
     # Previously cloned lesson still exists
     assert member_client.get(f"/api/lessons/{cloned_id}").status_code == 200
+
+
+def test_section_targeted_share_and_copy_on_open_study_margin_isolation(tmp_path: Path) -> None:
+    """LEARN-1: target_section_id remaps cleanly on clone and section study-margin mutations stay strictly isolated."""
+    settings = replace(
+        make_settings(tmp_path),
+        member_emails=frozenset({"member@example.com"}),
+    )
+    app = create_learn_app(settings)
+    signer = LearnTokenSigner(settings.app_secret_key)
+    db = Database(settings.db_path)
+
+    owner = TestClient(app, base_url="http://127.0.0.1:8190")
+    assert owner.post("/api/auth/dev").status_code == 200
+
+    member_user = db.upsert_user(email="member@example.com", name="Son", role="member")
+    member = TestClient(app, base_url="http://127.0.0.1:8190")
+    member.cookies.set(signer.cookie_name, signer.sign({"uid": member_user["id"], "email": "member@example.com"}))
+
+    # Owner creates a lesson with a focused expansion & personal section card on section 2
+    lsn = owner.post("/api/lessons", json={"topic": "Gothic Flying Buttress", "domain_key": "architecture"}).json()[
+        "lesson"
+    ]
+    assert len(lsn["sections"]) >= 2
+    owner_sec = lsn["sections"][1]
+
+    owner_exp = owner.post(
+        f"/api/lessons/{lsn['id']}/sections/{owner_sec['id']}/expand",
+        json={"focus": "Why add stone pinnacles?"},
+    )
+    assert owner_exp.status_code == 200
+
+    owner_card = owner.post(
+        "/api/cards",
+        json={
+            "front": "Owner's personal buttress card",
+            "back": "Owner answer",
+            "lesson_id": lsn["id"],
+            "section_id": owner_sec["id"],
+        },
+    ).json()["card"]
+    assert owner_card["section_id"] == owner_sec["id"]
+
+    # Owner shares anchored to section 2
+    share = owner.post(
+        f"/api/lessons/{lsn['id']}/share",
+        json={
+            "recipient_emails": ["member@example.com"],
+            "note": "Check section 2!",
+            "target_section_id": owner_sec["id"],
+        },
+    ).json()["share"]
+    assert share["target_section_id"] == owner_sec["id"]
+
+    # Member opens share -> gets copy-on-open clone with remapped target_section_id and zero owner cards
+    opened = member.post(f"/api/shares/{share['id']}/open")
+    assert opened.status_code == 200
+    body = opened.json()
+    cloned = body["lesson"]
+    assert cloned["id"] != lsn["id"]
+    cloned_sec = cloned["sections"][1]
+    assert cloned_sec["id"] != owner_sec["id"]
+    assert body["target_section_id"] == cloned_sec["id"]
+    assert cloned["cards"] == []
+    assert len(cloned_sec["expansions"]) == 1
+    assert cloned_sec["expansions"][0]["prompt_focus"] == "Why add stone pinnacles?"
+
+    # Member captures a personal focused expansion & section-anchored card on their cloned copy
+    mem_exp = member.post(
+        f"/api/lessons/{cloned['id']}/sections/{cloned_sec['id']}/expand",
+        json={"focus": "How did masons judge the flyer angle?"},
+    )
+    assert mem_exp.status_code == 200
+    assert mem_exp.json()["reused"] is False
+
+    mem_card = member.post(
+        "/api/cards",
+        json={
+            "front": "Son's own card for section 2",
+            "back": "Son's own answer",
+            "lesson_id": cloned["id"],
+            "section_id": cloned_sec["id"],
+        },
+    ).json()["card"]
+    assert mem_card["lesson_id"] == cloned["id"]
+    assert mem_card["section_id"] == cloned_sec["id"]
+
+    # Crafted cross-user card creation referencing owner's lesson/section cannot attach to owner's lesson
+    crafted = member.post(
+        "/api/cards",
+        json={
+            "front": "Cross-user attempt",
+            "back": "Should not link to owner",
+            "lesson_id": lsn["id"],
+            "section_id": owner_sec["id"],
+        },
+    ).json()["card"]
+    assert crafted["lesson_id"] is None
+    assert crafted["section_id"] == ""
+
+    # Owner's lesson, expansions, and flashcards are completely unmutated
+    owner_refreshed = owner.get(f"/api/lessons/{lsn['id']}").json()["lesson"]
+    assert len(owner_refreshed["sections"][1]["expansions"]) == 1
+    assert owner_refreshed["sections"][1]["expansions"][0]["prompt_focus"] == "Why add stone pinnacles?"
+    assert [c["id"] for c in owner_refreshed["cards"]] == [owner_card["id"]]
+
+    # Owner adding a new expansion & card does not mutate member's cloned copy
+    assert owner.post(
+        f"/api/lessons/{lsn['id']}/sections/{owner_sec['id']}/expand",
+        json={"focus": "Owner follow-up"},
+    ).status_code == 200
+    member_refreshed = member.get(f"/api/lessons/{cloned['id']}").json()["lesson"]
+    assert len(member_refreshed["sections"][1]["expansions"]) == 2
+    assert all(e["prompt_focus"] != "Owner follow-up" for e in member_refreshed["sections"][1]["expansions"])
+    assert [c["id"] for c in member_refreshed["cards"]] == [mem_card["id"]]

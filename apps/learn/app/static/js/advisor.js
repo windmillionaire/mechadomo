@@ -23,6 +23,13 @@ function applyLearnProposalSideEffects(res) {
   if (action === "add_card") {
     state.dueCount += 1;
     state.totalCards += 1;
+    if (res.card && state.activeLesson && res.card.lesson_id === state.activeLesson.id) {
+      state.activeLesson.cards = state.activeLesson.cards || [];
+      if (!state.activeLesson.cards.some((c) => c.id === res.card.id)) {
+        state.activeLesson.cards.push(res.card);
+      }
+      appHooks.refreshActiveLessonCues();
+    }
     updateDueBadges();
   } else if (action === "branch_lesson" && res.lesson) {
     state.activeLesson = res.lesson;
@@ -58,6 +65,10 @@ function applyLearnProposalUndoEffects(prop, res) {
   if (action === "add_card" && data.deleted) {
     state.dueCount = Math.max(0, state.dueCount - 1);
     state.totalCards = Math.max(0, state.totalCards - 1);
+    if (data.card_id && state.activeLesson && Array.isArray(state.activeLesson.cards)) {
+      state.activeLesson.cards = state.activeLesson.cards.filter((c) => c.id !== data.card_id);
+      appHooks.refreshActiveLessonCues();
+    }
     updateDueBadges();
     if (state.activeTab === "review") appHooks.loadReviewData();
   } else if (action === "generate_illustration" && state.activeLesson) {

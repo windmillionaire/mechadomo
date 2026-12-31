@@ -149,6 +149,12 @@ export function updateHash({ push = false } = {}) {
       params.set("atlas", state.atlasView);
     } else if (state.atlasDetailLesson?.id) {
       params.set("topic", state.atlasDetailLesson.id);
+    } else {
+      if (state.atlasLayout !== "trails") params.set("layout", state.atlasLayout);
+      if (state.atlasDomainFilter) params.set("domain", state.atlasDomainFilter);
+      if (state.atlasStatusFilter) params.set("status", state.atlasStatusFilter);
+      const q = (els.atlasSearchInput?.value || "").trim();
+      if (q) params.set("q", q);
     }
   }
   if (state.activeTab === "review" && state.reviewView !== "session") {
@@ -221,12 +227,34 @@ export async function applyHashState({ resetDefaults = false } = {}) {
     const lessonId = params.get("lesson");
     const atlasTopicId = params.get("topic");
     const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
+    const atlasLayout = params.get("layout") || (resetDefaults ? "trails" : state.atlasLayout);
+    const atlasDomain = params.has("domain")
+      ? params.get("domain") || ""
+      : resetDefaults
+        ? ""
+        : state.atlasDomainFilter;
+    const atlasStatus = params.has("status")
+      ? params.get("status") || ""
+      : resetDefaults
+        ? ""
+        : state.atlasStatusFilter;
+    const atlasQuery = params.has("q")
+      ? params.get("q") || ""
+      : resetDefaults
+        ? ""
+        : els.atlasSearchInput?.value || "";
     const reviewView = params.get("review") || (resetDefaults ? "session" : state.reviewView);
 
     if (["trails", "shelf"].includes(atlasView)) {
       state.atlasView = atlasView;
     } else if (resetDefaults) {
       state.atlasView = "trails";
+    }
+    state.atlasLayout = atlasLayout === "recent" ? "recent" : "trails";
+    state.atlasDomainFilter = atlasDomain;
+    state.atlasStatusFilter = ["reading", "shared", "deep"].includes(atlasStatus) ? atlasStatus : "";
+    if (els.atlasSearchInput && els.atlasSearchInput.value !== atlasQuery) {
+      els.atlasSearchInput.value = atlasQuery;
     }
     if (["session", "browse"].includes(reviewView)) {
       state.reviewView = reviewView;

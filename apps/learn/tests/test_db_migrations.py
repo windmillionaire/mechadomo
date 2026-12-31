@@ -26,7 +26,7 @@ def test_learn_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -107,11 +107,89 @@ def test_learn_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) 
     assert "proposals_json" in _table_cols(db, "advisor_messages")
 
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+
+    assert "prev_state_json" in _table_cols(db, "review_logs")
 
     db2 = Database(db_path)
     lesson = db2.get_lesson_bundle("u1", "lsn_old")
     assert lesson is not None and lesson["title"] == "Old Lesson"
+
+
+def test_learn_v1_to_v2_migration_and_idempotency(tmp_path: Path) -> None:
+    db_path = tmp_path / "v1_learn.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL DEFAULT '',
+                picture TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'member',
+                created_at TEXT NOT NULL,
+                last_login_at TEXT NOT NULL
+            );
+            CREATE TABLE flashcards (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                lesson_id TEXT DEFAULT NULL,
+                section_id TEXT NOT NULL DEFAULT '',
+                domain_key TEXT NOT NULL DEFAULT 'general',
+                domain_name TEXT NOT NULL DEFAULT 'General',
+                lesson_title TEXT NOT NULL DEFAULT '',
+                front TEXT NOT NULL,
+                back TEXT NOT NULL,
+                hint TEXT NOT NULL DEFAULT '',
+                media_id TEXT NOT NULL DEFAULT '',
+                svg_markup TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'new',
+                stability REAL NOT NULL DEFAULT 0.0,
+                difficulty REAL NOT NULL DEFAULT 0.0,
+                reps INTEGER NOT NULL DEFAULT 0,
+                lapses INTEGER NOT NULL DEFAULT 0,
+                interval_days REAL NOT NULL DEFAULT 0.0,
+                due_at TEXT NOT NULL,
+                last_reviewed_at TEXT NOT NULL DEFAULT '',
+                suspended INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE review_logs (
+                id TEXT PRIMARY KEY,
+                client_review_id TEXT NOT NULL DEFAULT '',
+                card_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                grade INTEGER NOT NULL,
+                elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                interval_days REAL NOT NULL DEFAULT 0.0,
+                reviewed_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO users VALUES ('u1', 'u1@example.com', 'U1', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO flashcards (id, user_id, front, back, due_at, created_at, updated_at)
+            VALUES ('crd_legacy', 'u1', 'Q', 'A', '2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO review_logs (id, card_id, user_id, grade, reviewed_at, created_at)
+            VALUES ('rev_legacy', 'crd_legacy', 'u1', 3, '2026-01-01T01:00:00Z', '2026-01-01T01:00:00Z');
+            PRAGMA user_version = 1;
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = Database(db_path)
+    assert "prev_state_json" in _table_cols(db, "review_logs")
+    with db.connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        row = conn.execute("SELECT prev_state_json FROM review_logs WHERE id = 'rev_legacy'").fetchone()
+        assert row is not None and row["prev_state_json"] == ""
+
+    # Re-opening is strictly idempotent
+    db_again = Database(db_path)
+    with db_again.connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
 
 def test_learn_rmw_methods_atomic_inside_transaction(tmp_path: Path) -> None:

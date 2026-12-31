@@ -710,6 +710,13 @@
     display: flex;
     flex-direction: column;
     gap: 0.7rem;
+    container-type: inline-size;
+    transition: border-color var(--dur-med) var(--ease-standard), background-color var(--dur-med) var(--ease-standard);
+  }
+
+  .lesson-section-card.is-section-highlight {
+    border-color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 5%, var(--surface));
   }
 
   .lesson-section-card.is-deep {
@@ -815,6 +822,209 @@
     align-items: center;
     gap: 0.45rem;
     padding-top: 0.15rem;
+  }
+
+  /* LEARN-1: Section Study Margin, Focused Expand & Cornell Cue Strip */
+  .section-study-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .section-study-bar-left {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .section-share-btn {
+    flex-shrink: 0;
+  }
+
+  .focus-expand-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.68rem 0.78rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .focus-expand-form {
+    display: flex;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+
+  .focus-expand-form input {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .focus-expand-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.65rem;
+  }
+
+  .expansion-focus-quote {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    padding: 0.24rem 0.58rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-size: 0.78rem;
+    font-weight: 550;
+    line-height: 1.35;
+  }
+
+  .section-cue-strip {
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklab, var(--accent) 5%, var(--surface));
+    overflow: hidden;
+  }
+
+  .section-cue-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-block-size: max(38px, var(--target-size));
+    padding: 0.48rem 0.75rem;
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 620;
+    color: var(--accent);
+  }
+
+  .section-cue-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .section-cue-summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .section-cue-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    min-inline-size: 0;
+  }
+
+  .section-cue-chevron {
+    flex-shrink: 0;
+  }
+
+  .section-cue-strip[open] .section-cue-chevron {
+    rotate: 90deg;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .section-cue-chevron {
+      transition: rotate var(--dur-fast) var(--ease-standard);
+    }
+  }
+
+  .section-cue-list {
+    border-top: 1px solid var(--accent-border);
+    padding: 0.65rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .cue-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.65rem 0.78rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+  }
+
+  .cue-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.6rem;
+  }
+
+  .cue-q {
+    font-size: 0.87rem;
+    font-weight: 620;
+    line-height: 1.42;
+    color: var(--text);
+  }
+
+  .cue-a {
+    padding-top: 0.45rem;
+    border-top: 1px dashed var(--border);
+    font-size: 0.84rem;
+    color: var(--muted);
+  }
+
+  .cue-a p {
+    font-size: 0.84rem;
+    line-height: 1.5;
+    margin-bottom: 0.4rem;
+  }
+
+  .cue-a p:last-child {
+    margin-bottom: 0;
+  }
+
+  .cue-hint {
+    margin-top: 0.35rem;
+  }
+
+  .cue-meta {
+    font-size: 0.73rem;
+    color: var(--muted);
+  }
+
+  .inline-draft-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .inline-draft-edit-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+  }
+
+  .inline-draft-edit-fields textarea,
+  .inline-draft-edit-fields input {
+    inline-size: 100%;
+  }
+
+  @container (max-width: 480px) {
+    .focus-expand-form {
+      flex-direction: column;
+    }
+
+    .section-study-bar {
+      align-items: stretch;
+    }
   }
 
   /* Compact Inset Related Table */
@@ -1642,17 +1852,12 @@
   }
 
   .empty-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.55rem;
-    width: min(270px, 100%);
-    margin-top: 0.65rem;
-  }
-
-  .empty-actions:has(> [hidden]) {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
-    width: auto;
+    gap: 0.55rem;
+    width: 100%;
+    margin-top: 0.65rem;
   }
 
   .review-stage {
@@ -1666,6 +1871,168 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .review-progress-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  /* LEARN-3: Calm 7-Day FSRS Forecast, Leitner Bar & Deck Health */
+  .review-insights-slot {
+    margin-top: 0.15rem;
+  }
+
+  .review-session-view .review-insights-slot {
+    margin-top: 0.85rem;
+  }
+
+  .review-browse-view {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .review-browse-view .search-bar-row {
+    margin-bottom: 0;
+  }
+
+  .deck-health-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 0.95rem 1.05rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+    container-type: inline-size;
+  }
+
+  .deck-health-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .forecast-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 6px;
+    align-items: end;
+    padding-top: 0.15rem;
+  }
+
+  .forecast-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.28rem;
+    min-block-size: max(84px, var(--target-size));
+    padding: 0.3rem 0.15rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .forecast-col:hover {
+      background: var(--surface-2);
+    }
+  }
+
+  .forecast-col[aria-pressed="true"] {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .forecast-bar-track {
+    inline-size: 100%;
+    max-inline-size: 34px;
+    block-size: 52px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    border-radius: 4px;
+    background: color-mix(in oklab, var(--tb-viz-track) 45%, transparent);
+  }
+
+  .forecast-bar {
+    inline-size: 100%;
+    border-radius: 4px 4px 2px 2px;
+    background: color-mix(in oklab, var(--accent) 28%, var(--surface-2));
+    border: 1px solid var(--accent-border);
+    min-block-size: 4px;
+  }
+
+  .forecast-col.is-today .forecast-bar {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .forecast-count {
+    font-size: 0.74rem;
+    font-weight: 650;
+    color: var(--text);
+  }
+
+  .forecast-day {
+    font-size: 0.7rem;
+    color: var(--muted);
+  }
+
+  .deck-maturity-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .deck-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .deck-legend-dot {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 2px;
+    flex-shrink: 0;
+    background: var(--tb-series-1);
+  }
+
+  .deck-legend-dot[data-series="1"] { background: var(--tb-series-1); }
+  .deck-legend-dot[data-series="2"] { background: var(--tb-series-2); }
+  .deck-legend-dot[data-series="3"] { background: var(--tb-series-3); }
+  .deck-legend-dot[data-series="4"] { background: var(--tb-series-4); }
+  .deck-legend-dot[data-series="5"] { background: var(--tb-series-5); }
+  .deck-legend-dot[data-series="done"] { background: var(--tb-viz-done); }
+
+  .deck-metrics-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 1rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .deck-metrics-strip strong {
+    color: var(--text);
+  }
+
+  .pill-warm {
+    background: var(--warm-tint);
+    border-color: var(--warm-border);
+    color: var(--warm);
   }
 
   .flashcard-surface {
@@ -1789,6 +2156,11 @@
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
+    container-type: inline-size;
+  }
+
+  .deck-card-row.is-paused {
+    opacity: 0.7;
   }
 
   .deck-card-head {
@@ -1798,10 +2170,39 @@
     gap: 0.65rem;
   }
 
+  .deck-card-left {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-inline-size: 0;
+  }
+
+  .deck-card-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
   .deck-card-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.35rem;
     flex-shrink: 0;
+  }
+
+  @container (max-width: 440px) {
+    .deck-card-head {
+      flex-direction: column;
+    }
+
+    .deck-card-actions {
+      inline-size: 100%;
+    }
+
+    .deck-card-actions .btn {
+      min-block-size: max(40px, var(--target-size));
+    }
   }
 
   /* ── Atlas Tab & Reading/Watch Shelf ───────────────────────────────────── */
@@ -1832,6 +2233,243 @@
 
   .atlas-trails-view .search-bar-row {
     margin-bottom: 0;
+    flex: 1 1 210px;
+    min-inline-size: 0;
+  }
+
+  /* LEARN-2: Folgezettel Branching Trails & Domain Recommendations */
+  .atlas-controls-row {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+  }
+
+  .atlas-domain-rec-bar {
+    background: var(--surface);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    padding: 0.7rem 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .atlas-domain-rec-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    min-inline-size: 0;
+  }
+
+  .atlas-domain-rec-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .atlas-trails-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .trail-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    container-type: inline-size;
+  }
+
+  .trail-card-head {
+    padding: 0.7rem 0.95rem;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklab, var(--surface-2) 55%, var(--surface));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .trail-head-left {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    min-inline-size: 0;
+  }
+
+  .trail-domains-pill {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.2rem;
+  }
+
+  .trail-domain-sep {
+    width: 12px;
+    height: 12px;
+    opacity: 0.75;
+  }
+
+  .trail-stats {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .trail-nodes {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .trail-node-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    inline-size: 100%;
+    min-block-size: max(48px, var(--target-size));
+    padding: 0.64rem 0.95rem;
+    padding-inline-start: calc(0.95rem + min(var(--depth, 0) * 20px, 60px));
+    border: none;
+    border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) ease;
+  }
+
+  .trail-node-row:first-child {
+    border-top: none;
+  }
+
+  @media (hover: hover) {
+    .trail-node-row:hover {
+      background: color-mix(in oklab, var(--text) 4%, transparent);
+    }
+  }
+
+  .trail-node-row:active {
+    background: color-mix(in oklab, var(--accent) 10%, transparent);
+  }
+
+  .trail-node-row[data-depth="1"]::before,
+  .trail-node-row[data-depth="2"]::before,
+  .trail-node-row[data-depth="3"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: calc(0.95rem + (min(var(--depth, 1), 3) - 1) * 20px + 7px);
+    inset-block-start: 0;
+    block-size: 54%;
+    inline-size: 11px;
+    border-inline-start: 1px solid var(--border);
+    border-block-end: 1px solid var(--border);
+    border-end-start-radius: 4px;
+  }
+
+  .trail-node-main {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .folio-id {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 650;
+    color: var(--accent);
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-border);
+    border-radius: 4px;
+    padding: 0.06rem 0.34rem;
+    flex-shrink: 0;
+  }
+
+  .trail-node-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.14rem;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .trail-node-sub {
+    font-size: 0.76rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.32rem;
+  }
+
+  .reading-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    border: 1.5px solid var(--warm);
+    flex-shrink: 0;
+  }
+
+  .trail-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.58rem 0.95rem;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .trail-recs-panel {
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .trail-recs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.45rem 0.95rem;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklab, var(--surface-2) 45%, var(--surface));
+  }
+
+  @container (max-width: 460px) {
+    .trail-node-row {
+      padding-inline-start: calc(0.75rem + min(var(--depth, 0) * 14px, 42px));
+      padding-inline-end: 0.75rem;
+    }
+
+    .trail-node-row[data-depth="1"]::before,
+    .trail-node-row[data-depth="2"]::before,
+    .trail-node-row[data-depth="3"]::before {
+      inset-inline-start: calc(0.75rem + (min(var(--depth, 1), 3) - 1) * 14px + 5px);
+      inline-size: 8px;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .section-study-bar .btn,
+    .section-share-btn,
+    .trail-footer .btn {
+      min-block-size: 44px;
+    }
+
+    .section-share-btn {
+      min-inline-size: 44px;
+    }
   }
 
   .domain-pills-scroll {

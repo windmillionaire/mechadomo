@@ -1,6 +1,6 @@
 /* Learn — Explore Home, Topic Suggestions, Shared Inbox & Active Lesson Reader */
 
-import { scrollIntoViewSafe, showToast } from "toolbox-ui";
+import { disableAutofill, focusIfFinePointer, scrollIntoViewSafe, showToast } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   els,
@@ -14,10 +14,15 @@ import {
   setTileLabel,
 } from "../dom.js";
 import { openArtifactDialog, openIllustrationDialog, openLightbox } from "../modals/media_artifact.js";
-import { openDomainsDialog } from "../modals/share_domains.js";
+import { openDomainsDialog, openShareDialog } from "../modals/share_domains.js";
 import { scheduleScrollJumpSync, switchTab, syncTopbarShareVisibility, updateHash } from "../nav.js";
 import { appHooks, state } from "../state.js";
-import { generateLessonCardsPanel, renderQuizPanel, startLessonQuiz } from "./lesson_panels.js";
+import {
+  generateLessonCardsPanel,
+  openInlineCardDraft,
+  renderQuizPanel,
+  startLessonQuiz,
+} from "./lesson_panels.js";
 import {
   renderRecommendationsInto,
   syncLessonActionTilesExpanded,
@@ -126,6 +131,158 @@ export async function loadSharedInbox() {
   }
 }
 
+let _sectionHighlightTimer = 0;
+
+function highlightAndScrollToSection(sectionId) {
+  if (!sectionId) return;
+  const secEl = els.lessonSections.querySelector(`[data-section-id="${CSS.escape(sectionId)}"]`);
+  if (!secEl) return;
+  els.lessonSections
+    .querySelectorAll(".lesson-section-card.is-section-highlight")
+    .forEach((node) => node.classList.remove("is-section-highlight"));
+  secEl.classList.add("is-section-highlight");
+  scrollIntoViewSafe(secEl, { block: "start" });
+  if (_sectionHighlightTimer) clearTimeout(_sectionHighlightTimer);
+  _sectionHighlightTimer = window.setTimeout(() => {
+    secEl.classList.remove("is-section-highlight");
+    _sectionHighlightTimer = 0;
+  }, 2400);
+}
+
+function formatCueDueSummary(card) {
+  if (card.suspended) return "Paused";
+  const stateLabel = card.state
+    ? card.state.charAt(0).toUpperCase() + card.state.slice(1)
+    : "New";
+  let duePart = "Due now";
+  if (card.due_at) {
+    const dueMs = Date.parse(card.due_at);
+    if (!Number.isNaN(dueMs)) {
+      const diffMs = dueMs - Date.now();
+      if (diffMs > 3600_000) {
+        const days = Math.max(1, Math.round(diffMs / 86_400_000));
+        duePart = diffMs < 86_400_000 ? "Due later today" : `Due in ${days}d`;
+      }
+    }
+  }
+  const bits = [`FSRS: ${stateLabel}`, duePart];
+  if (card.svg_markup) bits.push("Attached diagram");
+  return bits.join(" · ");
+}
+
+function updateLessonCuesBadge(lsn) {
+  const count = (lsn?.cards || []).length;
+  if (count > 0) {
+    els.lessonCuesBadge.textContent = `${count} saved ${count === 1 ? "cue" : "cues"}`;
+    els.lessonCuesBadge.hidden = false;
+  } else {
+    els.lessonCuesBadge.hidden = true;
+    els.lessonCuesBadge.textContent = "";
+  }
+}
+
+function renderSectionCueStrip(cueHost, lsn, sec, { autoOpen = false } = {}) {
+  const cards = (lsn?.cards || []).filter((c) => c.section_id === sec.id);
+  const existingDet = cueHost.querySelector(":scope > details.section-cue-strip");
+  const keepOpen = autoOpen || Boolean(existingDet?.open);
+  cueHost.replaceChildren();
+  if (!cards.length) {
+    cueHost.hidden = true;
+    return;
+  }
+  cueHost.hidden = false;
+
+  const details = document.createElement("details");
+  details.className = "tb-disclosure section-cue-strip";
+  details.open = keepOpen;
+
+  const summary = document.createElement("summary");
+  summary.className = "section-cue-summary";
+  const left = document.createElement("span");
+  left.className = "section-cue-summary-left";
+  left.append(makeUiIcon("chevron-right", "section-cue-chevron"));
+  const label = document.createElement("span");
+  label.textContent = `${cards.length} saved ${cards.length === 1 ? "cue" : "cues"} in this section`;
+  left.append(label);
+
+  const hintBadge = document.createElement("span");
+  hintBadge.className = "badge";
+  hintBadge.textContent = "Self-check";
+  summary.append(left, hintBadge);
+  details.append(summary);
+
+  const list = document.createElement("div");
+  list.className = "section-cue-list";
+  for (const card of cards) {
+    const item = document.createElement("div");
+    item.className = "cue-card";
+
+    const head = document.createElement("div");
+    head.className = "cue-card-head";
+    const qEl = document.createElement("div");
+    qEl.className = "cue-q";
+    renderInlineMarkdown(qEl, card.front || "");
+
+    const revealBtn = document.createElement("button");
+    revealBtn.type = "button";
+    revealBtn.className = "btn btn-secondary btn-sm";
+    revealBtn.setAttribute("aria-expanded", "false");
+    const revealSpan = document.createElement("span");
+    revealSpan.textContent = "Reveal";
+    revealBtn.append(revealSpan);
+    head.append(qEl, revealBtn);
+
+    const ansEl = document.createElement("div");
+    ansEl.className = "cue-a prose";
+    ansEl.hidden = true;
+    renderMarkdown(ansEl, card.back || "");
+    if (card.hint) {
+      const hintLine = document.createElement("div");
+      hintLine.className = "cue-hint muted tiny";
+      const strong = document.createElement("strong");
+      strong.textContent = "Hint: ";
+      const hVal = document.createElement("span");
+      renderInlineMarkdown(hVal, card.hint);
+      hintLine.append(strong, hVal);
+      ansEl.append(hintLine);
+    }
+
+    revealBtn.addEventListener("click", () => {
+      const show = ansEl.hidden;
+      ansEl.hidden = !show;
+      revealBtn.setAttribute("aria-expanded", String(show));
+      revealSpan.textContent = show ? "Hide" : "Reveal";
+      scheduleScrollJumpSync();
+    });
+
+    const meta = document.createElement("div");
+    meta.className = "cue-meta num";
+    meta.textContent = formatCueDueSummary(card);
+
+    item.append(head, ansEl, meta);
+    list.append(item);
+  }
+
+  details.append(list);
+  details.addEventListener("toggle", () => scheduleScrollJumpSync());
+  cueHost.append(details);
+}
+
+export function refreshActiveLessonCues({ openSectionId = "" } = {}) {
+  const lsn = state.activeLesson;
+  if (!lsn || els.lessonReader.hidden) return;
+  updateLessonCuesBadge(lsn);
+  for (const sec of lsn.sections || []) {
+    const host = els.lessonSections.querySelector(
+      `.section-cue-host[data-section-id="${CSS.escape(sec.id)}"]`,
+    );
+    if (host) {
+      renderSectionCueStrip(host, lsn, sec, { autoOpen: openSectionId === sec.id });
+    }
+  }
+  scheduleScrollJumpSync();
+}
+
 export async function openSharedTopic(shareId) {
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Opening shared topic...", "Copying topic and visuals into your Atlas.");
@@ -147,8 +304,7 @@ export async function openSharedTopic(shareId) {
         openArtifactDialog(data.lesson, matched);
       }
     } else if (data.target_section_id) {
-      const secEl = els.lessonSections.querySelector(`[data-section-id="${CSS.escape(data.target_section_id)}"]`);
-      if (secEl) scrollIntoViewSafe(secEl, { block: "start" });
+      highlightAndScrollToSection(data.target_section_id);
     }
     if (!data.is_owner && !data.reused) {
       const from = data.shared_by_name ? ` from ${data.shared_by_name}` : "";
@@ -359,7 +515,10 @@ export async function startSurpriseLesson() {
   }
 }
 
-export async function openLesson(lessonId, { skipHash = false, pushHistory = true, autoAction = "" } = {}) {
+export async function openLesson(
+  lessonId,
+  { skipHash = false, pushHistory = true, autoAction = "", sectionId = "" } = {},
+) {
   const changed = state.activeLesson?.id !== lessonId;
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Loading lesson...", "");
@@ -371,7 +530,9 @@ export async function openLesson(lessonId, { skipHash = false, pushHistory = tru
     }
     renderActiveLesson();
     if (!skipHash) updateHash({ push: pushHistory && changed });
-    if (autoAction === "view-quiz" && data.lesson.quiz) {
+    if (sectionId) {
+      highlightAndScrollToSection(sectionId);
+    } else if (autoAction === "view-quiz" && data.lesson.quiz) {
       renderQuizPanel(data.lesson.quiz, { expandCompleted: true, expandActive: true });
       scrollIntoViewSafe(els.lessonQuizPanel, { block: "start" });
     } else if (autoAction === "new-quiz") {
@@ -426,6 +587,7 @@ export function renderActiveLesson() {
 
   // Header
   els.lessonDomainBadge.textContent = lsn.domain_name || "General";
+  updateLessonCuesBadge(lsn);
   els.lessonDepthBadge.hidden = lsn.depth_mode !== "deep";
   els.lessonStatusBadge.hidden = lsn.status !== "completed";
   if (lsn.shared_by_name) {
@@ -622,7 +784,7 @@ function renderLessonSections(lsn) {
       }
     }
 
-    // Inline "Expand on this" continuation (no nested card)
+    // Inline "Expand on this" continuations (no nested card)
     const expStack = document.createElement("div");
     expStack.className = "expansions-stack";
     const expansions = sec.expansions || [];
@@ -632,50 +794,212 @@ function renderLessonSections(lsn) {
     }
     card.append(expStack);
 
+    // Per-Section Cornell Cue Strip (bundle.cards anchored to sec.id)
+    const cueHost = document.createElement("div");
+    cueHost.className = "section-cue-host";
+    cueHost.dataset.sectionId = sec.id;
+    renderSectionCueStrip(cueHost, lsn, sec);
+    card.append(cueHost);
+
     // Unified Related Topics Table (merges section + expansion related topics)
     const relatedHost = document.createElement("div");
     relatedHost.className = "section-related-host";
     renderSectionRelatedTable(relatedHost, lsn, sec);
     card.append(relatedHost);
 
-    // Single-level "Expand on this" button (hidden once expanded)
-    if (expansions.length === 0) {
-      const actions = document.createElement("div");
-      actions.className = "section-actions-bar no-print";
+    // Quiet Section Study Margin Bar (Expand with focus, Remember inline draft, Share section)
+    const studyBar = document.createElement("div");
+    studyBar.className = "section-study-bar no-print";
 
-      const expandBtn = document.createElement("button");
-      expandBtn.type = "button";
-      expandBtn.className = "btn btn-secondary btn-sm";
-      expandBtn.textContent = "Expand on this";
-      expandBtn.addEventListener("click", async () => {
-        expandBtn.disabled = true;
-        expandBtn.textContent = "Expanding...";
-        try {
-          const res = await apiJson(
-            `/api/lessons/${encodeURIComponent(lsn.id)}/sections/${encodeURIComponent(sec.id)}/expand`,
-            {
-              method: "POST",
-              body: {},
-            },
-          );
-          sec.expansions = sec.expansions || [];
-          if (!sec.expansions.some((e) => e.id === res.expansion.id)) {
-            sec.expansions.push(res.expansion);
-            expStack.append(buildExpansionNode(res.expansion));
-          }
-          expStack.hidden = false;
-          renderSectionRelatedTable(relatedHost, lsn, sec);
-          actions.remove();
-        } catch (err) {
-          showToast(err.message);
-          expandBtn.disabled = false;
-          expandBtn.textContent = "Expand on this";
+    const barLeft = document.createElement("div");
+    barLeft.className = "section-study-bar-left";
+
+    const expandToggleBtn = document.createElement("button");
+    expandToggleBtn.type = "button";
+    expandToggleBtn.className = "btn btn-secondary btn-sm";
+    expandToggleBtn.setAttribute("aria-expanded", "false");
+    const expandLbl = document.createElement("span");
+    expandLbl.textContent = "Expand";
+    expandToggleBtn.append(makeUiIcon("plus"), expandLbl);
+
+    const rememberBtn = document.createElement("button");
+    rememberBtn.type = "button";
+    rememberBtn.className = "btn btn-ai btn-sm";
+    rememberBtn.setAttribute("aria-expanded", "false");
+    const rememberLbl = document.createElement("span");
+    rememberLbl.textContent = "Remember";
+    rememberBtn.append(makeUiIcon("bookmark"), rememberLbl);
+
+    barLeft.append(expandToggleBtn, rememberBtn);
+
+    const shareSecBtn = document.createElement("button");
+    shareSecBtn.type = "button";
+    shareSecBtn.className = "btn-icon section-share-btn";
+    shareSecBtn.setAttribute("aria-label", `Share section: ${sec.heading}`);
+    shareSecBtn.title = "Share link anchored to this section";
+    shareSecBtn.append(makeUiIcon("share"));
+    shareSecBtn.addEventListener("click", () => {
+      openShareDialog({ lesson: lsn, section: sec });
+    });
+
+    studyBar.append(barLeft, shareSecBtn);
+    card.append(studyBar);
+
+    // Focused Expand Drawer (inline question + 1-tap General zoom-in when unexpanded)
+    const focusBox = document.createElement("div");
+    focusBox.className = "focus-expand-box no-print";
+    focusBox.hidden = true;
+
+    const focusForm = document.createElement("form");
+    focusForm.className = "focus-expand-form";
+    focusForm.autocomplete = "off";
+
+    const focusInputId = `section-focus-${sec.id}`;
+    const focusLabel = document.createElement("label");
+    focusLabel.className = "visually-hidden";
+    focusLabel.htmlFor = focusInputId;
+    focusLabel.textContent = `Ask a question about ${sec.heading}`;
+
+    const focusInput = disableAutofill(document.createElement("input"));
+    focusInput.id = focusInputId;
+    focusInput.type = "text";
+    focusInput.maxLength = 240;
+    focusInput.placeholder = "Ask about this section...";
+
+    const focusSubmit = document.createElement("button");
+    focusSubmit.type = "submit";
+    focusSubmit.className = "btn btn-primary btn-sm";
+    const focusSubmitLbl = document.createElement("span");
+    focusSubmitLbl.textContent = "Expand";
+    focusSubmit.append(focusSubmitLbl);
+
+    focusForm.append(focusLabel, focusInput, focusSubmit);
+
+    const focusMetaRow = document.createElement("div");
+    focusMetaRow.className = "focus-expand-chips";
+    const generalChip = document.createElement("button");
+    generalChip.type = "button";
+    generalChip.className = "tb-chip";
+    const generalSpan = document.createElement("span");
+    generalSpan.textContent = "General zoom-in";
+    generalChip.append(generalSpan);
+    const limitNote = document.createElement("span");
+    limitNote.className = "muted tiny num";
+    focusMetaRow.append(generalChip, limitNote);
+
+    focusBox.append(focusForm, focusMetaRow);
+    card.append(focusBox);
+
+    const syncExpandControls = () => {
+      const exps = sec.expansions || [];
+      const focusedCount = exps.filter((e) => String(e.prompt_focus || "").trim()).length;
+      const atLimit = focusedCount >= 3;
+      generalChip.hidden = exps.length > 0;
+      if (atLimit) {
+        expandToggleBtn.disabled = true;
+        expandToggleBtn.title = "Limit of 3 focused questions reached for this section";
+        focusBox.hidden = true;
+        expandToggleBtn.setAttribute("aria-expanded", "false");
+        limitNote.textContent = "3 of 3 questions used";
+      } else {
+        expandToggleBtn.disabled = false;
+        expandToggleBtn.title = "Expand this section or ask a specific question";
+        const left = 3 - focusedCount;
+        limitNote.textContent = focusedCount > 0 ? `${left} of 3 questions left` : "";
+      }
+      focusMetaRow.hidden = generalChip.hidden && !limitNote.textContent;
+    };
+    syncExpandControls();
+
+    const submitSectionExpand = async (focusText) => {
+      const cleanFocus = String(focusText || "").trim();
+      if (!cleanFocus && (sec.expansions || []).length > 0) {
+        showToast("Enter a specific question to add another focused note.", { durationMs: 2400 });
+        focusIfFinePointer(focusInput);
+        return;
+      }
+      focusSubmit.disabled = true;
+      generalChip.disabled = true;
+      focusSubmitLbl.textContent = "Expanding...";
+      try {
+        const res = await apiJson(
+          `/api/lessons/${encodeURIComponent(lsn.id)}/sections/${encodeURIComponent(sec.id)}/expand`,
+          {
+            method: "POST",
+            body: { focus: cleanFocus },
+          },
+        );
+        sec.expansions = sec.expansions || [];
+        if (res.expansion && !sec.expansions.some((e) => e.id === res.expansion.id)) {
+          sec.expansions.push(res.expansion);
+          expStack.append(buildExpansionNode(res.expansion));
         }
-      });
+        expStack.hidden = false;
+        focusInput.value = "";
+        focusBox.hidden = true;
+        expandToggleBtn.setAttribute("aria-expanded", "false");
+        renderSectionRelatedTable(relatedHost, lsn, sec);
+        syncExpandControls();
+        scheduleScrollJumpSync();
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      } finally {
+        focusSubmit.disabled = false;
+        generalChip.disabled = false;
+        focusSubmitLbl.textContent = "Expand";
+      }
+    };
 
-      actions.append(expandBtn);
-      card.append(actions);
-    }
+    expandToggleBtn.addEventListener("click", () => {
+      const opening = focusBox.hidden;
+      focusBox.hidden = !opening;
+      expandToggleBtn.setAttribute("aria-expanded", String(opening));
+      if (opening) {
+        focusIfFinePointer(focusInput);
+      }
+      scheduleScrollJumpSync();
+    });
+
+    focusForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      submitSectionExpand(focusInput.value);
+    });
+
+    generalChip.addEventListener("click", () => {
+      submitSectionExpand("");
+    });
+
+    // Inline Flashcard Draft Host (wired to dormant POST /api/cards/draft)
+    const draftHost = document.createElement("div");
+    draftHost.className = "section-draft-host no-print";
+    draftHost.hidden = true;
+    card.append(draftHost);
+
+    rememberBtn.addEventListener("click", () => {
+      openInlineCardDraft(draftHost, {
+        lessonId: lsn.id,
+        sectionId: sec.id,
+        domainKey: lsn.domain_key,
+        domainName: lsn.domain_name,
+        lessonTitle: lsn.title,
+        sourceHeading: sec.heading,
+        sourceText: sec.body_md,
+        svgMarkup: sec.svg_markup || "",
+        onToggle: (isOpen) => {
+          rememberBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
+        },
+        onSaved: (createdCard) => {
+          if (createdCard) {
+            lsn.cards = lsn.cards || [];
+            if (!lsn.cards.some((c) => c.id === createdCard.id)) {
+              lsn.cards.push(createdCard);
+            }
+          }
+          renderSectionCueStrip(cueHost, lsn, sec, { autoOpen: true });
+          updateLessonCuesBadge(lsn);
+        },
+      });
+    });
 
     els.lessonSections.append(card);
   }
@@ -769,6 +1093,13 @@ function renderSectionRelatedTable(hostEl, lsn, sec) {
 function buildExpansionNode(exp) {
   const wrap = document.createElement("div");
   wrap.className = "section-expansion";
+  const focus = String(exp.prompt_focus || "").trim();
+  if (focus) {
+    const quote = document.createElement("div");
+    quote.className = "expansion-focus-quote";
+    quote.textContent = `Question: “${focus}”`;
+    wrap.append(quote);
+  }
   if (exp.title) {
     const h3 = document.createElement("h3");
     h3.textContent = exp.title;

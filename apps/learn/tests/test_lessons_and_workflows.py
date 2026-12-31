@@ -346,3 +346,348 @@ def test_recommendations_verified_books_and_youtube_mocked(
     assert "Mannerism" in batch["books"][0]["url"]
     assert batch["videos"][0]["verified"] is True
     assert batch["videos"][0]["url"] == "https://www.youtube.com/watch?v=abc123XYZ99"
+
+
+def test_learn1_focused_expansions_dedup_limit_and_section_cards(tmp_path: Path) -> None:
+    """LEARN-1: Up to 3 distinct focused expansions per section, empty/duplicate dedup, and section-anchored cards."""
+    client, _ = authed_client(tmp_path)
+    lsn = client.post("/api/lessons", json={"topic": "Flying Buttress", "domain_key": "architecture"}).json()["lesson"]
+    sec = lsn["sections"][0]
+
+    # 1. Empty-focus general expansion creates one and deduplicates repeats
+    g1 = client.post(f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand", json={})
+    assert g1.status_code == 200 and g1.json()["reused"] is False
+    g2 = client.post(f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand", json={"focus": "   "})
+    assert g2.status_code == 200 and g2.json()["reused"] is True
+    assert g2.json()["expansion"]["id"] == g1.json()["expansion"]["id"]
+
+    # 2. Up to 3 distinct non-empty focused questions allowed; duplicate question reuses existing
+    f1 = client.post(
+        f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand",
+        json={"focus": "Why add stone pinnacles?"},
+    )
+    assert f1.status_code == 200 and f1.json()["reused"] is False
+    assert f1.json()["expansion"]["prompt_focus"] == "Why add stone pinnacles?"
+
+    f1_dup = client.post(
+        f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand",
+        json={"focus": "  why   add stone pinnacles? "},
+    )
+    assert f1_dup.status_code == 200 and f1_dup.json()["reused"] is True
+    assert f1_dup.json()["expansion"]["id"] == f1.json()["expansion"]["id"]
+
+    f2 = client.post(
+        f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand",
+        json={"focus": "How did masons judge the angle?"},
+    )
+    f3 = client.post(
+        f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand",
+        json={"focus": "What failed at Beauvais?"},
+    )
+    assert f2.status_code == 200 and f2.json()["reused"] is False
+    assert f3.status_code == 200 and f3.json()["reused"] is False
+
+    # 4th distinct focused question is rejected cleanly
+    f4 = client.post(
+        f"/api/lessons/{lsn['id']}/sections/{sec['id']}/expand",
+        json={"focus": "One too many questions"},
+    )
+    assert f4.status_code == 400
+
+    # 3. Section-anchored card with sanitized SVG is surfaced on bundle["cards"]
+    card_res = client.post(
+        "/api/cards",
+        json={
+            "front": "What forces does a flying buttress decouple?",
+            "back": "Vertical load and outward lateral vault thrust.",
+            "hint": "Springline kick",
+            "lesson_id": lsn["id"],
+            "section_id": sec["id"],
+            "svg_markup": '<svg viewBox="0 0 100 50"><rect x="0" y="0" width="50" height="20"/><script>alert(1)</script></svg>',
+        },
+    )
+    assert card_res.status_code == 200
+    card = card_res.json()["card"]
+    assert card["section_id"] == sec["id"]
+    assert "<rect" in card["svg_markup"] and "<script" not in card["svg_markup"]
+
+    bundle = client.get(f"/api/lessons/{lsn['id']}").json()["lesson"]
+    assert len(bundle["sections"][0]["expansions"]) == 4  # 1 general + 3 focused
+    assert [c["id"] for c in bundle["cards"]] == [card["id"]]
+    assert bundle["cards"][0]["section_id"] == sec["id"]
+
+
+def test_learn2_atlas_folgezettel_lineage_recs_and_js_tree_builder(tmp_path: Path) -> None:
+    """LEARN-2: Atlas returns full lineage, trail/domain recommendations hydrate, and JS Folgezettel builder is cycle-safe."""
+    import json
+    import shutil
+    import subprocess
+
+    client, _ = authed_client(tmp_path)
+
+    root = client.post("/api/lessons", json={"topic": "The Jacquard Loom", "domain_key": "tech"}).json()["lesson"]
+    child_a = client.post(
+        "/api/lessons",
+        json={"topic": "Punched Cards", "domain_key": "tech", "parent_lesson_id": root["id"]},
+    ).json()["lesson"]
+    grandchild = client.post(
+        "/api/lessons",
+        json={"topic": "Ada Lovelace Note G", "domain_key": "math", "parent_lesson_id": child_a["id"]},
+    ).json()["lesson"]
+    child_b = client.post(
+        "/api/lessons",
+        json={"topic": "Boolean Relays", "domain_key": "math", "parent_lesson_id": root["id"]},
+    ).json()["lesson"]
+    single = client.post("/api/lessons", json={"topic": "The Maillard Reaction", "domain_key": "food"}).json()["lesson"]
+
+    # Dormant trail & domain recommendation scopes
+    trail_rec = client.post(
+        "/api/recommendations",
+        json={"scope_type": "trail", "scope_key": root["id"]},
+    )
+    assert trail_rec.status_code == 200
+    assert trail_rec.json()["recommendations"]["scope_type"] == "trail"
+    assert trail_rec.json()["recommendations"]["scope_key"] == root["id"]
+
+    dom_rec = client.post(
+        "/api/recommendations",
+        json={"scope_type": "domain", "scope_key": "math"},
+    )
+    assert dom_rec.status_code == 200
+    assert dom_rec.json()["recommendations"]["scope_type"] == "domain"
+    assert dom_rec.json()["recommendations"]["scope_key"] == "math"
+
+    atlas = client.get("/api/atlas").json()
+    by_id = {item["id"]: item for item in atlas["lessons"]}
+    assert by_id[root["id"]]["root_lesson_id"] == root["id"]
+    assert by_id[root["id"]]["depth_level"] == 0
+    assert by_id[grandchild["id"]]["root_lesson_id"] == root["id"]
+    assert by_id[grandchild["id"]]["parent_lesson_id"] == child_a["id"]
+    assert by_id[grandchild["id"]]["depth_level"] == 2
+    assert by_id[child_b["id"]]["depth_level"] == 1
+    assert by_id[single["id"]]["root_lesson_id"] == single["id"]
+
+    rec_scopes = {(r["scope_type"], r["scope_key"]) for r in atlas["recent_recommendations"]}
+    assert ("trail", root["id"]) in rec_scopes
+    assert ("domain", "math") in rec_scopes
+
+    # Verify JS buildFolgezettelTrails numbering, deepest-leaf chain count, orphan & cycle safety in Node
+    if shutil.which("node"):
+        repo_root = Path(__file__).resolve().parents[3]
+        atlas_js_uri = (Path(__file__).resolve().parents[1] / "app" / "static" / "js" / "views" / "atlas.js").as_uri()
+        ui_entry_uri = (
+            repo_root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
+        ).as_uri()
+        loader_src = (
+            "export async function resolve(specifier, context, nextResolve) {"
+            f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+            "  return nextResolve(specifier, context);"
+            "}"
+        )
+        loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+        script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+register({json.dumps(loader_url)});
+
+globalThis.document = {{
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+globalThis.window = {{
+  location: {{ hash: "", pathname: "/", origin: "http://127.0.0.1:8190" }},
+  history: {{ pushState() {{}}, replaceState() {{}} }},
+  matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+
+const {{ buildFolgezettelTrails }} = await import({json.dumps(atlas_js_uri)});
+const lessons = [
+  {{ id: "r1", root_lesson_id: "r1", parent_lesson_id: null, depth_level: 0, title: "Jacquard Loom", created_at: "2026-01-01T00:00:00Z", last_opened_at: "2026-01-05T00:00:00Z" }},
+  {{ id: "c1", root_lesson_id: "r1", parent_lesson_id: "r1", depth_level: 1, title: "Punched Cards", created_at: "2026-01-02T00:00:00Z", last_opened_at: "2026-01-06T00:00:00Z" }},
+  {{ id: "g1", root_lesson_id: "r1", parent_lesson_id: "c1", depth_level: 2, title: "Ada Note G", created_at: "2026-01-03T00:00:00Z", last_opened_at: "2026-01-07T00:00:00Z" }},
+  {{ id: "c2", root_lesson_id: "r1", parent_lesson_id: "r1", depth_level: 1, title: "Boolean Relays", created_at: "2026-01-04T00:00:00Z", last_opened_at: "2026-01-04T00:00:00Z" }},
+  {{ id: "s1", root_lesson_id: "s1", parent_lesson_id: null, depth_level: 0, title: "Maillard", created_at: "2026-01-01T00:00:00Z", last_opened_at: "2026-01-01T00:00:00Z" }},
+  // Orphaned siblings whose deleted root_lesson_id is "del_root" stay grouped
+  {{ id: "orp1", root_lesson_id: "del_root", parent_lesson_id: "del_root", depth_level: 1, title: "Orphan A", created_at: "2026-01-01T00:00:00Z", last_opened_at: "2026-01-03T00:00:00Z" }},
+  {{ id: "orp2", root_lesson_id: "del_root", parent_lesson_id: "del_root", depth_level: 1, title: "Orphan B", created_at: "2026-01-02T00:00:00Z", last_opened_at: "2026-01-03T00:00:00Z" }},
+  // Cycle safety check: a <-> b should not infinite-loop
+  {{ id: "cyc1", root_lesson_id: "cyc1", parent_lesson_id: "cyc2", depth_level: 1, title: "Cycle A", created_at: "2026-01-01T00:00:00Z", last_opened_at: "2026-01-02T00:00:00Z" }},
+  {{ id: "cyc2", root_lesson_id: "cyc1", parent_lesson_id: "cyc1", depth_level: 2, title: "Cycle B", created_at: "2026-01-01T01:00:00Z", last_opened_at: "2026-01-02T00:00:00Z" }},
+];
+const {{ trails, singles }} = buildFolgezettelTrails(lessons);
+assert.equal(singles.length, 1);
+assert.equal(singles[0].id, "s1");
+const mainTrail = trails.find((t) => t.rootId === "r1");
+assert.ok(mainTrail);
+assert.deepEqual(
+  mainTrail.nodes.map((n) => [n.lesson.id, n.folio, n.treeDepth]),
+  [["r1", "1", 0], ["c1", "1a", 1], ["g1", "1a1", 2], ["c2", "1b", 1]],
+);
+assert.equal(mainTrail.shareLeaf.id, "g1");
+assert.equal(mainTrail.shareChainCount, 3);
+const orpTrail = trails.find((t) => t.rootId === "del_root");
+assert.ok(orpTrail && orpTrail.nodes.length === 2);
+const cycTrail = trails.find((t) => t.nodes.some((n) => n.lesson.id === "cyc1"));
+assert.ok(cycTrail && cycTrail.nodes.length === 2);
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        assert res.returncode == 0, f"JS Folgezettel tree test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_learn3_fsrs_insights_leech_pause_and_atomic_grade_undo(tmp_path: Path) -> None:
+    """LEARN-3: 7-day forecast, leech detection, pause/resume, atomic 1-step Undo & conflict guards."""
+    from datetime import UTC, datetime, timedelta
+
+    from fastapi.testclient import TestClient
+
+    from app.artifact_auth import LearnTokenSigner
+    from app.db import Database
+
+    client, settings = authed_client(tmp_path)
+    db = Database(settings.db_path)
+    user = client.get("/api/auth/me").json()["user"]
+    now = datetime.now(UTC)
+
+    # Create 4 cards: due card, leech card (lapses=3), mature card (interval=30d due in 2d), paused card
+    c_due = client.post(
+        "/api/cards",
+        json={"front": "What is Noether's theorem?", "back": "Symmetry implies conservation.", "domain_key": "physics"},
+    ).json()["card"]
+    c_leech = client.post(
+        "/api/cards",
+        json={"front": "What is the Triffin Dilemma?", "back": "Reserve currency liquidity tension.", "domain_key": "economics"},
+    ).json()["card"]
+    c_mature = client.post(
+        "/api/cards",
+        json={"front": "Roman concrete crystal?", "back": "Al-tobermorite.", "domain_key": "architecture"},
+    ).json()["card"]
+    c_paused = client.post(
+        "/api/cards",
+        json={"front": "Iwakura Mission year?", "back": "1871.", "domain_key": "history"},
+    ).json()["card"]
+
+    in_2d = (now + timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    with db.connect() as conn:
+        conn.execute(
+            """UPDATE flashcards
+               SET state = 'relearning', stability = 1.4, difficulty = 8.2, reps = 6, lapses = 3, interval_days = 1.0
+               WHERE id = ?""",
+            (c_leech["id"],),
+        )
+        conn.execute(
+            """UPDATE flashcards
+               SET state = 'review', stability = 30.0, difficulty = 4.5, reps = 5, lapses = 0, interval_days = 30.0, due_at = ?
+               WHERE id = ?""",
+            (in_2d, c_mature["id"]),
+        )
+
+    # Pause c_paused via PATCH /api/cards/{id}
+    p_res = client.patch(f"/api/cards/{c_paused['id']}", json={"suspended": True})
+    assert p_res.status_code == 200 and p_res.json()["card"]["suspended"] is True
+
+    # Verify card serialization exposes CORE-3 leitner_box & is_leech
+    cards_by_id = {c["id"]: c for c in client.get("/api/cards").json()["cards"]}
+    assert cards_by_id[c_leech["id"]]["is_leech"] is True
+    assert cards_by_id[c_leech["id"]]["leitner_box"] == 2
+    assert cards_by_id[c_mature["id"]]["is_leech"] is False
+    assert cards_by_id[c_mature["id"]]["leitner_box"] == 4
+
+    # Grade c_due (Good) with client_review_id -> captures prev_state_json snapshot
+    before_due = dict(cards_by_id[c_due["id"]])
+    grade_res = client.post(
+        "/api/review/grade",
+        json={"card_id": c_due["id"], "grade": 3, "elapsed_ms": 1200, "client_review_id": "cli-undo-1"},
+    )
+    assert grade_res.status_code == 200
+    g_body = grade_res.json()
+    assert g_body["duplicate"] is False
+    assert g_body["review_id"].startswith("rev_")
+    assert g_body["card"]["reps"] == 1
+    assert g_body["card"]["state"] == "review"
+
+    # Idempotent duplicate replay preserves review_id
+    dup_res = client.post(
+        "/api/review/grade",
+        json={"card_id": c_due["id"], "grade": 3, "elapsed_ms": 1200, "client_review_id": "cli-undo-1"},
+    ).json()
+    assert dup_res["duplicate"] is True
+    assert dup_res["review_id"] == g_body["review_id"]
+
+    # Check GET /api/review/insights with explicit timezone header
+    ins_res = client.get(
+        "/api/review/insights",
+        headers={"X-Timezone": "America/Los_Angeles"},
+    )
+    assert ins_res.status_code == 200
+    ins = ins_res.json()
+    assert ins["tz"] == "America/Los_Angeles"
+    assert len(ins["forecast"]) == 7
+    assert ins["forecast"][0]["day_label"] == "Today"
+    assert ins["counts"]["total"] == 4
+    assert ins["counts"]["active"] == 3
+    assert ins["counts"]["paused"] == 1
+    assert ins["counts"]["needs_care"] == 1
+    assert ins["counts"]["mature"] == 1
+    assert sum(ins["leitner_boxes"].values()) == 3
+    assert ins["recall_30d"]["total"] == 1
+    assert ins["recall_30d"]["recalled"] == 1
+    assert ins["recall_30d"]["rate_pct"] == 100
+    assert ins["median_stability_days"] > 0
+
+    # Domain-filtered insights only include physics
+    phys_ins = client.get("/api/review/insights?domain_key=physics").json()
+    assert phys_ins["counts"]["total"] == 1
+    assert phys_ins["counts"]["paused"] == 0
+
+    # Cross-user undo isolation: another user cannot undo admin's review
+    other = db.upsert_user(email="member@example.com", name="Other", role="member")
+    signer = LearnTokenSigner(settings.app_secret_key)
+    other_client = TestClient(client.app, base_url="http://127.0.0.1:8190")
+    other_client.cookies.set(signer.cookie_name, signer.sign({"uid": other["id"], "email": "member@example.com"}))
+    assert other_client.post("/api/review/undo", json={"review_id": g_body["review_id"]}).status_code == 404
+
+    # Atomic 1-step Undo restores exact pre-review FSRS tuple and removes review_log row
+    undo_res = client.post("/api/review/undo", json={"review_id": g_body["review_id"]})
+    assert undo_res.status_code == 200
+    u_card = undo_res.json()["card"]
+    assert u_card["state"] == before_due["state"] == "new"
+    assert u_card["reps"] == 0
+    assert u_card["lapses"] == 0
+    assert u_card["stability"] == 0.0
+    assert u_card["difficulty"] == 0.0
+    assert u_card["interval_days"] == 0.0
+    assert u_card["due_at"] == before_due["due_at"]
+    assert u_card["last_reviewed_at"] == ""
+    assert "interval_previews" in u_card
+
+    # Undoing again returns 404 since log row was deleted
+    assert client.post("/api/review/undo", json={"review_id": g_body["review_id"]}).status_code == 404
+
+    # Stale undo guard: grading twice then trying to undo the FIRST review returns 409
+    r1 = client.post("/api/review/grade", json={"card_id": c_due["id"], "grade": 1}).json()
+    r2 = client.post("/api/review/grade", json={"card_id": c_due["id"], "grade": 3}).json()
+    assert client.post("/api/review/undo", json={"review_id": r1["review_id"]}).status_code == 409
+    # Latest review can still be undone cleanly (omitting review_id undoes latest)
+    u2 = client.post("/api/review/undo", json={})
+    assert u2.status_code == 200 and u2.json()["undone_review_id"] == r2["review_id"]
+
+    # Legacy log row with empty prev_state_json returns 409 (never overwrites card with blanks)
+    with db.connect() as conn:
+        conn.execute(
+            """INSERT INTO review_logs (id, card_id, user_id, grade, prev_state_json, reviewed_at, created_at)
+               VALUES ('rev_legacy_empty', ?, ?, 3, '', ?, ?)""",
+            (c_mature["id"], user["id"], now.isoformat().replace("+00:00", "Z"), now.isoformat().replace("+00:00", "Z")),
+        )
+    assert client.post("/api/review/undo", json={"review_id": "rev_legacy_empty"}).status_code == 409
+
+    # Resume paused card -> returns to active deck & queue
+    res_unpause = client.patch(f"/api/cards/{c_paused['id']}", json={"suspended": False})
+    assert res_unpause.status_code == 200 and res_unpause.json()["card"]["suspended"] is False
+    ins_after = client.get("/api/review/insights").json()
+    assert ins_after["counts"]["paused"] == 0
+    assert ins_after["counts"]["active"] == 4

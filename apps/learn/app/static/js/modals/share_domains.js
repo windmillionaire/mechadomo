@@ -65,25 +65,41 @@ export function renderShareRecipientChips() {
   }
 }
 
-export async function openShareDialog({ lesson = null, artifact = null } = {}) {
+export async function openShareDialog({
+  lesson = null,
+  artifact = null,
+  section = null,
+  includeTrail = null,
+  trailCount = 0,
+} = {}) {
   const lsn = lesson || state.activeLesson;
   if (!lsn) return;
-  state.shareContext = { lesson: lsn, artifact };
+  state.shareContext = { lesson: lsn, artifact, section };
   state.shareSelectedEmails = new Set();
 
-  els.shareDialogTitle.textContent = artifact ? "Share Visual" : "Share Topic";
+  els.shareDialogTitle.textContent = artifact
+    ? "Share Visual"
+    : section
+      ? "Share Section"
+      : "Share Topic";
   els.shareTargetSummary.textContent = artifact
     ? `${artifact.title} · inside ${lsn.title}`
-    : lsn.title;
+    : section
+      ? `${section.heading} · in ${lsn.title}`
+      : lsn.title;
   els.shareNoteInput.value = "";
   els.shareLinkBox.hidden = true;
   els.shareLinkInput.value = "";
 
-  const crumbs = lsn.breadcrumbs || [];
-  if (crumbs.length > 0) {
+  const crumbs = Array.isArray(lsn.breadcrumbs) ? lsn.breadcrumbs : [];
+  const ancestorCount =
+    crumbs.length > 0
+      ? crumbs.length
+      : Math.max(0, Number(trailCount || 0) > 1 ? Number(trailCount) - 1 : Number(lsn.depth_level || 0));
+  if (ancestorCount > 0) {
     els.shareIncludeTrailWrap.hidden = false;
-    els.shareIncludeTrail.checked = true;
-    els.shareTrailLabel.textContent = `Include earlier trail (${crumbs.length} ${crumbs.length === 1 ? "topic" : "topics"})`;
+    els.shareIncludeTrail.checked = includeTrail !== null ? Boolean(includeTrail) : true;
+    els.shareTrailLabel.textContent = `Include earlier trail (${ancestorCount} ${ancestorCount === 1 ? "topic" : "topics"})`;
   } else {
     els.shareIncludeTrailWrap.hidden = true;
     els.shareIncludeTrail.checked = false;
@@ -187,6 +203,7 @@ export function wireShareDomainsEvents() {
           note,
           include_trail: includeTrail,
           target_artifact_slug: ctx.artifact?.slug || "",
+          target_section_id: ctx.section?.id || "",
         },
       });
       const share = res.share;

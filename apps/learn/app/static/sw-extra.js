@@ -5,6 +5,7 @@
   sw.__TOOLBOX_SW__.cacheableApiPaths = [
     "/api/domains",
     "/api/review/queue",
+    "/api/review/insights",
     "/api/cards",
     "/api/atlas",
     "/api/shelf",

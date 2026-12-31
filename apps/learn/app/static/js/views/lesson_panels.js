@@ -1,6 +1,6 @@
 /* Learn — End-of-Lesson Quick Quiz, Inline Card Draft & Batch Card Generator */
 
-import { disableAutofill, scrollIntoViewSafe, showToast } from "toolbox-ui";
+import { disableAutofill, focusIfFinePointer, scrollIntoViewSafe, showToast } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   els,
@@ -12,7 +12,7 @@ import {
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { scheduleScrollJumpSync, updateDueBadges } from "../nav.js";
-import { state } from "../state.js";
+import { appHooks, state } from "../state.js";
 import { syncLessonActionTilesExpanded } from "./recommendations.js";
 
 export function buildCardPreviewSurface(draft) {
@@ -46,15 +46,19 @@ export async function openInlineCardDraft(mountEl, ctx) {
   // Toggle closed if already open on this mount
   if (mountEl.childElementCount > 0) {
     mountEl.replaceChildren();
-    return;
+    mountEl.hidden = true;
+    if (typeof ctx.onToggle === "function") ctx.onToggle(false);
+    return false;
   }
 
+  mountEl.hidden = false;
   mountEl.replaceChildren();
+  if (typeof ctx.onToggle === "function") ctx.onToggle(true);
   const box = document.createElement("div");
   box.className = "inline-card-draft";
   const loading = document.createElement("div");
   loading.className = "muted tiny";
-  loading.textContent = "Preparing card preview...";
+  loading.textContent = "Drafting flashcard...";
   box.append(loading);
   mountEl.append(box);
 
@@ -72,7 +76,11 @@ export async function openInlineCardDraft(mountEl, ctx) {
           source_text: ctx.sourceText || "",
         },
       });
-      draft = res.draft || draft;
+      draft = {
+        front: res.draft?.front || "",
+        back: res.draft?.back || "",
+        hint: res.draft?.hint || "",
+      };
     }
   } catch (err) {
     box.replaceChildren();
@@ -80,65 +88,164 @@ export async function openInlineCardDraft(mountEl, ctx) {
     errP.className = "error-banner";
     errP.textContent = err.message;
     box.append(errP);
-    return;
+    return false;
   }
 
-  box.replaceChildren();
-  const title = document.createElement("div");
-  title.className = "card-preview-label";
-  title.textContent = "Flashcard preview";
+  let editing = false;
+  const uid = `draft-${ctx.sectionId || "card"}-${Math.random().toString(36).slice(2, 7)}`;
 
-  const preview = buildCardPreviewSurface(draft);
+  const renderBox = ({ focusFront = false } = {}) => {
+    box.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "inline-draft-head";
 
-  const btnRow = document.createElement("div");
-  btnRow.className = "inline-card-draft-actions";
-  const cancelBtn = document.createElement("button");
-  cancelBtn.type = "button";
-  cancelBtn.className = "btn btn-ghost btn-sm";
-  cancelBtn.textContent = "Cancel";
-  cancelBtn.addEventListener("click", () => mountEl.replaceChildren());
+    const title = document.createElement("div");
+    title.className = "card-preview-label";
+    title.textContent = ctx.svgMarkup
+      ? "Flashcard draft · attaches section diagram"
+      : "Flashcard draft";
 
-  const saveBtn = document.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.className = "btn btn-primary btn-sm";
-  saveBtn.textContent = "Save Card";
-  saveBtn.addEventListener("click", async () => {
-    const f = (draft.front || "").trim();
-    const b = (draft.back || "").trim();
-    if (!f || !b) return;
-    saveBtn.disabled = true;
-    saveBtn.textContent = "Saving...";
-    try {
-      await apiJson("/api/cards", {
-        method: "POST",
-        body: {
-          front: f,
-          back: b,
-          hint: (draft.hint || "").trim(),
-          lesson_id: ctx.lessonId || null,
-          section_id: ctx.sectionId || "",
-          domain_key: ctx.domainKey || "general",
-          domain_name: ctx.domainName || "General",
-          lesson_title: ctx.lessonTitle || "",
-          media_id: ctx.mediaId || "",
-          svg_markup: ctx.svgMarkup || "",
-        },
+    const editToggle = document.createElement("button");
+    editToggle.type = "button";
+    editToggle.className = "btn btn-ghost btn-sm";
+    const toggleSpan = document.createElement("span");
+    toggleSpan.textContent = editing ? "Preview" : "Edit";
+    editToggle.append(toggleSpan);
+    editToggle.addEventListener("click", () => {
+      editing = !editing;
+      renderBox({ focusFront: editing });
+    });
+
+    head.append(title, editToggle);
+    box.append(head);
+
+    if (!editing) {
+      box.append(buildCardPreviewSurface(draft));
+    } else {
+      const fields = document.createElement("div");
+      fields.className = "inline-draft-edit-fields";
+
+      const frontId = `${uid}-front`;
+      const frontLbl = document.createElement("label");
+      frontLbl.className = "field-label";
+      frontLbl.htmlFor = frontId;
+      frontLbl.textContent = "Front";
+      const frontInput = disableAutofill(document.createElement("textarea"));
+      frontInput.id = frontId;
+      frontInput.rows = 2;
+      frontInput.placeholder = "Recall question...";
+      frontInput.value = draft.front;
+      frontInput.addEventListener("input", () => {
+        draft.front = frontInput.value;
       });
-      state.dueCount += 1;
-      state.totalCards += 1;
-      updateDueBadges();
-      mountEl.replaceChildren();
-      if (typeof ctx.onSaved === "function") ctx.onSaved();
-      showToast("Saved to your Review deck.", { durationMs: 2600 });
-    } catch (err) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = "Save Card";
-      showToast(err.message);
-    }
-  });
 
-  btnRow.append(cancelBtn, saveBtn);
-  box.append(title, preview, btnRow);
+      const backId = `${uid}-back`;
+      const backLbl = document.createElement("label");
+      backLbl.className = "field-label";
+      backLbl.htmlFor = backId;
+      backLbl.textContent = "Back";
+      const backInput = disableAutofill(document.createElement("textarea"));
+      backInput.id = backId;
+      backInput.rows = 3;
+      backInput.placeholder = "Concise answer...";
+      backInput.value = draft.back;
+      backInput.addEventListener("input", () => {
+        draft.back = backInput.value;
+      });
+
+      const hintId = `${uid}-hint`;
+      const hintLbl = document.createElement("label");
+      hintLbl.className = "field-label";
+      hintLbl.htmlFor = hintId;
+      hintLbl.textContent = "Hint (optional)";
+      const hintInput = disableAutofill(document.createElement("input"));
+      hintInput.id = hintId;
+      hintInput.type = "text";
+      hintInput.placeholder = "Short memory cue...";
+      hintInput.value = draft.hint;
+      hintInput.addEventListener("input", () => {
+        draft.hint = hintInput.value;
+      });
+
+      fields.append(frontLbl, frontInput, backLbl, backInput, hintLbl, hintInput);
+      box.append(fields);
+      if (focusFront) focusIfFinePointer(frontInput);
+    }
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "inline-card-draft-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-ghost btn-sm";
+    const cancelSpan = document.createElement("span");
+    cancelSpan.textContent = "Cancel";
+    cancelBtn.append(cancelSpan);
+    cancelBtn.addEventListener("click", () => {
+      mountEl.replaceChildren();
+      mountEl.hidden = true;
+      if (typeof ctx.onToggle === "function") ctx.onToggle(false);
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-primary btn-sm";
+    const saveSpan = document.createElement("span");
+    saveSpan.textContent = "Save to Review";
+    saveBtn.append(saveSpan);
+    saveBtn.addEventListener("click", async () => {
+      const f = (draft.front || "").trim();
+      const b = (draft.back || "").trim();
+      if (!f || !b) {
+        showToast("Enter both front and back text.", { tone: "warm", durationMs: 2200 });
+        return;
+      }
+      saveBtn.disabled = true;
+      saveSpan.textContent = "Saving...";
+      try {
+        const res = await apiJson("/api/cards", {
+          method: "POST",
+          body: {
+            front: f,
+            back: b,
+            hint: (draft.hint || "").trim(),
+            lesson_id: ctx.lessonId || null,
+            section_id: ctx.sectionId || "",
+            domain_key: ctx.domainKey || "general",
+            domain_name: ctx.domainName || "General",
+            lesson_title: ctx.lessonTitle || "",
+            media_id: ctx.mediaId || "",
+            svg_markup: ctx.svgMarkup || "",
+          },
+        });
+        state.dueCount += 1;
+        state.totalCards += 1;
+        if (res.card && state.activeLesson && res.card.lesson_id === state.activeLesson.id) {
+          state.activeLesson.cards = state.activeLesson.cards || [];
+          if (!state.activeLesson.cards.some((c) => c.id === res.card.id)) {
+            state.activeLesson.cards.push(res.card);
+          }
+        }
+        updateDueBadges();
+        mountEl.replaceChildren();
+        mountEl.hidden = true;
+        if (typeof ctx.onToggle === "function") ctx.onToggle(false);
+        if (typeof ctx.onSaved === "function") ctx.onSaved(res.card || null);
+        appHooks.refreshActiveLessonCues();
+        showToast("Saved to your Review deck.", { tone: "ok", durationMs: 2600 });
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveSpan.textContent = "Save to Review";
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+
+    btnRow.append(cancelBtn, saveBtn);
+    box.append(btnRow);
+  };
+
+  renderBox();
+  scheduleScrollJumpSync();
+  return true;
 }
 
 export function renderQuizPanel(quiz, { expandCompleted = false, expandActive = true } = {}) {
@@ -471,7 +578,7 @@ export async function generateLessonCardsPanel() {
     try {
       const firstMediaId = (lsn.media && lsn.media[0]?.id) || "";
       for (const c of selected) {
-        await apiJson("/api/cards", {
+        const created = await apiJson("/api/cards", {
           method: "POST",
           body: {
             front: c.front,
@@ -484,11 +591,16 @@ export async function generateLessonCardsPanel() {
             media_id: saved === 0 ? firstMediaId : "",
           },
         });
+        if (created?.card && state.activeLesson?.id === lsn.id) {
+          state.activeLesson.cards = state.activeLesson.cards || [];
+          state.activeLesson.cards.push(created.card);
+        }
         saved += 1;
       }
       state.dueCount += saved;
       state.totalCards += saved;
       updateDueBadges();
+      appHooks.refreshActiveLessonCues();
       els.lessonCardsPanel.hidden = true;
       els.lessonCardsPanel.replaceChildren();
       showToast(`Saved ${saved} card${saved === 1 ? "" : "s"} to your Review deck.`, { durationMs: 2600 });

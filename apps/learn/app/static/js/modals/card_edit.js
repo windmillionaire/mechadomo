@@ -11,9 +11,9 @@ export function runCardAutofill() {
   return _cardAutofillCtrl?.runExtract();
 }
 
-export function openCardEditDialog(card = null) {
+export function openCardEditDialog(card = null, { title = "" } = {}) {
   state.editingCardId = card ? card.id : null;
-  els.cardDialogTitle.textContent = card ? "Edit Flashcard" : "Add Flashcard";
+  els.cardDialogTitle.textContent = title || (card ? "Edit Flashcard" : "Add Flashcard");
   els.cardFrontInput.value = card ? card.front : "";
   els.cardBackInput.value = card ? card.back : "";
   els.cardHintInput.value = card ? card.hint || "" : "";

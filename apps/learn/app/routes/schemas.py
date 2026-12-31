@@ -98,6 +98,11 @@ class ReviewGradeRequest(BaseModel):
     reviewed_at: str = Field(default="", max_length=64)
 
 
+class ReviewUndoRequest(BaseModel):
+    review_id: str = Field(default="", max_length=120)
+    client_review_id: str = Field(default="", max_length=120)
+
+
 class RecommendationsRequest(BaseModel):
     scope_type: str = Field(pattern="^(lesson|domain|trail|recent)$")
     scope_key: str = Field(default="", max_length=120)

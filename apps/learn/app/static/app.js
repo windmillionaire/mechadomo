@@ -32,6 +32,7 @@ import {
   loadSharedInbox,
   openLesson,
   openSharedTopic,
+  refreshActiveLessonCues,
   renderActiveLesson,
   renderHomeQuickBanners,
   renderLessonArtifacts,
@@ -44,6 +45,7 @@ import {
   gradeCurrentCard,
   loadReviewData,
   syncPendingOfflineReviews,
+  undoLastReview,
   wireReviewEvents,
 } from "./js/views/review.js";
 
@@ -60,6 +62,7 @@ Object.assign(appHooks, {
   renderActiveLesson,
   renderLessonMediaStrip,
   renderLessonArtifacts,
+  refreshActiveLessonCues,
   loadReviewData,
   syncPendingOfflineReviews,
   loadAtlasData,
@@ -94,6 +97,7 @@ function wireEvents() {
       { keys: ["n"], description: "New Topic" },
       { keys: ["Space"], description: "Flip flashcard (Review)" },
       { keys: ["1", "4"], description: "Rate flashcard Again to Easy (Review)" },
+      { keys: ["z"], description: "Undo last card rating (Review)" },
       { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer or dialog" },
@@ -171,6 +175,14 @@ function wireEvents() {
     if (ev.key === "n") {
       ev.preventDefault();
       goNewTopic();
+    } else if (
+      ev.key.toLowerCase() === "z" &&
+      state.activeTab === "review" &&
+      state.reviewView === "session" &&
+      state.lastReviewUndo
+    ) {
+      ev.preventDefault();
+      undoLastReview();
     } else if (state.activeTab === "review" && state.reviewView === "session" && state.reviewQueue[state.reviewIndex]) {
       if (ev.key === " ") {
         ev.preventDefault();

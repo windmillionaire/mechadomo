@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.fsrs import preview_intervals
+from app.fsrs import LEARN_LEECH_THRESHOLD, is_leech, leitner_box, preview_intervals
 from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS review_logs (
     grade INTEGER NOT NULL,
     elapsed_ms INTEGER NOT NULL DEFAULT 0,
     interval_days REAL NOT NULL DEFAULT 0.0,
+    prev_state_json TEXT NOT NULL DEFAULT '',
     reviewed_at TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -367,8 +368,17 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v2_review_undo_snapshot(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "review_logs",
+        (("prev_state_json", "TEXT NOT NULL DEFAULT ''"),),
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "review_logs_prev_state_snapshot", _migrate_v2_review_undo_snapshot),
 )
 
 
@@ -457,6 +467,8 @@ class BaseDatabase(SQLiteDatabase):
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
         }
+        card["leitner_box"] = leitner_box(card)
+        card["is_leech"] = is_leech(card["lapses"], threshold=LEARN_LEECH_THRESHOLD)
         if include_previews:
             card["interval_previews"] = preview_intervals(card)
         return card

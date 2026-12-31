@@ -17,7 +17,13 @@ from app.routes.deps import (
     parse_card_draft_form,
     require_user,
 )
-from app.routes.schemas import CardCreateRequest, CardDraftRequest, CardPatchRequest, ReviewGradeRequest
+from app.routes.schemas import (
+    CardCreateRequest,
+    CardDraftRequest,
+    CardPatchRequest,
+    ReviewGradeRequest,
+    ReviewUndoRequest,
+)
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.preferences import effective_suite_tz
 from toolbox_core.tz import resolve_request_tz
@@ -239,3 +245,40 @@ def api_review_grade(
     if not res:
         raise HTTPException(status_code=404, detail="Card not found.")
     return res
+
+
+@router.post("/api/review/undo")
+def api_review_undo(
+    body: ReviewUndoRequest,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    try:
+        return db.undo_last_review(
+            user["id"],
+            review_id=body.review_id,
+            client_review_id=body.client_review_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/api/review/insights")
+def api_review_insights(
+    request: Request,
+    domain_key: str = "",
+    days: int = Query(default=7, ge=1, le=30),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
+    tz_name = resolve_request_tz(request, suite_tz=suite_tz)
+    return db.get_review_insights(
+        user["id"],
+        tz_name=tz_name,
+        days=days,
+        domain_key=domain_key,
+    )

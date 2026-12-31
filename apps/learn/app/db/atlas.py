@@ -243,7 +243,7 @@ class AtlasShelfMixin(LessonsMixin, CardsMixin):
             key=lambda d: (-d["lesson_count"], d["domain_name"]),
         )
         shelf = self.list_shelf_items(user_id)
-        rec_batches = self.list_recent_recommendation_batches(user_id, limit=8)
+        rec_batches = self.list_recent_recommendation_batches(user_id, limit=20)
         due_info = self.get_due_queue(user_id, limit=1)
 
         return {

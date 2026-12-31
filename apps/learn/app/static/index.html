@@ -268,6 +268,7 @@
               <div class="lesson-header-top">
                 <div class="lesson-meta-row">
                   <span id="lesson-domain-badge" class="badge"></span>
+                  <span id="lesson-cues-badge" class="pill pill-accent" hidden></span>
                   <span id="lesson-depth-badge" class="pill pill-accent" hidden>Deep</span>
                   <span id="lesson-status-badge" class="pill pill-ok" hidden>Finished</span>
                   <span id="lesson-shared-badge" class="pill pill-accent" hidden></span>
@@ -384,14 +385,27 @@
               <h2 id="review-empty-title">All caught up</h2>
               <p id="review-empty-sub" class="muted"></p>
               <div class="empty-actions">
+                <button type="button" id="review-empty-undo-btn" class="btn btn-secondary" hidden>
+                  <tb-icon name="undo" size="sm"></tb-icon>
+                  <span>Undo last</span>
+                  <kbd class="tb-kbd-hint">Z</kbd>
+                </button>
                 <button type="button" id="practice-upcoming-btn" class="btn btn-secondary" hidden><span>Practice</span></button>
                 <button type="button" id="review-go-explore-btn" class="btn btn-primary"><span>Explore</span></button>
               </div>
             </div>
+            <div id="review-empty-insights" class="review-insights-slot" hidden></div>
 
             <div id="review-stage" class="review-stage" hidden>
               <div class="review-progress-row">
-                <span id="review-progress-label" class="muted tiny num"></span>
+                <div class="review-progress-left">
+                  <span id="review-progress-label" class="muted tiny num"></span>
+                  <button type="button" id="review-undo-btn" class="btn btn-secondary btn-sm" hidden title="Undo last rating (Z)">
+                    <tb-icon name="undo" size="sm"></tb-icon>
+                    <span>Undo</span>
+                    <kbd class="tb-kbd-hint">Z</kbd>
+                  </button>
+                </div>
                 <span id="review-card-domain" class="badge"></span>
               </div>
 
@@ -414,29 +428,33 @@
                       <tb-icon name="arrow-right"></tb-icon>
                     </button>
                     <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm"><span>Edit card</span></button>
+                    <button type="button" id="flashcard-pause-btn" class="btn btn-ghost btn-sm"><span>Pause card</span></button>
                   </div>
                 </div>
               </div>
 
               <div id="review-flip-dock" class="review-dock">
-                <button type="button" id="reveal-answer-btn" class="btn btn-primary btn-block"><span>Show Answer</span></button>
+                <button type="button" id="reveal-answer-btn" class="btn btn-primary btn-block">
+                  <span>Show Answer</span>
+                  <kbd class="tb-kbd-hint">Space</kbd>
+                </button>
               </div>
 
               <div id="review-grade-dock" class="review-dock fsrs-grade-grid tb-panel-swap" hidden>
                 <button type="button" class="fsrs-btn fsrs-again" data-grade="1">
-                  <strong>Again</strong>
+                  <strong>Again <kbd class="tb-kbd-hint">1</kbd></strong>
                   <span class="num tiny" data-interval-for="1">10m</span>
                 </button>
                 <button type="button" class="fsrs-btn fsrs-hard" data-grade="2">
-                  <strong>Hard</strong>
+                  <strong>Hard <kbd class="tb-kbd-hint">2</kbd></strong>
                   <span class="num tiny" data-interval-for="2">12h</span>
                 </button>
                 <button type="button" class="fsrs-btn fsrs-good" data-grade="3">
-                  <strong>Good</strong>
+                  <strong>Good <kbd class="tb-kbd-hint">3</kbd></strong>
                   <span class="num tiny" data-interval-for="3">1d</span>
                 </button>
                 <button type="button" class="fsrs-btn fsrs-easy" data-grade="4">
-                  <strong>Easy</strong>
+                  <strong>Easy <kbd class="tb-kbd-hint">4</kbd></strong>
                   <span class="num tiny" data-interval-for="4">4d</span>
                 </button>
               </div>
@@ -445,6 +463,8 @@
 
           <!-- Deck Browser -->
           <div id="review-browse-view" class="review-browse-view" hidden>
+            <div id="deck-insights-slot" class="review-insights-slot" hidden></div>
+            <div id="deck-triage-filters" class="domain-pills-scroll no-print" role="group" aria-label="Filter deck by memory state" hidden></div>
             <div class="search-bar-row">
               <label for="card-search-input" class="visually-hidden">Search flashcards</label>
               <input
@@ -474,22 +494,45 @@
             </div>
           </div>
 
-          <!-- Sub-view 1: Explored Topics (Flat + Scrollable Domain Pills) -->
+          <!-- Sub-view 1: Explored Topics (Folgezettel Trails + Recent) -->
           <div id="atlas-trails-view" class="atlas-trails-view">
-            <div id="atlas-domain-filters" class="domain-pills-scroll no-print" hidden></div>
-            <div class="search-bar-row">
-              <label for="atlas-search-input" class="visually-hidden">Filter explored topics</label>
-              <input
-                id="atlas-search-input"
-                type="search"
-                placeholder="Filter topics..."
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              >
+            <div id="atlas-domain-filters" class="domain-pills-scroll no-print" role="group" aria-label="Filter by domain" hidden></div>
+            <div class="atlas-controls-row no-print">
+              <div class="search-bar-row">
+                <label for="atlas-search-input" class="visually-hidden">Filter explored topics</label>
+                <input
+                  id="atlas-search-input"
+                  type="search"
+                  placeholder="Filter topics or trails..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+              <div class="tb-segmented" role="group" aria-label="Atlas layout">
+                <button type="button" id="atlas-layout-trails" aria-pressed="true"><span>Trails</span></button>
+                <button type="button" id="atlas-layout-recent" aria-pressed="false"><span>Recent</span></button>
+              </div>
             </div>
+            <div id="atlas-status-filters" class="domain-pills-scroll no-print" role="group" aria-label="Filter by status">
+              <button type="button" class="tb-chip" data-atlas-status="" aria-pressed="true"><span>All</span></button>
+              <button type="button" class="tb-chip" data-atlas-status="reading" aria-pressed="false"><span>In progress</span></button>
+              <button type="button" class="tb-chip" data-atlas-status="shared" aria-pressed="false"><span>Shared</span></button>
+              <button type="button" class="tb-chip" data-atlas-status="deep" aria-pressed="false"><span>Deep</span></button>
+            </div>
+            <div id="atlas-domain-rec-bar" class="atlas-domain-rec-bar no-print" hidden>
+              <div class="atlas-domain-rec-copy">
+                <strong id="atlas-domain-rec-label"></strong>
+                <span class="muted tiny">Cross-lesson books &amp; videos for this domain</span>
+              </div>
+              <button type="button" id="atlas-domain-rec-btn" class="btn btn-ai btn-sm">
+                <tb-icon name="robot"></tb-icon>
+                <span>Domain Books &amp; Videos</span>
+              </button>
+            </div>
+            <div id="atlas-domain-rec-panel" class="atlas-domain-rec-panel" hidden aria-live="polite"></div>
             <div id="atlas-topics-list" class="atlas-topics-host"></div>
           </div>
 

@@ -180,15 +180,29 @@ def api_expand_section(
     section = next((s for s in bundle["sections"] if s["id"] == section_id), None)
     if not section:
         raise HTTPException(status_code=404, detail="Section not found.")
-    if section.get("expansions"):
-        return {"expansion": section["expansions"][0], "reused": True}
+    existing_exps = section.get("expansions") or []
+    clean_focus = " ".join((body.focus or "").split()).strip()
+    if not clean_focus:
+        if existing_exps:
+            return {"expansion": existing_exps[0], "reused": True}
+    else:
+        for exp in existing_exps:
+            exp_focus = " ".join(str(exp.get("prompt_focus") or "").split()).strip()
+            if exp_focus and exp_focus.lower() == clean_focus.lower():
+                return {"expansion": exp, "reused": True}
+        focused_count = sum(1 for exp in existing_exps if str(exp.get("prompt_focus") or "").strip())
+        if focused_count >= 3:
+            raise HTTPException(
+                status_code=400,
+                detail="You have reached the limit of 3 focused expansions for this section.",
+            )
     prefs = db.get_preferences(user["id"])
     use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
     expanded, usage, model_used = learn_ai.expand_section(
         cfg,
         lesson_bundle=bundle,
         section=section,
-        focus=body.focus,
+        focus=clean_focus,
         fast_mode=use_fast,
     )
     if usage.get("total_tokens"):
@@ -197,7 +211,7 @@ def api_expand_section(
         user["id"],
         lesson_id,
         section_id,
-        prompt_focus=body.focus,
+        prompt_focus=clean_focus,
         title=expanded["title"],
         body_md=expanded["body_md"],
         threads=expanded["threads"],
