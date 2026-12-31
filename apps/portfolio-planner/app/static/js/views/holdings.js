@@ -1,6 +1,6 @@
 /* Holdings & Accounts views: filter/sort toolbar, By-Account cards, and Cross-Account Consolidated table. */
 
-import { preserveViewportState } from "toolbox-ui";
+import { preserveViewportState, sortRows, wireSortableTable } from "toolbox-ui";
 import { fmtPct, fmtUsd } from "../../charts.js";
 import { api } from "../api.js";
 import {
@@ -21,6 +21,70 @@ import {
   openSnapshotsDialog,
 } from "../modals/holdings_modals.js";
 import { HOLDINGS_VIEW_STORAGE_KEY, actions, state } from "../state.js";
+
+/** @type {{ destroy: () => void } | null} */
+let _consolidatedSortCtrl = null;
+
+function clearConsolidatedSortController() {
+  _consolidatedSortCtrl?.destroy?.();
+  _consolidatedSortCtrl = null;
+}
+
+const CONSOLIDATED_SORT_COLUMNS = {
+  ticker: { type: "text", getValue: (r) => (r.ticker !== "—" ? r.ticker : r.name) },
+  shares: { type: "number", getValue: (r) => r.shares },
+  value: { type: "number", getValue: (r) => r.effective_value_usd },
+  basis: { type: "number", getValue: (r) => r.cost_basis_usd },
+  gain: { type: "number", getValue: (r) => r.unrealized_gain_usd },
+};
+
+function resolveConsolidatedSortState() {
+  const custom = state.holdingsFilter.consolidatedSort;
+  if (custom && CONSOLIDATED_SORT_COLUMNS[custom.key]) {
+    return {
+      key: custom.key,
+      direction: custom.direction === "ascending" ? "ascending" : "descending",
+    };
+  }
+  const map = {
+    value_desc: { key: "value", direction: "descending" },
+    value_asc: { key: "value", direction: "ascending" },
+    gain_desc: { key: "gain", direction: "descending" },
+    gain_asc: { key: "gain", direction: "ascending" },
+    ticker_asc: { key: "ticker", direction: "ascending" },
+  };
+  return map[state.holdingsFilter.sort] || { key: "value", direction: "descending" };
+}
+
+function makeConsolidatedSortHeader(
+  label,
+  { key, type = "text", numeric = false, defaultDir = "ascending", activeSort, tableId },
+) {
+  const thAttrs = {
+    scope: "col",
+    className: numeric ? "num" : "",
+    dataset: { sortKey: key, sortType: type, sortDefault: defaultDir },
+  };
+  if (activeSort?.key === key) {
+    thAttrs["aria-sort"] = activeSort.direction;
+  }
+  return el(
+    "th",
+    thAttrs,
+    el(
+      "button",
+      {
+        type: "button",
+        className: "tb-sort-btn",
+        commandfor: tableId,
+        command: "--sort",
+        "aria-description": "Sortable",
+        dataset: { sortKey: key, sortDefault: defaultDir },
+      },
+      el("span", { textContent: label }),
+    ),
+  );
+}
 
 export function wireHoldingsFilters() {
   // Restore saved Holdings view mode preference (P1)
@@ -72,6 +136,7 @@ export function wireHoldingsFilters() {
   });
   $("holdings-sort")?.addEventListener("change", () => {
     state.holdingsFilter.sort = $("holdings-sort").value;
+    state.holdingsFilter.consolidatedSort = null;
     renderAccountsList();
   });
   $("holdings-filter-clear")?.addEventListener("click", () => {
@@ -82,6 +147,7 @@ export function wireHoldingsFilters() {
       taxBucket: "",
       flag: "",
       sort: "value_desc",
+      consolidatedSort: null,
     };
     if ($("holdings-search")) $("holdings-search").value = "";
     if ($("holdings-bucket-filter")) $("holdings-bucket-filter").value = "";
@@ -168,7 +234,7 @@ function matchesHoldingFilter(h, acc) {
 
   if (q) {
     const bucketNames = (h.splits || []).map((s) => s.bucket_name || "").join(" ");
-    const haystack = `${h.ticker || ""} ${h.name || ""} ${acc.name || ""} ${acc.institution || ""} ${bucketNames}`.toLowerCase();
+    const haystack = `${h.ticker || ""} ${h.name || ""} ${h.notes || ""} ${acc.name || ""} ${acc.institution || ""} ${acc.notes || ""} ${bucketNames}`.toLowerCase();
     if (!haystack.includes(q)) return false;
   }
   return true;
@@ -247,6 +313,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         hasShortTerm: false,
         taxableLoss: false,
         inTaxAdv: false,
+        notes: [],
         accounts: [],
       });
     }
@@ -254,6 +321,10 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
     const val = Number(h.effective_value_usd || 0);
     g.effective_value_usd += val;
     g.totalLots += 1;
+    const trimmedNote = String(h.notes || "").trim();
+    if (trimmedNote && !g.notes.includes(trimmedNote)) {
+      g.notes.push(trimmedNote);
+    }
     const hasValidShares = h.shares != null && Number.isFinite(Number(h.shares));
     const hasValidBasis = h.cost_basis_usd != null && Number.isFinite(Number(h.cost_basis_usd));
     if (hasValidShares) {
@@ -293,7 +364,9 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
     }
   }
 
-  const rows = sortHoldingsList(
+  const activeSort = resolveConsolidatedSortState();
+  const sortSpec = CONSOLIDATED_SORT_COLUMNS[activeSort.key] || CONSOLIDATED_SORT_COLUMNS.value;
+  const rows = sortRows(
     Array.from(grouped.values()).map((g) => {
       const washAccounts =
         g.ticker && g.ticker !== "—" && taxAdvAccountsByTicker.has(g.ticker)
@@ -310,6 +383,11 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         washOverlap: !g.is_cash && g.taxableLoss && (g.inTaxAdv || washAccounts.length > 0),
       };
     }),
+    {
+      getValue: sortSpec.getValue,
+      type: sortSpec.type,
+      direction: activeSort.direction,
+    },
   );
 
   const summaryEl = $("holdings-filter-summary");
@@ -379,7 +457,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         {},
         el(
           "th",
-          { scope: "row" },
+          { scope: "row", dataset: { sortValue: r.ticker !== "—" ? r.ticker : r.name } },
           el("div", { className: "strong", textContent: r.ticker }),
           el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: r.name }),
           r.primaryHolding?.maturity_date
@@ -388,6 +466,9 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
                 style: { fontSize: "0.74rem", fontWeight: 500 },
                 textContent: `Matures ${r.primaryHolding.maturity_date}${r.primaryHolding.coupon_pct != null ? ` · ${r.primaryHolding.coupon_pct}% coupon` : ""}`,
               })
+            : null,
+          r.notes.length
+            ? el("div", { className: "entity-note holding-note", textContent: r.notes.join(" · ") })
             : null,
           tags.childNodes.length ? tags : null,
         ),
@@ -403,10 +484,19 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
             onClick: () => openClassifyDialog(r.primaryHolding),
           }),
         ),
-        el("td", { className: "num", "data-label": "Shares", textContent: r.shares != null ? Number(r.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),
+        el("td", {
+          className: "num",
+          "data-label": "Shares",
+          dataset: { sortValue: r.shares != null ? String(r.shares) : "" },
+          textContent: r.shares != null ? Number(r.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—",
+        }),
         el(
           "td",
-          { className: "num", "data-label": "Total Value & %" },
+          {
+            className: "num",
+            "data-label": "Total Value & %",
+            dataset: { sortValue: String(r.effective_value_usd) },
+          },
           el(
             "div",
             {},
@@ -416,7 +506,11 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         ),
         el(
           "td",
-          { className: "num", "data-label": "Blended Basis" },
+          {
+            className: "num",
+            "data-label": "Blended Basis",
+            dataset: { sortValue: r.cost_basis_usd != null ? String(r.cost_basis_usd) : "" },
+          },
           r.cost_basis_usd != null
             ? el(
                 "div",
@@ -438,7 +532,11 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         ),
         el(
           "td",
-          { className: `num ${r.unrealized_gain_usd == null ? "muted" : r.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`, "data-label": "Combined G/L" },
+          {
+            className: `num ${r.unrealized_gain_usd == null ? "muted" : r.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`,
+            "data-label": "Combined G/L",
+            dataset: { sortValue: r.unrealized_gain_usd != null ? String(r.unrealized_gain_usd) : "" },
+          },
           r.unrealized_gain_usd != null
             ? el(
                 "div",
@@ -471,6 +569,29 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
     );
   }
 
+  const tableId = "consolidated-holdings-table";
+  const table = el(
+    "table",
+    { id: tableId },
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        makeConsolidatedSortHeader("Holding", { key: "ticker", type: "text", defaultDir: "ascending", activeSort, tableId }),
+        el("th", { scope: "col", textContent: "Accounts" }),
+        el("th", { scope: "col", textContent: "Look-Through" }),
+        makeConsolidatedSortHeader("Shares", { key: "shares", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        makeConsolidatedSortHeader("Total Value & %", { key: "value", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        makeConsolidatedSortHeader("Blended Basis", { key: "basis", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        makeConsolidatedSortHeader("Combined G/L", { key: "gain", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        el("th", { scope: "col", className: "actions-col", textContent: "" }),
+      ),
+    ),
+    tbody,
+  );
+
   container.append(
     el(
       "div",
@@ -492,31 +613,34 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
       ),
       el(
         "div",
-        { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
-        el(
-          "table",
-          {},
-          el(
-            "thead",
-            {},
-            el(
-              "tr",
-              {},
-              el("th", { textContent: "Holding" }),
-              el("th", { textContent: "Accounts" }),
-              el("th", { textContent: "Look-Through" }),
-              el("th", { className: "num", textContent: "Shares" }),
-              el("th", { className: "num", textContent: "Total Value & %" }),
-              el("th", { className: "num", textContent: "Blended Basis" }),
-              el("th", { className: "num", textContent: "Combined G/L" }),
-              el("th", { textContent: "" }),
-            ),
-          ),
-          tbody,
-        ),
+        { className: "tb-table-wrapper table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
+        table,
       ),
     ),
   );
+
+  _consolidatedSortCtrl = wireSortableTable(table, {
+    domSort: true,
+    onSort: ({ key, direction }) => {
+      state.holdingsFilter.consolidatedSort = { key, direction };
+      const dropdownMatch =
+        key === "value"
+          ? direction === "ascending"
+            ? "value_asc"
+            : "value_desc"
+          : key === "gain"
+            ? direction === "ascending"
+              ? "gain_asc"
+              : "gain_desc"
+            : key === "ticker" && direction === "ascending"
+              ? "ticker_asc"
+              : null;
+      if (dropdownMatch) {
+        state.holdingsFilter.sort = dropdownMatch;
+        if ($("holdings-sort")) $("holdings-sort").value = dropdownMatch;
+      }
+    },
+  });
 }
 
 export function renderAccountsList() {
@@ -524,6 +648,7 @@ export function renderAccountsList() {
 }
 
 function _renderAccountsListBody() {
+  clearConsolidatedSortController();
   const container = $("accounts-list");
   container.replaceChildren();
   const accounts = state.overview?.accounts || [];
@@ -671,11 +796,19 @@ function _renderAccountsListBody() {
       }),
     );
 
+    const accNote = String(acc.notes || "").trim();
+    const visibleAccNote = accNote && accNote !== "[sample]" ? accNote : "";
     card.append(
       el(
         "div",
         { className: "card-header" },
-        el("div", {}, el("h3", { textContent: acc.name }), el("div", { className: "row-inline", style: { marginTop: "0.3rem" } }, ...badges)),
+        el(
+          "div",
+          {},
+          el("h3", { textContent: acc.name }),
+          el("div", { className: "row-inline", style: { marginTop: "0.3rem" } }, ...badges),
+          visibleAccNote ? el("p", { className: "entity-note account-note", textContent: visibleAccNote }) : null,
+        ),
         headerActions,
       ),
     );
@@ -764,6 +897,9 @@ function _renderAccountsListBody() {
                     style: { fontSize: "0.74rem", fontWeight: 500 },
                     textContent: `Matures ${h.maturity_date}${h.coupon_pct != null ? ` · ${h.coupon_pct}% coupon` : ""}`,
                   })
+                : null,
+              String(h.notes || "").trim()
+                ? el("div", { className: "entity-note holding-note", textContent: String(h.notes).trim() })
                 : null,
             ),
             el(

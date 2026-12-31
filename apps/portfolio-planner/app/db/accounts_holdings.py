@@ -83,6 +83,8 @@ class AccountsHoldingsMixin(BasePortfolioDB):
             filtered["is_auto_rebalancing"] = 1 if filtered["is_auto_rebalancing"] else 0
         if "archived" in filtered:
             filtered["archived"] = 1 if filtered["archived"] else 0
+        if "notes" in filtered:
+            filtered["notes"] = str(filtered["notes"] or "").strip()
         filtered["updated_at"] = utc_now()
         with self._conn() as conn:
             cols = ", ".join(f"{k} = ?" for k in filtered)
@@ -353,6 +355,29 @@ class AccountsHoldingsMixin(BasePortfolioDB):
             )
             return raw_path
 
+    @staticmethod
+    def _recompute_snapshot_totals(conn: Any, snap_id: str) -> None:
+        total = float(
+            conn.execute(
+                "SELECT COALESCE(SUM(market_value_usd), 0.0) AS tot FROM holdings WHERE snapshot_id = ?",
+                (snap_id,),
+            ).fetchone()["tot"]
+        )
+        computed = round(total, 2)
+        snap_row = conn.execute(
+            "SELECT reported_total_usd FROM account_snapshots WHERE id = ?",
+            (snap_id,),
+        ).fetchone()
+        reported = snap_row["reported_total_usd"] if snap_row else None
+        reconciled = 1
+        if reported is not None:
+            rep_f = float(reported)
+            reconciled = 1 if abs(computed - rep_f) <= max(1.0, abs(rep_f) * 0.002) else 0
+        conn.execute(
+            "UPDATE account_snapshots SET computed_total_usd = ?, reconciled = ? WHERE id = ?",
+            (computed, reconciled, snap_id),
+        )
+
     def update_holding(self, user_id: str, holding_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
         allowed = {
             "ticker",
@@ -372,6 +397,8 @@ class AccountsHoldingsMixin(BasePortfolioDB):
             return None
         if "ticker" in filtered:
             filtered["ticker"] = str(filtered["ticker"] or "").strip().upper()
+        if "notes" in filtered:
+            filtered["notes"] = str(filtered["notes"] or "").strip()
         if "has_short_term_lots" in filtered:
             filtered["has_short_term_lots"] = 1 if filtered["has_short_term_lots"] else 0
         if "is_cash" in filtered:
@@ -392,16 +419,8 @@ class AccountsHoldingsMixin(BasePortfolioDB):
                 f"UPDATE holdings SET {cols} WHERE id = ? AND user_id = ?",
                 [*filtered.values(), holding_id, user_id],
             )
-            # Recompute snapshot total
-            snap_id = existing["snapshot_id"]
-            total = conn.execute(
-                "SELECT COALESCE(SUM(market_value_usd), 0.0) AS tot FROM holdings WHERE snapshot_id = ?",
-                (snap_id,),
-            ).fetchone()["tot"]
-            conn.execute(
-                "UPDATE account_snapshots SET computed_total_usd = ? WHERE id = ?",
-                (round(float(total), 2), snap_id),
-            )
+            # Recompute snapshot total and reconciliation status
+            self._recompute_snapshot_totals(conn, existing["snapshot_id"])
             updated = conn.execute("SELECT * FROM holdings WHERE id = ?", (holding_id,)).fetchone()
             return self._hydrate_holding(dict(updated))
 
@@ -413,14 +432,7 @@ class AccountsHoldingsMixin(BasePortfolioDB):
             if not existing:
                 return False
             conn.execute("DELETE FROM holdings WHERE id = ? AND user_id = ?", (holding_id, user_id))
-            total = conn.execute(
-                "SELECT COALESCE(SUM(market_value_usd), 0.0) AS tot FROM holdings WHERE snapshot_id = ?",
-                (existing["snapshot_id"],),
-            ).fetchone()["tot"]
-            conn.execute(
-                "UPDATE account_snapshots SET computed_total_usd = ? WHERE id = ?",
-                (round(float(total), 2), existing["snapshot_id"]),
-            )
+            self._recompute_snapshot_totals(conn, existing["snapshot_id"])
             return True
 
     def add_holding_to_snapshot(
@@ -459,14 +471,7 @@ class AccountsHoldingsMixin(BasePortfolioDB):
                     str(holding.get("notes") or "").strip(),
                 ),
             )
-            total = conn.execute(
-                "SELECT COALESCE(SUM(market_value_usd), 0.0) AS tot FROM holdings WHERE snapshot_id = ?",
-                (snapshot_id,),
-            ).fetchone()["tot"]
-            conn.execute(
-                "UPDATE account_snapshots SET computed_total_usd = ? WHERE id = ?",
-                (round(float(total), 2), snapshot_id),
-            )
+            self._recompute_snapshot_totals(conn, snapshot_id)
             return self._hydrate_holding(dict(conn.execute("SELECT * FROM holdings WHERE id = ?", (hid,)).fetchone()))
 
     @staticmethod

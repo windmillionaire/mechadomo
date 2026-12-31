@@ -3,7 +3,7 @@
 import { focusIfFinePointer } from "toolbox-ui";
 import { fmtPct, fmtUsd, renderStressTornado } from "../../charts.js";
 import { api } from "../api.js";
-import { $, el, guardrailStatusLabel, makeUiIcon, showToast, taxBucketLabel } from "../dom.js";
+import { $, el, guardrailStatusLabel, makeUiIcon, promptAction, showToast, taxBucketLabel } from "../dom.js";
 import { actions, state } from "../state.js";
 
 let whatifTimer = null;
@@ -151,6 +151,7 @@ export function wireWhatIfControls() {
           trim_holding_id: $("wif-trim-holding").value,
           sizing_mode: $("wif-sizing-mode").value,
           sizing_value: parseFloat($("wif-size-input").value) || 0,
+          notes: ($("wif-notes")?.value || "").trim(),
           last_result: state.whatifResult || {},
         },
       });
@@ -208,7 +209,8 @@ export function wireWhatIfControls() {
       const rm = res.risk_metrics || {};
       const stress50 = (res.stress_tests || []).find((s) => Number(s.move_pct) === -50);
       const grStatus = summarizeGuardrailsStatus(res.guardrails).label;
-      return `- ${sc.name} (${sc.ticker}, ${whatifFundingLabel(sc.funding_source)}${res.target_account?.name ? `, ${res.target_account.name}` : ""}): Size ${res.trade_usd != null ? fmtUsd(res.trade_usd) : sc.sizing_value}, Effective ${res.overlap?.total_effective_pct != null ? fmtPct(res.overlap.total_effective_pct, false, 2) : "n/a"}, Vol Δ ${rm.available ? fmtPct(rm.portfolio_vol_delta_pct, true, 2) : "n/a"}, Corr ${rm.correlation_to_portfolio != null ? Number(rm.correlation_to_portfolio).toFixed(2) : "n/a"}, -50% Stress ${stress50 ? fmtUsd(stress50.flyer_delta_usd, true) : "n/a"}, Guardrails: ${grStatus}`;
+      const noteStr = String(sc.notes || "").trim() ? ` · Notes: ${String(sc.notes).trim()}` : "";
+      return `- ${sc.name} (${sc.ticker}, ${whatifFundingLabel(sc.funding_source)}${res.target_account?.name ? `, ${res.target_account.name}` : ""}): Size ${res.trade_usd != null ? fmtUsd(res.trade_usd) : sc.sizing_value}, Effective ${res.overlap?.total_effective_pct != null ? fmtPct(res.overlap.total_effective_pct, false, 2) : "n/a"}, Vol Δ ${rm.available ? fmtPct(rm.portfolio_vol_delta_pct, true, 2) : "n/a"}, Corr ${rm.correlation_to_portfolio != null ? Number(rm.correlation_to_portfolio).toFixed(2) : "n/a"}, -50% Stress ${stress50 ? fmtUsd(stress50.flyer_delta_usd, true) : "n/a"}, Guardrails: ${grStatus}${noteStr}`;
     });
     actions.openAdvisorWithPrompt(
       `Compare my saved What-If flyer scenarios side-by-side and tell me which one (if any) offers the cleanest risk/reward, tax placement, and lowest hidden overlap:\n${lines.join("\n")}`,
@@ -581,6 +583,9 @@ export async function refreshWhatIfScenarios() {
             style: { fontSize: "0.76rem", fontWeight: 400 },
             textContent: `${sc.ticker} · ${whatifFundingLabel(sc.funding_source)}${acctTag ? ` · ${acctTag}` : ""}`,
           }),
+          String(sc.notes || "").trim()
+            ? el("div", { className: "entity-note", textContent: String(sc.notes).trim() })
+            : null,
         ),
         el(
           "td",
@@ -650,8 +655,44 @@ export async function refreshWhatIfScenarios() {
                 updateWhatIfSliderBounds();
                 $("wif-slider").value = String(sc.sizing_value);
                 $("wif-size-input").value = String(sc.sizing_value);
+                if ($("wif-notes")) $("wif-notes").value = sc.notes || "";
                 updateWhatIfReadout();
                 runWhatIfAnalysis(false);
+              },
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              textContent: sc.notes ? "Edit Note" : "Note",
+              "aria-label": `Edit note for ${sc.name}`,
+              onClick: async () => {
+                const nextNote = await promptAction({
+                  title: `Note — ${sc.name}`,
+                  label: "Scenario Thesis / Notes",
+                  placeholder: "Thesis, trigger, exit plan…",
+                  defaultValue: sc.notes || "",
+                  confirmLabel: "Save Note",
+                });
+                if (nextNote === null) return;
+                try {
+                  const trimmed = nextNote.trim();
+                  await api(`/api/whatif/scenarios/${sc.id}`, {
+                    method: "PATCH",
+                    body: { notes: trimmed },
+                  });
+                  const wifNotesEl = $("wif-notes");
+                  if (
+                    wifNotesEl &&
+                    $("wif-ticker")?.value.trim().toUpperCase() === sc.ticker &&
+                    wifNotesEl.value.trim() === String(sc.notes || "").trim()
+                  ) {
+                    wifNotesEl.value = trimmed;
+                  }
+                  await refreshWhatIfScenarios();
+                  showToast(trimmed ? "Saved scenario note." : "Cleared scenario note.");
+                } catch (err) {
+                  showToast(err.message, true);
+                }
               },
             }),
             el(

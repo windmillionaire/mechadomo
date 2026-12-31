@@ -527,7 +527,7 @@ class ImportsRebalanceMixin(BasePortfolioDB):
                             str(payload.get("trim_holding_id") or ""),
                             str(payload.get("sizing_mode") or "pct_portfolio"),
                             float(payload.get("sizing_value") or 1.5),
-                            str(payload.get("notes") or ""),
+                            str(payload.get("notes") or "").strip(),
                             json.dumps(payload.get("last_result") or {}),
                             now,
                             sid,
@@ -556,7 +556,7 @@ class ImportsRebalanceMixin(BasePortfolioDB):
                     str(payload.get("trim_holding_id") or ""),
                     str(payload.get("sizing_mode") or "pct_portfolio"),
                     float(payload.get("sizing_value") or 1.5),
-                    str(payload.get("notes") or ""),
+                    str(payload.get("notes") or "").strip(),
                     json.dumps(payload.get("last_result") or {}),
                     now,
                     now,
@@ -565,6 +565,37 @@ class ImportsRebalanceMixin(BasePortfolioDB):
             row = dict(conn.execute("SELECT * FROM whatif_scenarios WHERE id = ?", (sid,)).fetchone())
             row["last_result"] = json.loads(row.pop("last_result_json") or "{}")
             return row
+
+    def update_whatif_scenario(
+        self, user_id: str, scenario_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        updates: dict[str, Any] = {}
+        if "name" in patch and patch["name"] is not None:
+            clean_name = str(patch["name"]).strip()
+            if clean_name:
+                updates["name"] = clean_name
+        if "notes" in patch and patch["notes"] is not None:
+            updates["notes"] = str(patch["notes"]).strip()
+        if not updates:
+            return self.get_whatif_scenario(user_id, scenario_id)
+        updates["updated_at"] = utc_now()
+        with self._conn() as conn:
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            cur = conn.execute(
+                f"UPDATE whatif_scenarios SET {cols} WHERE id = ? AND user_id = ?",
+                [*updates.values(), scenario_id, user_id],
+            )
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM whatif_scenarios WHERE id = ? AND user_id = ?",
+                (scenario_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["last_result"] = json.loads(d.pop("last_result_json") or "{}")
+            return d
 
     def get_whatif_scenario(self, user_id: str, scenario_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:

@@ -82,6 +82,10 @@ export function prefillHoldingModalFromRow(row) {
   if (row.has_short_term_lots != null) {
     $("hld-short-term").checked = Boolean(row.has_short_term_lots);
   }
+  if (row.notes != null && $("hld-notes")) {
+    $("hld-notes").value = String(row.notes || "");
+    if (String(row.notes || "").trim()) filled.push($("hld-notes"));
+  }
   filled.forEach((field) => flashAutofilled(field));
   return filled;
 }
@@ -306,6 +310,7 @@ export function wireHoldingsModals() {
       has_short_term_lots: $("hld-short-term").checked,
       rebalance_policy: $("hld-rebalance-policy").value,
       daf_priority: $("hld-daf-priority").checked,
+      notes: ($("hld-notes")?.value || "").trim(),
     };
     try {
       if (editId) {
@@ -601,6 +606,30 @@ export async function openSnapshotsDialog(acc) {
         );
       }
 
+      const currHasReported =
+        currSnap.reported_total_usd != null && Number.isFinite(Number(currSnap.reported_total_usd));
+      const currRecDiff = currHasReported
+        ? Number(currSnap.computed_total_usd || 0) - Number(currSnap.reported_total_usd)
+        : 0;
+      const currRecPill =
+        currSnap.reconciled === false
+          ? el("span", {
+              className: "pill pill-danger num",
+              title: currHasReported
+                ? `Computed ${fmtUsd(currSnap.computed_total_usd)} vs reported ${fmtUsd(currSnap.reported_total_usd)}`
+                : "Computed holdings total does not match reported statement total",
+              textContent: currHasReported
+                ? `Unreconciled (${fmtUsd(currRecDiff, true)})`
+                : "Unreconciled",
+            })
+          : el("span", {
+              className: "pill pill-ok",
+              title: currHasReported
+                ? `Matches reported statement total (${fmtUsd(currSnap.reported_total_usd)})`
+                : "Computed from recorded holdings",
+              textContent: "Reconciled",
+            });
+
       const panel = el(
         "div",
         { className: "snapshot-diff-panel" },
@@ -618,6 +647,7 @@ export async function openSnapshotsDialog(acc) {
             el(
               "div",
               { className: "row-inline", style: { marginTop: "0.25rem" } },
+              currRecPill,
               priorSnap
                 ? el("span", {
                     className: `pill num ${totalDelta >= 0 ? "pill-ok" : "pill-danger"}`,
@@ -681,21 +711,51 @@ export async function openSnapshotsDialog(acc) {
       snaps.forEach((s, idx) => {
         const prior = idx < snaps.length - 1 ? snaps[idx + 1] : null;
         const deltaVsPrior = prior ? Number(s.computed_total_usd || 0) - Number(prior.computed_total_usd || 0) : null;
+        const hasReported = s.reported_total_usd != null && Number.isFinite(Number(s.reported_total_usd));
+        const recDiff = hasReported ? Number(s.computed_total_usd || 0) - Number(s.reported_total_usd) : 0;
+        const isReconciled = s.reconciled !== false;
+        const recBadge = isReconciled
+          ? el("span", {
+              className: "pill pill-ok",
+              title: hasReported
+                ? `Matches reported statement total (${fmtUsd(s.reported_total_usd)})`
+                : "Computed from recorded holdings (no separate statement total reported)",
+              textContent: "Reconciled",
+            })
+          : el(
+              "div",
+              { className: "snapshot-rec-cell" },
+              el("span", {
+                className: "pill pill-danger",
+                title: hasReported
+                  ? `Computed ${fmtUsd(s.computed_total_usd)} vs reported ${fmtUsd(s.reported_total_usd)} (${fmtUsd(recDiff, true)})`
+                  : "Computed holdings total does not match reported statement total",
+                textContent: "Unreconciled",
+              }),
+              hasReported
+                ? el("span", {
+                    className: "muted num",
+                    style: { fontSize: "0.74rem" },
+                    textContent: `${fmtUsd(recDiff, true)} vs ${fmtUsd(s.reported_total_usd)}`,
+                  })
+                : null,
+            );
         tbody.append(
           el(
             "tr",
             {},
             el(
-              "td",
-              {},
+              "th",
+              { scope: "row" },
               el("strong", { className: "num", textContent: s.as_of_date }),
               idx === 0 ? el("span", { className: "pill pill-ok", style: { marginLeft: "0.45rem" }, textContent: "Latest" }) : null,
             ),
-            el("td", {}, el("span", { className: "pill", textContent: formatSourceTypeLabel(s.source_type) })),
-            el("td", { className: "muted", style: { fontSize: "0.82rem" }, textContent: s.source_filename || s.notes || "—" }),
+            el("td", { "data-label": "Source" }, el("span", { className: "pill", textContent: formatSourceTypeLabel(s.source_type) })),
+            el("td", { "data-label": "Reconciliation" }, recBadge),
+            el("td", { className: "muted", "data-label": "File / Notes", style: { fontSize: "0.82rem" }, textContent: s.source_filename || s.notes || "—" }),
             el(
               "td",
-              { className: "num" },
+              { className: "num", "data-label": "Total" },
               el("div", { className: "strong", textContent: fmtUsd(s.computed_total_usd) }),
               deltaVsPrior != null
                 ? el("div", {
@@ -707,7 +767,7 @@ export async function openSnapshotsDialog(acc) {
             ),
             el(
               "td",
-              { className: "actions-cell" },
+              { className: "actions-cell", "data-label": "Actions" },
               el(
                 "div",
                 { className: "row-inline", style: { justifyContent: "flex-end", flexWrap: "nowrap" } },
@@ -750,7 +810,7 @@ export async function openSnapshotsDialog(acc) {
       wrap.append(
         el(
           "div",
-          { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": `${acc.name} snapshot history` },
+          { className: "tb-table-wrapper table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": `${acc.name} snapshot history` },
           el(
             "table",
             {},
@@ -760,11 +820,12 @@ export async function openSnapshotsDialog(acc) {
               el(
                 "tr",
                 {},
-                el("th", { textContent: "As-Of Date" }),
-                el("th", { textContent: "Source" }),
-                el("th", { textContent: "File / Notes" }),
-                el("th", { className: "num", textContent: "Total" }),
-                el("th", { textContent: "" }),
+                el("th", { scope: "col", textContent: "As-Of Date" }),
+                el("th", { scope: "col", textContent: "Source" }),
+                el("th", { scope: "col", textContent: "Reconciliation" }),
+                el("th", { scope: "col", textContent: "File / Notes" }),
+                el("th", { scope: "col", className: "num", textContent: "Total" }),
+                el("th", { scope: "col", className: "actions-col", textContent: "" }),
               ),
             ),
             tbody,
@@ -806,6 +867,7 @@ export function openHoldingDialog(h, acc) {
   $("hld-short-term").checked = h ? Boolean(h.has_short_term_lots) : false;
   $("hld-rebalance-policy").value = h ? (h.rebalance_policy || "normal") : "normal";
   $("hld-daf-priority").checked = h ? Boolean(h.daf_priority) : false;
+  if ($("hld-notes")) $("hld-notes").value = h ? (h.notes || "") : "";
   state.lastLookupTicker = h && h.ticker ? String(h.ticker).trim().toUpperCase() : "";
   if ($("hld-lookup-status")) $("hld-lookup-status").textContent = "";
   clearHoldingAutofillState();

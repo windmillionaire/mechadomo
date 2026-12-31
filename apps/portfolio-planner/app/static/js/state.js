@@ -54,6 +54,7 @@ export const state = {
     taxBucket: "",
     flag: "",
     sort: "value_desc",
+    consolidatedSort: null,
     view: "by_account",
   },
   quickPasteRows: [],

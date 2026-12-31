@@ -974,3 +974,137 @@ def test_wave_b_rebalance_preview_xray_er_override_and_review_ledger_apis(tmp_pa
     assert len(alice_ov["review_logs"]) == 2
     bob_ov = bob.get("/api/portfolio/overview").json()
     assert bob_ov["review_logs"] == []
+
+
+def test_polish_notes_endpoints_and_snapshot_reconciliation_updates(tmp_path: Path) -> None:
+    app = create_portfolio_app(make_settings(tmp_path))
+    alice = TestClient(app)
+    bob = TestClient(app)
+    login(alice, "alice@example.com")
+    login(bob, "bob@example.com")
+
+    # 1. POLISH-PORTFOLIO-2: accounts.notes create, display in overview, patch, clear, and user isolation
+    acc_res = alice.post(
+        "/api/accounts",
+        json={
+            "name": "Fidelity Taxable",
+            "institution": "Fidelity",
+            "tax_bucket": "taxable",
+            "notes": "  Core taxable brokerage — keep low-turnover ETFs  ",
+        },
+    )
+    assert acc_res.status_code == 200
+    acc = acc_res.json()["account"]
+    assert acc["notes"] == "Core taxable brokerage — keep low-turnover ETFs"
+
+    ov1 = alice.get("/api/portfolio/overview").json()
+    assert ov1["accounts"][0]["notes"] == "Core taxable brokerage — keep low-turnover ETFs"
+
+    assert bob.patch(f"/api/accounts/{acc['id']}", json={"notes": "hijack"}).status_code == 404
+    acc_patch = alice.patch(f"/api/accounts/{acc['id']}", json={"notes": "  Updated account note  "})
+    assert acc_patch.status_code == 200
+    assert acc_patch.json()["account"]["notes"] == "Updated account note"
+
+    # 2. POLISH-PORTFOLIO-2 + POLISH-PORTFOLIO-3: holdings.notes + snapshot reconciliation recomputation
+    snap_res = alice.post(
+        f"/api/accounts/{acc['id']}/snapshots",
+        json={
+            "as_of_date": "2026-12-15",
+            "reported_total_usd": 50000.0,
+            "holdings": [
+                {
+                    "ticker": "VTI",
+                    "name": "Vanguard Total Stock ETF",
+                    "shares": 100,
+                    "price_usd": 400.0,
+                    "market_value_usd": 40000.0,
+                    "notes": "Long-term core lot",
+                }
+            ],
+        },
+    )
+    assert snap_res.status_code == 200
+    snap = snap_res.json()["snapshot"]
+    assert snap["reconciled"] is False
+    assert snap["reported_total_usd"] == 50000.0
+    assert snap["computed_total_usd"] == 40000.0
+    hld = snap["holdings"][0]
+    assert hld["notes"] == "Long-term core lot"
+
+    # Patch holding notes cleanly (and verify Bob cannot touch Alice's holding)
+    assert bob.patch(f"/api/holdings/{hld['id']}", json={"notes": "hijack"}).status_code == 404
+    hld_patch = alice.patch(f"/api/holdings/{hld['id']}", json={"notes": "  Tax-loss swap candidate  "})
+    assert hld_patch.status_code == 200
+    assert hld_patch.json()["holding"]["notes"] == "Tax-loss swap candidate"
+    ov2 = alice.get("/api/portfolio/overview").json()
+    assert ov2["holdings"][0]["notes"] == "Tax-loss swap candidate"
+
+    # Adding missing $10,000 holding reconciles the snapshot automatically
+    added_h = alice.post(
+        f"/api/snapshots/{snap['id']}/holdings",
+        json={
+            "ticker": "SPAXX",
+            "name": "Fidelity Money Market",
+            "shares": 10000,
+            "price_usd": 1.0,
+            "market_value_usd": 10000.0,
+            "is_cash": True,
+            "notes": "Settlement cash",
+        },
+    )
+    assert added_h.status_code == 200
+    cash_hld = added_h.json()["holding"]
+    assert cash_hld["notes"] == "Settlement cash"
+
+    snaps_after_add = alice.get(f"/api/snapshots?account_id={acc['id']}").json()["snapshots"]
+    assert len(snaps_after_add) == 1
+    assert snaps_after_add[0]["computed_total_usd"] == 50000.0
+    assert snaps_after_add[0]["reconciled"] is True
+
+    # Editing holding value below tolerance flips reconciled back to False
+    assert alice.patch(f"/api/holdings/{cash_hld['id']}", json={"market_value_usd": 5000.0}).status_code == 200
+    snap_after_edit = alice.get(f"/api/snapshots/{snap['id']}").json()["snapshot"]
+    assert snap_after_edit["computed_total_usd"] == 45000.0
+    assert snap_after_edit["reconciled"] is False
+
+    # Deleting holding also keeps computed_total_usd & reconciled in sync
+    assert alice.delete(f"/api/holdings/{cash_hld['id']}").status_code == 200
+    snap_after_del = alice.get(f"/api/snapshots/{snap['id']}").json()["snapshot"]
+    assert snap_after_del["computed_total_usd"] == 40000.0
+    assert snap_after_del["reconciled"] is False
+
+    # 3. POLISH-PORTFOLIO-2: whatif_scenarios.notes save, PATCH edit/clear preserving last_result, and isolation
+    saved_wif = alice.post(
+        "/api/whatif/scenarios",
+        json={
+            "name": "NVDA (1.5% of Core)",
+            "ticker": "NVDA",
+            "funding_source": "new_cash",
+            "target_account_id": acc["id"],
+            "sizing_mode": "pct_portfolio",
+            "sizing_value": 1.5,
+            "notes": "  Wait for earnings pullback  ",
+            "last_result": {"trade_usd": 750.0, "ticker": "NVDA"},
+        },
+    )
+    assert saved_wif.status_code == 200
+    wif = saved_wif.json()["scenario"]
+    assert wif["notes"] == "Wait for earnings pullback"
+
+    assert bob.patch(f"/api/whatif/scenarios/{wif['id']}", json={"notes": "hijack"}).status_code == 404
+    patched_wif = alice.patch(
+        f"/api/whatif/scenarios/{wif['id']}",
+        json={"notes": "  Keep under 2% cap; buy in Roth  "},
+    )
+    assert patched_wif.status_code == 200
+    updated_wif = patched_wif.json()["scenario"]
+    assert updated_wif["notes"] == "Keep under 2% cap; buy in Roth"
+    assert updated_wif["last_result"] == {"trade_usd": 750.0, "ticker": "NVDA"}
+
+    cleared_wif = alice.patch(f"/api/whatif/scenarios/{wif['id']}", json={"notes": ""})
+    assert cleared_wif.status_code == 200
+    assert cleared_wif.json()["scenario"]["notes"] == ""
+
+    scenarios = alice.get("/api/whatif/scenarios").json()["scenarios"]
+    assert len(scenarios) == 1
+    assert scenarios[0]["notes"] == ""

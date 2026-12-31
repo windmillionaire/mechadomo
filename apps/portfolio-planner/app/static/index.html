@@ -721,6 +721,10 @@
                 <input id="wif-size-input" type="number" step="0.25" min="0" value="1.5" style="max-width:160px;" aria-label="Exact position size value" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 <span id="wif-funding-note" class="muted" style="font-size:0.85rem;"></span>
               </div>
+              <div class="field">
+                <label for="wif-notes">Scenario Notes (optional)</label>
+                <input id="wif-notes" type="text" maxlength="500" placeholder="Thesis, trigger, exit plan…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
             </div>
           </div>
 
@@ -794,7 +798,7 @@
         </label>
         <div class="field">
           <label for="acc-notes">Notes</label>
-          <input id="acc-notes" type="text" placeholder="Optional notes" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="acc-notes" type="text" maxlength="500" placeholder="Optional notes" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
       </div>
       <div class="modal-foot">
@@ -920,6 +924,10 @@
               <input type="checkbox" role="switch" id="hld-short-term">
               <span>Has short-term lots (&lt; 1 yr)</span>
             </label>
+          </div>
+          <div class="field">
+            <label for="hld-notes">Notes (optional)</label>
+            <input id="hld-notes" type="text" maxlength="500" placeholder="Lot details or thesis…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </div>
         </div>
       </div>

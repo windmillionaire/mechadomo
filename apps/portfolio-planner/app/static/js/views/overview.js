@@ -342,7 +342,9 @@ export function renderOverviewTab() {
     );
   }
 
-  renderTimelineChart($("overview-timeline"), ov.timeline);
+  renderTimelineChart($("overview-timeline"), ov.timeline, {
+    totalAccounts: (ov.accounts || []).length,
+  });
   renderPortfolioXRay(ov);
 }
 

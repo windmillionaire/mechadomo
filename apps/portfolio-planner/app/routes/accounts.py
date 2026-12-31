@@ -44,7 +44,7 @@ class AccountUpdateRequest(BaseModel):
     account_type: str | None = None
     tax_bucket: str | None = None
     is_auto_rebalancing: bool | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=500)
     archived: bool | None = None
 
 
@@ -59,7 +59,7 @@ class HoldingUpdateRequest(BaseModel):
     is_cash: bool | None = None
     rebalance_policy: str | None = None
     daf_priority: bool | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=500)
 
 
 class SnapshotCreateRequest(BaseModel):

@@ -91,8 +91,13 @@ class WhatIfAnalyzeRequest(BaseModel):
 class WhatIfSaveRequest(WhatIfAnalyzeRequest):
     id: str = ""
     name: str = ""
-    notes: str = ""
+    notes: str = Field(default="", max_length=500)
     last_result: dict[str, Any] = Field(default_factory=dict)
+
+
+class WhatIfUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    notes: str | None = Field(default=None, max_length=500)
 
 
 class WhatIfPromoteRequest(BaseModel):
@@ -394,6 +399,20 @@ def save_whatif(
 ) -> dict[str, Any]:
     saved = request.app.state.db.save_whatif_scenario(user["id"], body.model_dump())
     return {"scenario": saved}
+
+
+@router.patch("/api/whatif/scenarios/{scenario_id}")
+def update_whatif(
+    request: Request,
+    scenario_id: str,
+    body: WhatIfUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    patch = body.model_dump(exclude_none=True)
+    updated = request.app.state.db.update_whatif_scenario(user["id"], scenario_id, patch)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Scenario not found.")
+    return {"scenario": updated}
 
 
 @router.delete("/api/whatif/scenarios/{scenario_id}")

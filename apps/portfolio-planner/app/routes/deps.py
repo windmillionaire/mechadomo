@@ -39,7 +39,7 @@ class HoldingPayload(BaseModel):
     is_cash: bool = False
     rebalance_policy: str = "normal"
     daf_priority: bool = False
-    notes: str = ""
+    notes: str = Field(default="", max_length=500)
 
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:

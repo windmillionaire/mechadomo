@@ -591,9 +591,10 @@ export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
 }
 
 /**
- * Native SVG snapshot net-worth timeline chart with touch-friendly hit targets & tooltips.
+ * Native SVG snapshot net-worth timeline chart (dual-series Core vs. Legacy when Legacy exists)
+ * with touch-friendly hit targets, partial-coverage cues, and `accounts_included` tooltips.
  */
-export function renderTimelineChart(container, timeline) {
+export function renderTimelineChart(container, timeline, opts = {}) {
   cleanupChartTooltip(container);
   container.replaceChildren();
   if (!timeline || timeline.length === 0) {
@@ -606,25 +607,71 @@ export function renderTimelineChart(container, timeline) {
 
   const tooltip = createChartTooltip(container);
 
+  const points = timeline.map((pt) => {
+    const totalVal = Math.max(0, Number(pt.total_value_usd || 0));
+    const legacyVal = pt.legacy_value_usd != null ? Math.max(0, Number(pt.legacy_value_usd) || 0) : 0;
+    const coreVal =
+      pt.core_value_usd != null
+        ? Math.max(0, Number(pt.core_value_usd) || 0)
+        : Math.max(0, totalVal - legacyVal);
+    const plotCore = Math.min(totalVal, coreVal);
+    const legacyPct =
+      pt.legacy_pct != null && Number.isFinite(Number(pt.legacy_pct))
+        ? Number(pt.legacy_pct)
+        : totalVal > 0
+          ? (legacyVal / totalVal) * 100
+          : 0;
+    const corePct = totalVal > 0 ? Math.max(0, 100 - legacyPct) : 0;
+    const accountsIncluded =
+      pt.accounts_included != null && Number.isFinite(Number(pt.accounts_included))
+        ? Number(pt.accounts_included)
+        : null;
+    return {
+      date: String(pt.date || ""),
+      totalVal,
+      coreVal,
+      plotCore,
+      legacyVal,
+      legacyPct,
+      corePct,
+      accountsIncluded,
+    };
+  });
+
+  const hasLegacy = points.some((p) => p.legacyVal > 0);
+  const maxAccounts = Math.max(
+    Number(opts?.totalAccounts || 0),
+    ...points.map((p) => (p.accountsIncluded != null ? p.accountsIncluded : 0)),
+  );
+  const enriched = points.map((p) => ({
+    ...p,
+    isPartial: p.accountsIncluded != null && maxAccounts > 1 && p.accountsIncluded < maxAccounts,
+  }));
+  const hasPartial = enriched.some((p) => p.isPartial);
+
   const w = 540;
-  const h = 165;
+  const h = 180;
   const padL = 62;
   const padR = 18;
   const padT = 18;
   const padB = 28;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
+  const yBase = padT + plotH;
 
-  const vals = timeline.map((pt) => Number(pt.total_value_usd || 0));
-  const minV = Math.min(...vals) * 0.92;
-  const maxV = Math.max(...vals, minV + 100) * 1.04;
+  const totals = enriched.map((p) => p.totalVal);
+  const minV = hasLegacy ? 0 : Math.min(...totals) * 0.92;
+  const maxV = Math.max(...totals, minV + 100) * (hasLegacy ? 1.06 : 1.04);
   const span = Math.max(1, maxV - minV);
+  const yFor = (val) => padT + plotH * (1 - (val - minV) / span);
 
   const svg = svgEl("svg", {
     viewBox: `0 0 ${w} ${h}`,
     class: "timeline-svg",
     role: "img",
-    "aria-label": "Portfolio value history across dated snapshots",
+    "aria-label": hasLegacy
+      ? "Portfolio Core and Legacy value history across dated snapshots"
+      : "Portfolio value history across dated snapshots",
   });
 
   // Subtle horizontal gridlines
@@ -656,74 +703,245 @@ export function renderTimelineChart(container, timeline) {
     );
   }
 
-  const coords = timeline.map((pt, idx) => {
+  const coords = enriched.map((pt, idx) => {
     const x =
-      timeline.length === 1
+      enriched.length === 1
         ? padL + plotW / 2
-        : padL + (idx / (timeline.length - 1)) * plotW;
-    const y = padT + plotH * (1 - (Number(pt.total_value_usd || 0) - minV) / span);
-    return { x, y, pt };
+        : padL + (idx / (enriched.length - 1)) * plotW;
+    return {
+      x,
+      yTotal: yFor(pt.totalVal),
+      yCore: yFor(pt.plotCore),
+      pt,
+    };
   });
 
   if (coords.length > 1) {
-    const areaD =
-      `M ${coords[0].x} ${padT + plotH} ` +
-      coords.map((c) => `L ${c.x} ${c.y}`).join(" ") +
-      ` L ${coords[coords.length - 1].x} ${padT + plotH} Z`;
-    svg.append(svgEl("path", { d: areaD, fill: "var(--accent)", opacity: "0.14" }));
+    if (hasLegacy) {
+      // Bottom stacked area: Manageable Core (0 -> core)
+      const coreAreaD =
+        `M ${coords[0].x} ${yBase} ` +
+        coords.map((c) => `L ${c.x} ${c.yCore}`).join(" ") +
+        ` L ${coords[coords.length - 1].x} ${yBase} Z`;
+      svg.append(svgEl("path", { d: coreAreaD, fill: "var(--accent)", opacity: "0.16", class: "timeline-area-core" }));
 
-    const lineD = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x} ${c.y}`).join(" ");
-    svg.append(
-      svgEl("path", {
-        d: lineD,
-        fill: "none",
-        stroke: "var(--accent)",
-        "stroke-width": "2.5",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-      }),
-    );
+      // Upper stacked band: Legacy / Attrition-Only (core -> total)
+      const legacyAreaD =
+        `M ${coords[0].x} ${coords[0].yTotal} ` +
+        coords.slice(1).map((c) => `L ${c.x} ${c.yTotal}`).join(" ") +
+        ` ${[...coords].reverse().map((c) => `L ${c.x} ${c.yCore}`).join(" ")} Z`;
+      svg.append(svgEl("path", { d: legacyAreaD, fill: "var(--info)", opacity: "0.15", class: "timeline-area-legacy" }));
+
+      // Core series solid line
+      const coreLineD = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x} ${c.yCore}`).join(" ");
+      svg.append(
+        svgEl("path", {
+          d: coreLineD,
+          fill: "none",
+          stroke: "var(--accent)",
+          "stroke-width": "2.4",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          class: "timeline-line-core",
+        }),
+      );
+
+      // Total (Core + Legacy) top boundary dashed line
+      const totalLineD = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x} ${c.yTotal}`).join(" ");
+      svg.append(
+        svgEl("path", {
+          d: totalLineD,
+          fill: "none",
+          stroke: "var(--info)",
+          "stroke-width": "2.1",
+          "stroke-dasharray": "5 3",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          class: "timeline-line-legacy",
+        }),
+      );
+    } else {
+      const areaD =
+        `M ${coords[0].x} ${yBase} ` +
+        coords.map((c) => `L ${c.x} ${c.yTotal}`).join(" ") +
+        ` L ${coords[coords.length - 1].x} ${yBase} Z`;
+      svg.append(svgEl("path", { d: areaD, fill: "var(--accent)", opacity: "0.14", class: "timeline-area-core" }));
+
+      const lineD = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x} ${c.yTotal}`).join(" ");
+      svg.append(
+        svgEl("path", {
+          d: lineD,
+          fill: "none",
+          stroke: "var(--accent)",
+          "stroke-width": "2.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          class: "timeline-line-core",
+        }),
+      );
+    }
+  } else if (hasLegacy) {
+    // Single dated snapshot with both Core & Legacy: show compact stacked column
+    const c = coords[0];
+    const barW = 24;
+    const coreH = Math.max(0, yBase - c.yCore);
+    const legH = Math.max(0, c.yCore - c.yTotal);
+    if (coreH > 0) {
+      svg.append(
+        svgEl("rect", {
+          x: c.x - barW / 2,
+          y: c.yCore,
+          width: barW,
+          height: coreH,
+          fill: "var(--accent)",
+          opacity: "0.22",
+          class: "timeline-area-core",
+        }),
+      );
+    }
+    if (legH > 0) {
+      svg.append(
+        svgEl("rect", {
+          x: c.x - barW / 2,
+          y: c.yTotal,
+          width: barW,
+          height: legH,
+          fill: "var(--info)",
+          opacity: "0.22",
+          class: "timeline-area-legacy",
+        }),
+      );
+    }
   }
 
+  const hitW = coords.length > 1 ? Math.max(24, plotW / coords.length) : 44;
+
   coords.forEach((c, idx) => {
-    const prevVal = idx > 0 ? Number(coords[idx - 1].pt.total_value_usd || 0) : null;
-    const curVal = Number(c.pt.total_value_usd || 0);
-    const delta = prevVal !== null ? curVal - prevVal : null;
-    const deltaPct = prevVal && prevVal > 0 ? (delta / prevVal) * 100 : null;
-    const label = `${c.pt.date}: ${fmtUsd(curVal)}`;
+    const prev = idx > 0 ? coords[idx - 1].pt : null;
+    const cur = c.pt;
+    const delta = prev !== null ? cur.totalVal - prev.totalVal : null;
+    const deltaPct = prev !== null && prev.totalVal > 0 ? (delta / prev.totalVal) * 100 : null;
+    const accountsChanged =
+      prev !== null &&
+      prev.accountsIncluded != null &&
+      cur.accountsIncluded != null &&
+      cur.accountsIncluded !== prev.accountsIncluded;
+
+    const acctCoverageStr =
+      cur.accountsIncluded != null
+        ? maxAccounts > 0
+          ? `${cur.accountsIncluded} of ${maxAccounts} ${maxAccounts === 1 ? "account" : "accounts"}${cur.isPartial ? " (partial)" : ""}`
+          : `${cur.accountsIncluded} ${cur.accountsIncluded === 1 ? "account" : "accounts"}`
+        : "";
+
+    const ariaParts = [`${cur.date}: Total ${fmtUsd(cur.totalVal)}`];
+    if (hasLegacy) {
+      ariaParts.push(`Core ${fmtUsd(cur.coreVal)} (${fmtPct(cur.corePct)})`);
+      ariaParts.push(`Legacy ${fmtUsd(cur.legacyVal)} (${fmtPct(cur.legacyPct)})`);
+    }
+    if (acctCoverageStr) {
+      ariaParts.push(acctCoverageStr);
+    }
+    const label = ariaParts.join(", ");
 
     const grp = svgEl("g", {
       role: "button",
       tabindex: "0",
       "aria-label": label,
-      class: "timeline-point",
+      class: `timeline-point${cur.isPartial ? " is-partial" : ""}`,
     });
-    // Generous touch target around visible dot
+
+    // Vertical hairline guide on hover/focus/tap
     grp.append(
-      svgEl("circle", {
-        cx: c.x,
-        cy: c.y,
-        r: "14",
+      svgEl("line", {
+        x1: c.x,
+        x2: c.x,
+        y1: padT,
+        y2: yBase,
+        stroke: cur.isPartial ? "var(--warm)" : "var(--border)",
+        "stroke-dasharray": "3 3",
+        class: "timeline-guide",
+      }),
+    );
+
+    // Generous full-column hit target for touch and pointer inspection
+    grp.append(
+      svgEl("rect", {
+        x: c.x - hitW / 2,
+        y: padT,
+        width: hitW,
+        height: plotH,
         fill: "transparent",
       }),
     );
-    const dot = svgEl("circle", {
-      cx: c.x,
-      cy: c.y,
-      r: "4.5",
-      fill: "var(--surface)",
-      stroke: "var(--accent)",
-      "stroke-width": "2.5",
-      class: "timeline-dot",
+
+    // Partial-account halo ring so partial snapshots don't read as false net-worth drops
+    if (cur.isPartial) {
+      grp.append(
+        svgEl("circle", {
+          cx: c.x,
+          cy: c.yTotal,
+          r: "7.5",
+          fill: "none",
+          stroke: "var(--warm)",
+          "stroke-width": "1.6",
+          "stroke-dasharray": "2.5 2",
+          class: "timeline-partial-ring",
+        }),
+      );
+    }
+
+    // Core dot when showing dual Core vs. Legacy series
+    if (hasLegacy) {
+      grp.append(
+        svgEl("circle", {
+          cx: c.x,
+          cy: c.yCore,
+          r: "4",
+          fill: "var(--surface)",
+          stroke: "var(--accent)",
+          "stroke-width": "2.3",
+          class: "timeline-dot timeline-dot-core",
+        }),
+      );
+    }
+
+    // Top (Total) dot
+    grp.append(
+      svgEl("circle", {
+        cx: c.x,
+        cy: c.yTotal,
+        r: "4.5",
+        fill: "var(--surface)",
+        stroke: cur.isPartial ? "var(--warm)" : hasLegacy ? "var(--info)" : "var(--accent)",
+        "stroke-width": "2.5",
+        class: "timeline-dot",
+      }),
+    );
+
+    grp.append(svgEl("title", {}, label));
+
+    tooltip.bind(grp, () => {
+      const lines = [cur.isPartial ? `${cur.date} · Partial Snapshot` : cur.date];
+      if (delta !== null) {
+        const deltaSummary = accountsChanged
+          ? `${fmtUsd(delta, true)} vs prior · account count changed`
+          : `${fmtUsd(delta, true)}${deltaPct !== null ? ` (${fmtPct(deltaPct, true)})` : ""} vs prior`;
+        lines.push(`Total: ${fmtUsd(cur.totalVal)} · ${deltaSummary}`);
+      } else {
+        lines.push(`Total: ${fmtUsd(cur.totalVal)} · Initial snapshot`);
+      }
+      if (hasLegacy) {
+        lines.push(`Core: ${fmtUsd(cur.coreVal)} (${fmtPct(cur.corePct)})`);
+        lines.push(`Legacy: ${fmtUsd(cur.legacyVal)} (${fmtPct(cur.legacyPct)})`);
+      }
+      if (cur.accountsIncluded != null) {
+        const prevNote = accountsChanged && prev ? ` · was ${prev.accountsIncluded}` : "";
+        lines.push(`Accounts included: ${acctCoverageStr}${prevNote}`);
+      }
+      return lines;
     });
-    grp.append(dot, svgEl("title", {}, label));
-    tooltip.bind(grp, () => [
-      c.pt.date,
-      fmtUsd(curVal),
-      delta !== null
-        ? `${fmtUsd(delta, true)}${deltaPct !== null ? ` (${fmtPct(deltaPct, true)})` : ""} vs prior`
-        : "Initial snapshot",
-    ]);
+
     svg.append(grp);
 
     if (idx === 0 || idx === coords.length - 1 || coords.length <= 5) {
@@ -733,16 +951,73 @@ export function renderTimelineChart(container, timeline) {
           {
             x: c.x,
             y: h - 8,
-            "text-anchor": idx === 0 && coords.length > 1 ? "start" : idx === coords.length - 1 && coords.length > 1 ? "end" : "middle",
+            "text-anchor":
+              idx === 0 && coords.length > 1
+                ? "start"
+                : idx === coords.length - 1 && coords.length > 1
+                  ? "end"
+                  : "middle",
             class: "axis-text",
           },
-          c.pt.date,
+          cur.date,
         ),
       );
     }
   });
 
-  container.append(svg);
+  // Compact legend & latest coverage pills
+  const legendBar = document.createElement("div");
+  legendBar.className = "timeline-legend row-between";
+
+  const keys = document.createElement("div");
+  keys.className = "row-inline";
+
+  const primaryItem = document.createElement("span");
+  primaryItem.className = "row-inline timeline-legend-item";
+  const primarySw = document.createElement("span");
+  primarySw.className = "curve-line-swatch nominal";
+  primaryItem.append(primarySw, document.createTextNode(hasLegacy ? "Core" : "Total Portfolio"));
+  keys.append(primaryItem);
+
+  if (hasLegacy) {
+    const legItem = document.createElement("span");
+    legItem.className = "row-inline timeline-legend-item";
+    const legSw = document.createElement("span");
+    legSw.className = "curve-line-swatch real";
+    legItem.append(legSw, document.createTextNode("Legacy (stacked)"));
+    keys.append(legItem);
+  }
+
+  if (hasPartial) {
+    const partItem = document.createElement("span");
+    partItem.className = "row-inline timeline-legend-item";
+    const partSw = document.createElement("span");
+    partSw.className = "timeline-partial-swatch";
+    partItem.append(partSw, document.createTextNode("Partial accounts"));
+    keys.append(partItem);
+  }
+
+  const pills = document.createElement("div");
+  pills.className = "row-inline";
+  const latest = enriched[enriched.length - 1];
+  if (hasLegacy) {
+    const splitPill = document.createElement("span");
+    splitPill.className = "pill num";
+    splitPill.textContent = `Core ${fmtPct(latest.corePct)} · Legacy ${fmtPct(latest.legacyPct)}`;
+    pills.append(splitPill);
+  }
+  if (latest.accountsIncluded != null) {
+    const acctPill = document.createElement("span");
+    acctPill.className = `pill num${latest.isPartial ? " pill-warm" : ""}`;
+    acctPill.textContent =
+      maxAccounts > 0
+        ? `${latest.accountsIncluded}/${maxAccounts} ${maxAccounts === 1 ? "account" : "accounts"}${latest.isPartial ? " (partial)" : ""}`
+        : `${latest.accountsIncluded} ${latest.accountsIncluded === 1 ? "account" : "accounts"}`;
+    pills.append(acctPill);
+  }
+
+  legendBar.append(keys, pills);
+  container.append(svg, legendBar);
 }
 
 /**

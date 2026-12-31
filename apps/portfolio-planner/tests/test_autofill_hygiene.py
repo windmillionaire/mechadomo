@@ -580,3 +580,257 @@ def test_portfolio_wave_b_ui_and_core_primitives_wiring() -> None:
     assert "wireSortableTable" in overview_js and "tb-sort-btn" in overview_js and "tb-stacked-bar" in overview_js
     assert "printSection" in review_js and "#print-ips-dossier" in review_js
     assert "@layer app" in css
+
+
+def test_polish_wave_1_ui_wiring_and_autofill_hygiene() -> None:
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    holdings_js = (APP_DIR / "app" / "static" / "js" / "views" / "holdings.js").read_text(encoding="utf-8")
+    modals_js = (APP_DIR / "app" / "static" / "js" / "modals" / "holdings_modals.js").read_text(encoding="utf-8")
+    whatif_js = (APP_DIR / "app" / "static" / "js" / "views" / "whatif.js").read_text(encoding="utf-8")
+    overview_js = (APP_DIR / "app" / "static" / "js" / "views" / "overview.js").read_text(encoding="utf-8")
+
+    # POLISH-PORTFOLIO-1: overview passes totalAccounts into dual-series timeline chart
+    assert "totalAccounts:" in overview_js
+
+    # POLISH-PORTFOLIO-2: notes inputs exist in HTML with autofill suppression & <=30 char placeholders
+    for input_id in ("acc-notes", "hld-notes", "wif-notes"):
+        m = re.search(rf'<input\b[^>]*\bid="{input_id}"[^>]*>', html)
+        assert m is not None, f"Missing input #{input_id} in index.html"
+        tag = m.group(0)
+        for attr in (
+            'autocomplete="off"',
+            'data-1p-ignore="true"',
+            'data-lpignore="true"',
+            'data-bwignore="true"',
+            'data-form-type="other"',
+        ):
+            assert attr in tag, f"Expected {attr} on #{input_id}"
+        ph = re.search(r'placeholder="([^"]*)"', tag)
+        assert ph is not None and len(ph.group(1)) <= 30, f"Placeholder too long on #{input_id}: {ph}"
+
+    assert "account-note" in holdings_js and "holding-note" in holdings_js
+    assert 'hld-notes' in modals_js
+    assert 'wif-notes' in whatif_js and "/api/whatif/scenarios/${sc.id}" in whatif_js and "promptAction" in whatif_js
+
+    # POLISH-PORTFOLIO-3: Consolidated Holdings uses CORE-2 sortable headers & openSnapshotsDialog surfaces reconciled badges
+    assert "wireSortableTable" in holdings_js and "sortRows" in holdings_js
+    assert "tb-sort-btn" in holdings_js and 'command: "--sort"' in holdings_js
+    assert "consolidated-holdings-table" in holdings_js
+    assert "s.reconciled" in modals_js and "Unreconciled" in modals_js and "Reconciled" in modals_js
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node is required to test Portfolio charts.js & sortRows runtime")
+def test_portfolio_timeline_dual_series_and_consolidated_sort_runtime() -> None:
+    charts_uri = (APP_DIR / "app" / "static" / "charts.js").as_uri()
+    ui_entry_uri = (
+        APP_DIR.parents[1] / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
+    ).as_uri()
+    loader_src = (
+        f'export async function resolve(specifier, context, nextResolve) {{'
+        f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+        f'  return nextResolve(specifier, context);'
+        f'}}'
+    )
+    loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+
+    script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+
+register({json.dumps(loader_url)});
+
+function makeEl(tag = "div") {{
+  const attrs = new Map();
+  const listeners = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    hidden: false,
+    dataset: {{}},
+    children: [],
+    parentNode: null,
+    _rootConnected: false,
+    get isConnected() {{
+      if (this._rootConnected) return true;
+      return Boolean(this.parentNode?.isConnected);
+    }},
+    style: {{ setProperty() {{}}, removeProperty() {{}} }},
+    classList: {{
+      _set: new Set(),
+      add(c) {{ this._set.add(c); }},
+      remove(c) {{ this._set.delete(c); }},
+      contains(c) {{ return this._set.has(c); }},
+    }},
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    setAttributeNS(_ns, k, v) {{ attrs.set(k, String(v)); }},
+    getAttribute(k) {{ return attrs.get(k) ?? null; }},
+    hasAttribute(k) {{ return attrs.has(k); }},
+    removeAttribute(k) {{ attrs.delete(k); }},
+    append(...nodes) {{
+      for (const n of nodes) {{
+        if (n && typeof n === "object") n.parentNode = el;
+        el.children.push(n);
+      }}
+    }},
+    replaceChildren(...nodes) {{
+      for (const old of el.children) {{
+        if (old && typeof old === "object") old.parentNode = null;
+      }}
+      el.children = [];
+      el.append(...nodes);
+    }},
+    contains(node) {{
+      if (!node) return false;
+      if (node === el) return true;
+      return el.children.some((c) => typeof c === "object" && c && c.contains?.(node));
+    }},
+    addEventListener(type, fn, opts) {{
+      if (opts?.signal?.aborted) return;
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+      if (opts?.signal) {{
+        opts.signal.addEventListener("abort", () => listeners.get(type)?.delete(fn), {{ once: true }});
+      }}
+    }},
+    removeEventListener(type, fn) {{
+      listeners.get(type)?.delete(fn);
+    }},
+    dispatch(type, ev = {{}}) {{
+      for (const fn of [...(listeners.get(type) || [])]) fn({{ type, preventDefault() {{}}, ...ev }});
+    }},
+    getBoundingClientRect: () => ({{ left: 20, top: 20, width: 40, height: 140, bottom: 160 }}),
+  }};
+  return el;
+}}
+
+function walk(node, pred, acc = []) {{
+  if (!node || typeof node !== "object") return acc;
+  if (pred(node)) acc.push(node);
+  for (const ch of node.children || []) walk(ch, pred, acc);
+  return acc;
+}}
+
+const docListeners = new Map();
+globalThis.document = {{
+  createElement: (tag) => makeEl(tag),
+  createElementNS: (_ns, tag) => makeEl(tag),
+  createTextNode: (t) => String(t),
+  addEventListener(type, fn, opts) {{
+    if (opts?.signal?.aborted) return;
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+    if (opts?.signal) {{
+      opts.signal.addEventListener("abort", () => docListeners.get(type)?.delete(fn), {{ once: true }});
+    }}
+  }},
+  removeEventListener(type, fn) {{ docListeners.get(type)?.delete(fn); }},
+  dispatchEvent(ev) {{
+    for (const fn of [...(docListeners.get(ev.type) || [])]) fn(ev);
+  }},
+}};
+globalThis.window = {{ setTimeout, clearTimeout }};
+
+const {{ renderTimelineChart }} = await import({json.dumps(charts_uri)});
+const {{ sortRows }} = await import({json.dumps(ui_entry_uri)});
+
+const host = makeEl("div");
+host._rootConnected = true;
+
+// 1. Dual-series Core vs. Legacy timeline with partial-account snapshot
+const dualTimeline = [
+  {{
+    date: "2025-10-01",
+    total_value_usd: 150000,
+    core_value_usd: 50000,
+    legacy_value_usd: 100000,
+    legacy_pct: 66.67,
+    accounts_included: 1,
+  }},
+  {{
+    date: "2025-12-31",
+    total_value_usd: 450000,
+    core_value_usd: 150000,
+    legacy_value_usd: 300000,
+    legacy_pct: 66.67,
+    accounts_included: 3,
+  }},
+  {{
+    date: "2026-06-01",
+    total_value_usd: 480000,
+    core_value_usd: 200000,
+    legacy_value_usd: 280000,
+    legacy_pct: 58.33,
+    accounts_included: 3,
+  }},
+];
+renderTimelineChart(host, dualTimeline, {{ totalAccounts: 3 }});
+
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-area-core").length, 1);
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-area-legacy").length, 1);
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-line-core").length, 1);
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-line-legacy").length, 1);
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-partial-ring").length, 1);
+
+const pts = walk(host, (n) => (n.getAttribute("class") || "").includes("timeline-point"));
+assert.equal(pts.length, 3);
+const tip = walk(host, (n) => n.className === "chart-tooltip")[0];
+assert.ok(tip && tip.hidden === true);
+
+// Touch tap on partial-account point pins tooltip with Core, Legacy & accounts_included
+pts[0].dispatch("pointerdown", {{ pointerType: "touch" }});
+pts[0].dispatch("click");
+assert.equal(tip.hidden, false);
+const tip0Text = tip.children.map((c) => c.textContent).join(" | ");
+assert.ok(tip0Text.includes("Partial Snapshot"), tip0Text);
+assert.ok(tip0Text.includes("Core: $50,000"), tip0Text);
+assert.ok(tip0Text.includes("Legacy: $100,000"), tip0Text);
+assert.ok(tip0Text.includes("1 of 3 accounts (partial)"), tip0Text);
+
+// Tap on point 2 shows coverage transition note instead of misleading jump
+pts[1].dispatch("click");
+const tip1Text = tip.children.map((c) => c.textContent).join(" | ");
+assert.ok(tip1Text.includes("account count changed"), tip1Text);
+assert.ok(tip1Text.includes("3 of 3 accounts"), tip1Text);
+assert.ok(tip1Text.includes("was 1"), tip1Text);
+
+// Escape dismisses tooltip cleanly
+document.dispatchEvent({{ type: "keydown", key: "Escape" }});
+assert.equal(tip.hidden, true);
+
+// Legend includes Core, Legacy (stacked), Partial accounts, and latest coverage pill
+const legendText = walk(host, (n) => n.className.includes("timeline-legend"))[0];
+assert.ok(legendText);
+const allLegendStrings = [];
+const collectText = (n) => {{
+  if (typeof n === "string") allLegendStrings.push(n);
+  else if (n && typeof n === "object") {{
+    if (n.textContent) allLegendStrings.push(n.textContent);
+    for (const c of n.children || []) collectText(c);
+  }}
+}};
+collectText(legendText);
+const joinedLegend = allLegendStrings.join(" ");
+assert.ok(joinedLegend.includes("Core"), joinedLegend);
+assert.ok(joinedLegend.includes("Legacy (stacked)"), joinedLegend);
+assert.ok(joinedLegend.includes("Partial accounts"), joinedLegend);
+assert.ok(joinedLegend.includes("3/3 accounts"), joinedLegend);
+
+// 2. Single-point dual-series timeline renders cleanly without throwing
+renderTimelineChart(host, [dualTimeline[0]], {{ totalAccounts: 3 }});
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-area-core").length, 1);
+assert.equal(walk(host, (n) => n.getAttribute("class") === "timeline-area-legacy").length, 1);
+
+// 3. sortRows keeps missing consolidated basis/gain values at bottom regardless of direction
+const sampleRows = [
+  {{ ticker: "VXUS", gain: null }},
+  {{ ticker: "VTI", gain: 12000 }},
+  {{ ticker: "QQQ", gain: -4000 }},
+];
+const asc = sortRows(sampleRows, {{ getValue: (r) => r.gain, type: "number", direction: "ascending" }});
+assert.deepEqual(asc.map((r) => r.ticker), ["QQQ", "VTI", "VXUS"]);
+const desc = sortRows(sampleRows, {{ getValue: (r) => r.gain, type: "number", direction: "descending" }});
+assert.deepEqual(desc.map((r) => r.ticker), ["VTI", "QQQ", "VXUS"]);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Polish Wave 1 runtime test failed:\n{res.stderr}\n{res.stdout}"
