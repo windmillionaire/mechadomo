@@ -18,10 +18,11 @@ export function setLabelWithIcon(node, label, kind, position = "end") {
   node.replaceChildren(...(position === "start" ? [icon, span] : [span, icon]));
 }
 
-export function setLabelWithRobotIcon(node, label) {
+export function setLabelWithRobotIcon(node, label, size = null) {
+  const resolved = size ?? (node?.classList?.contains("btn-sm") ? 14 : "md");
   const span = document.createElement("span");
   span.textContent = label;
-  node.replaceChildren(tbIcon("robot"), span);
+  node.replaceChildren(tbIcon("robot", resolved), span);
 }
 
 export function setCountBadge(el, count) {
@@ -107,10 +108,26 @@ export function makeChoiceChip(label, pressed, onClick) {
   const chip = document.createElement("button");
   chip.type = "button";
   chip.className = "tb-chip";
-  chip.textContent = label;
+  const span = document.createElement("span");
+  span.textContent = label;
+  chip.append(span);
   chip.setAttribute("aria-pressed", String(Boolean(pressed)));
   chip.addEventListener("click", onClick);
   return chip;
+}
+
+export function makeDisclosureSummary(label, detail = "") {
+  const sum = document.createElement("summary");
+  const span = document.createElement("span");
+  span.append(document.createTextNode(label));
+  if (detail) {
+    const det = document.createElement("span");
+    det.className = "disclosure-summary-detail";
+    det.textContent = ` · ${detail}`;
+    span.append(det);
+  }
+  sum.append(span);
+  return sum;
 }
 
 export function stepCardHead(title, subText) {

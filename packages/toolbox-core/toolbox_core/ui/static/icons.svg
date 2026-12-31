@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg">
   <!-- Personal Toolbox Canonical SVG Symbol Sprite (D3-A Locked: stroke-width 1.85) -->
   <symbol id="tb-icon-robot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-    <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-    <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-    <path d="M2.25 11v3.5M21.75 11v3.5"/>
-    <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-    <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-    <path d="M9.5 15.6h5"/>
+    <line x1="12" y1="4.4" x2="12" y2="7.5"/>
+    <circle cx="12" cy="3.2" r="1.4" fill="currentColor" stroke="none"/>
+    <rect x="4" y="7.5" width="16" height="13.5" rx="3.5"/>
+    <path d="M1.75 12v4M22.25 12v4"/>
+    <circle cx="9" cy="13.2" r="1.35" fill="currentColor" stroke="none"/>
+    <circle cx="15" cy="13.2" r="1.35" fill="currentColor" stroke="none"/>
+    <path d="M9.25 17.2h5.5"/>
   </symbol>
 
   <symbol id="tb-icon-close" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">

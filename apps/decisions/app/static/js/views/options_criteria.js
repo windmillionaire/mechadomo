@@ -6,6 +6,9 @@ import {
   clarifyCriterionForDecision,
   generateOptionsForDecision,
   generatePrioritiesForDecision,
+  refineAndAddOption,
+  refineAndAddPriority,
+  refineExistingOption,
   setCurrentBundle,
 } from "../api.js";
 import {
@@ -98,9 +101,9 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
 
     if (!isEliminated && state.editingOptionId === opt.id) {
       const editForm = makeForm("stack-sm");
-      const titleEdit = makeTextarea("Option description", 2);
+      const titleEdit = makeTextarea("Option description", 2, "tb-autogrow");
       titleEdit.value = opt.title || "";
-      const sumEdit = makeTextarea("Optional brief note", 2);
+      const sumEdit = makeTextarea("Optional brief note", 2, "tb-autogrow");
       sumEdit.value = opt.summary || "";
       const editActs = document.createElement("div");
       editActs.className = "action-row";
@@ -143,9 +146,8 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       return item;
     }
 
-    const rHead = document.createElement("div");
-    rHead.className = "item-head";
-    const tWrap = document.createElement("div");
+    const body = document.createElement("div");
+    body.className = "item-body";
     const titleRow = document.createElement("div");
     titleRow.className = "inline-row";
     const t = document.createElement("div");
@@ -158,16 +160,19 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       elimBadge.textContent = "Ruled out";
       titleRow.append(elimBadge);
     }
-    tWrap.append(titleRow);
+    body.append(titleRow);
     if (opt.summary) {
       const s = document.createElement("p");
       s.className = "muted tiny";
       s.textContent = opt.summary;
-      tWrap.append(s);
+      body.append(s);
     }
+    item.append(body);
 
-    const right = document.createElement("div");
-    right.className = "inline-row";
+    const foot = document.createElement("div");
+    foot.className = "item-foot";
+    const footActions = document.createElement("div");
+    footActions.className = "item-foot-actions";
 
     if (isEliminated) {
       const restoreBtn = document.createElement("button");
@@ -192,11 +197,23 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           showToast(err.message || "Could not restore option.");
         }
       });
-      right.append(restoreBtn);
+      footActions.append(restoreBtn);
     } else {
+      if (!opt.summary) {
+        const isRefiningThis = state.refiningOptionId === opt.id;
+        const refineBtn = document.createElement("button");
+        refineBtn.type = "button";
+        refineBtn.className = "btn btn-ai btn-sm";
+        refineBtn.disabled = isRefiningThis;
+        setLabelWithRobotIcon(refineBtn, isRefiningThis ? "Refining..." : "Refine");
+        refineBtn.title = "Shape title and add a concrete summary with AI";
+        refineBtn.addEventListener("click", () => refineExistingOption(dec, opt.id));
+        footActions.append(refineBtn);
+      }
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.className = "btn btn-secondary btn-sm";
       editBtn.setAttribute("aria-label", `Edit ${opt.title}`);
       const editSpan = document.createElement("span");
       editSpan.textContent = "Edit";
@@ -209,7 +226,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
 
       const elimBtn = document.createElement("button");
       elimBtn.type = "button";
-      elimBtn.className = "btn btn-ghost btn-sm";
+      elimBtn.className = "btn btn-secondary btn-sm";
       elimBtn.setAttribute("aria-label", `Rule out ${opt.title}`);
       const elimSpan = document.createElement("span");
       elimSpan.textContent = "Rule out";
@@ -231,15 +248,16 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           showToast(err.message || "Could not rule out option.");
         }
       });
-      right.append(editBtn, elimBtn);
+      footActions.append(editBtn, elimBtn);
     }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.className = "btn btn-danger-ghost btn-sm";
     delBtn.setAttribute("aria-label", `Delete ${opt.title}`);
-    delBtn.title = "Delete option";
-    delBtn.append(makeUiIcon("close"));
+    const delSpan = document.createElement("span");
+    delSpan.textContent = "Delete";
+    delBtn.append(delSpan);
     delBtn.addEventListener("click", async () => {
       try {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
@@ -251,9 +269,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
         showToast(err.message || "Could not delete option.");
       }
     });
-    right.append(delBtn);
-    rHead.append(tWrap, right);
-    item.append(rHead);
+    foot.append(footActions, delBtn);
 
     // Quick inline Upsides & Downsides/Worries (one thought at a time — no comma lists)
     const pros = Array.isArray(opt.pros) ? opt.pros : [];
@@ -278,9 +294,9 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           mark.className = "option-note-mark";
           mark.setAttribute("aria-hidden", "true");
           mark.textContent = kind === "pros" ? "+" : "−";
-          const body = document.createElement("span");
-          body.className = "option-note-text";
-          body.textContent = txt;
+          const noteBody = document.createElement("span");
+          noteBody.className = "option-note-text";
+          noteBody.textContent = txt;
           const rm = document.createElement("button");
           rm.type = "button";
           rm.className = "btn-chip-close btn-icon-danger option-note-rm";
@@ -297,7 +313,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
               showToast(err.message || "Could not remove note.");
             }
           });
-          row.append(mark, body, rm);
+          row.append(mark, noteBody, rm);
           notesList.append(row);
         });
       };
@@ -307,6 +323,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     }
 
     if (isEliminated) {
+      item.append(foot);
       return item;
     }
 
@@ -314,13 +331,15 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     const actionsRow = document.createElement("div");
     actionsRow.className = "option-note-actions";
     for (const [kind, label, tip] of [
-      ["pros", "+ Upside", "Jot down something that pulls you toward this option"],
-      ["cons", "+ Downside / worry", "Jot down a worry, risk, or drawback about this option"],
+      ["pros", "Upside", "Note something that pulls you toward this option"],
+      ["cons", "Downside", "Note a risk, worry, or drawback about this option"],
     ]) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "tb-chip";
-      b.textContent = label;
+      b.className = "btn btn-secondary btn-sm option-note-toggle";
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      b.append(tbIcon("plus", "sm"), lbl);
       b.title = tip;
       b.setAttribute("aria-pressed", String(activeKind === kind));
       b.addEventListener("click", () => {
@@ -384,6 +403,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       item.append(noteForm);
       window.requestAnimationFrame(() => focusIfFinePointer(noteIn, { force: true, preventScroll: true }));
     }
+    item.append(foot);
     return item;
   };
 
@@ -407,20 +427,42 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     card.append(elimGroup);
   }
 
-  // Add your own option
+  // Add your own option (plain manual add OR AI-refined add)
   const addForm = makeForm("textarea-add-form");
-  const titleIn = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2);
+  const titleIn = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2, "tb-autogrow");
   const addFoot = document.createElement("div");
   addFoot.className = "textarea-add-foot";
-  const addHint = document.createElement("span");
-  addHint.className = "muted tiny";
-  addHint.textContent = "Cmd/Ctrl + Enter to add";
+  const isRefiningNew = state.refiningOptionFor === dec.id;
+  const refineAddBtn = document.createElement("button");
+  refineAddBtn.type = "button";
+  refineAddBtn.className = "btn btn-ai btn-sm";
+  refineAddBtn.disabled = isRefiningNew;
+  setLabelWithRobotIcon(refineAddBtn, isRefiningNew ? "Refining..." : "Refine & Add");
+  refineAddBtn.title = "Shape your rough idea into a clear option and summary with AI";
   const addBtn = document.createElement("button");
   addBtn.type = "submit";
   addBtn.className = "btn btn-secondary btn-sm";
+  addBtn.disabled = isRefiningNew;
   addBtn.textContent = "+ Add Option";
-  addFoot.append(addHint, addBtn);
+  addFoot.append(refineAddBtn, addBtn);
   addForm.append(titleIn, addFoot);
+
+  refineAddBtn.addEventListener("click", async () => {
+    const raw = titleIn.value.trim();
+    if (!raw) {
+      titleIn.focus();
+      return;
+    }
+    refineAddBtn.disabled = true;
+    addBtn.disabled = true;
+    setLabelWithRobotIcon(refineAddBtn, "Refining...");
+    const ok = await refineAndAddOption(dec, raw);
+    if (!ok) {
+      refineAddBtn.disabled = false;
+      addBtn.disabled = false;
+      setLabelWithRobotIcon(refineAddBtn, "Refine & Add");
+    }
+  });
 
   titleIn.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -658,7 +700,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         const editForm = makeForm("stack-sm");
         const nameEdit = makeInput("text", "Priority name");
         nameEdit.value = c.name || "";
-        const descEdit = makeTextarea("Short description (optional)", 2);
+        const descEdit = makeTextarea("Short description (optional)", 2, "tb-autogrow");
         descEdit.value = c.description || "";
         const editActs = document.createElement("div");
         editActs.className = "action-row";
@@ -702,10 +744,8 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         continue;
       }
 
-      const rHead = document.createElement("div");
-      rHead.className = "item-head";
-
-      const left = document.createElement("div");
+      const body = document.createElement("div");
+      body.className = "item-body";
       const titleRow = document.createElement("div");
       titleRow.className = "inline-row";
       const t = document.createElement("span");
@@ -718,22 +758,30 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         db.textContent = "Must-Have";
         titleRow.append(db);
       }
-      left.append(titleRow);
-      if (c.description) {
-        const p = document.createElement("p");
-        p.className = "muted tiny";
-        p.textContent = c.description;
-        left.append(p);
-      }
-
-      const right = document.createElement("div");
-      right.className = "inline-row";
       if (dec.pairwise_completed_at && !guided) {
         const wBadge = document.createElement("span");
         wBadge.className = `badge ${Number(c.weight) >= 4 ? "badge-accent" : ""} num`;
         wBadge.textContent = `Weight ${c.weight}/5`;
-        right.append(wBadge);
+        titleRow.append(wBadge);
       }
+      body.append(titleRow);
+      if (c.description) {
+        const p = document.createElement("p");
+        p.className = "muted tiny";
+        p.textContent = c.description;
+        body.append(p);
+      }
+      item.append(body);
+
+      if (guided) {
+        const clarPanel = renderCriterionClarifyPanel(dec, c);
+        if (clarPanel) item.append(clarPanel);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "item-foot";
+      const footActions = document.createElement("div");
+      footActions.className = "item-foot-actions";
 
       if (guided && !c.description && !state.criterionClarify.has(c.id)) {
         const clarBtn = document.createElement("button");
@@ -742,13 +790,15 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         setLabelWithRobotIcon(clarBtn, "Clarify");
         clarBtn.title = "Ask AI for 1–2 quick questions to pin down what this means";
         clarBtn.addEventListener("click", () => clarifyCriterionForDecision(dec, c.id));
-        right.append(clarBtn);
+        footActions.append(clarBtn);
       }
 
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-sm";
-      editBtn.textContent = "Edit";
+      editBtn.className = "btn btn-secondary btn-sm";
+      const editSpan = document.createElement("span");
+      editSpan.textContent = "Edit";
+      editBtn.append(editSpan);
       editBtn.addEventListener("click", () => {
         state.editingCriterionId = c.id;
         appHooks.renderWorkbench();
@@ -756,7 +806,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
 
       const dbBtn = document.createElement("button");
       dbBtn.type = "button";
-      dbBtn.className = `btn btn-sm ${c.is_dealbreaker ? "btn-danger" : "btn-ghost"}`;
+      dbBtn.className = `btn btn-sm ${c.is_dealbreaker ? "btn-danger" : "btn-secondary"}`;
       dbBtn.setAttribute("aria-pressed", String(Boolean(c.is_dealbreaker)));
       if (c.is_dealbreaker) {
         const lbl = document.createElement("span");
@@ -778,9 +828,11 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
 
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon btn-icon-danger";
-      delBtn.setAttribute("aria-label", `Remove ${c.name}`);
-      delBtn.append(makeUiIcon("close"));
+      delBtn.className = "btn btn-danger-ghost btn-sm";
+      delBtn.setAttribute("aria-label", `Delete ${c.name}`);
+      const delSpan = document.createElement("span");
+      delSpan.textContent = "Delete";
+      delBtn.append(delSpan);
       delBtn.addEventListener("click", async () => {
         state.criterionClarify.delete(c.id);
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
@@ -790,32 +842,50 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         appHooks.renderWorkbench();
       });
 
-      right.append(editBtn, dbBtn, delBtn);
-      rHead.append(left, right);
-      item.append(rHead);
-      if (guided) {
-        const clarPanel = renderCriterionClarifyPanel(dec, c);
-        if (clarPanel) item.append(clarPanel);
-      }
+      footActions.append(editBtn, dbBtn);
+      foot.append(footActions, delBtn);
+      item.append(foot);
       list.append(item);
     }
     card.append(list);
   }
 
-  // Add your own priority
+  // Add your own priority (plain manual add OR AI-refined add)
   const addForm = makeForm("textarea-add-form");
-  const nameIn = makeTextarea(criteria.length === 0 ? "Add a priority..." : "Add another priority...", 2);
+  const nameIn = makeTextarea(criteria.length === 0 ? "Add a priority..." : "Add another priority...", 2, "tb-autogrow");
   const addFoot = document.createElement("div");
   addFoot.className = "textarea-add-foot";
-  const addHint = document.createElement("span");
-  addHint.className = "muted tiny";
-  addHint.textContent = "Cmd/Ctrl + Enter to add";
+  const isRefiningNewCrit = state.refiningPriorityFor === dec.id;
+  const refineAddCritBtn = document.createElement("button");
+  refineAddCritBtn.type = "button";
+  refineAddCritBtn.className = "btn btn-ai btn-sm";
+  refineAddCritBtn.disabled = isRefiningNewCrit;
+  setLabelWithRobotIcon(refineAddCritBtn, isRefiningNewCrit ? "Refining..." : "Refine & Add");
+  refineAddCritBtn.title = "Shape your rough concern into a clear priority and description with AI";
   const addBtn = document.createElement("button");
   addBtn.type = "submit";
   addBtn.className = "btn btn-secondary btn-sm";
+  addBtn.disabled = isRefiningNewCrit;
   addBtn.textContent = "+ Add Priority";
-  addFoot.append(addHint, addBtn);
+  addFoot.append(refineAddCritBtn, addBtn);
   addForm.append(nameIn, addFoot);
+
+  refineAddCritBtn.addEventListener("click", async () => {
+    const raw = nameIn.value.trim();
+    if (!raw) {
+      nameIn.focus();
+      return;
+    }
+    refineAddCritBtn.disabled = true;
+    addBtn.disabled = true;
+    setLabelWithRobotIcon(refineAddCritBtn, "Refining...");
+    const ok = await refineAndAddPriority(dec, raw);
+    if (!ok) {
+      refineAddCritBtn.disabled = false;
+      addBtn.disabled = false;
+      setLabelWithRobotIcon(refineAddCritBtn, "Refine & Add");
+    }
+  });
 
   nameIn.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {

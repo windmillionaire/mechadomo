@@ -21,7 +21,7 @@ import {
   setActiveTab,
   syncUrlHash,
 } from "./views/workbench.js";
-import { renderWorriesJarTray } from "./views/worries_jar.js";
+import { initWorriesJarDialog, openWorriesJarDialog } from "./views/worries_jar.js";
 
 let _shortcutsCtrl = null;
 
@@ -36,6 +36,7 @@ function handlePrimaryNav(tab) {
 
 export function bindEvents() {
   initNewDecisionDialog();
+  initWorriesJarDialog();
 
   _shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
@@ -69,9 +70,9 @@ export function bindEvents() {
     }
   });
 
-  // Topbar & list New Decision actions (unified Manual-first modal)
-  $("topbar-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "manual" }));
-  $("list-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "manual" }));
+  // Topbar & list New Decision actions
+  $("topbar-new-btn").addEventListener("click", () => openNewDecisionDialog());
+  $("list-new-btn").addEventListener("click", () => openNewDecisionDialog());
 
   // Primary navigation: Desktop topbar segmented switch & Mobile bottom nav
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
@@ -83,8 +84,7 @@ export function bindEvents() {
   // Active decision context bar buttons
   $("dec-worries-jar-btn")?.addEventListener("click", () => {
     if (!state.currentDecision) return;
-    state.worriesJarOpen = !state.worriesJarOpen;
-    renderWorriesJarTray($("worries-jar-slot"), state.currentDecision);
+    openWorriesJarDialog(state.currentDecision);
   });
   $("dec-close-btn").addEventListener("click", () => {
     setActiveTab("list", { closeDecision: true });
@@ -108,6 +108,27 @@ export function bindEvents() {
   });
   $("step-next-btn").addEventListener("click", () => {
     void advanceToNextStep();
+  });
+  $("step-reopen-btn").addEventListener("click", async () => {
+    const dec = state.currentDecision;
+    if (!dec) return;
+    const btn = /** @type {HTMLButtonElement} */ ($("step-reopen-btn"));
+    btn.disabled = true;
+    try {
+      state.commitChosenManually = false;
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/reopen`, { method: "POST" });
+      setCurrentBundle(data.decision, data.analysis);
+      await refreshDecisions();
+      renderWorkbench();
+    } catch (err) {
+      showToast(err.message || "Could not reopen decision.");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $("step-done-btn").addEventListener("click", () => {
+    setActiveTab("list", { closeDecision: true });
+    renderAdvisorQuickChips();
   });
 
   // Decisions list filters & search
@@ -228,7 +249,7 @@ export function bindEvents() {
       handlePrimaryNav("journal");
     } else if (e.key === "n") {
       e.preventDefault();
-      openNewDecisionDialog({ mode: "manual" });
+      openNewDecisionDialog();
     }
   });
 

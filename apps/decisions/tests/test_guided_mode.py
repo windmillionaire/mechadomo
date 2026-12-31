@@ -52,7 +52,11 @@ def test_guided_is_default_mode_with_six_steps(tmp_path: Path) -> None:
     assert "ensureGuide(" not in guided_steps_js
     assert "ensureGuide(" not in guided_core_js
     assert "willNextStepTriggerAi" in workbench_js
-    assert 'tbIcon("robot")' in workbench_js
+    assert "getNextStepGate" in workbench_js
+    assert "syncStepFooter" in workbench_js
+    assert "isDecisionBusy" in guided_core_js
+    assert "checkQuestionsComplete" in guided_core_js
+    assert 'tbIcon("robot"' in workbench_js
     assert "btn.disabled = true" in workbench_js
     assert 'setLabelWithRobotIcon(clarBtn, "Clarify")' in options_js
     assert "autoGenCommitTried" not in commit_js
@@ -189,8 +193,16 @@ def test_guided_fingerprint_atomic_storage_and_check_answer_id(tmp_path: Path) -
     assert "frame" in dec_after["guided"]["notes"]
     assert "options" in dec_after["guided"]["notes"]
 
-    # Rank fingerprint reacts to score changes
-    fp_rank_before = step_fingerprint(dec_after, "rank")
+    # Rank fingerprint reacts to score changes, and Priorities fingerprint reacts to open parked worries
+    fp_pri_before = step_fingerprint(dec_after, "priorities")
+    client.post(
+        f"/api/decisions/{b['id']}/parked",
+        json={"kind": "worry", "text": "Long-term career income in art"},
+    )
+    dec_parked = client.get(f"/api/decisions/{b['id']}").json()["decision"]
+    assert step_fingerprint(dec_parked, "priorities") != fp_pri_before
+
+    fp_rank_before = step_fingerprint(dec_parked, "rank")
     client.put(
         f"/api/decisions/{b['id']}/scores",
         json={"option_id": b["opts"]["Transfer"], "criterion_id": b["crits"]["Financial Safety"], "score": 4},
@@ -447,3 +459,49 @@ def test_phase6_db_closure_guided_quotas_dev_login_and_cycle_detection(tmp_path:
     assert q_client.post(f"/api/decisions/{q_did}/commit/draft", json={}).status_code == 429
     assert q_client.post(f"/api/decisions/{q_did}/guide", json={"step": "frame"}).status_code == 429
     assert q_client.post("/api/decisions/extract", json={"text": "Offer A vs Offer B"}).status_code == 429
+
+
+def test_guided_decide_single_call_drafts_summary_and_safeguards(tmp_path: Path) -> None:
+    """Step 6 decide combines blind spots, commit summary, and safeguards in ONE call without clobbering edits."""
+    from app.main import STATIC_DIR
+
+    client = client_authed(tmp_path)
+    b = guided_board(client)
+    did = b["id"]
+
+    # Pre-fill one stress-test field so we verify decide never overwrites user edits
+    client.patch(f"/api/decisions/{did}", json={"stress_test": {"premortem": "My custom premortem"}})
+
+    res = client.post(f"/api/decisions/{did}/guide", json={"step": "decide"})
+    assert res.status_code == 200
+    body = res.json()
+    guide = body["guide"]
+    assert guide["decision_reason"]
+    assert guide["first_step"]
+    assert guide["pivot_trigger"]
+    assert guide["premortem"]
+    assert guide["mitigation"]
+    assert guide["info_check"]
+
+    stress = body["decision"]["stress_test"]
+    assert stress["premortem"] == "My custom premortem"
+    assert stress["mitigation"] == guide["mitigation"]
+    assert stress["info_check"] == guide["info_check"]
+
+    commit_js = (STATIC_DIR / "js" / "views" / "commit.js").read_text(encoding="utf-8")
+    workbench_js = (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
+    events_js = (STATIC_DIR / "js" / "events.js").read_text(encoding="utf-8")
+    index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert "Pre-Commit Safeguards" in commit_js
+    assert 'dec.mode === "guided" && !isDecideLoading' in commit_js
+    assert "Log Outcome Check-In" not in commit_js
+    assert "Re-draft Summary" not in commit_js
+    assert 'commitSpan.textContent = "Commit"' in commit_js
+    assert "tb-autogrow commit-reason-input" in commit_js
+    assert "tb-autogrow commit-line-input" in commit_js
+    assert "draftCommitForDecision" not in workbench_js
+    assert 'id="step-decided-actions"' in index_html
+    assert 'id="step-reopen-btn"' in index_html
+    assert 'id="step-done-btn"' in index_html
+    assert "step-reopen-btn" in events_js
+    assert "step-done-btn" in events_js

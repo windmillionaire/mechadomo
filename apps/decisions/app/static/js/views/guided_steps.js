@@ -5,6 +5,7 @@ import { api, patchDecisionQuiet, setCurrentBundle } from "../api.js";
 import {
   composeFrameAnswer,
   makeChoiceChip,
+  makeDisclosureSummary,
   makeInput,
   makeTextarea,
   setLabelWithRobotIcon,
@@ -36,18 +37,26 @@ let _guidedQuestionInput = null;
 export function renderGuidedFrameStep(container, dec) {
   const card = document.createElement("div");
   card.className = "card";
-  card.append(stepCardHead("Step 1 · What decision needs to be made?", "Enter the core decision in one line."));
+  card.append(stepCardHead("Step 1 · What decision needs to be made?", "State the core decision."));
 
   const qField = document.createElement("div");
   qField.className = "field";
-  const qIn = makeInput("text", "e.g. Transfer schools this fall?");
+  const qIn = makeTextarea("e.g. Transfer schools this fall?", 1, "guided-question-input tb-autogrow");
   qIn.setAttribute("aria-label", "Decision question");
   _guidedQuestionInput = qIn;
-  qIn.className = "guided-question-input";
   qIn.value = dec.title || "";
+  qIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      qIn.blur();
+    }
+  });
   qIn.addEventListener("input", () => {
     if (runtime.guidedSaveTimer) clearTimeout(runtime.guidedSaveTimer);
-    const val = qIn.value.trim();
+    const val = qIn.value.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
+    dec.title = val;
+    appHooks.syncStepFooter();
     runtime.guidedPendingTitle = { decId: dec.id, val };
     runtime.guidedSaveTimer = window.setTimeout(() => {
       runtime.guidedSaveTimer = null;
@@ -67,9 +76,9 @@ export function renderGuidedFrameStep(container, dec) {
   const revChips = document.createElement("div");
   revChips.className = "choice-chips";
   for (const [val, label] of [
-    ["two_way", "Easy to undo"],
-    ["costly", "Costly to undo"],
-    ["one_way", "Hard to undo"],
+    ["two_way", "Easy"],
+    ["costly", "Costly"],
+    ["one_way", "Hard"],
   ]) {
     revChips.append(
       makeChoiceChip(label, dec.reversibility === val, async () => {
@@ -87,8 +96,7 @@ export function renderGuidedFrameStep(container, dec) {
   const extra = document.createElement("details");
   extra.className = "tb-disclosure";
   extra.open = Boolean((dec.brain_dump || "").trim());
-  const sum = document.createElement("summary");
-  sum.textContent = "Optional details · notes, deadline, boundaries";
+  const sum = makeDisclosureSummary("Optional details", "notes, deadline, boundaries");
   const body = document.createElement("div");
   body.className = "disclosure-body";
 
@@ -114,7 +122,7 @@ export function renderGuidedFrameStep(container, dec) {
   const dumpLbl = document.createElement("label");
   dumpLbl.htmlFor = dumpId;
   dumpLbl.textContent = "Notes or context";
-  const dumpTa = makeTextarea("Thoughts, constraints, or gut feelings", 3);
+  const dumpTa = makeTextarea("Thoughts, constraints, or gut feelings", 3, "tb-autogrow commit-reason-input");
   dumpTa.id = dumpId;
   dumpTa.name = "brain_dump";
   dumpTa.value = dec.brain_dump || "";
@@ -612,6 +620,7 @@ export function renderGuidedCheckStep(container, dec, analysis) {
             const prev = local.get(key);
             state.checkInFlight.add(key);
             local.set(key, chosenVal);
+            appHooks.syncStepFooter();
             // Update buttons in-place immediately to avoid double-rendering the whole workbench
             for (const b of block.querySelectorAll("button")) {
               b.disabled = true;
@@ -666,10 +675,9 @@ export function renderGuidedCheckStep(container, dec, analysis) {
   );
 
   const gridDet = document.createElement("details");
-  gridDet.className = "disclosure-card";
+  gridDet.className = "tb-disclosure";
   gridDet.open = state.checkGridOpen;
-  const gridSum = document.createElement("summary");
-  gridSum.textContent = "See or adjust every rating";
+  const gridSum = makeDisclosureSummary("See or adjust every rating");
   const gridBody = document.createElement("div");
   gridBody.className = "disclosure-body";
   gridDet.addEventListener("toggle", () => {

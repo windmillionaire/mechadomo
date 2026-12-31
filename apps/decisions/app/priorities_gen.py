@@ -421,15 +421,15 @@ class GeminiPriorityGenerator:
         parked = [p for p in (bundle.get("parked") or []) if not p.get("resolved")]
 
         lines = [
-            "You are helping someone who experiences decision paralysis choose what matters most for their decision.",
-            f"Generate {target_count} distinct, concrete, plain-English priorities that genuinely separate the options below.",
+            "You are helping someone choose what matters most for a concrete decision.",
+            f"Generate up to {target_count} genuinely independent, concrete, plain-English priorities that separate the options below along different axes.",
             "Rules:",
-            "- SINGLE-POLE ONLY (NEVER A TRADEOFF): Each priority must represent ONE clear, standalone goal or value where scoring higher (5/5) unambiguously means more of that thing. NEVER put 'vs.', 'vs', 'versus', 'or', or two opposing goals in one priority (e.g. NEVER 'Creative Autonomy vs. Structure' or 'Speed vs. Quality'). Tradeoffs happen BETWEEN separate priorities in pairwise comparison — if both poles matter, list them as separate priorities (e.g. 'Creative Autonomy' and 'Structured Momentum').",
-            "- Frame every priority positively so higher = better (e.g. 'Financial Safety' or 'Low Daily Stress' instead of 'Cost' or 'Friction').",
-            "- Keep names short and clear (2–4 words, no MBA jargon).",
-            "- Keep each description to one warm, plain-English sentence explaining what scoring high (5/5) on this single priority looks like.",
-            "- Set weight 2–5 based on how central the priority seems from their notes/options.",
-            "- Only set is_dealbreaker=true if it is clearly a hard non-negotiable floor.",
+            "- SINGLE-POLE ONLY (NEVER A TRADEOFF): Each priority must represent ONE clear, standalone goal or value where scoring higher (5/5) unambiguously means more of that thing. NEVER put 'vs.', 'vs', 'versus', 'or', or two opposing goals in one priority (e.g. NEVER 'Creative Autonomy vs. Structure' or 'Speed vs. Quality'). Tradeoffs happen BETWEEN separate priorities in pairwise comparison.",
+            "- STRICTLY ORTHOGONAL (ZERO DOUBLE-COUNTING): Every priority must measure an independent axis that ranks the options differently. If two candidate priorities would score the same options high and the same options low (two facets of the same underlying goal or safety net), merge them into one clearer priority and use the slot for a genuinely distinct dimension.",
+            "- HONOR PARKED WORRIES & OPTION DOWNSIDES FIRST: Make sure any major open worry, constraint, or option downside raised by the user is represented as its own clear priority rather than omitted.",
+            "- Frame every priority positively so higher = better (e.g. 'Financial Safety' or 'Career Viability' instead of 'Cost' or 'Risk').",
+            "- Keep names short and clear (2–4 words, no MBA jargon) and descriptions to one concrete sentence explaining what scoring 5/5 looks like.",
+            "- Set weight 2–5 based on how central the priority seems from their notes/options; set is_dealbreaker=true only for a clear hard non-negotiable floor.",
         ]
         if existing_names:
             lines.append(
@@ -455,7 +455,10 @@ class GeminiPriorityGenerator:
                     entry += f" | Downsides/worries: {'; '.join(opt['cons'])}"
                 lines.append(entry)
         if parked:
-            lines.append("Worries/unknowns mentioned: " + "; ".join(p["text"] for p in parked[:6]))
+            lines.append("Open worries, unknowns, and constraints the user parked:")
+            for p in parked[:8]:
+                kind = str(p.get("kind") or "worry").capitalize()
+                lines.append(f"- [{kind}] {p['text']}")
 
         parsed, usage = _call_gemini_json(
             self.settings,
@@ -464,6 +467,7 @@ class GeminiPriorityGenerator:
             model=self.model,
             thinking_level=self.thinking_level,
             timeout_seconds=self.timeout_seconds,
+            temperature=0.6,
         )
         if parsed:
             normalized = _normalize_priorities(

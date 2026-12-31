@@ -4,6 +4,7 @@ import { ariaNotify, showToast, tbIcon } from "toolbox-ui";
 import { api, generateScoresForDecision, setCurrentBundle } from "../api.js";
 import {
   $,
+  makeDisclosureSummary,
   makeGeneratingCard,
   makeInput,
   makeTextarea,
@@ -313,8 +314,7 @@ export function renderStandingsCard(container, dec, analysis) {
       state.whatIfOpen = det.open;
     });
 
-    const sum = document.createElement("summary");
-    sum.textContent = "What-if weight sensitivity · test if the lead holds";
+    const sum = makeDisclosureSummary("What-if weight sensitivity", "test if the lead holds");
 
     const body = document.createElement("div");
     body.className = "whatif-body";
@@ -1009,19 +1009,18 @@ export function renderDeepScoreStep(container, dec, analysis) {
 
   // Premortem
   const pmDet = document.createElement("details");
-  pmDet.className = "disclosure-card";
+  pmDet.className = "tb-disclosure";
   pmDet.open = Boolean(st.premortem || st.mitigation);
-  const pmSum = document.createElement("summary");
-  pmSum.textContent = "Premortem · What could go wrong in 6 months?";
+  const pmSum = makeDisclosureSummary("Premortem", "What could go wrong in 6 months?");
   const pmBody = document.createElement("div");
   pmBody.className = "disclosure-body";
-  const pmTa = makeTextarea("Most likely way the top option could fail...", 2);
+  const pmTa = makeTextarea("Most likely way the top option could fail...", 2, "tb-autogrow commit-reason-input");
   pmTa.value = st.premortem || "";
   pmTa.addEventListener("input", () => {
     st.premortem = pmTa.value;
     saveStress();
   });
-  const mitIn = makeInput("text", "Safeguard or exit plan...");
+  const mitIn = makeTextarea("Safeguard or exit plan...", 1, "tb-autogrow commit-line-input");
   mitIn.value = st.mitigation || "";
   mitIn.addEventListener("input", () => {
     st.mitigation = mitIn.value;
@@ -1032,10 +1031,9 @@ export function renderDeepScoreStep(container, dec, analysis) {
 
   // 10/10/10
   const tenDet = document.createElement("details");
-  tenDet.className = "disclosure-card";
+  tenDet.className = "tb-disclosure";
   tenDet.open = Boolean(st.ten_days || st.ten_months || st.ten_years);
-  const tenSum = document.createElement("summary");
-  tenSum.textContent = "10 / 10 / 10 Perspective Check";
+  const tenSum = makeDisclosureSummary("10 / 10 / 10 Perspective Check");
   const tenBody = document.createElement("div");
   tenBody.className = "disclosure-body";
   for (const [fieldKey, lbl] of [
@@ -1047,7 +1045,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
     f.className = "field";
     const l = document.createElement("label");
     l.textContent = lbl;
-    const inp = makeInput("text", `Expected impact ${lbl.toLowerCase()}`);
+    const inp = makeTextarea(`Expected impact ${lbl.toLowerCase()}`, 1, "tb-autogrow commit-line-input");
     inp.value = st[fieldKey] || "";
     inp.addEventListener("input", () => {
       st[fieldKey] = inp.value;
@@ -1060,13 +1058,12 @@ export function renderDeepScoreStep(container, dec, analysis) {
 
   // Bounded 15-min Info Check
   const infoDet = document.createElement("details");
-  infoDet.className = "disclosure-card";
+  infoDet.className = "tb-disclosure";
   infoDet.open = Boolean(st.info_check);
-  const infoSum = document.createElement("summary");
-  infoSum.textContent = "15-Minute Info Check";
+  const infoSum = makeDisclosureSummary("15-Minute Info Check");
   const infoBody = document.createElement("div");
   infoBody.className = "disclosure-body";
-  const infoIn = makeInput("text", "One fact to verify in 15 min...");
+  const infoIn = makeTextarea("One fact to verify in 15 min...", 1, "tb-autogrow commit-line-input");
   infoIn.value = st.info_check || "";
   infoIn.addEventListener("input", () => {
     st.info_check = infoIn.value;

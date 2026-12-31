@@ -109,6 +109,17 @@ def guide_step(
             data, source, usage = guide.check(bundle, find_decisive_calls(bundle))
         else:
             data, source, usage = guide.decide(bundle)
+            # Pre-populate empty stress-test safeguard fields from the combined decide pass
+            # without ever overwriting anything the user already typed.
+            existing_stress = dict(bundle.get("stress_test") or {})
+            stress_changed = False
+            for field in ("premortem", "mitigation", "info_check"):
+                drafted_val = str(data.get(field) or "").strip()
+                if drafted_val and not str(existing_stress.get(field) or "").strip():
+                    existing_stress[field] = drafted_val
+                    stress_changed = True
+            if stress_changed:
+                db.update_decision(uid, decision_id, {"stress_test": existing_stress})
         db.set_guided_note(uid, decision_id, step, {"fp": fp, "data": data})
         record_guide_usage(db, uid, f"guide_{step}", usage, guide)
 

@@ -11,8 +11,7 @@ import {
   makeTextarea,
   setLabelWithRobotIcon,
 } from "../dom.js";
-import { openOutcomeDialog } from "../modals/dialogs.js";
-import { appHooks, REVERSIBILITY_META, state, stepsForMode } from "../state.js";
+import { appHooks, guideKey, REVERSIBILITY_META, state, stepsForMode } from "../state.js";
 
 let _guidedStressTimer = null;
 
@@ -200,73 +199,179 @@ export function renderCommitStep(container, dec, analysis) {
       lockedCard.append(outBox);
     }
 
-    const actions = document.createElement("div");
-    actions.className = "action-row no-print";
-
-    const checkInBtn = document.createElement("button");
-    checkInBtn.type = "button";
-    checkInBtn.className = "btn btn-primary";
-    const ciSpan = document.createElement("span");
-    ciSpan.textContent = "Log Outcome Check-In";
-    checkInBtn.append(ciSpan);
-    checkInBtn.addEventListener("click", () => openOutcomeDialog(dec));
-
-    actions.append(checkInBtn);
-
-    const archiveBtn = document.createElement("button");
-    archiveBtn.type = "button";
-    archiveBtn.className = "btn btn-secondary";
-    const arSpan = document.createElement("span");
-    arSpan.textContent = isArchived ? "Unarchive" : "Archive";
-    archiveBtn.append(arSpan);
-    archiveBtn.addEventListener("click", async () => {
-      archiveBtn.disabled = true;
-      const nextStatus = isArchived ? "decided" : "archived";
-      try {
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
-          method: "PATCH",
-          body: { status: nextStatus },
-        });
-        setCurrentBundle(data.decision, data.analysis);
-        await refreshDecisions();
-        appHooks.renderWorkbench();
-        showToast(isArchived ? "Decision restored to Decided." : "Decision archived.");
-      } catch (err) {
-        archiveBtn.disabled = false;
-        showToast(err.message || "Could not update archive status.");
-      }
-    });
-
-    const reopenBtn = document.createElement("button");
-    reopenBtn.type = "button";
-    reopenBtn.className = "btn btn-ghost";
-    const reSpan = document.createElement("span");
-    reSpan.textContent = "Reopen";
-    reopenBtn.append(reSpan);
-    reopenBtn.addEventListener("click", async () => {
-      state.commitChosenManually = false;
-      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/reopen`, { method: "POST" });
-      setCurrentBundle(data.decision, data.analysis);
-      await refreshDecisions();
-      appHooks.renderWorkbench();
-    });
-
-    actions.append(archiveBtn, reopenBtn);
-    lockedCard.append(actions);
     container.append(lockedCard);
     return;
   }
 
   const isDraftingCommit = state.draftingCommitFor === dec.id;
+  const isDecideLoading = dec.mode === "guided" && state.guideLoading.has(guideKey(dec.id, "decide"));
+
+  // Guided stress-test auto-save helpers (rendered as a separate Pre-Commit Safeguards card above Commit)
+  let guidedStressDirty = false;
+  const guidedStress = { ...dec.stress_test };
+  const flushGuidedStress = async () => {
+    if (_guidedStressTimer) {
+      clearTimeout(_guidedStressTimer);
+      _guidedStressTimer = null;
+    }
+    if (!guidedStressDirty) return;
+    guidedStressDirty = false;
+    try {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
+        method: "PATCH",
+        body: { stress_test: guidedStress },
+      });
+      if (state.currentDecision?.id === dec.id) {
+        const keepStep = state.currentDecision.current_step;
+        setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+  const queueGuidedStressSave = () => {
+    guidedStressDirty = true;
+    dec.stress_test = { ...guidedStress };
+    if (_guidedStressTimer) clearTimeout(_guidedStressTimer);
+    _guidedStressTimer = window.setTimeout(() => {
+      flushGuidedStress();
+    }, 450);
+  };
+
+  const wireSingleSentenceEnter = (ta) => {
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        ta.blur();
+      }
+    });
+  };
+
+  // Reconsider trigger field (placed in Pre-Commit Safeguards card in Guided mode, or in Commit in Quick/Deep)
+  const pivField = document.createElement("div");
+  pivField.className = "field";
+  const pLbl = document.createElement("label");
+  pLbl.textContent = "Reconsider trigger";
+  const pTa = makeTextarea("e.g. Costs exceed budget or key assumption breaks", 1, "tb-autogrow commit-line-input");
+  pTa.value = state.commitDraft.pivot_trigger || "";
+  wireSingleSentenceEnter(pTa);
+  pTa.addEventListener("input", () => {
+    state.commitDraft.pivot_trigger = pTa.value.replace(/[\r\n]+/g, " ");
+  });
+  pivField.append(pLbl, pTa);
+
+  // Separate Pre-Commit Safeguards card ABOVE Commit in Guided mode (hidden until Decide agent is done)
+  if (dec.mode === "guided" && !isDecideLoading) {
+    const safeguardsCard = document.createElement("div");
+    safeguardsCard.className = "card";
+    const sHead = document.createElement("div");
+    sHead.className = "card-head";
+    const sHeadCopy = document.createElement("div");
+    const sH3 = document.createElement("h3");
+    sH3.textContent = "Pre-Commit Safeguards";
+    const sSub = document.createElement("p");
+    sSub.className = "muted tiny";
+    sSub.textContent = "Optional checks before committing — edit or skip any.";
+    sHeadCopy.append(sH3, sSub);
+    sHead.append(sHeadCopy);
+    safeguardsCard.append(sHead);
+
+    const safeguardsStack = document.createElement("div");
+    safeguardsStack.className = "stack-md";
+
+    const pmField = document.createElement("div");
+    pmField.className = "field";
+    const pmLbl = document.createElement("label");
+    pmLbl.textContent = "Premortem · what could go wrong in 6 months?";
+    const pmTa = makeTextarea("Most likely way this could fail...", 2, "tb-autogrow commit-reason-input");
+    pmTa.value = guidedStress.premortem || "";
+    pmTa.addEventListener("input", () => {
+      guidedStress.premortem = pmTa.value;
+      queueGuidedStressSave();
+    });
+    pmField.append(pmLbl, pmTa);
+
+    const mitField = document.createElement("div");
+    mitField.className = "field";
+    const mitLbl = document.createElement("label");
+    mitLbl.textContent = "Safeguard or exit plan";
+    const mitTa = makeTextarea("e.g. 14-day return window or semester checkpoint", 1, "tb-autogrow commit-line-input");
+    mitTa.value = guidedStress.mitigation || "";
+    wireSingleSentenceEnter(mitTa);
+    mitTa.addEventListener("input", () => {
+      guidedStress.mitigation = mitTa.value.replace(/[\r\n]+/g, " ");
+      queueGuidedStressSave();
+    });
+    mitField.append(mitLbl, mitTa);
+
+    const infoField = document.createElement("div");
+    infoField.className = "field";
+    const infoLbl = document.createElement("label");
+    infoLbl.textContent = "15-minute info check";
+    const infoTa = makeTextarea("One fact to verify in 15 min", 1, "tb-autogrow commit-line-input");
+    infoTa.value = guidedStress.info_check || "";
+    wireSingleSentenceEnter(infoTa);
+    infoTa.addEventListener("input", () => {
+      guidedStress.info_check = infoTa.value.replace(/[\r\n]+/g, " ");
+      queueGuidedStressSave();
+    });
+    const doneLbl = document.createElement("label");
+    doneLbl.className = "checkbox-row";
+    const doneChk = makeInput("checkbox");
+    doneChk.setAttribute("role", "switch");
+    doneChk.checked = Boolean(guidedStress.info_check_done);
+    doneChk.addEventListener("change", () => {
+      guidedStress.info_check_done = doneChk.checked;
+      queueGuidedStressSave();
+    });
+    const doneTxt = document.createElement("span");
+    doneTxt.textContent = "Info check complete";
+    doneLbl.append(doneChk, doneTxt);
+    infoField.append(infoLbl, infoTa, doneLbl);
+
+    safeguardsStack.append(pmField, mitField, pivField, infoField);
+    safeguardsCard.append(safeguardsStack);
+    container.append(safeguardsCard);
+  }
 
   const card = document.createElement("div");
   card.className = "card";
+  const cardHead = document.createElement("div");
+  cardHead.className = "card-head";
+  const headCopy = document.createElement("div");
   const h3 = document.createElement("h3");
   h3.textContent = `Step ${stepsForMode(dec.mode).length} · Commit`;
   const sub = document.createElement("p");
   sub.className = "muted tiny";
   sub.textContent = "Record your rationale and next step, then commit.";
-  card.append(h3, sub);
+  headCopy.append(h3, sub);
+
+  // Contextual header-only AI draft button (Quick/Deep manual-first, or Guided only if choice changed / blank)
+  const draftAiBtn = document.createElement("button");
+  draftAiBtn.type = "button";
+  draftAiBtn.className = "btn btn-ai btn-sm";
+  draftAiBtn.addEventListener("click", () => draftCommitForDecision(dec));
+
+  const syncHeaderDraftBtn = () => {
+    const choiceSwitched =
+      Boolean(state.commitDraftedForOptionId) &&
+      state.commitDraft.chosen_option_id !== state.commitDraftedForOptionId;
+    const isEmpty = !String(state.commitDraft.decision_reason || "").trim();
+    const shouldShow =
+      !isDecideLoading && (isEmpty || choiceSwitched || isDraftingCommit);
+    draftAiBtn.hidden = !shouldShow;
+    draftAiBtn.disabled = isDraftingCommit;
+    if (shouldShow) {
+      setLabelWithRobotIcon(
+        draftAiBtn,
+        isDraftingCommit ? "Drafting..." : choiceSwitched ? "Draft for this choice" : "Draft rationale",
+      );
+    }
+  };
+  syncHeaderDraftBtn();
+  cardHead.append(headCopy, draftAiBtn);
+  card.append(cardHead);
 
   if (isDraftingCommit && !state.commitDraft.decision_reason) {
     card.append(
@@ -304,6 +409,7 @@ export function renderCommitStep(container, dec, analysis) {
         state.commitDraft.chosen_option_id = opt.id;
         cardsWrap.querySelectorAll(".choice-card").forEach((c) => c.classList.remove("selected"));
         lbl.classList.add("selected");
+        syncHeaderDraftBtn();
       });
       const info = document.createElement("div");
       const t = document.createElement("strong");
@@ -339,93 +445,33 @@ export function renderCommitStep(container, dec, analysis) {
     form.append(optField);
   }
 
-  // Rationale
+  // Rationale (auto-growing textarea)
   const reasonField = document.createElement("div");
   reasonField.className = "field";
   const rLbl = document.createElement("label");
   rLbl.textContent = "Rationale";
-  const rTa = makeTextarea("Why this option makes sense...", 2);
+  const rTa = makeTextarea("Why this option makes sense...", 2, "tb-autogrow commit-reason-input");
   rTa.value = state.commitDraft.decision_reason || "";
   rTa.addEventListener("input", () => {
     state.commitDraft.decision_reason = rTa.value;
+    syncHeaderDraftBtn();
   });
   reasonField.append(rLbl, rTa);
 
-  // Next step
+  // Next step (auto-growing textarea so long steps wrap cleanly instead of clipping)
   const stepField = document.createElement("div");
   stepField.className = "field";
   const sLbl = document.createElement("label");
   sLbl.textContent = "Next step";
-  const sIn = makeInput("text", "e.g. Email advisor or book visit");
-  sIn.value = state.commitDraft.first_step || "";
-  sIn.addEventListener("input", () => {
-    state.commitDraft.first_step = sIn.value;
+  const sTa = makeTextarea("e.g. Email advisor or book visit", 1, "tb-autogrow commit-line-input");
+  sTa.value = state.commitDraft.first_step || "";
+  wireSingleSentenceEnter(sTa);
+  sTa.addEventListener("input", () => {
+    state.commitDraft.first_step = sTa.value.replace(/[\r\n]+/g, " ");
   });
-  stepField.append(sLbl, sIn);
+  stepField.append(sLbl, sTa);
 
-  // Revisit Check-In cadence
-  const revField = document.createElement("div");
-  revField.className = "field";
-  const rvLbl = document.createElement("span");
-  rvLbl.className = "field-label";
-  rvLbl.textContent = "Revisit check-in";
-  const rvSeg = document.createElement("div");
-  rvSeg.className = "tb-segmented tb-segmented-full";
-  rvSeg.setAttribute("role", "group");
-  rvSeg.setAttribute("aria-label", "Revisit cadence");
-  const rvStatus = document.createElement("span");
-  rvStatus.className = "muted tiny";
-  rvStatus.textContent = state.commitDraft.revisit_date ? `Revisit date: ${state.commitDraft.revisit_date}` : "No revisit date set";
-
-  // Custom date input declared before quick-chip listener references it
-  const rvDate = makeInput("date");
-  rvDate.value = state.commitDraft.revisit_date || "";
-
-  /** @type {Array<[string, number]>} */
-  const revisitChoices = [
-    ["1 week", 7],
-    ["1 month", 30],
-    ["3 months", 90],
-    ["No revisit", 0],
-  ];
-  for (const [label, days] of revisitChoices) {
-    const qb = document.createElement("button");
-    qb.type = "button";
-    const targetIso = days ? addDaysIso(state.today, days) : "";
-    const isAct = (state.commitDraft.revisit_date || "") === targetIso;
-    qb.setAttribute("aria-pressed", String(isAct));
-    const sp = document.createElement("span");
-    sp.textContent = label;
-    qb.append(sp);
-    qb.addEventListener("click", () => {
-      state.commitDraft.revisit_date = targetIso;
-      rvDate.value = targetIso;
-      rvStatus.textContent = targetIso ? `Revisit date: ${targetIso}` : "No revisit date set";
-      rvSeg.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === qb)));
-    });
-    rvSeg.append(qb);
-  }
-  revField.append(rvLbl, rvSeg, rvStatus);
-
-  // Optional collapsed safety net (pivot trigger, confidence, custom date)
-  const optDetails = document.createElement("details");
-  optDetails.className = "tb-disclosure";
-  const optSum = document.createElement("summary");
-  optSum.textContent = "Optional · reconsider trigger, confidence, exact date";
-  const optBody = document.createElement("div");
-  optBody.className = "disclosure-body";
-
-  const pivField = document.createElement("div");
-  pivField.className = "field";
-  const pLbl = document.createElement("label");
-  pLbl.textContent = "Reconsider trigger";
-  const pIn = makeInput("text", "e.g. Costs exceed budget");
-  pIn.value = state.commitDraft.pivot_trigger || "";
-  pIn.addEventListener("input", () => {
-    state.commitDraft.pivot_trigger = pIn.value;
-  });
-  pivField.append(pLbl, pIn);
-
+  // Confidence (1–5) — feeds Calibration tab
   const confField = document.createElement("div");
   confField.className = "field";
   const cLbl = document.createElement("span");
@@ -450,140 +496,83 @@ export function renderCommitStep(container, dec, analysis) {
   }
   confField.append(cLbl, cSeg);
 
-  const customDateField = document.createElement("div");
-  customDateField.className = "field";
-  const cdLbl = document.createElement("label");
-  cdLbl.textContent = "Custom revisit date";
+  // Revisit Check-In cadence + inline custom date
+  const revField = document.createElement("div");
+  revField.className = "field";
+  const rvLbl = document.createElement("span");
+  rvLbl.className = "field-label";
+  rvLbl.textContent = "Revisit check-in";
+  const rvSeg = document.createElement("div");
+  rvSeg.className = "tb-segmented tb-segmented-full";
+  rvSeg.setAttribute("role", "group");
+  rvSeg.setAttribute("aria-label", "Revisit cadence");
+  const rvCustomRow = document.createElement("div");
+  rvCustomRow.className = "revisit-custom-row";
+  const rvStatus = document.createElement("span");
+  rvStatus.className = "muted tiny";
+  rvStatus.textContent = state.commitDraft.revisit_date
+    ? `Revisit date: ${state.commitDraft.revisit_date}`
+    : "No revisit date set";
+
+  const rvDate = makeInput("date");
+  rvDate.className = "revisit-date-input";
+  rvDate.setAttribute("aria-label", "Custom revisit date");
+  rvDate.value = state.commitDraft.revisit_date || "";
+
+  /** @type {Array<[string, number]>} */
+  const revisitChoices = [
+    ["1 week", 7],
+    ["1 month", 30],
+    ["3 months", 90],
+    ["No revisit", 0],
+  ];
+  const syncRevisitSeg = (iso) => {
+    rvSeg.querySelectorAll("button").forEach((btn, idx) => {
+      const days = revisitChoices[idx][1];
+      const targetIso = days ? addDaysIso(state.today, days) : "";
+      btn.setAttribute("aria-pressed", String((iso || "") === targetIso));
+    });
+  };
+  for (const [label, days] of revisitChoices) {
+    const qb = document.createElement("button");
+    qb.type = "button";
+    const targetIso = days ? addDaysIso(state.today, days) : "";
+    const isAct = (state.commitDraft.revisit_date || "") === targetIso;
+    qb.setAttribute("aria-pressed", String(isAct));
+    const sp = document.createElement("span");
+    sp.textContent = label;
+    qb.append(sp);
+    qb.addEventListener("click", () => {
+      state.commitDraft.revisit_date = targetIso;
+      rvDate.value = targetIso;
+      rvStatus.textContent = targetIso ? `Revisit date: ${targetIso}` : "No revisit date set";
+      syncRevisitSeg(targetIso);
+    });
+    rvSeg.append(qb);
+  }
   rvDate.addEventListener("input", () => {
     state.commitDraft.revisit_date = rvDate.value;
     rvStatus.textContent = rvDate.value ? `Revisit date: ${rvDate.value}` : "No revisit date set";
+    syncRevisitSeg(rvDate.value);
   });
-  customDateField.append(cdLbl, rvDate);
-
-  optBody.append(pivField, confField, customDateField);
-  optDetails.append(optSum, optBody);
-
-  // Collapsed-by-default Premortem / 15-min Info Check in Guided mode (parity with Deep mode)
-  /** @type {HTMLDetailsElement | null} */
-  let guidedStressDet = null;
-  let guidedStressDirty = false;
-  const guidedStress = { ...dec.stress_test };
-  const flushGuidedStress = async () => {
-    if (_guidedStressTimer) {
-      clearTimeout(_guidedStressTimer);
-      _guidedStressTimer = null;
-    }
-    if (!guidedStressDirty) return;
-    guidedStressDirty = false;
-    try {
-      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
-        method: "PATCH",
-        body: { stress_test: guidedStress },
-      });
-      if (state.currentDecision?.id === dec.id) {
-        const keepStep = state.currentDecision.current_step;
-        setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
-      }
-    } catch {
-      // non-fatal
-    }
-  };
-  const queueGuidedStressSave = () => {
-    guidedStressDirty = true;
-    dec.stress_test = { ...guidedStress };
-    if (_guidedStressTimer) clearTimeout(_guidedStressTimer);
-    _guidedStressTimer = window.setTimeout(() => {
-      flushGuidedStress();
-    }, 450);
-  };
-
-  if (dec.mode === "guided") {
-    guidedStressDet = document.createElement("details");
-    guidedStressDet.className = "tb-disclosure";
-    const sSum = document.createElement("summary");
-    sSum.textContent = "Optional stress-test · premortem & 15-min info check";
-    const sBody = document.createElement("div");
-    sBody.className = "disclosure-body";
-
-    const pmField = document.createElement("div");
-    pmField.className = "field";
-    const pmLbl = document.createElement("label");
-    pmLbl.textContent = "Premortem · what could go wrong in 6 months?";
-    const pmTa = makeTextarea("Most likely way this could fail...", 2);
-    pmTa.value = guidedStress.premortem || "";
-    pmTa.addEventListener("input", () => {
-      guidedStress.premortem = pmTa.value;
-      queueGuidedStressSave();
-    });
-    pmField.append(pmLbl, pmTa);
-
-    const mitField = document.createElement("div");
-    mitField.className = "field";
-    const mitLbl = document.createElement("label");
-    mitLbl.textContent = "Safeguard or exit plan";
-    const mitIn = makeInput("text", "e.g. 14-day return window");
-    mitIn.value = guidedStress.mitigation || "";
-    mitIn.addEventListener("input", () => {
-      guidedStress.mitigation = mitIn.value;
-      queueGuidedStressSave();
-    });
-    mitField.append(mitLbl, mitIn);
-
-    const infoField = document.createElement("div");
-    infoField.className = "field";
-    const infoLbl = document.createElement("label");
-    infoLbl.textContent = "15-minute info check";
-    const infoIn = makeInput("text", "One fact to verify in 15 min");
-    infoIn.value = guidedStress.info_check || "";
-    infoIn.addEventListener("input", () => {
-      guidedStress.info_check = infoIn.value;
-      queueGuidedStressSave();
-    });
-    const doneLbl = document.createElement("label");
-    doneLbl.className = "checkbox-row";
-    const doneChk = makeInput("checkbox");
-    doneChk.setAttribute("role", "switch");
-    doneChk.checked = Boolean(guidedStress.info_check_done);
-    doneChk.addEventListener("change", () => {
-      guidedStress.info_check_done = doneChk.checked;
-      queueGuidedStressSave();
-    });
-    const doneTxt = document.createElement("span");
-    doneTxt.textContent = "Info check complete";
-    doneLbl.append(doneChk, doneTxt);
-    infoField.append(infoLbl, infoIn, doneLbl);
-
-    sBody.append(pmField, mitField, infoField);
-    guidedStressDet.append(sSum, sBody);
-  }
+  rvCustomRow.append(rvStatus, rvDate);
+  revField.append(rvLbl, rvSeg, rvCustomRow);
 
   const submitRow = document.createElement("div");
-  submitRow.className = "action-row";
+  submitRow.className = "commit-submit-row";
   const commitBtn = document.createElement("button");
   commitBtn.type = "submit";
   commitBtn.className = "btn btn-primary";
+  commitBtn.disabled = isDecideLoading || isDraftingCommit;
   const commitSpan = document.createElement("span");
-  commitSpan.textContent = "Commit Decision";
+  commitSpan.textContent = "Commit";
   commitBtn.append(commitSpan);
-  const draftAiBtn = document.createElement("button");
-  draftAiBtn.type = "button";
-  draftAiBtn.className = "btn btn-ai";
-  draftAiBtn.disabled = isDraftingCommit;
-  setLabelWithRobotIcon(
-    draftAiBtn,
-    isDraftingCommit
-      ? "Drafting..."
-      : state.commitDraft.decision_reason
-        ? "Re-draft Summary"
-        : "Draft Summary",
-  );
-  draftAiBtn.addEventListener("click", () => draftCommitForDecision(dec));
-  submitRow.append(commitBtn, draftAiBtn);
+  submitRow.append(commitBtn);
 
-  if (guidedStressDet) {
-    form.append(reasonField, stepField, revField, optDetails, guidedStressDet, submitRow);
+  if (dec.mode === "guided") {
+    form.append(reasonField, stepField, confField, revField, submitRow);
   } else {
-    form.append(reasonField, stepField, revField, optDetails, submitRow);
+    form.append(reasonField, stepField, pivField, confField, revField, submitRow);
   }
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

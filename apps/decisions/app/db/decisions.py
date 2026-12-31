@@ -336,17 +336,19 @@ class DecisionsMixin(BaseDecisionsDB):
                 mode = cand_mode
 
         max_step = max_step_for_mode(mode)
-        current_step = existing["current_step"]
-        if "current_step" in updates and updates["current_step"] is not None:
-            current_step = _clamp_int(updates["current_step"], 1, max_step, current_step)
-        else:
-            current_step = max(1, min(max_step, current_step))
-
         status = existing["status"]
         if "status" in updates and updates["status"] is not None:
             cand_status = str(updates["status"]).strip().lower()
             if cand_status in VALID_STATUSES:
                 status = cand_status
+
+        current_step = existing["current_step"]
+        if "current_step" in updates and updates["current_step"] is not None:
+            current_step = _clamp_int(updates["current_step"], 1, max_step, current_step)
+        elif status in ("decided", "archived") and existing["status"] == "active":
+            current_step = max_step
+        else:
+            current_step = max(1, min(max_step, current_step))
 
         reversibility = existing["reversibility"]
         if "reversibility" in updates and updates["reversibility"] is not None:

@@ -12,6 +12,7 @@ import {
   applyUrlHash,
   renderWorkbench,
   setActiveTab,
+  syncStepFooter,
   syncUrlHash,
   updateTabBadges,
 } from "./js/views/workbench.js";
@@ -21,6 +22,7 @@ import {
 Object.assign(appHooks, {
   showAuthGate,
   renderWorkbench,
+  syncStepFooter,
   setActiveTab,
   syncUrlHash,
   applyUrlHash,

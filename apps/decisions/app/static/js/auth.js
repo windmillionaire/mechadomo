@@ -1,6 +1,7 @@
 /* Decisions — Auth, Dark-Mode Google Sign-In & Session Lifecycle */
 
 import {
+  closeDialog,
   disablePushOnThisDevice,
   flushPendingUndoCommits,
   initGoogleSignIn,
@@ -55,6 +56,12 @@ export function showAuthGate() {
   state.capabilities = {};
   state.currentDecision = null;
   state.currentAnalysis = null;
+  state.navigatingStep = false;
+  state.pendingDelete = null;
+  state.pendingDeletes.clear();
+  state.refiningOptionFor = "";
+  state.refiningOptionId = "";
+  state.refiningPriorityFor = "";
   state.guideCache.clear();
   state.guideLoading.clear();
   state.guideErrors.clear();
@@ -63,11 +70,14 @@ export function showAuthGate() {
   state.checkInFlight.clear();
   state.checkGridOpen = false;
   state.commitChosenManually = false;
+  state.commitDraftedForOptionId = "";
   state.addingNoteFor = null;
   state.criterionClarify.clear();
   state.worriesJarOpen = false;
   state.worriesJarFilter = "open";
   state.worriesJarKind = "worry";
+  const jarDlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
+  if (jarDlg?.open) closeDialog(jarDlg);
   state.standingsHighlightCriterionId = "";
   state.whatIfOpen = false;
   state.whatIfWeights = null;

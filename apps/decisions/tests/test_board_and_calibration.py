@@ -509,6 +509,17 @@ def test_confidence_buckets_archive_unarchive_and_markdown_export(tmp_path: Path
     assert restored.status_code == 200
     assert restored.json()["decision"]["status"] == "decided"
     assert restored.json()["decision"]["decided_at"] == orig_decided_at
+    assert restored.json()["decision"]["current_step"] == 6
+
+    # Marking a fresh active decision decided/archived advances current_step to Commit
+    quick_new = client.post("/api/decisions", json={"title": "Grinder upgrade", "mode": "quick"}).json()["decision"]
+    assert quick_new["current_step"] == 1
+    quick_done = client.patch(f"/api/decisions/{quick_new['id']}", json={"status": "decided"}).json()["decision"]
+    assert quick_done["current_step"] == 3
+
+    api_js = (STATIC_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    assert 'state.currentDecision.status === "decided" || state.currentDecision.status === "archived"' in api_js
+    assert "state.currentDecision.current_step = maxStep;" in api_js
 
 
 def test_js_sensitivity_breakdown_and_cycle_helpers_via_node() -> None:
@@ -646,8 +657,10 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
 
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert 'id="dec-worries-jar-btn"' in html
-    assert 'id="worries-jar-slot"' in html
+    assert 'id="worries-jar-dialog"' in html
+    assert 'id="worries-jar-slot"' not in html
     assert 'id="outcome-capsule"' in html
+    assert 'id="calibration-counts"' in html
     assert 'id="calibration-confidence-card"' in html
     assert 'id="decision-print-sheet"' not in html
     assert 'id="dec-share-btn"' not in html
@@ -660,9 +673,12 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
     # Both Worries Jar and All Decisions render as clear bordered secondary buttons
     assert 'id="dec-close-btn" class="btn btn-secondary btn-sm"' in html
     assert 'id="dec-worries-jar-btn"\n                    class="btn btn-secondary btn-sm"' in html
-    # New Decision modal defaults to Manual with Pace visible and optional details collapsed
-    assert 'id="new-dec-mode-manual" data-autofill-mode="manual" aria-pressed="true"' in html
-    assert 'id="new-dec-extra" class="tb-disclosure"' in html
+    # New Decision modal is minimal (question + Pace only; no Autofill tab or duplicated Step 1-3 fields)
+    assert 'id="new-decision-mode-toggle"' not in html
+    assert 'id="new-decision-autofill-pane"' not in html
+    assert 'id="new-decision-extract-btn"' not in html
+    assert 'id="new-dec-extra"' not in html
+    assert 'id="new-dec-pace-seg"' in html
 
     scoring_js = (STATIC_DIR / "js" / "views" / "scoring.js").read_text(encoding="utf-8")
     assert "tb-stacked-bar" in scoring_js
@@ -673,6 +689,7 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
     list_js = (STATIC_DIR / "js" / "views" / "list_calibration.js").read_text(encoding="utf-8")
     assert "decision-title-btn" in list_js
     assert 'openSpan.textContent = "Open"' not in list_js
+    assert "Top Worry Didn't Happen" not in list_js
 
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
     mobile_actions_rule = re.search(
@@ -687,4 +704,50 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
     dialogs_js = (STATIC_DIR / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
     assert "createQueryEpoch" in dialogs_js
     assert "token.isCurrent()" in dialogs_js
-    assert 'mode = "manual"' in dialogs_js
+    assert "attachAutofillPane" not in dialogs_js
+    assert 'initialFocus: "#new-dec-title"' in dialogs_js
+
+
+def test_option_refine_create_and_existing_pass(tmp_path: Path) -> None:
+    """Verify AI option-refinement routes work on both new and existing options (with fallback)."""
+    client = client_authed(tmp_path)
+    dec = client.post("/api/decisions", json={"title": "Should I transfer to art school?"}).json()["decision"]
+    dec_id = dec["id"]
+
+    # Refine & create new option
+    res = client.post(
+        f"/api/decisions/{dec_id}/options/refine",
+        json={"text": "Take 2 studio classes here next semester before transferring"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["source"] == "fallback"
+    assert "Take 2 studio classes" in body["option"]["title"]
+    assert len(body["decision"]["options"]) == 1
+
+    # Refine existing manual option
+    opt_id = body["option"]["id"]
+    res2 = client.post(f"/api/decisions/{dec_id}/options/{opt_id}/refine")
+    assert res2.status_code == 200
+    assert res2.json()["option"]["id"] == opt_id
+
+    # Missing option returns 404
+    assert client.post(f"/api/decisions/{dec_id}/options/opt_missing/refine").status_code == 404
+
+    # Refine & create new priority
+    res3 = client.post(
+        f"/api/decisions/{dec_id}/criteria/refine",
+        json={"text": "Not burning out financially or running up huge debt"},
+    )
+    assert res3.status_code == 200
+    body3 = res3.json()
+    assert body3["source"] == "fallback"
+    assert "Not burning out" in body3["criterion"]["name"]
+    assert len(body3["decision"]["criteria"]) == 1
+
+    # Frontend surfaces wire robot-icon Refine & Add + Refine buttons
+    opt_js = (STATIC_DIR / "js" / "views" / "options_criteria.js").read_text(encoding="utf-8")
+    quick_js = (STATIC_DIR / "js" / "views" / "quick_compare.js").read_text(encoding="utf-8")
+    assert "refineAndAddOption" in opt_js and "refineExistingOption" in opt_js
+    assert "refineAndAddPriority" in opt_js
+    assert "refineAndAddOption" in quick_js and "refineExistingOption" in quick_js

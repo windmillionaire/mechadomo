@@ -5,6 +5,8 @@ import {
   api,
   generateOptionsForDecision,
   generatePrioritiesForDecision,
+  refineAndAddOption,
+  refineExistingOption,
   setCurrentBundle,
 } from "../api.js";
 import {
@@ -78,7 +80,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
     row.className = `option-item${isEliminated ? " eliminated" : ""}`;
     if (!isEliminated && state.editingOptionId === opt.id) {
       const editForm = makeForm("stack-sm");
-      const titleEdit = makeTextarea("Option description", 2);
+      const titleEdit = makeTextarea("Option description", 2, "tb-autogrow");
       titleEdit.value = opt.title || "";
       const editActs = document.createElement("div");
       editActs.className = "action-row";
@@ -121,8 +123,8 @@ export function renderQuickCompareStep(container, dec, analysis) {
       return row;
     }
 
-    const rHead = document.createElement("div");
-    rHead.className = "item-head";
+    const body = document.createElement("div");
+    body.className = "item-body";
     const titleWrap = document.createElement("div");
     titleWrap.className = "inline-row";
     const t = document.createElement("span");
@@ -135,9 +137,18 @@ export function renderQuickCompareStep(container, dec, analysis) {
       elimBadge.textContent = "Ruled out";
       titleWrap.append(elimBadge);
     }
+    body.append(titleWrap);
+    if (opt.summary) {
+      const s = document.createElement("p");
+      s.className = "muted tiny";
+      s.textContent = opt.summary;
+      body.append(s);
+    }
 
-    const right = document.createElement("div");
-    right.className = "inline-row";
+    const foot = document.createElement("div");
+    foot.className = "item-foot";
+    const footActions = document.createElement("div");
+    footActions.className = "item-foot-actions";
     if (isEliminated) {
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
@@ -161,11 +172,23 @@ export function renderQuickCompareStep(container, dec, analysis) {
           showToast(err.message || "Could not restore option.");
         }
       });
-      right.append(restoreBtn);
+      footActions.append(restoreBtn);
     } else {
+      if (!opt.summary) {
+        const isRefiningThis = state.refiningOptionId === opt.id;
+        const refineBtn = document.createElement("button");
+        refineBtn.type = "button";
+        refineBtn.className = "btn btn-ai btn-sm";
+        refineBtn.disabled = isRefiningThis;
+        setLabelWithRobotIcon(refineBtn, isRefiningThis ? "Refining..." : "Refine");
+        refineBtn.title = "Shape title and add a concrete summary with AI";
+        refineBtn.addEventListener("click", () => refineExistingOption(dec, opt.id));
+        footActions.append(refineBtn);
+      }
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.className = "btn btn-secondary btn-sm";
       editBtn.setAttribute("aria-label", `Edit ${opt.title}`);
       const editSpan = document.createElement("span");
       editSpan.textContent = "Edit";
@@ -177,7 +200,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
 
       const elimBtn = document.createElement("button");
       elimBtn.type = "button";
-      elimBtn.className = "btn btn-ghost btn-sm";
+      elimBtn.className = "btn btn-secondary btn-sm";
       elimBtn.setAttribute("aria-label", `Rule out ${opt.title}`);
       const elimSpan = document.createElement("span");
       elimSpan.textContent = "Rule out";
@@ -198,15 +221,16 @@ export function renderQuickCompareStep(container, dec, analysis) {
           showToast(err.message || "Could not rule out option.");
         }
       });
-      right.append(editBtn, elimBtn);
+      footActions.append(editBtn, elimBtn);
     }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.setAttribute("aria-label", `Remove ${opt.title}`);
-    delBtn.title = "Delete option";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.className = "btn btn-danger-ghost btn-sm";
+    delBtn.setAttribute("aria-label", `Delete ${opt.title}`);
+    const delSpan = document.createElement("span");
+    delSpan.textContent = "Delete";
+    delBtn.append(delSpan);
     delBtn.addEventListener("click", async () => {
       try {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
@@ -218,9 +242,8 @@ export function renderQuickCompareStep(container, dec, analysis) {
         showToast(err.message || "Could not delete option.");
       }
     });
-    right.append(delBtn);
-    rHead.append(titleWrap, right);
-    row.append(rHead);
+    foot.append(footActions, delBtn);
+    row.append(body, foot);
     return row;
   };
 
@@ -244,18 +267,39 @@ export function renderQuickCompareStep(container, dec, analysis) {
   }
 
   const addOptForm = makeForm("textarea-add-form");
-  const optInput = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2);
+  const optInput = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2, "tb-autogrow");
   const optFoot = document.createElement("div");
   optFoot.className = "textarea-add-foot";
-  const optHint = document.createElement("span");
-  optHint.className = "muted tiny";
-  optHint.textContent = "Cmd/Ctrl + Enter to add";
+  const isRefiningNew = state.refiningOptionFor === dec.id;
+  const refineOptBtn = document.createElement("button");
+  refineOptBtn.type = "button";
+  refineOptBtn.className = "btn btn-ai btn-sm";
+  refineOptBtn.disabled = isRefiningNew;
+  setLabelWithRobotIcon(refineOptBtn, isRefiningNew ? "Refining..." : "Refine & Add");
+  refineOptBtn.title = "Shape your rough idea into a clear option and summary with AI";
   const optBtn = document.createElement("button");
   optBtn.type = "submit";
   optBtn.className = "btn btn-secondary btn-sm";
+  optBtn.disabled = isRefiningNew;
   optBtn.textContent = "+ Add Option";
-  optFoot.append(optHint, optBtn);
+  optFoot.append(refineOptBtn, optBtn);
   addOptForm.append(optInput, optFoot);
+  refineOptBtn.addEventListener("click", async () => {
+    const raw = optInput.value.trim();
+    if (!raw) {
+      optInput.focus();
+      return;
+    }
+    refineOptBtn.disabled = true;
+    optBtn.disabled = true;
+    setLabelWithRobotIcon(refineOptBtn, "Refining...");
+    const ok = await refineAndAddOption(dec, raw);
+    if (!ok) {
+      refineOptBtn.disabled = false;
+      optBtn.disabled = false;
+      setLabelWithRobotIcon(refineOptBtn, "Refine & Add");
+    }
+  });
   optInput.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
@@ -341,7 +385,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
   }
 
   const addCritForm = makeForm("textarea-add-form");
-  const critIn = makeTextarea(allCrits.length === 0 ? "Add a key factor..." : "Add another factor...", 2);
+  const critIn = makeTextarea(allCrits.length === 0 ? "Add a key factor..." : "Add another factor...", 2, "tb-autogrow");
   const critFoot = document.createElement("div");
   critFoot.className = "textarea-add-foot";
   const critBtn = document.createElement("button");

@@ -9,15 +9,15 @@ import {
   swapPanel,
   tbIcon,
 } from "toolbox-ui";
-import { openAdvisorWithPrompt } from "../advisor.js";
-import { api, draftCommitForDecision, openDecision, refreshDecisions, setCurrentBundle } from "../api.js";
+import { api, openDecision, patchDecisionQuiet, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   $,
+  makeChoiceChip,
+  makeDisclosureSummary,
   makeInput,
   makeTextarea,
   setCountBadge,
   setLabelWithIcon,
-  setLabelWithRobotIcon,
 } from "../dom.js";
 import { openOutcomeDialog, openPairwiseDialog } from "../modals/dialogs.js";
 import {
@@ -31,7 +31,15 @@ import {
   stepsForMode,
 } from "../state.js";
 import { renderCommitStep } from "./commit.js";
-import { flushGuidedStep1Saves, hasGuideData, loadGuide, rankQuestionsComplete } from "./guided_core.js";
+import {
+  busyReasonForDecision,
+  checkQuestionsComplete,
+  flushGuidedStep1Saves,
+  hasGuideData,
+  isDecisionBusy,
+  loadGuide,
+  rankQuestionsComplete,
+} from "./guided_core.js";
 import {
   renderGuidedCheckStep,
   renderGuidedDecideStep,
@@ -44,10 +52,38 @@ import { renderCalibrationTab, renderDecisionsList } from "./list_calibration.js
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
 import { renderQuickCompareStep } from "./quick_compare.js";
 import { renderDeepScoreStep } from "./scoring.js";
-import { renderWorriesJarTray, syncWorriesJarHeader } from "./worries_jar.js";
+import { closeWorriesJarDialog, renderWorriesJarBody } from "./worries_jar.js";
 
 let _lastWorkbenchStepKey = "";
 let _saveFrameTimer = null;
+/** @type {{ decId: string, patch: Record<string, unknown> } | null} */
+let _pendingFrameSave = null;
+
+async function flushFrameStep1Saves(dec) {
+  if (_saveFrameTimer) {
+    clearTimeout(_saveFrameTimer);
+    _saveFrameTimer = null;
+  }
+  const pending = _pendingFrameSave;
+  _pendingFrameSave = null;
+  if (!pending || (dec && pending.decId !== dec.id)) return;
+  const patch = { ...pending.patch };
+  if (Object.keys(patch).length === 0) return;
+  try {
+    const data = await api(`/api/decisions/${encodeURIComponent(pending.decId)}`, {
+      method: "PATCH",
+      body: patch,
+    });
+    if (state.currentDecision?.id === data.decision.id) {
+      const keepStep = state.currentDecision.current_step;
+      setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+      $("dec-title-heading").textContent = data.decision.title;
+    }
+    refreshDecisions();
+  } catch {
+    // silent retry on next edit
+  }
+}
 
 // ── URL Hash State ───────────────────────────────────────────────────────────
 
@@ -129,7 +165,7 @@ export function setActiveTab(tabKey, { skipHash = false, closeDecision = false }
   if (closeDecision) {
     state.currentDecision = null;
     state.currentAnalysis = null;
-    syncWorriesJarHeader(null);
+    closeWorriesJarDialog();
   }
   let safeKey = ["work", "list", "journal"].includes(tabKey) ? tabKey : "list";
   if (safeKey === "work" && !state.currentDecision) {
@@ -168,8 +204,12 @@ export function setActiveTab(tabKey, { skipHash = false, closeDecision = false }
 }
 
 export function updateTabBadges() {
-  const activeCount = state.decisions.filter((d) => d.status === "active").length;
-  const dueCount = state.calibration?.counts?.revisit_due || 0;
+  const activeCount = state.decisions.filter(
+    (d) => d.status === "active" && !state.pendingDeletes.has(d.id) && state.pendingDelete?.decisionId !== d.id,
+  ).length;
+  const dueCount = (state.calibration?.revisit_due || []).filter(
+    (d) => !state.pendingDeletes.has(d.id) && state.pendingDelete?.decisionId !== d.id,
+  ).length;
   for (const id of ["nav-badge-active", "mobile-badge-active"]) {
     const el = $(id);
     if (!el) continue;
@@ -210,10 +250,167 @@ export function willNextStepTriggerAi(dec, curStep) {
   return nextStep > reached || !hasGuideData(dec, nextKey);
 }
 
+export function getNextStepGate(dec, curStep) {
+  if (!dec) return { ready: false, busy: false, reason: "" };
+  const steps = stepsForMode(dec.mode);
+  if (curStep >= steps.length) return { ready: false, busy: false, reason: "" };
+  if (isDecisionBusy(dec)) {
+    return { ready: false, busy: true, reason: busyReasonForDecision(dec) || "Working…" };
+  }
+  if (dec.status !== "active") {
+    return { ready: true, busy: false, reason: "" };
+  }
+  const activeOpts = (dec.options || []).filter((o) => o.status === "active");
+  const crits = dec.criteria || [];
+
+  if (curStep === 1) {
+    if (!String(dec.title || "").trim()) {
+      return { ready: false, busy: false, reason: "Enter a decision title to continue." };
+    }
+    return { ready: true, busy: false, reason: "" };
+  }
+
+  if (dec.mode === "guided") {
+    const key = steps[curStep - 1]?.key || "";
+    if (key === "options") {
+      if (activeOpts.length < 2) {
+        return { ready: false, busy: false, reason: "Add at least 2 options to continue." };
+      }
+      return { ready: true, busy: false, reason: "" };
+    }
+    if (key === "priorities") {
+      if (activeOpts.length < 2) {
+        return { ready: false, busy: false, reason: "Needs at least 2 options (Step 2)." };
+      }
+      if (crits.length < 2) {
+        return { ready: false, busy: false, reason: "Add at least 2 priorities to continue." };
+      }
+      return { ready: true, busy: false, reason: "" };
+    }
+    if (key === "rank") {
+      if (activeOpts.length < 2 || crits.length < 2) {
+        return { ready: false, busy: false, reason: "Needs at least 2 options and 2 priorities." };
+      }
+      if (!rankQuestionsComplete(dec)) {
+        return { ready: false, busy: false, reason: "Answer each comparison above to continue." };
+      }
+      return { ready: true, busy: false, reason: "" };
+    }
+    if (key === "check") {
+      if (activeOpts.length < 2 || crits.length === 0) {
+        return { ready: false, busy: false, reason: "Needs at least 2 options and 1 priority." };
+      }
+      if (!checkQuestionsComplete(dec)) {
+        return { ready: false, busy: false, reason: "Answer each comparison above to continue." };
+      }
+      return { ready: true, busy: false, reason: "" };
+    }
+    return { ready: true, busy: false, reason: "" };
+  }
+
+  if (dec.mode === "quick") {
+    if (curStep === 2 && activeOpts.length < 2) {
+      return { ready: false, busy: false, reason: "Add at least 2 options to continue." };
+    }
+    return { ready: true, busy: false, reason: "" };
+  }
+
+  // Deep mode
+  if (curStep === 2 && activeOpts.length < 2) {
+    return { ready: false, busy: false, reason: "Add at least 2 options to continue." };
+  }
+  if (curStep === 3) {
+    if (activeOpts.length < 2) {
+      return { ready: false, busy: false, reason: "Needs at least 2 options (Step 2)." };
+    }
+    if (crits.length < 2) {
+      return { ready: false, busy: false, reason: "Add at least 2 priorities to continue." };
+    }
+  }
+  if (curStep === 4) {
+    if (activeOpts.length < 2 || crits.length === 0) {
+      return { ready: false, busy: false, reason: "Needs at least 2 options and 1 priority." };
+    }
+    if ((dec.scores || []).length === 0) {
+      return { ready: false, busy: false, reason: "Rate options on at least one priority to continue." };
+    }
+  }
+  return { ready: true, busy: false, reason: "" };
+}
+
+export function syncStepFooter() {
+  const dec = state.currentDecision;
+  const prevBtn = $("step-prev-btn");
+  const nextBtn = $("step-next-btn");
+  const progEl = $("step-progress-label");
+  const decidedActs = $("step-decided-actions");
+  const reopenBtn = /** @type {HTMLButtonElement | null} */ ($("step-reopen-btn"));
+  if (!dec || !prevBtn || !nextBtn || !progEl) return;
+
+  const steps = stepsForMode(dec.mode);
+  const curStep = Math.max(1, Math.min(steps.length, Number(dec.current_step) || 1));
+  const busy = isDecisionBusy(dec);
+  const gate = getNextStepGate(dec, curStep);
+  const isSealedFinalStep =
+    curStep >= steps.length && (dec.status === "decided" || dec.status === "archived");
+
+  prevBtn.hidden = curStep <= 1;
+  prevBtn.disabled = busy;
+  nextBtn.hidden = curStep >= steps.length;
+  if (decidedActs) decidedActs.hidden = !isSealedFinalStep;
+  if (reopenBtn) reopenBtn.disabled = busy;
+
+  if (curStep < steps.length) {
+    const nextTriggersAi = willNextStepTriggerAi(dec, curStep);
+    const nextLabel =
+      dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
+        ? "Rank Priorities (2 at a Time)"
+        : `Next: ${steps[curStep].title}`;
+    if (nextTriggersAi) {
+      const lbl = document.createElement("span");
+      lbl.textContent = nextLabel;
+      nextBtn.replaceChildren(tbIcon("robot", "md"), lbl, tbIcon("arrow-right"));
+      nextBtn.dataset.aiTrigger = "true";
+    } else {
+      setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
+      delete nextBtn.dataset.aiTrigger;
+    }
+    nextBtn.disabled = !gate.ready;
+    nextBtn.title = gate.reason || "";
+  }
+
+  progEl.hidden = isSealedFinalStep;
+  if (!isSealedFinalStep) {
+    if (!gate.ready && !gate.busy && gate.reason && curStep < steps.length) {
+      progEl.textContent = gate.reason;
+      progEl.dataset.gate = "true";
+    } else {
+      progEl.textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
+      delete progEl.dataset.gate;
+    }
+  } else {
+    delete progEl.dataset.gate;
+  }
+
+  // Also keep step-rail buttons inert while an AI or transition call is in flight
+  for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ (
+    document.querySelectorAll("#step-rail .step-tab")
+  )) {
+    const isFuture = btn.classList.contains("future");
+    btn.disabled = isFuture || busy;
+  }
+}
+
 export async function advanceToNextStep() {
   const dec = state.currentDecision;
   if (!dec) return;
   const curStep = Number(dec.current_step) || 1;
+  const gate = getNextStepGate(dec, curStep);
+  if (!gate.ready) {
+    if (gate.reason) showToast(gate.reason);
+    syncStepFooter();
+    return;
+  }
   const triggerAi = willNextStepTriggerAi(dec, curStep);
   await goToStep(curStep + 1, { triggerAi });
 }
@@ -224,80 +421,97 @@ export async function goToStep(
 ) {
   const dec = state.currentDecision;
   if (!dec) return;
+  if (isDecisionBusy(dec)) return;
   const steps = stepsForMode(dec.mode);
   const maxStep = steps.length;
   const reached = maxStepReached(dec);
   const target = Math.max(1, Math.min(maxStep, stepNum));
+  const curStep = Number(dec.current_step) || 1;
 
   // Step rail navigation cannot jump past steps that have not yet been reached
-  if (!triggerAi && target > reached + 1) return;
-
-  // Flush any pending debounced Step 1 edits before moving on so Step 2 sees the latest context
-  if (dec.mode === "guided" && Number(dec.current_step) === 1 && target !== 1) {
-    await flushGuidedStep1Saves(dec);
-  }
-  if (dec.mode === "guided" && Number(dec.current_step) === 4 && target !== 4 && runtime.pendingRankSave) {
-    await runtime.pendingRankSave;
-  }
-
-  // Guided: the Rank step's forced choices set the priority order, so ask before moving past it
-  if (
-    dec.mode === "guided" &&
-    dec.status === "active" &&
-    Number(dec.current_step) === 4 &&
-    target > 4
-  ) {
-    if (state.guideLoading.has(guideKey(dec.id, "rank"))) {
-      showToast("Still finding the trade-offs — give it a moment.");
-      return;
-    }
-    if (!rankQuestionsComplete(dec)) {
-      showToast("Pick a side for each comparison (or “About equal”) — that sets your priority order.");
+  if (!triggerAi && target > reached) {
+    // Allow forward progression by 1 step only via Next (which enforces getNextStepGate)
+    if (target > curStep + 1) return;
+    const gate = getNextStepGate(dec, curStep);
+    if (!gate.ready) {
+      if (gate.reason) showToast(gate.reason);
+      syncStepFooter();
       return;
     }
   }
 
-  // Force Pairwise Priority Check before advancing past Step 3 in Deep mode
-  if (!bypassPairwiseGuard && target >= 4 && needsPairwiseCheck(dec)) {
-    openPairwiseDialog(dec, { advanceToStep: target });
-    return;
-  }
-
-  dec.current_step = target;
-  if (!dec.guided || typeof dec.guided !== "object") dec.guided = {};
-  dec.guided.max_step_reached = Math.max(reached, target);
-  renderWorkbench();
-  if (!skipHash) syncUrlHash();
+  state.navigatingStep = true;
+  syncStepFooter();
 
   try {
-    const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
-      method: "PATCH",
-      body: { current_step: target },
-    });
-    if (state.currentDecision?.id === dec.id) {
-      setCurrentBundle(data.decision, data.analysis);
+    // Flush any pending debounced Step 1 edits before moving on so Step 2 sees the latest context
+    if (dec.mode === "guided" && curStep === 1 && target !== 1) {
+      await flushGuidedStep1Saves(dec);
+    } else if (dec.mode !== "guided" && curStep === 1 && target !== 1) {
+      await flushFrameStep1Saves(dec);
     }
-  } catch {
-    // non-fatal step persistence error
-  }
+    if (dec.mode === "guided" && curStep === 4 && target !== 4 && runtime.pendingRankSave) {
+      await runtime.pendingRankSave;
+    }
 
-  // Bottom Next button explicitly triggers Guided AI for newly reached / uncached steps
-  const latest = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
-  if (triggerAi && latest.mode === "guided" && latest.status === "active") {
-    const nextKey = steps[target - 1]?.key || "";
-    if (nextKey) {
-      void loadGuide(latest, nextKey);
-      if (
-        nextKey === "decide" &&
-        (latest.options || []).some((o) => o.status === "active") &&
-        !state.commitDraft.decision_reason &&
-        !state.commitDraft.first_step &&
-        state.draftingCommitFor !== latest.id &&
-        !state.autoGenCommitTried.has(latest.id)
-      ) {
-        void draftCommitForDecision(latest, { silent: true });
+    // Guided: the Rank step's forced choices set the priority order, so ask before moving past it
+    if (
+      dec.mode === "guided" &&
+      dec.status === "active" &&
+      curStep === 4 &&
+      target > 4
+    ) {
+      if (state.guideLoading.has(guideKey(dec.id, "rank"))) {
+        showToast("Still finding the trade-offs — give it a moment.");
+        return;
+      }
+      if (!rankQuestionsComplete(dec)) {
+        showToast("Pick a side for each comparison (or “About equal”) — that sets your priority order.");
+        return;
       }
     }
+
+    // Force Pairwise Priority Check before advancing past Step 3 in Deep mode
+    if (!bypassPairwiseGuard && target >= 4 && needsPairwiseCheck(dec)) {
+      openPairwiseDialog(dec, { advanceToStep: target });
+      return;
+    }
+
+    // Persist step change for active decisions so subsequent AI calls read the latest state with zero race
+    if (dec.status === "active") {
+      try {
+        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
+          method: "PATCH",
+          body: { current_step: target },
+        });
+        if (state.currentDecision?.id === dec.id) {
+          setCurrentBundle(data.decision, data.analysis);
+        }
+      } catch {
+        // non-fatal step persistence error
+      }
+    }
+
+    const latest = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
+    latest.current_step = target;
+    if (!latest.guided || typeof latest.guided !== "object") latest.guided = {};
+    latest.guided.max_step_reached = Math.max(reached, target);
+
+    // Kick off loadGuide BEFORE renderWorkbench & releasing navigatingStep so the new step
+    // paints straight into its loading state and Next never flickers enabled.
+    // Step 6 (decide) drafts rationale, next step, safeguards, and blind spots in ONE combined call.
+    if (triggerAi && latest.mode === "guided" && latest.status === "active") {
+      const nextKey = steps[target - 1]?.key || "";
+      if (nextKey) {
+        void loadGuide(latest, nextKey);
+      }
+    }
+
+    renderWorkbench();
+    if (!skipHash) syncUrlHash();
+  } finally {
+    state.navigatingStep = false;
+    syncStepFooter();
   }
 }
 
@@ -322,12 +536,12 @@ export function renderWorkbench() {
 
   if (!dec) {
     _lastWorkbenchStepKey = "";
-    syncWorriesJarHeader(null);
+    closeWorriesJarDialog();
     if (stepBarWrap) stepBarWrap.hidden = true;
-    const jarSlot = $("worries-jar-slot");
-    if (jarSlot) {
-      jarSlot.hidden = true;
-      jarSlot.replaceChildren();
+    const rail = $("step-rail");
+    if (rail) {
+      rail.dataset.railSig = "";
+      rail.replaceChildren();
     }
     if (state.activeTab === "work") {
       setActiveTab("list", { skipHash: true });
@@ -378,52 +592,56 @@ export function renderWorkbench() {
 
         $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
 
-        // Sticky Top Step Bar (completed/seen steps navigate freely without firing AI; unseen steps are dimmed placeholders)
+        // Sticky Top Step Bar (only rebuild DOM when decision/mode/step/reached changes so the bar never blinks)
         const rail = $("step-rail");
-        const prevRailScrollLeft = rail.scrollLeft;
-        rail.replaceChildren();
-        let currentStepBtn = null;
-        for (const s of steps) {
-          const isCurrent = s.num === curStep;
-          const isDone = s.num < curStep;
-          const isFuture = s.num > reached;
+        const railSig = `${dec.id}:${dec.mode}:${curStep}:${reached}`;
+        if (rail.dataset.railSig !== railSig) {
+          rail.dataset.railSig = railSig;
+          const prevRailScrollLeft = rail.scrollLeft;
+          rail.replaceChildren();
+          let currentStepBtn = null;
+          for (const s of steps) {
+            const isCurrent = s.num === curStep;
+            const isDone = s.num < curStep;
+            const isFuture = s.num > reached;
 
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = `tab-btn step-tab${isCurrent ? " active" : ""}${isDone ? " done" : ""}${isFuture ? " future" : ""}`;
-          if (isCurrent) {
-            btn.setAttribute("aria-current", "step");
-            currentStepBtn = btn;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `tab-btn step-tab${isCurrent ? " active" : ""}${isDone ? " done" : ""}${isFuture ? " future" : ""}`;
+            if (isCurrent) {
+              btn.setAttribute("aria-current", "step");
+              currentStepBtn = btn;
+            }
+            if (isFuture) {
+              btn.disabled = true;
+              btn.title = "Use Next at the bottom to advance to this step";
+            }
+            const numSpan = document.createElement("span");
+            numSpan.className = "step-num";
+            if (isDone) {
+              numSpan.replaceChildren(tbIcon("check", "sm"));
+            } else {
+              numSpan.textContent = String(s.num);
+            }
+            const lblSpan = document.createElement("span");
+            lblSpan.textContent = s.title;
+            btn.append(numSpan, lblSpan);
+            if (!isFuture) {
+              btn.addEventListener("click", () => goToStep(s.num, { triggerAi: false }));
+            }
+            rail.append(btn);
           }
-          if (isFuture) {
-            btn.disabled = true;
-            btn.title = "Use Next at the bottom to advance to this step";
-          }
-          const numSpan = document.createElement("span");
-          numSpan.className = "step-num";
-          if (isDone) {
-            numSpan.replaceChildren(tbIcon("check", "sm"));
+          if (stepChanged && currentStepBtn) {
+            window.requestAnimationFrame(() => {
+              scrollStepRailToPill(rail, currentStepBtn, { animate: true });
+            });
           } else {
-            numSpan.textContent = String(s.num);
+            rail.scrollLeft = prevRailScrollLeft;
           }
-          const lblSpan = document.createElement("span");
-          lblSpan.textContent = s.title;
-          btn.append(numSpan, lblSpan);
-          if (!isFuture) {
-            btn.addEventListener("click", () => goToStep(s.num, { triggerAi: false }));
-          }
-          rail.append(btn);
-        }
-        if (stepChanged && currentStepBtn) {
-          window.requestAnimationFrame(() => {
-            scrollStepRailToPill(rail, currentStepBtn, { animate: true });
-          });
-        } else {
-          rail.scrollLeft = prevRailScrollLeft;
         }
 
-        // Inline Worries Jar Parking Lot Tray
-        renderWorriesJarTray($("worries-jar-slot"), dec);
+        // Keep Worries Jar header count and open modal body synced
+        renderWorriesJarBody(dec);
 
         // Render active step content (ONE step at a time)
         const surface = $("step-surface");
@@ -453,27 +671,8 @@ export function renderWorkbench() {
           renderCommitStep(surface, dec, state.currentAnalysis);
         }
 
-        // Step footer navigation (Robot icon whenever Next will invoke AI)
-        $("step-prev-btn").hidden = curStep <= 1;
-        const nextBtn = $("step-next-btn");
-        nextBtn.hidden = curStep >= steps.length;
-        if (curStep < steps.length) {
-          const nextTriggersAi = willNextStepTriggerAi(dec, curStep);
-          const nextLabel =
-            dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
-              ? "Rank Priorities (2 at a Time)"
-              : `Next: ${steps[curStep].title}`;
-          if (nextTriggersAi) {
-            const lbl = document.createElement("span");
-            lbl.textContent = nextLabel;
-            nextBtn.replaceChildren(tbIcon("robot"), lbl, tbIcon("arrow-right"));
-            nextBtn.dataset.aiTrigger = "true";
-          } else {
-            setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
-            delete nextBtn.dataset.aiTrigger;
-          }
-        }
-        $("step-progress-label").textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
+        // Step footer navigation (stage completion gate + robot icon whenever Next invokes AI)
+        syncStepFooter();
       },
       { focusContainer: tabWork },
     );
@@ -482,7 +681,7 @@ export function renderWorkbench() {
   commitTransition(commitWorkbenchDom, { label: "decisions:workbench" });
 }
 
-// ── Step 1: Frame & Context ──────────────────────────────────────────────────
+// ── Step 1: Frame & Context (Quick & Deep — mirrors Guided Step 1 cleanly) ──
 
 export function renderStepFrame(container, dec) {
   const card = document.createElement("div");
@@ -492,166 +691,163 @@ export function renderStepFrame(container, dec) {
   head.className = "card-head";
   const headText = document.createElement("div");
   const h3 = document.createElement("h3");
-  h3.textContent = "Step 1 · Frame";
-  headText.append(h3);
+  h3.textContent = "Step 1 · What decision needs to be made?";
+  const sub = document.createElement("p");
+  sub.className = "muted tiny";
+  sub.textContent = "State the core decision and any key context.";
+  headText.append(h3, sub);
   head.append(headText);
   card.append(head);
 
-  const queueSave = (patch) => {
+  const queueSave = (patch, { immediate = false } = {}) => {
+    if (_pendingFrameSave && _pendingFrameSave.decId === dec.id) {
+      Object.assign(_pendingFrameSave.patch, patch);
+    } else {
+      _pendingFrameSave = { decId: dec.id, patch: { ...patch } };
+    }
+    if (immediate) {
+      void flushFrameStep1Saves(dec);
+      return;
+    }
     if (_saveFrameTimer) clearTimeout(_saveFrameTimer);
-    _saveFrameTimer = window.setTimeout(async () => {
-      try {
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
-          method: "PATCH",
-          body: patch,
-        });
-        setCurrentBundle(data.decision, data.analysis);
-        $("dec-title-heading").textContent = data.decision.title;
-        const pinnedEl = $("dec-pinned-question");
-        pinnedEl.textContent =
-          data.decision.core_question && data.decision.core_question !== data.decision.title
-            ? data.decision.core_question
-            : "";
-        pinnedEl.hidden = !pinnedEl.textContent;
-        refreshDecisions();
-      } catch {
-        // silent retry on next edit
-      }
+    _saveFrameTimer = window.setTimeout(() => {
+      void flushFrameStep1Saves(dec);
     }, 450);
   };
 
-  // 1. Notes & context box (avoid echoing the title back into the box)
+  // 1. Editable auto-grow decision title (matches Guided Step 1)
+  const qField = document.createElement("div");
+  qField.className = "field";
+  const qIn = makeTextarea("e.g. Transfer schools this fall?", 1, "guided-question-input tb-autogrow");
+  qIn.setAttribute("aria-label", "Decision question");
+  qIn.value = dec.title || "";
+  qIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      qIn.blur();
+    }
+  });
+  qIn.addEventListener("input", () => {
+    const val = qIn.value.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
+    dec.title = val;
+    syncStepFooter();
+    if (val) queueSave({ title: val });
+  });
+  qIn.addEventListener("change", () => {
+    const val = qIn.value.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
+    if (val) queueSave({ title: val }, { immediate: true });
+  });
+  qField.append(qIn);
+  card.append(qField);
+
+  // 2. Reversibility chips (matches Guided Step 1)
+  const revWrap = document.createElement("div");
+  revWrap.className = "guide-q";
+  const revLbl = document.createElement("p");
+  revLbl.className = "guide-q-text";
+  revLbl.textContent = "How easy would this be to undo?";
+  const revChips = document.createElement("div");
+  revChips.className = "choice-chips";
+  for (const [val, label] of [
+    ["two_way", "Easy"],
+    ["costly", "Costly"],
+    ["one_way", "Hard"],
+  ]) {
+    revChips.append(
+      makeChoiceChip(label, dec.reversibility === val, async () => {
+        try {
+          await flushFrameStep1Saves(dec);
+          await patchDecisionQuiet(state.currentDecision || dec, { reversibility: val }, { rerender: true });
+        } catch (err) {
+          showToast(err.message || "Could not save.");
+        }
+      }),
+    );
+  }
+  revWrap.append(revLbl, revChips);
+  card.append(revWrap);
+
+  // 3. Notes & context (auto-growing textarea)
   const dumpField = document.createElement("div");
   dumpField.className = "field";
+  const dumpId = `frame-dump-${dec.id}`;
   const dumpLbl = document.createElement("label");
+  dumpLbl.htmlFor = dumpId;
   dumpLbl.textContent = "Notes & context";
-  const dumpTa = makeTextarea(
-    "Constraints, facts, or initial thoughts...",
-    4,
-  );
+  const dumpTa = makeTextarea("Constraints, facts, or initial thoughts...", 3, "tb-autogrow commit-reason-input");
+  dumpTa.id = dumpId;
+  dumpTa.name = "brain_dump";
   const initialDump = (dec.brain_dump || "").trim();
   dumpTa.value = initialDump === (dec.title || "").trim() ? "" : dec.brain_dump || "";
   dumpTa.addEventListener("input", () => {
     dec.brain_dump = dumpTa.value;
     queueSave({ brain_dump: dumpTa.value });
   });
+  dumpTa.addEventListener("change", () => queueSave({ brain_dump: dumpTa.value }, { immediate: true }));
+  dumpField.append(dumpLbl, dumpTa);
+  card.append(dumpField);
 
-  const helpers = document.createElement("div");
-  helpers.className = "prompt-helpers";
-  for (const [chipLabel, starterText] of [
-    ["Appeal", "Appeal: "],
-    ["Concerns", "Concerns: "],
-    ["If I wait", "If I wait: "],
-  ]) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "tb-chip";
-    chip.textContent = chipLabel;
-    chip.addEventListener("click", () => {
-      const prefix = dumpTa.value.trim() ? `${dumpTa.value.trimEnd()}\n` : "";
-      dumpTa.value = `${prefix}${starterText}`;
-      dec.brain_dump = dumpTa.value;
-      queueSave({ brain_dump: dumpTa.value });
-      dumpTa.focus();
-      dumpTa.setSelectionRange(dumpTa.value.length, dumpTa.value.length);
-    });
-    helpers.append(chip);
-  }
-  dumpField.append(dumpLbl, dumpTa, helpers);
-
-  // 2. Optional Adviser assist (on-demand only — Quick & Deep are manual-first)
-  const nudge = document.createElement("div");
-  nudge.className = "calm-nudge";
-  const nudgeTxt = document.createElement("span");
-  nudgeTxt.className = "tiny";
-  nudgeTxt.textContent = "Draft starter options and priorities from your notes.";
-  const nudgeBtns = document.createElement("div");
-  nudgeBtns.className = "action-row";
-
-  const untangleBtn = document.createElement("button");
-  untangleBtn.type = "button";
-  untangleBtn.className = "btn btn-ai btn-sm";
-  setLabelWithRobotIcon(untangleBtn, "Draft Board");
-  untangleBtn.addEventListener("click", () => {
-    openAdvisorWithPrompt(
-      "Draft starter lists for this decision right now (3–4 concrete options and 3–5 priorities) using 1-click proposals so I can just keep, edit, or delete them. Do not ask open-ended questions.",
-    );
-  });
-
-  nudgeBtns.append(untangleBtn);
-  nudge.append(nudgeTxt, nudgeBtns);
-
-  card.append(dumpField, nudge);
-
-  // 4. Everything secondary tucked cleanly behind ONE collapsed disclosure (NEVER open by default)
+  // 4. Optional framing boundaries tucked behind one clean .tb-disclosure
   const extra = document.createElement("details");
-  extra.className = "disclosure-card";
-  const sum = document.createElement("summary");
-  sum.textContent = "Optional details · rename, deadline, boundaries";
+  extra.className = "tb-disclosure";
+  extra.open = Boolean((dec.good_enough_bar || "").trim() || (dec.deadline || "").trim() || (dec.out_of_scope || "").trim());
+  const sum = makeDisclosureSummary("Optional details", "deadline, boundaries");
   const body = document.createElement("div");
   body.className = "disclosure-body";
 
-  const titleField = document.createElement("div");
-  titleField.className = "field";
-  const titleLbl = document.createElement("label");
-  titleLbl.textContent = "Decision title";
-  const titleIn = makeInput("text", "Short recognizable title");
-  titleIn.value = dec.title || "";
-  titleIn.addEventListener("input", () => {
-    dec.title = titleIn.value;
-    queueSave({ title: titleIn.value });
-  });
-  titleField.append(titleLbl, titleIn);
-
-  const qField = document.createElement("div");
-  qField.className = "field";
-  const qLbl = document.createElement("label");
-  qLbl.textContent = "Specific question (optional subtitle)";
-  const qIn = makeInput("text", "Specific framing question");
-  qIn.value = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
-  qIn.addEventListener("input", () => {
-    dec.core_question = qIn.value;
-    queueSave({ core_question: qIn.value });
-  });
-  qField.append(qLbl, qIn);
-
   const barField = document.createElement("div");
   barField.className = "field";
+  const barId = `frame-good-enough-${dec.id}`;
   const barLbl = document.createElement("label");
+  barLbl.htmlFor = barId;
   barLbl.textContent = "Minimum bar";
   const barIn = makeInput("text", "e.g. Workable for one year");
+  barIn.id = barId;
+  barIn.name = "good_enough_bar";
   barIn.value = dec.good_enough_bar || "";
   barIn.addEventListener("input", () => {
     dec.good_enough_bar = barIn.value;
     queueSave({ good_enough_bar: barIn.value });
   });
+  barIn.addEventListener("change", () => queueSave({ good_enough_bar: barIn.value }, { immediate: true }));
   barField.append(barLbl, barIn);
 
   const dlField = document.createElement("div");
   dlField.className = "field";
+  const dlId = `frame-deadline-${dec.id}`;
   const dlLbl = document.createElement("label");
+  dlLbl.htmlFor = dlId;
   dlLbl.textContent = "Deadline";
-  const dlIn = makeInput("text", "e.g. Application due March 15");
+  const dlIn = makeInput("text", "e.g. March 15");
+  dlIn.id = dlId;
+  dlIn.name = "deadline";
   dlIn.value = dec.deadline || "";
   dlIn.addEventListener("input", () => {
     dec.deadline = dlIn.value;
     queueSave({ deadline: dlIn.value });
   });
+  dlIn.addEventListener("change", () => queueSave({ deadline: dlIn.value }, { immediate: true }));
   dlField.append(dlLbl, dlIn);
 
   const oosField = document.createElement("div");
   oosField.className = "field";
+  const oosId = `frame-out-of-scope-${dec.id}`;
   const oosLbl = document.createElement("label");
+  oosLbl.htmlFor = oosId;
   oosLbl.textContent = "Not trying to solve right now";
   const oosIn = makeInput("text", "e.g. Long-term 10-year plan");
+  oosIn.id = oosId;
+  oosIn.name = "out_of_scope";
   oosIn.value = dec.out_of_scope || "";
   oosIn.addEventListener("input", () => {
     dec.out_of_scope = oosIn.value;
     queueSave({ out_of_scope: oosIn.value });
   });
+  oosIn.addEventListener("change", () => queueSave({ out_of_scope: oosIn.value }, { immediate: true }));
   oosField.append(oosLbl, oosIn);
 
-  body.append(titleField, qField, barField, dlField, oosField);
+  body.append(barField, dlField, oosField);
   extra.append(sum, body);
   card.append(extra);
   container.append(card);

@@ -21,7 +21,7 @@ export function renderDecisionsList() {
   const q = state.listSearch.trim().toLowerCase();
 
   const filtered = state.decisions.filter((d) => {
-    if (state.pendingDelete?.decisionId === d.id) return false;
+    if (state.pendingDelete?.decisionId === d.id || state.pendingDeletes.has(d.id)) return false;
     if (state.listFilter === "active" && d.status !== "active") return false;
     if (state.listFilter === "decided" && d.status !== "decided") return false;
     if (state.listFilter === "archived" && d.status !== "archived") return false;
@@ -51,7 +51,7 @@ export function renderDecisionsList() {
       const sp = document.createElement("span");
       sp.textContent = "New Decision";
       startBtn.append(tbIcon("plus", "sm"), sp);
-      startBtn.addEventListener("click", () => openNewDecisionDialog({ mode: "manual" }));
+      startBtn.addEventListener("click", () => openNewDecisionDialog());
       empty.append(startBtn);
     }
     listEl.append(empty);
@@ -191,7 +191,9 @@ export function scheduleDeleteDecision(dec) {
     state.currentAnalysis = null;
   }
   state.pendingDelete = { decisionId: dec.id };
+  state.pendingDeletes.add(dec.id);
   renderDecisionsList();
+  appHooks.updateTabBadges();
   appHooks.renderWorkbench();
   showUndoToast(`Deleted "${dec.title}"`, {
     durationMs: 5000,
@@ -199,15 +201,25 @@ export function scheduleDeleteDecision(dec) {
     keepaliveUrl: `/api/decisions/${encodeURIComponent(dec.id)}`,
     keepaliveMethod: "DELETE",
     onUndo: () => {
+      state.pendingDeletes.delete(dec.id);
       if (state.pendingDelete?.decisionId === dec.id) state.pendingDelete = null;
       renderDecisionsList();
+      appHooks.updateTabBadges();
       if (wasCurrent) openDecision(dec.id);
     },
     onCommit: ({ keepalive } = {}) => {
       if (state.pendingDelete?.decisionId === dec.id) state.pendingDelete = null;
-      if (!keepalive) {
-        refreshDecisions().catch(() => undefined);
+      if (keepalive) {
+        state.pendingDeletes.delete(dec.id);
+        return;
       }
+      refreshDecisions()
+        .catch(() => undefined)
+        .finally(() => {
+          state.pendingDeletes.delete(dec.id);
+          renderDecisionsList();
+          appHooks.updateTabBadges();
+        });
     },
   });
 }
@@ -219,20 +231,26 @@ export function renderCalibrationTab() {
   if (!cal) return;
   $("calibration-insight").textContent = cal.insight_line || "";
 
+  const countsEl = $("calibration-counts");
+  if (countsEl) {
+    countsEl.replaceChildren();
+    const activeB = document.createElement("span");
+    activeB.className = "badge num";
+    activeB.textContent = `${cal.counts.active} Active`;
+    const decidedB = document.createElement("span");
+    decidedB.className = "badge badge-ok num";
+    decidedB.textContent = `${cal.counts.decided} Decided`;
+    countsEl.append(activeB, decidedB);
+  }
+
   const statsEl = $("calibration-stats");
   statsEl.replaceChildren();
   const cards = [
-    ["Active", String(cal.counts.active)],
-    ["Decided", String(cal.counts.decided)],
     [
       "Avg Confidence",
       cal.metrics.avg_confidence !== null && cal.metrics.avg_confidence !== undefined
         ? `${cal.metrics.avg_confidence} / 5`
         : "—",
-    ],
-    [
-      "Top Worry Didn't Happen",
-      cal.metrics.worry_false_alarm_pct !== null ? `${cal.metrics.worry_false_alarm_pct}%` : "—",
     ],
     [
       "Glad I Chose It",

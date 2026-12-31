@@ -1,12 +1,10 @@
 /* Decisions — Pairwise Priority Check, Outcome Check-In & New Decision Dialogs */
 
-import { attachAutofillPane, closeDialog, createQueryEpoch, flashAutofilled, openDialog, showToast } from "toolbox-ui";
+import { closeDialog, createQueryEpoch, openDialog, showToast } from "toolbox-ui";
 import { api, refreshDecisions, setCurrentBundle } from "../api.js";
-import { $, formatShortDate, setBtnLoading } from "../dom.js";
+import { $, formatShortDate, makeDisclosureSummary, setBtnLoading } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
-let _extractedGoodEnoughBar = "";
-let _newDecisionAutofill = null;
 const _outcomeCapsuleEpoch = createQueryEpoch();
 
 // ── Pairwise Priority Check Dialog ───────────────────────────────────────────
@@ -183,8 +181,7 @@ export function renderOutcomeCapsule(dec) {
     if (reason.length > 260) {
       const det = document.createElement("details");
       det.className = "tb-disclosure capsule-memo-disclosure";
-      const sum = document.createElement("summary");
-      sum.textContent = "Rationale";
+      const sum = makeDisclosureSummary("Rationale");
       const p = document.createElement("p");
       p.className = "tiny capsule-memo-body";
       p.textContent = reason;
@@ -261,7 +258,7 @@ export function invalidateOutcomeCapsule() {
   _outcomeCapsuleEpoch.next();
 }
 
-// ── New Decision Dialog (Manual Start First + 🤖 Autofill) ───────────────────
+// ── New Decision Dialog ──────────────────────────────────────────────────────
 
 const MODAL_PACE_HINTS = {
   guided: "6 steps — use Next to draft options, trade-offs, and checks with AI.",
@@ -279,23 +276,10 @@ export function syncModalPace(mode) {
   if (hintEl) hintEl.textContent = MODAL_PACE_HINTS[target] || "";
 }
 
-export function syncModalRev(rev) {
-  const target = ["two_way", "costly", "one_way"].includes(rev) ? rev : "two_way";
-  $("new-dec-rev-input").value = target;
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-rev]"))) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.modalRev === target));
-  }
-}
-
-export function openNewDecisionDialog({ mode = "manual" } = {}) {
+export function openNewDecisionDialog() {
   $("new-decision-modal-form").reset();
-  _extractedGoodEnoughBar = "";
   syncModalPace(state.startMode || "guided");
-  syncModalRev("two_way");
-  const extraDet = $("new-dec-extra");
-  if (extraDet) extraDet.open = false;
-  _newDecisionAutofill?.reset();
-  _newDecisionAutofill?.open({ mode });
+  openDialog($("new-decision-dialog"), { initialFocus: "#new-dec-title" });
 }
 
 export function initNewDecisionDialog() {
@@ -305,112 +289,36 @@ export function initNewDecisionDialog() {
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-mode]"))) {
     btn.addEventListener("click", () => syncModalPace(btn.dataset.modalMode));
   }
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-rev]"))) {
-    btn.addEventListener("click", () => syncModalRev(btn.dataset.modalRev));
-  }
 
-  _newDecisionAutofill = attachAutofillPane(dlg, {
-    endpoint: "/api/decisions/extract",
-    mode: "manual",
-    onExtracted: (data) => {
-      const f = data?.fields || data || {};
-      const filled = [];
-      let hasExtra = false;
-      if (f.title) {
-        $("new-dec-title").value = f.title;
-        filled.push($("new-dec-title"));
-      }
-      if (f.mode) syncModalPace(f.mode);
-      if (f.reversibility) {
-        syncModalRev(f.reversibility);
-        if (f.reversibility !== "two_way") hasExtra = true;
-      }
-      if (f.core_question) {
-        $("new-dec-question").value = f.core_question;
-        filled.push($("new-dec-question"));
-        hasExtra = true;
-      }
-      if (f.deadline) {
-        $("new-dec-deadline").value = f.deadline;
-        filled.push($("new-dec-deadline"));
-        hasExtra = true;
-      }
-      _extractedGoodEnoughBar = String(f.good_enough_bar || "").trim();
-      if (f.brain_dump) {
-        $("new-dec-dump").value = f.brain_dump;
-        filled.push($("new-dec-dump"));
-        hasExtra = true;
-      }
-      if (Array.isArray(f.options) && f.options.length > 0) {
-        $("new-dec-options").value = f.options
-          .map((o) => (typeof o === "string" ? o : o?.title || ""))
-          .filter(Boolean)
-          .join("\n");
-        filled.push($("new-dec-options"));
-        hasExtra = true;
-      }
-      if (Array.isArray(f.criteria) && f.criteria.length > 0) {
-        $("new-dec-criteria").value = f.criteria
-          .map((c) => (typeof c === "string" ? c : c?.name || ""))
-          .filter(Boolean)
-          .join("\n");
-        filled.push($("new-dec-criteria"));
-        hasExtra = true;
-      }
-      if (Array.isArray(f.parked) && f.parked.length > 0) {
-        $("new-dec-parked").value = f.parked
-          .map((p) => (typeof p === "string" ? p : p?.text || ""))
-          .filter(Boolean)
-          .join("\n");
-        filled.push($("new-dec-parked"));
-        hasExtra = true;
-      }
-      const extraDet = $("new-dec-extra");
-      if (extraDet && hasExtra) extraDet.open = true;
-      if (filled.length > 0) flashAutofilled(filled);
-      return filled;
-    },
+  const titleTa = $("new-dec-title");
+  titleTa?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      $("new-decision-modal-form").requestSubmit();
+    }
   });
 
   $("new-decision-modal-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const rawTitle = $("new-dec-title").value.trim();
-    const extraDump = $("new-dec-dump").value.trim();
-    if (!rawTitle && !extraDump) {
+    const rawTitle = $("new-dec-title").value.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
+    if (!rawTitle) {
       $("new-dec-title").focus();
-      showToast("Write a short question or context to begin.");
+      showToast("Write the decision to begin.");
       return;
     }
-    const isLongOrMultiLine = rawTitle.length > 160 || rawTitle.includes("\n");
-    const title = isLongOrMultiLine ? "" : rawTitle;
-    const dump = isLongOrMultiLine ? [rawTitle, extraDump].filter(Boolean).join("\n\n") : extraDump;
-    const splitLines = (raw) =>
-      String(raw || "")
-        .split(/\r?\n/)
-        .map((ln) => ln.trim())
-        .filter(Boolean);
-    const options = splitLines($("new-dec-options").value).map((t) => ({ title: t }));
-    const criteria = splitLines($("new-dec-criteria").value).map((name) => ({ name, weight: 3 }));
-    const parked = splitLines($("new-dec-parked").value).map((text) => ({ kind: "worry", text }));
 
     const createBtn = $("new-decision-create-btn");
     setBtnLoading(createBtn, true);
     try {
       const modeVal = $("new-dec-mode-input").value || state.startMode || "guided";
-      const revVal = $("new-dec-rev-input").value || (modeVal === "deep" ? "costly" : "two_way");
+      const revVal = modeVal === "deep" ? "costly" : "two_way";
       const data = await api("/api/decisions", {
         method: "POST",
         body: {
-          title,
+          title: rawTitle,
           mode: modeVal,
           reversibility: revVal,
-          core_question: $("new-dec-question").value.trim(),
-          deadline: $("new-dec-deadline").value.trim(),
-          good_enough_bar: _extractedGoodEnoughBar,
-          brain_dump: dump,
-          options,
-          criteria,
-          parked,
         },
       });
       closeDialog(dlg, "ok");

@@ -171,7 +171,7 @@ def evaluate_decision(bundle: dict[str, Any]) -> dict[str, Any]:
     elif closeness == "close_call" and leader and runner_up:
         hints.append(
             f"Close call ({gap_points} pts between {leader['title']} and {runner_up['title']}). "
-            "Try the Gut-Check Flip or pick the more reversible option."
+            "Try a Gut Check or pick the more reversible option."
         )
     elif closeness == "clear_lead" and leader:
         if key_driver:

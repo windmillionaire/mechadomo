@@ -20,13 +20,19 @@ export function clientGuideSig(dec, step) {
     dec.out_of_scope || "",
     Object.entries(dec.guided?.frame_answers || {}).sort(),
   ]);
-  if (step === "options") return framePart;
+  const parkedPart = JSON.stringify(
+    (dec.parked || [])
+      .filter((p) => !p.resolved)
+      .map((p) => [p.id, p.kind || "worry", p.text || ""])
+      .sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  if (step === "options") return `${framePart}|${parkedPart}`;
   const optsPart = JSON.stringify(
     (dec.options || [])
       .map((o) => [o.id, o.title, o.summary || "", o.pros || [], o.cons || [], o.status])
       .sort((a, b) => a[0].localeCompare(b[0])),
   );
-  if (step === "priorities") return `${framePart}|${optsPart}`;
+  if (step === "priorities") return `${framePart}|${parkedPart}|${optsPart}`;
   const critsPart = JSON.stringify(
     (dec.criteria || [])
       .map((c) => [c.id, c.name, c.description || "", Boolean(c.is_dealbreaker)])
@@ -132,6 +138,50 @@ export async function flushGuidedStep1Saves(dec) {
   }
 }
 
+export function isDecisionBusy(dec) {
+  if (!dec) return false;
+  if (state.navigatingStep) return true;
+  const prefix = `${dec.id}:`;
+  for (const k of state.guideLoading) {
+    if (k.startsWith(prefix)) return true;
+  }
+  return Boolean(
+    state.generatingOptionsFor === dec.id ||
+      state.refiningOptionFor === dec.id ||
+      Boolean(state.refiningOptionId) ||
+      state.generatingPrioritiesFor === dec.id ||
+      state.refiningPriorityFor === dec.id ||
+      state.generatingScoresFor === dec.id ||
+      state.draftingCommitFor === dec.id ||
+      state.checkInFlight.size > 0 ||
+      runtime.pendingRankSave,
+  );
+}
+
+export function busyReasonForDecision(dec) {
+  if (!dec) return "";
+  for (const [stepKey, label] of [
+    ["frame", "Framing decision…"],
+    ["options", "Drafting options…"],
+    ["priorities", "Drafting priorities…"],
+    ["rank", "Finding priority trade-offs…"],
+    ["check", "Finding decisive calls…"],
+    ["decide", "Reviewing before commit…"],
+  ]) {
+    if (state.guideLoading.has(guideKey(dec.id, stepKey))) return label;
+  }
+  if (state.generatingOptionsFor === dec.id) return "Drafting options…";
+  if (state.refiningOptionFor === dec.id || state.refiningOptionId) return "Refining option…";
+  if (state.generatingPrioritiesFor === dec.id) return "Drafting priorities…";
+  if (state.refiningPriorityFor === dec.id) return "Refining priority…";
+  if (state.generatingScoresFor === dec.id) return "Drafting scores…";
+  if (state.draftingCommitFor === dec.id) return "Drafting summary…";
+  if (runtime.pendingRankSave) return "Saving priority order…";
+  if (state.checkInFlight.size > 0) return "Saving comparison…";
+  if (state.navigatingStep) return "Loading step…";
+  return "";
+}
+
 // Frame/Options/Priorities only repaint the guide card so typing elsewhere isn't interrupted,
 // unless the call itself drafted new options/priorities onto the board.
 export function refreshGuideOrWorkbench(decId, step, { forceFull = false } = {}) {
@@ -139,6 +189,7 @@ export function refreshGuideOrWorkbench(decId, step, { forceFull = false } = {})
   const lightweight = !forceFull && (step === "frame" || step === "options" || step === "priorities");
   if (lightweight && runtime.guideSlotRefresh && runtime.guideSlotEl?.isConnected) {
     runtime.guideSlotRefresh();
+    appHooks.syncStepFooter();
   } else {
     appHooks.renderWorkbench();
   }
@@ -195,7 +246,7 @@ export function guideLoadingText(step, dec) {
       frame: "Reading your question…",
       rank: "Rating options and identifying priority trade-offs…",
       check: "Finding the few ratings that decide the result…",
-      decide: "Looking at where this landed…",
+      decide: "Reviewing where this landed and drafting your safeguards & summary…",
     }[step] || "Thinking…"
   );
 }
@@ -232,7 +283,7 @@ export function buildGuideCard(
     eyebrow.textContent = title || "Guide";
     head.append(eyebrow);
 
-    if (data || loading) {
+    if (data) {
       const again = document.createElement("button");
       again.type = "button";
       again.className = "btn btn-ai btn-sm";
@@ -378,11 +429,27 @@ export function rankAnswersFor(dec) {
 
 export function rankQuestionsComplete(dec) {
   if (state.guideLoading.has(guideKey(dec.id, "rank"))) return false;
+  if (runtime.pendingRankSave) return false;
   const data = getGuideData(dec, "rank");
   if (!data) return true;
   const qs = data.questions || [];
   const applied = new Set((dec.guided?.rank_answers || []).map((a) => rankPairKey(a.a, a.b)));
   return qs.every((q) => applied.has(rankPairKey(q.a_id, q.b_id)));
+}
+
+export function checkQuestionsComplete(dec) {
+  if (state.guideLoading.has(guideKey(dec.id, "check"))) return false;
+  if (state.checkInFlight.size > 0) return false;
+  const data = getGuideData(dec, "check");
+  if (!data) return true;
+  const qs = data.questions || [];
+  if (qs.length === 0) return true;
+  const answeredKeys = new Set(dec.guided?.check_answered || []);
+  const savedAnswers = dec.guided?.check_answers || {};
+  return qs.every((q) => {
+    const key = [q.option_a, q.option_b].sort().join("|") + `|${q.criterion_id}`;
+    return state.checkAnswers.has(key) || Boolean(savedAnswers[key]) || answeredKeys.has(key);
+  });
 }
 
 export async function applyGuidedRank(dec, questions) {

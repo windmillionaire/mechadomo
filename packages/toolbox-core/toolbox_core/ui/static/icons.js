@@ -84,9 +84,10 @@ export function getUiBase() {
 /**
  * @param {IconSize | undefined} size
  * @param {string} [extraClass=""]
+ * @param {string} [iconName=""]
  * @returns {{ px: number, cls: string }}
  */
-function resolveSize(size, extraClass = "") {
+function resolveSize(size, extraClass = "", iconName = "") {
   if (typeof size === "number" && Number.isFinite(size) && size > 0) {
     const cls = size <= 12 ? "ui-icon-sm" : size >= 18 ? "ui-icon-lg" : size >= 16 ? "ui-icon-md" : "";
     return { px: size, cls };
@@ -101,6 +102,7 @@ function resolveSize(size, extraClass = "") {
   if (extraClass.includes("ui-icon-sm")) return SIZE_MAP.sm;
   if (extraClass.includes("ui-icon-lg")) return SIZE_MAP.lg;
   if (extraClass.includes("ui-icon-md")) return SIZE_MAP.md;
+  if (iconName === "robot") return SIZE_MAP.md;
   return { px: 14, cls: "" };
 }
 
@@ -118,7 +120,7 @@ export function tbIcon(name, opts = {}) {
     typeof opts === "string" || typeof opts === "number" ? { size: opts } : opts || {};
   const safeName = ICON_NAME_SET.has(String(name)) ? String(name) : "info";
   const extraClass = String(normalized.className || "").trim();
-  const { px, cls } = resolveSize(normalized.size, extraClass);
+  const { px, cls } = resolveSize(normalized.size, extraClass, safeName);
 
   const svg = /** @type {SVGSVGElement} */ (document.createElementNS(SVG_NS, "svg"));
   const classes = ["ui-icon"];
@@ -178,7 +180,7 @@ export class TbIconElement extends BaseElement {
     const name = this.getAttribute("name") || "info";
     const size = this.getAttribute("size") || "";
     const label = this.getAttribute("label") || "";
-    const { px } = resolveSize(size);
+    const { px } = resolveSize(size, "", name);
     this.style.setProperty("--icon-size", `${px}px`);
     const svg = tbIcon(name, {
       size: px,

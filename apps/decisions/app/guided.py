@@ -110,7 +110,10 @@ def _decision_context(bundle: dict[str, Any], *, include_board: bool = True) -> 
                 lines.append(f"- {c['name']}" + (f": {c['description']}" if c.get("description") else ""))
         parked = [p for p in (bundle.get("parked") or []) if not p.get("resolved")]
         if parked:
-            lines.append("Parked worries/unknowns: " + "; ".join(p["text"] for p in parked[:6]))
+            lines.append("Open worries, unknowns, and constraints the user parked:")
+            for p in parked[:8]:
+                kind = str(p.get("kind") or "worry").capitalize()
+                lines.append(f"- [{kind}] {p['text']}")
     return lines
 
 
@@ -136,6 +139,11 @@ def step_fingerprint(bundle: dict[str, Any], step: str) -> str:
     }
     if step != "frame":
         parts["frame"] = guided.get("frame_answers") or {}
+        parts["parked"] = sorted(
+            (p["id"], p.get("kind") or "worry", p.get("text") or "")
+            for p in (bundle.get("parked") or [])
+            if not p.get("resolved")
+        )
         parts["opts"] = sorted(
             (
                 o["id"],
@@ -452,22 +460,22 @@ FRAME_SCHEMA: dict[str, Any] = {
     "properties": {
         "observation": {
             "type": "STRING",
-            "description": "1-2 short neutral sentences on what this decision seems to hinge on.",
+            "description": "1-2 sharp, non-obvious neutral sentences naming the real underlying fork or hidden assumption in this specific decision. Never restate what the user already typed or offer generic truisms.",
         },
         "restated_question": {
             "type": "STRING",
-            "description": "The decision restated as one crisp, specific question (<= 20 words), or empty if already crisp.",
+            "description": "A sharper or less artificially narrow version of the decision question (<= 20 words), or empty if already crisp.",
         },
         "questions": {
             "type": "ARRAY",
-            "description": "2-3 quick clarifying questions that would most change the options or priorities.",
+            "description": "2-3 high-leverage clarifying questions whose answers genuinely branch which options or priorities make sense.",
             "items": {
                 "type": "OBJECT",
                 "properties": {
-                    "question": {"type": "STRING", "description": "Short, concrete question (<= 14 words)."},
+                    "question": {"type": "STRING", "description": "Short, concrete, decision-specific question (<= 14 words)."},
                     "choices": {
                         "type": "ARRAY",
-                        "description": "2-4 short tap-to-answer choices (<= 5 words each).",
+                        "description": "3-4 distinct, concrete tap-to-answer choices (<= 5 words each) that separate meaningfully different paths.",
                         "items": _STR,
                     },
                 },
@@ -528,16 +536,60 @@ OPTIONS_GUIDE_SCHEMA: dict[str, Any] = {
     "required": ["observation", "suggestions"],
 }
 
+OPTION_REFINE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {
+            "type": "STRING",
+            "description": "Crisp, plain-English option title (<= 16 words, no numbering prefixes) faithful to the user's idea.",
+        },
+        "summary": {
+            "type": "STRING",
+            "description": "One concrete sentence explaining the mechanism and main tradeoff of this option.",
+        },
+        "pros": {
+            "type": "ARRAY",
+            "description": "0-2 concise upsides ONLY if explicitly mentioned in the user's input; otherwise empty array.",
+            "items": _STR,
+        },
+        "cons": {
+            "type": "ARRAY",
+            "description": "0-2 concise downsides or risks ONLY if explicitly mentioned in the user's input; otherwise empty array.",
+            "items": _STR,
+        },
+    },
+    "required": ["title", "summary", "pros", "cons"],
+}
+
+PRIORITY_REFINE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "name": {
+            "type": "STRING",
+            "description": "Crisp, positively framed, single-pole priority name (<= 6 words, never 'X vs Y').",
+        },
+        "description": {
+            "type": "STRING",
+            "description": "One concrete sentence explaining what high (5/5) vs low (1/5) looks like for this decision.",
+        },
+        "is_dealbreaker": {
+            "type": "BOOLEAN",
+            "description": "True ONLY if the user explicitly described a hard non-negotiable floor or must-have; otherwise false.",
+        },
+    },
+    "required": ["name", "description", "is_dealbreaker"],
+}
+
 PRIORITIES_DRAFT_GUIDE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
         "observation": {
             "type": "STRING",
-            "description": "1-2 short neutral sentences introducing the drafted priorities and noting any easy-to-overlook angle included.",
+            "description": "1-2 short neutral sentences summarizing the distinct trade-off axes covered and noting any parked worry or constraint reflected.",
         },
         "priorities": {
             "type": "ARRAY",
-            "description": "4-5 distinct, single-pole priorities that genuinely separate the user's options.",
+            "description": "4-5 genuinely independent, single-pole priorities that separate the user's options along different axes (never split one concern into overlapping variants).",
             "items": {
                 "type": "OBJECT",
                 "properties": {
@@ -695,8 +747,41 @@ DECIDE_GUIDE_SCHEMA: dict[str, Any] = {
                 "required": ["text", "kind"],
             },
         },
+        "decision_reason": {
+            "type": "STRING",
+            "description": "2 concise plain-English sentences explaining why the leading option fits the user's ranked priorities.",
+        },
+        "first_step": {
+            "type": "STRING",
+            "description": "One concrete, immediately actionable first step taking ~10-15 minutes.",
+        },
+        "pivot_trigger": {
+            "type": "STRING",
+            "description": "One concrete, observable condition that would signal it's time to reconsider or pivot.",
+        },
+        "premortem": {
+            "type": "STRING",
+            "description": "One realistic sentence: if this choice went wrong in 6 months, what is the most likely reason?",
+        },
+        "mitigation": {
+            "type": "STRING",
+            "description": "One concrete safeguard or exit plan that limits downside for this choice.",
+        },
+        "info_check": {
+            "type": "STRING",
+            "description": "One specific fact or policy worth verifying in 15 minutes before locking in.",
+        },
     },
-    "required": ["observation", "considerations"],
+    "required": [
+        "observation",
+        "considerations",
+        "decision_reason",
+        "first_step",
+        "pivot_trigger",
+        "premortem",
+        "mitigation",
+        "info_check",
+    ],
 }
 
 
@@ -740,10 +825,14 @@ class GuidedAdvisor:
     # Step 1 — Frame
     def frame(self, bundle: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, int]]:
         lines = [
-            "Step 1 of a guided decision: framing.",
-            "Read what the user typed. Restate the decision as one crisp question if it is vague, and pick 2-3 quick",
-            "clarifying questions whose answers would most change which options or priorities make sense",
-            "(e.g. timing, constraints, who else is affected, what prompted this now). Do NOT ask about reversibility — that is asked separately.",
+            "Step 1 of a guided decision: deep framing.",
+            "Before answering, think carefully about the real decision underneath what the user typed:",
+            "- Spot any hidden assumption or false binary baked into the wording (for example, treating a big leap as the only way to fix a narrower gap, or conflating a 1-year problem with a 5-year goal).",
+            "- In 'observation', name that specific structural tension or hidden assumption in 1-2 crisp sentences. NEVER paraphrase the user's question back at them or write generic truisms ('X has different costs and paths').",
+            "- In 'restated_question', propose a sharper, better-scoped question if the current phrasing is vague or artificially narrow (otherwise return empty string).",
+            "- Pick 2-3 high-leverage clarifying questions where different answers would meaningfully change WHICH options belong on the board or eliminate whole branches (e.g. the real underlying goal, what's actually missing or broken today, a binding practical gate/constraint, or the time horizon that matters).",
+            "- Avoid generic intake trivia ('What prompted this now?', 'How far along are you?') unless the answer would concretely change the options.",
+            "- Make every answer choice concrete and domain-specific to this exact decision. Do NOT ask about reversibility — that is asked separately.",
             "",
             *_decision_context(bundle, include_board=False),
         ]
@@ -867,6 +956,76 @@ class GuidedAdvisor:
             {},
         )
 
+    # Step 2 single-option AI pass — shape a user's rough option idea into title + concrete summary
+    def refine_option(
+        self, bundle: dict[str, Any], raw_text: str
+    ) -> tuple[dict[str, Any], str, dict[str, int]]:
+        clean_raw = " ".join(str(raw_text or "").split()).strip()
+        lines = [
+            "Single-option refinement pass for a decision board.",
+            f"The user entered this rough option idea: “{clean_raw[:1500]}”",
+            "Turn it into a clean, concrete option card that fits alongside the rest of the board:",
+            "- Preserve the user's actual idea faithfully — do not replace it with a different option.",
+            "- Write a crisp plain-English 'title' (<= 16 words, no numbering prefixes).",
+            "- Write a single concrete 'summary' sentence describing the mechanism and main tradeoff of this path in the context of this decision.",
+            "- Populate 'pros' and 'cons' (0-2 short items each) ONLY if the user explicitly mentioned upsides or drawbacks in their raw text; otherwise return empty arrays.",
+            "",
+            *_decision_context(bundle),
+        ]
+        parsed, usage = self._ask(lines, OPTION_REFINE_SCHEMA, temperature=0.8)
+        if parsed:
+            title = _clip(parsed.get("title"), 200) or _clip(clean_raw, 200)
+            summary = _clip(parsed.get("summary"), 360)
+            pros = [_clip(p, 200) for p in (parsed.get("pros") or []) if _clip(p, 200)][:3]
+            cons = [_clip(c, 200) for c in (parsed.get("cons") or []) if _clip(c, 200)][:3]
+            if title:
+                return (
+                    {"title": title, "summary": summary, "pros": pros, "cons": cons},
+                    "gemini",
+                    usage,
+                )
+        fallback_title = _clip(clean_raw, 200) or "New option"
+        return (
+            {"title": fallback_title, "summary": "", "pros": [], "cons": []},
+            "fallback",
+            {},
+        )
+
+    # Step 3 single-priority AI pass — shape a rough concern into a single-pole priority + concrete description
+    def refine_priority(
+        self, bundle: dict[str, Any], raw_text: str
+    ) -> tuple[dict[str, Any], str, dict[str, int]]:
+        clean_raw = " ".join(str(raw_text or "").split()).strip()
+        lines = [
+            "Single-priority refinement pass for a decision board.",
+            f"The user entered this rough priority or concern: “{clean_raw[:1500]}”",
+            "Turn it into a clean, single-pole priority card that fits alongside the rest of the board:",
+            "- Preserve what the user actually cares about — do not replace it with a different topic.",
+            "- SINGLE-POLE ONLY: frame positively so 5/5 clearly means more of this good thing (never 'X vs Y' or 'X or Y').",
+            "- Write a crisp plain-English 'name' (<= 6 words, e.g. 'Financial Stability', 'Daily Creative Energy').",
+            "- Write one concrete 'description' sentence explaining what high vs. low looks like for this decision.",
+            "- Set 'is_dealbreaker' to true ONLY if the user explicitly described a hard non-negotiable requirement or floor.",
+            "",
+            *_decision_context(bundle),
+        ]
+        parsed, usage = self._ask(lines, PRIORITY_REFINE_SCHEMA, temperature=0.8)
+        if parsed:
+            name = _clip(parsed.get("name"), 120) or _clip(clean_raw, 120)
+            description = _clip(parsed.get("description"), 360)
+            is_dealbreaker = bool(parsed.get("is_dealbreaker", False))
+            if name:
+                return (
+                    {"name": name, "description": description, "is_dealbreaker": is_dealbreaker},
+                    "gemini",
+                    usage,
+                )
+        fallback_name = _clip(clean_raw, 120) or "New priority"
+        return (
+            {"name": fallback_name, "description": "", "is_dealbreaker": False},
+            "fallback",
+            {},
+        )
+
     # Step 3 (initial empty board) — Draft priorities + neutral intro in ONE call
     def draft_priorities(
         self, bundle: dict[str, Any], *, count: int = 5
@@ -874,17 +1033,18 @@ class GuidedAdvisor:
         target = max(2, min(6, int(count or 5)))
         lines = [
             "Step 3 of a guided decision: drafting the starting list of priorities.",
-            f"Generate {target} distinct, concrete, single-pole priorities that genuinely separate the user's options.",
+            f"Generate up to {target} (typically 4–{target}) genuinely independent, concrete, single-pole priorities that separate the user's options along different axes.",
             "Rules:",
-            "- SINGLE-POLE ONLY: each priority must represent ONE clear goal where higher (5/5) unambiguously means more of that thing. Never frame a priority as a tradeoff ('X vs Y', 'X or Y').",
-            "- Frame positively (e.g. 'Financial Safety', 'Daily Energy' instead of 'Cost' or 'Friction').",
-            "- Include 1-2 easy-to-overlook angles that often matter in decisions like this (e.g. day-to-day energy, reversibility, social life, how it feels a year out).",
+            "- SINGLE-POLE ONLY: each priority must represent ONE clear goal where higher (5/5) unambiguously means more of that thing. Never frame a priority as a tradeoff ('X vs Y', 'X or Y'). Frame positively (e.g. 'Career & Income Viability', 'Studio Immersion' instead of 'Risk' or 'Cost').",
+            "- STRICTLY ORTHOGONAL (ZERO DOUBLE-COUNTING): every priority must test a genuinely independent dimension that ranks the options on the board differently. Before finalizing, check every pair of priorities: if two would score the same options high and the same options low (two facets of the same underlying benefit or safety net), MERGE them into one sharper priority and use the freed slot for a truly separate dimension.",
+            "- HONOR PARKED WORRIES & OPTION DOWNSIDES FIRST: read the user's open Worries Jar items, option downsides, and clarifications carefully. Any major unresolved worry, constraint, or downstream risk the user explicitly raised (e.g. career/earning viability, financial exposure, timeline, credential risk) MUST be represented as its own clear priority rather than omitted.",
+            "- NO BOILERPLATE PADDING: do not invent generic filler criteria just to hit a count; every priority must meaningfully separate at least two options on the board.",
             "- Set weight 2-5 as an initial estimate; set is_dealbreaker=true only for a clear hard non-negotiable floor.",
-            "Also write a 1-2 sentence neutral observation introducing these priorities and noting what angles they cover so the user can trim or add before ranking.",
+            "Also write a 1-2 sentence neutral observation naming the distinct axes these priorities cover so the user can trim or add before ranking.",
             "",
             *_decision_context(bundle),
         ]
-        parsed, usage = self._ask(lines, PRIORITIES_DRAFT_GUIDE_SCHEMA, temperature=1.0)
+        parsed, usage = self._ask(lines, PRIORITIES_DRAFT_GUIDE_SCHEMA, temperature=0.6)
         if parsed:
             items = _normalize_priorities(parsed.get("priorities"), existing_names=set(), limit=target)
             if items:
@@ -907,14 +1067,15 @@ class GuidedAdvisor:
     def priorities(self, bundle: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, int]]:
         existing = {str(c.get("name") or "").strip().lower() for c in (bundle.get("criteria") or [])}
         lines = [
-            "Step 3 of a guided decision: what matters. The user will keep, edit, or remove the priorities on the board.",
-            "Write a short observation (e.g. two priorities that overlap, a list that only covers short-term or only money).",
-            "Then suggest 1-2 single-pole priorities NOT already listed that often matter in decisions like this but are easy",
-            "to overlook (e.g. reversibility, other people affected, energy, how it feels in a year).",
+            "Step 3 of a guided decision: reviewing the user's priority list before ranking.",
+            "Write a short, concrete observation:",
+            "- Call out specifically if two or more listed priorities overlap / double-count the same dimension (would score the same options high and low).",
+            "- Call out if any open parked worry, constraint, or major option downside is still unrepresented.",
+            "Then suggest 1-2 genuinely orthogonal single-pole priorities NOT already listed — prioritizing any unrepresented parked worry/constraint or an independent dimension that actually separates the options on the board (never suggest near-duplicates of existing priorities).",
             "",
             *_decision_context(bundle),
         ]
-        parsed, usage = self._ask(lines, PRIORITIES_GUIDE_SCHEMA, temperature=1.0)
+        parsed, usage = self._ask(lines, PRIORITIES_GUIDE_SCHEMA, temperature=0.6)
         if parsed:
             sugg = []
             for s in parsed.get("suggestions") or []:
@@ -1108,14 +1269,33 @@ class GuidedAdvisor:
             {},
         )
 
-    # Step 6 — Decide
+    # Step 6 — Decide (single combined pass: blind spots + rationale/next-step + pre-commit safeguards)
     def decide(self, bundle: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, int]]:
         analysis = evaluate_decision(bundle)
         rankings = analysis.get("rankings") or []
+        active_opts = [o for o in (bundle.get("options") or []) if o.get("status", "active") == "active"]
+        leader_id = str(
+            bundle.get("chosen_option_id")
+            or analysis.get("leader_id")
+            or (rankings[0]["option_id"] if rankings else "")
+            or (active_opts[0]["id"] if active_opts else "")
+        )
+        leader_title = next(
+            (str(o.get("title") or "") for o in active_opts if o["id"] == leader_id),
+            rankings[0]["title"] if rankings else "",
+        )
         lines = [
-            "Step 6 of a guided decision: deciding.",
-            "Write a short observation on where the comparison landed and what would have to be true for a different option to win.",
-            "Then list 1-3 neutral 'have you thought of' items: blind spots, an unknown worth a 15-minute check, or a cheap way to test before fully committing.",
+            "Step 6 of a guided decision: pre-commit review and drafting.",
+            f"Leading option: “{leader_title or bundle.get('title') or 'this choice'}”",
+            "In one coherent pass, provide:",
+            "- observation: 1-2 neutral sentences on where the comparison landed and what would have to be true for a different option to win.",
+            "- considerations: 1-3 neutral 'have you thought of' blind spots, unknowns, or cheap tests before committing.",
+            "- decision_reason: 2 concise plain-English sentences explaining why the leading option best fits the ranked priorities (first-person neutral or second-person, direct and non-corny).",
+            "- first_step: one concrete ~10-15 minute first action specific to this decision.",
+            "- pivot_trigger: one concrete, observable condition under which the user should reconsider or change course.",
+            "- premortem: one realistic sentence describing the most likely way this choice could fail in 6 months.",
+            "- mitigation: one concrete safeguard or exit plan that limits downside.",
+            "- info_check: one specific fact, policy, or number worth checking in 15 minutes before committing.",
             "",
             *_decision_context(bundle),
         ]
@@ -1132,7 +1312,7 @@ class GuidedAdvisor:
         weights = sorted(bundle.get("criteria") or [], key=lambda c: -int(c.get("weight") or 3))
         if weights:
             lines.append("Priority order after ranking: " + ", ".join(c["name"] for c in weights))
-        parsed, usage = self._ask(lines, DECIDE_GUIDE_SCHEMA)
+        parsed, usage = self._ask(lines, DECIDE_GUIDE_SCHEMA, temperature=0.6)
         if parsed:
             cons = []
             for c in parsed.get("considerations") or []:
@@ -1148,14 +1328,23 @@ class GuidedAdvisor:
                         }
                     )
             return (
-                {"observation": _clip(parsed.get("observation"), 400), "considerations": cons[:3]},
+                {
+                    "observation": _clip(parsed.get("observation"), 400),
+                    "considerations": cons[:3],
+                    "drafted_for_option_id": leader_id,
+                    "decision_reason": _clip(parsed.get("decision_reason"), 800),
+                    "first_step": _clip(parsed.get("first_step"), 300),
+                    "pivot_trigger": _clip(parsed.get("pivot_trigger"), 300),
+                    "premortem": _clip(parsed.get("premortem"), 400),
+                    "mitigation": _clip(parsed.get("mitigation"), 300),
+                    "info_check": _clip(parsed.get("info_check"), 300),
+                },
                 "gemini",
                 usage,
             )
-        leader = rankings[0]["title"] if rankings else ""
         obs = (
-            f"“{leader}” comes out ahead on the priorities as you ranked them."
-            if leader
+            f"“{leader_title}” comes out ahead on the priorities as you ranked them."
+            if leader_title
             else "Pick the option that best fits the priorities you ranked."
         )
         return (
@@ -1167,6 +1356,17 @@ class GuidedAdvisor:
                         "kind": "unknown",
                     }
                 ],
+                "drafted_for_option_id": leader_id,
+                "decision_reason": (
+                    f"Choosing “{leader_title}” aligns best with the priorities ranked highest right now."
+                    if leader_title
+                    else ""
+                ),
+                "first_step": "Spend 10 minutes writing down or scheduling the first concrete action.",
+                "pivot_trigger": "Reconsider if key assumptions don't hold by the check-in date.",
+                "premortem": "Time, cost, or day-to-day follow-through turns out harder than expected.",
+                "mitigation": "Set a concrete checkpoint date to review progress before locking in further.",
+                "info_check": "Verify the single biggest deadline, cost, or policy detail before committing.",
             },
             "fallback",
             {},

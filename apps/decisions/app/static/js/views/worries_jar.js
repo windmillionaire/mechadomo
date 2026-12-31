@@ -1,8 +1,8 @@
-/* Decisions — Worries Jar: Tactile Index-Card Parking Lot & Blind-Spot Capture */
+/* Decisions — Worries Jar Modal: Parking Lot & Blind-Spot Capture */
 
-import { ariaNotify, showToast, tbIcon } from "toolbox-ui";
+import { ariaNotify, closeDialog, openDialog, showToast, tbIcon } from "toolbox-ui";
 import { api, refreshDecisions, setCurrentBundle } from "../api.js";
-import { $, makeForm, makeInput, makeUiIcon, setCountBadge } from "../dom.js";
+import { $, makeDisclosureSummary, makeForm, makeInput, setCountBadge } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 /** @type {Record<string, { label: string, badgeClass: string }>} */
@@ -38,17 +38,13 @@ function applyParkedBundle(decId, data) {
 }
 
 /**
- * Sync the header Worries Jar toggle button and live open-count badge.
+ * Sync the header Worries Jar button and live open-count badge.
  * @param {any} dec
  */
 export function syncWorriesJarHeader(dec) {
-  const btn = $("dec-worries-jar-btn");
   const countEl = $("dec-worries-count");
-  if (!btn || !countEl) return;
+  if (!countEl) return;
   if (!dec) {
-    btn.setAttribute("aria-expanded", "false");
-    btn.classList.remove("btn-jar-active");
-    btn.classList.add("btn-secondary");
     setCountBadge(countEl, 0);
     countEl.hidden = true;
     return;
@@ -56,9 +52,45 @@ export function syncWorriesJarHeader(dec) {
   const openCount = (dec.parked || []).filter((p) => !p.resolved).length;
   setCountBadge(countEl, openCount);
   countEl.hidden = openCount === 0;
-  btn.setAttribute("aria-expanded", String(Boolean(state.worriesJarOpen)));
-  btn.classList.toggle("btn-jar-active", Boolean(state.worriesJarOpen));
-  btn.classList.toggle("btn-secondary", !state.worriesJarOpen);
+}
+
+/**
+ * Wire the native Worries Jar <dialog> close lifecycle.
+ */
+export function initWorriesJarDialog() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
+  if (!dlg) return;
+  dlg.addEventListener("close", () => {
+    dlg.returnValue = "";
+    state.worriesJarOpen = false;
+    syncWorriesJarHeader(state.currentDecision);
+  });
+}
+
+/**
+ * Open the Worries Jar modal for the active decision.
+ * @param {any} dec
+ */
+export function openWorriesJarDialog(dec) {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
+  if (!dlg || !dec) return;
+  state.worriesJarOpen = true;
+  renderWorriesJarBody(dec, { force: true });
+  openDialog(dlg, { initialFocus: `#jar-input-${dec.id}` });
+}
+
+/**
+ * Close the Worries Jar modal if open and clear its contents.
+ */
+export function closeWorriesJarDialog() {
+  state.worriesJarOpen = false;
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
+  if (dlg?.open) closeDialog(dlg);
+  const formSlot = $("worries-jar-form-slot");
+  if (formSlot) formSlot.replaceChildren();
+  const body = $("worries-jar-body");
+  if (body) body.replaceChildren();
+  syncWorriesJarHeader(state.currentDecision);
 }
 
 /**
@@ -76,8 +108,6 @@ export async function parkThoughtFromGuide(dec, item) {
       body: { kind, text },
     });
     applyParkedBundle(dec.id, data);
-    state.worriesJarOpen = true;
-    state.worriesJarFilter = "open";
     refreshDecisions().catch(() => {});
     appHooks.renderWorkbench();
     ariaNotify("Parked thought added to Worries Jar.");
@@ -88,74 +118,166 @@ export async function parkThoughtFromGuide(dec, item) {
 }
 
 /**
- * Render the inline Worries Jar parking-lot tray directly beneath the decision header.
- * @param {HTMLElement | null} slot
+ * Build a single parked thought slip card.
  * @param {any} dec
+ * @param {any} slip
+ * @returns {HTMLElement}
  */
-export function renderWorriesJarTray(slot, dec) {
-  if (!slot) return;
-  syncWorriesJarHeader(dec);
-  if (!dec || !state.worriesJarOpen) {
-    slot.hidden = true;
-    slot.replaceChildren();
-    return;
+function buildWorrySlipCard(dec, slip) {
+  const meta = PARKED_KIND_META[slip.kind] || PARKED_KIND_META.worry;
+  const card = document.createElement("article");
+  card.className = `worry-slip${slip.resolved ? " settled" : ""}`;
+
+  const textEl = document.createElement("p");
+  textEl.className = "slip-text";
+  textEl.textContent = slip.text;
+
+  const metaRow = document.createElement("div");
+  metaRow.className = "slip-meta";
+  const badge = document.createElement("span");
+  badge.className = `badge ${meta.badgeClass}`;
+  const dot = document.createElement("span");
+  dot.className = "badge-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const badgeTxt = document.createElement("span");
+  badgeTxt.textContent = meta.label;
+  badge.append(dot, badgeTxt);
+  metaRow.append(badge);
+
+  const foot = document.createElement("div");
+  foot.className = "slip-foot";
+
+  const actions = document.createElement("div");
+  actions.className = "slip-foot-actions";
+
+  const settleBtn = document.createElement("button");
+  settleBtn.type = "button";
+  settleBtn.className = "btn btn-secondary btn-sm";
+  const settleSpan = document.createElement("span");
+  settleSpan.textContent = slip.resolved ? "Reopen" : "Mark settled";
+  settleBtn.append(settleSpan);
+  settleBtn.addEventListener("click", async () => {
+    settleBtn.disabled = true;
+    try {
+      const data = await api(
+        `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
+        { method: "PATCH", body: { resolved: !slip.resolved } },
+      );
+      applyParkedBundle(dec.id, data);
+      refreshDecisions().catch(() => {});
+      renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
+      ariaNotify(slip.resolved ? "Slip reopened." : "Slip marked settled.");
+    } catch (err) {
+      settleBtn.disabled = false;
+      showToast(err.message || "Could not update slip.");
+    }
+  });
+  actions.append(settleBtn);
+
+  if (!slip.resolved) {
+    const promoteBtn = document.createElement("button");
+    promoteBtn.type = "button";
+    promoteBtn.className = "btn btn-secondary btn-sm";
+    const promSpan = document.createElement("span");
+    promSpan.textContent = "Priority";
+    promoteBtn.append(tbIcon("plus", "sm"), promSpan);
+    promoteBtn.title = "Promote to priority";
+    promoteBtn.addEventListener("click", async () => {
+      promoteBtn.disabled = true;
+      try {
+        const cur = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
+        const critName = derivePriorityNameFromSlip(slip.text);
+        const alreadyExists = (cur.criteria || []).some(
+          (c) => String(c.name || "").trim().toLowerCase() === critName.toLowerCase(),
+        );
+        let latestData = null;
+        if (!alreadyExists) {
+          latestData = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria`, {
+            method: "POST",
+            body: {
+              name: critName,
+              description: slip.text.length > critName.length ? slip.text.slice(0, 300) : "",
+              weight: cur.mode === "guided" ? 4 : 3,
+              is_dealbreaker: slip.kind === "constraint",
+            },
+          });
+        }
+        latestData = await api(
+          `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
+          { method: "PATCH", body: { resolved: true } },
+        );
+        applyParkedBundle(dec.id, latestData);
+        refreshDecisions().catch(() => {});
+        appHooks.renderWorkbench();
+        showToast(
+          alreadyExists
+            ? "Already in Priorities — slip settled."
+            : `Promoted "${critName}" to Priorities.`,
+        );
+      } catch (err) {
+        promoteBtn.disabled = false;
+        showToast(err.message || "Could not promote slip.");
+      }
+    });
+    actions.append(promoteBtn);
   }
 
-  slot.hidden = false;
-  slot.replaceChildren();
+  const rmBtn = document.createElement("button");
+  rmBtn.type = "button";
+  rmBtn.className = "btn btn-danger-ghost btn-sm";
+  rmBtn.setAttribute("aria-label", `Delete parked ${meta.label.toLowerCase()}: ${slip.text}`);
+  const rmSpan = document.createElement("span");
+  rmSpan.textContent = "Delete";
+  rmBtn.append(rmSpan);
+  rmBtn.addEventListener("click", async () => {
+    rmBtn.disabled = true;
+    try {
+      const data = await api(
+        `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
+        { method: "DELETE" },
+      );
+      applyParkedBundle(dec.id, data);
+      refreshDecisions().catch(() => {});
+      renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
+      ariaNotify("Removed parked slip.");
+    } catch (err) {
+      rmBtn.disabled = false;
+      showToast(err.message || "Could not remove slip.");
+    }
+  });
+
+  foot.append(actions, rmBtn);
+  card.append(textEl, metaRow, foot);
+  return card;
+}
+
+/**
+ * Render the Worries Jar modal form & slips when open and keep the header badge synced.
+ * @param {any} dec
+ * @param {{ force?: boolean }} [opts]
+ */
+export function renderWorriesJarBody(dec, { force = false } = {}) {
+  const formSlot = $("worries-jar-form-slot");
+  const body = $("worries-jar-body");
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
+  syncWorriesJarHeader(dec);
+  if (!dec) {
+    if (dlg?.open) closeDialog(dlg);
+    if (formSlot) formSlot.replaceChildren();
+    if (body) body.replaceChildren();
+    state.worriesJarOpen = false;
+    return;
+  }
+  if (!formSlot || !body || (!force && !dlg?.open && !state.worriesJarOpen)) return;
+
+  formSlot.replaceChildren();
+  body.replaceChildren();
 
   const items = Array.isArray(dec.parked) ? dec.parked : [];
   const openItems = items.filter((p) => !p.resolved);
   const settledItems = items.filter((p) => p.resolved);
 
-  const tray = document.createElement("div");
-  tray.className = "jar-tray";
-
-  // Header & Filter Chips
-  const head = document.createElement("div");
-  head.className = "jar-head";
-
-  const headCopy = document.createElement("div");
-  const eyebrow = document.createElement("span");
-  eyebrow.className = "eyebrow";
-  eyebrow.textContent = "Worries Jar";
-  const sub = document.createElement("p");
-  sub.className = "muted tiny";
-  sub.textContent = "Park worries, unknowns, or constraints without leaving this step.";
-  headCopy.append(eyebrow, sub);
-
-  const filters = document.createElement("div");
-  filters.className = "tb-chip-bar";
-  filters.setAttribute("role", "group");
-  filters.setAttribute("aria-label", "Filter parked thoughts");
-
-  /** @type {Array<[string, string]>} */
-  const filterDefs = [
-    ["open", `Open (${openItems.length})`],
-    ["worry", "Worry"],
-    ["unknown", "Unknown"],
-    ["constraint", "Constraint"],
-    ["settled", `Settled (${settledItems.length})`],
-  ];
-  for (const [fKey, fLabel] of filterDefs) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "tb-chip";
-    chip.dataset.jarFilter = fKey;
-    chip.setAttribute("aria-pressed", String(state.worriesJarFilter === fKey));
-    const sp = document.createElement("span");
-    sp.textContent = fLabel;
-    chip.append(sp);
-    chip.addEventListener("click", () => {
-      state.worriesJarFilter = fKey;
-      renderWorriesJarTray(slot, state.currentDecision || dec);
-    });
-    filters.append(chip);
-  }
-  head.append(headCopy, filters);
-  tray.append(head);
-
-  // Quick-drop 1-line form (kind segmented control + text input + Park)
+  // Quick-drop form pinned at the top (no modal header or outer box border)
   const form = makeForm("jar-add-form");
   const kindSeg = document.createElement("div");
   kindSeg.className = "tb-segmented";
@@ -210,163 +332,54 @@ export function renderWorriesJarTray(slot, dec) {
         body: { kind: state.worriesJarKind || "worry", text: val },
       });
       applyParkedBundle(dec.id, data);
-      if (state.worriesJarFilter === "settled") {
-        state.worriesJarFilter = "open";
-      }
       refreshDecisions().catch(() => {});
-      renderWorriesJarTray(slot, state.currentDecision || data.decision);
+      renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
+      if (window.matchMedia?.("(pointer: fine)")?.matches) {
+        $(`jar-input-${dec.id}`)?.focus();
+      }
       ariaNotify("Parked in Worries Jar.");
     } catch (err) {
       submitBtn.disabled = false;
       showToast(err.message || "Could not park thought.");
     }
   });
-  tray.append(form);
+  formSlot.append(form);
 
-  // Filtered index-card slips
-  const visible = items.filter((p) => {
-    if (state.worriesJarFilter === "open") return !p.resolved;
-    if (state.worriesJarFilter === "settled") return Boolean(p.resolved);
-    return !p.resolved && p.kind === state.worriesJarFilter;
-  });
-
-  if (visible.length === 0) {
+  if (openItems.length === 0 && settledItems.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted tiny jar-empty";
-    empty.textContent =
-      state.worriesJarFilter === "settled"
-        ? "No settled items yet."
-        : "No parked items in this view.";
-    tray.append(empty);
-  } else {
-    const grid = document.createElement("div");
-    grid.className = "slips-grid";
-
-    for (const slip of visible) {
-      const meta = PARKED_KIND_META[slip.kind] || PARKED_KIND_META.worry;
-      const card = document.createElement("article");
-      card.className = `worry-slip${slip.resolved ? " settled" : ""}`;
-
-      const top = document.createElement("div");
-      top.className = "slip-top";
-
-      const badge = document.createElement("span");
-      badge.className = `badge ${meta.badgeClass}`;
-      const dot = document.createElement("span");
-      dot.className = "badge-dot";
-      dot.setAttribute("aria-hidden", "true");
-      const badgeTxt = document.createElement("span");
-      badgeTxt.textContent = meta.label;
-      badge.append(dot, badgeTxt);
-
-      const rmBtn = document.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "btn-icon btn-icon-danger";
-      rmBtn.setAttribute("aria-label", `Remove parked ${meta.label.toLowerCase()}: ${slip.text}`);
-      rmBtn.title = "Remove slip";
-      rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
-      rmBtn.addEventListener("click", async () => {
-        rmBtn.disabled = true;
-        try {
-          const data = await api(
-            `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
-            { method: "DELETE" },
-          );
-          applyParkedBundle(dec.id, data);
-          refreshDecisions().catch(() => {});
-          renderWorriesJarTray(slot, state.currentDecision || data.decision);
-          ariaNotify("Removed parked slip.");
-        } catch (err) {
-          rmBtn.disabled = false;
-          showToast(err.message || "Could not remove slip.");
-        }
-      });
-      top.append(badge, rmBtn);
-
-      const textEl = document.createElement("p");
-      textEl.className = "slip-text";
-      textEl.textContent = slip.text;
-
-      const foot = document.createElement("div");
-      foot.className = "slip-foot";
-
-      const settleBtn = document.createElement("button");
-      settleBtn.type = "button";
-      settleBtn.className = "btn btn-secondary btn-sm";
-      const settleSpan = document.createElement("span");
-      settleSpan.textContent = slip.resolved ? "Reopen" : "Mark settled";
-      settleBtn.append(settleSpan);
-      settleBtn.addEventListener("click", async () => {
-        settleBtn.disabled = true;
-        try {
-          const data = await api(
-            `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
-            { method: "PATCH", body: { resolved: !slip.resolved } },
-          );
-          applyParkedBundle(dec.id, data);
-          refreshDecisions().catch(() => {});
-          renderWorriesJarTray(slot, state.currentDecision || data.decision);
-          ariaNotify(slip.resolved ? "Slip reopened." : "Slip marked settled.");
-        } catch (err) {
-          settleBtn.disabled = false;
-          showToast(err.message || "Could not update slip.");
-        }
-      });
-      foot.append(settleBtn);
-
-      if (!slip.resolved) {
-        const promoteBtn = document.createElement("button");
-        promoteBtn.type = "button";
-        promoteBtn.className = "btn btn-ghost btn-sm";
-        const promSpan = document.createElement("span");
-        promSpan.textContent = "Promote to priority";
-        promoteBtn.append(promSpan);
-        promoteBtn.addEventListener("click", async () => {
-          promoteBtn.disabled = true;
-          try {
-            const cur = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
-            const critName = derivePriorityNameFromSlip(slip.text);
-            const alreadyExists = (cur.criteria || []).some(
-              (c) => String(c.name || "").trim().toLowerCase() === critName.toLowerCase(),
-            );
-            let latestData = null;
-            if (!alreadyExists) {
-              latestData = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria`, {
-                method: "POST",
-                body: {
-                  name: critName,
-                  description: slip.text.length > critName.length ? slip.text.slice(0, 300) : "",
-                  weight: cur.mode === "guided" ? 4 : 3,
-                  is_dealbreaker: slip.kind === "constraint",
-                },
-              });
-            }
-            latestData = await api(
-              `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
-              { method: "PATCH", body: { resolved: true } },
-            );
-            applyParkedBundle(dec.id, latestData);
-            refreshDecisions().catch(() => {});
-            appHooks.renderWorkbench();
-            showToast(
-              alreadyExists
-                ? "Already in Priorities — slip settled."
-                : `Promoted "${critName}" to Priorities.`,
-            );
-          } catch (err) {
-            promoteBtn.disabled = false;
-            showToast(err.message || "Could not promote slip.");
-          }
-        });
-        foot.append(promoteBtn);
-      }
-
-      card.append(top, textEl, foot);
-      grid.append(card);
-    }
-
-    tray.append(grid);
+    empty.textContent = "No parked items yet.";
+    body.append(empty);
+    return;
   }
 
-  slot.append(tray);
+  if (openItems.length > 0) {
+    const grid = document.createElement("div");
+    grid.className = "slips-grid";
+    for (const slip of openItems) {
+      grid.append(buildWorrySlipCard(dec, slip));
+    }
+    body.append(grid);
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "muted tiny jar-empty";
+    empty.textContent = "No open items.";
+    body.append(empty);
+  }
+
+  if (settledItems.length > 0) {
+    const settledDet = document.createElement("details");
+    settledDet.className = "tb-disclosure jar-settled-disclosure";
+    const settledSum = makeDisclosureSummary(`Settled (${settledItems.length})`);
+    const settledBody = document.createElement("div");
+    settledBody.className = "disclosure-body";
+    const settledGrid = document.createElement("div");
+    settledGrid.className = "slips-grid";
+    for (const slip of settledItems) {
+      settledGrid.append(buildWorrySlipCard(dec, slip));
+    }
+    settledBody.append(settledGrid);
+    settledDet.append(settledSum, settledBody);
+    body.append(settledDet);
+  }
 }

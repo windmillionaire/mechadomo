@@ -196,26 +196,36 @@ function wirePagehideFlush() {
 export function flushPendingUndoCommits({ keepalive = true } = {}) {
   const entries = Array.from(_pendingCommits.entries());
   _pendingCommits.clear();
+  const isUnload = Boolean(keepalive);
   for (const [, entry] of entries) {
     entry.cancelTimer();
     entry.dismissEl();
-    if (entry.keepaliveUrl) {
+    const runOnCommit = () => {
+      if (typeof entry.onCommit !== "function") return;
       try {
-        fetch(entry.keepaliveUrl, {
+        entry.onCommit({ keepalive: isUnload });
+      } catch {
+        // ignore callback errors during unload
+      }
+    };
+    if (entry.keepaliveUrl) {
+      let req = null;
+      try {
+        req = fetch(entry.keepaliveUrl, {
           method: entry.keepaliveMethod || "DELETE",
           credentials: "same-origin",
-          keepalive: Boolean(keepalive),
+          keepalive: isUnload,
         }).catch(() => undefined);
       } catch {
         // ignore network errors during unload
       }
-    }
-    if (typeof entry.onCommit === "function") {
-      try {
-        entry.onCommit({ keepalive: Boolean(keepalive) });
-      } catch {
-        // ignore callback errors during unload
+      if (!isUnload && req) {
+        req.finally(runOnCommit);
+      } else {
+        runOnCommit();
       }
+    } else {
+      runOnCommit();
     }
   }
 }
@@ -338,14 +348,20 @@ export function showToast(
     if (fromManualClose) restoreFocusIfNeeded();
     removeEl();
 
+    const runCommit = () => {
+      if (typeof onCommit === "function") onCommit({ manual: fromManualClose });
+    };
     if (keepaliveUrl) {
       fetch(keepaliveUrl, {
         method: keepaliveMethod || "DELETE",
         credentials: "same-origin",
         keepalive: true,
-      }).catch(() => undefined);
+      })
+        .catch(() => undefined)
+        .finally(runCommit);
+    } else {
+      runCommit();
     }
-    if (typeof onCommit === "function") onCommit({ manual: fromManualClose });
     if (typeof onDismiss === "function") onDismiss({ undone: false, manual: fromManualClose });
   };
 

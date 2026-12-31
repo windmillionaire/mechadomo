@@ -184,6 +184,10 @@ class OptionCreateRequest(BaseModel):
     cons: list[str] = Field(default_factory=list)
 
 
+class OptionRefineRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class OptionPatchRequest(BaseModel):
     title: str | None = None
     summary: str | None = None
@@ -207,6 +211,10 @@ class CriterionPatchRequest(BaseModel):
     weight: int | None = None
     is_dealbreaker: bool | None = None
     clear_scores: bool = False
+
+
+class PriorityRefineRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
 
 
 class PairwiseWeightsRequest(BaseModel):

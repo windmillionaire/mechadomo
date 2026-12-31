@@ -26,9 +26,11 @@ from app.routes.schemas import (
     GenerateScoresRequest,
     OptionCreateRequest,
     OptionPatchRequest,
+    OptionRefineRequest,
     PairwiseWeightsRequest,
     ParkedCreateRequest,
     ParkedPatchRequest,
+    PriorityRefineRequest,
     ScoreUpsertRequest,
 )
 
@@ -91,6 +93,80 @@ def generate_options(
     updated = db.get_decision_bundle(uid, decision_id)
     assert updated is not None
     return {"generated": created, "source": source, **bundle_response(updated)}
+
+
+@router.post("/api/decisions/{decision_id}/options/refine")
+def refine_and_create_option(
+    request: Request,
+    decision_id: str,
+    req: OptionRefineRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    cfg = get_settings(request)
+    guide = get_guided_advisor(request)
+    uid = user["id"]
+    check_usage_limits(db, cfg, user, "api_key")
+    bundle = db.get_decision_bundle(uid, decision_id)
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    refined, source, usage = guide.refine_option(ai_context_bundle(bundle), req.text)
+    record_guide_usage(db, uid, "refine_option", usage, guide)
+    try:
+        opt = db.add_option(
+            uid,
+            decision_id,
+            title=refined["title"],
+            summary=refined.get("summary", ""),
+            pros=refined.get("pros", []),
+            cons=refined.get("cons", []),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not opt:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    updated = db.get_decision_bundle(uid, decision_id)
+    assert updated is not None
+    return {"option": opt, "source": source, **bundle_response(updated)}
+
+
+@router.post("/api/decisions/{decision_id}/options/{option_id}/refine")
+def refine_existing_option(
+    request: Request,
+    decision_id: str,
+    option_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    cfg = get_settings(request)
+    guide = get_guided_advisor(request)
+    uid = user["id"]
+    check_usage_limits(db, cfg, user, "api_key")
+    bundle = db.get_decision_bundle(uid, decision_id)
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    target = next((o for o in (bundle.get("options") or []) if o["id"] == option_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Option not found.")
+    raw_parts = [str(target.get("title") or "").strip()]
+    if target.get("summary"):
+        raw_parts.append(str(target["summary"]).strip())
+    refined, source, usage = guide.refine_option(ai_context_bundle(bundle), " — ".join(raw_parts))
+    record_guide_usage(db, uid, "refine_option", usage, guide)
+    patch: dict[str, Any] = {
+        "title": refined["title"],
+        "summary": refined.get("summary", ""),
+    }
+    if refined.get("pros") and not target.get("pros"):
+        patch["pros"] = refined["pros"]
+    if refined.get("cons") and not target.get("cons"):
+        patch["cons"] = refined["cons"]
+    opt = db.update_option(uid, decision_id, option_id, patch)
+    if not opt:
+        raise HTTPException(status_code=404, detail="Option not found.")
+    updated = db.get_decision_bundle(uid, decision_id)
+    assert updated is not None
+    return {"option": opt, "source": source, **bundle_response(updated)}
 
 
 @router.patch("/api/decisions/{decision_id}/options/{option_id}")
@@ -192,6 +268,41 @@ def create_criterion(
     bundle = db.get_decision_bundle(uid, decision_id)
     assert bundle is not None
     return {"criterion": crit, **bundle_response(bundle)}
+
+
+@router.post("/api/decisions/{decision_id}/criteria/refine")
+def refine_and_create_criterion(
+    request: Request,
+    decision_id: str,
+    req: PriorityRefineRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    cfg = get_settings(request)
+    guide = get_guided_advisor(request)
+    uid = user["id"]
+    check_usage_limits(db, cfg, user, "api_key")
+    bundle = db.get_decision_bundle(uid, decision_id)
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    refined, source, usage = guide.refine_priority(ai_context_bundle(bundle), req.text)
+    record_guide_usage(db, uid, "refine_priority", usage, guide)
+    try:
+        crit = db.add_criterion(
+            uid,
+            decision_id,
+            name=refined["name"],
+            description=refined.get("description", ""),
+            weight=4 if bundle.get("mode") == "guided" else 3,
+            is_dealbreaker=bool(refined.get("is_dealbreaker", False)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not crit:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    updated = db.get_decision_bundle(uid, decision_id)
+    assert updated is not None
+    return {"criterion": crit, "source": source, **bundle_response(updated)}
 
 
 @router.patch("/api/decisions/{decision_id}/criteria/{criterion_id}")

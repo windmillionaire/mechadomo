@@ -53,11 +53,16 @@ export function setCurrentBundle(decision, analysis) {
   const sameDecision = state.currentDecision?.id === decision.id;
   const savedSig = (decision.criteria || []).map((c) => `${c.id}:${Number(c.weight) || 3}`).join(",");
   if (!sameDecision) {
+    state.navigatingStep = false;
+    state.refiningOptionFor = "";
+    state.refiningOptionId = "";
+    state.refiningPriorityFor = "";
     state.editingOptionId = "";
     state.addingNoteFor = null;
     state.editingCriterionId = "";
     state.checkGridOpen = false;
     state.commitChosenManually = false;
+    state.commitDraftedForOptionId = "";
     state.criterionClarify.clear();
     state.worriesJarOpen = false;
     state.worriesJarFilter = "open";
@@ -91,11 +96,30 @@ export function setCurrentBundle(decision, analysis) {
     (prevChosenValid ? prevDraft.chosen_option_id : "") ||
     analysis?.leader_id ||
     (activeOpts[0] ? activeOpts[0].id : "");
+  const decideNote = decision.guided?.notes?.decide?.data;
+  const noteMatchesChoice =
+    Boolean(decideNote) &&
+    (!decideNote.drafted_for_option_id || decideNote.drafted_for_option_id === defaultChosen);
+  if (decideNote?.decision_reason && !state.commitDraftedForOptionId) {
+    state.commitDraftedForOptionId = decideNote.drafted_for_option_id || defaultChosen;
+  }
   state.commitDraft = {
     chosen_option_id: defaultChosen,
-    decision_reason: decision.decision_reason || prevDraft?.decision_reason || "",
-    first_step: decision.first_step || prevDraft?.first_step || "",
-    pivot_trigger: decision.pivot_trigger || prevDraft?.pivot_trigger || "",
+    decision_reason:
+      decision.decision_reason ||
+      prevDraft?.decision_reason ||
+      (noteMatchesChoice ? decideNote?.decision_reason : "") ||
+      "",
+    first_step:
+      decision.first_step ||
+      prevDraft?.first_step ||
+      (noteMatchesChoice ? decideNote?.first_step : "") ||
+      "",
+    pivot_trigger:
+      decision.pivot_trigger ||
+      prevDraft?.pivot_trigger ||
+      (noteMatchesChoice ? decideNote?.pivot_trigger : "") ||
+      "",
     confidence: decision.confidence || prevDraft?.confidence || 4,
     revisit_date: decision.revisit_date || prevDraft?.revisit_date || "",
   };
@@ -132,10 +156,12 @@ export async function openDecision(decisionId, { skipHash = false, overrideStep 
   try {
     const data = await api(`/api/decisions/${encodeURIComponent(decisionId)}`);
     setCurrentBundle(data.decision, data.analysis);
+    const maxStep = stepsForMode(state.currentDecision.mode).length;
     if (overrideStep !== null) {
-      const maxStep = stepsForMode(state.currentDecision.mode).length;
       const reached = maxStepReached(state.currentDecision);
       state.currentDecision.current_step = Math.max(1, Math.min(maxStep, reached, overrideStep));
+    } else if (state.currentDecision.status === "decided" || state.currentDecision.status === "archived") {
+      state.currentDecision.current_step = maxStep;
     }
     appHooks.setActiveTab("work", { skipHash: true });
     appHooks.renderWorkbench();
@@ -167,6 +193,81 @@ export async function generateOptionsForDecision(dec, { count = 4, silent = fals
   } finally {
     if (state.generatingOptionsFor === dec.id) {
       state.generatingOptionsFor = "";
+    }
+    appHooks.renderWorkbench();
+  }
+}
+
+export async function refineAndAddOption(dec, rawText) {
+  const clean = String(rawText || "").trim();
+  if (!dec || !clean || state.refiningOptionFor === dec.id) return false;
+  state.refiningOptionFor = dec.id;
+  appHooks.syncStepFooter();
+  try {
+    const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/refine`, {
+      method: "POST",
+      body: { text: clean },
+    });
+    if (state.currentDecision?.id === dec.id) {
+      const keepStep = state.currentDecision.current_step;
+      setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+    }
+    return true;
+  } catch (err) {
+    showToast(err.message || "Could not refine option.");
+    return false;
+  } finally {
+    if (state.refiningOptionFor === dec.id) {
+      state.refiningOptionFor = "";
+    }
+    appHooks.renderWorkbench();
+  }
+}
+
+export async function refineExistingOption(dec, optionId) {
+  if (!dec || !optionId || state.refiningOptionId === optionId) return;
+  state.refiningOptionId = optionId;
+  appHooks.renderWorkbench();
+  try {
+    const data = await api(
+      `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(optionId)}/refine`,
+      { method: "POST" },
+    );
+    if (state.currentDecision?.id === dec.id) {
+      const keepStep = state.currentDecision.current_step;
+      setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+    }
+  } catch (err) {
+    showToast(err.message || "Could not refine option.");
+  } finally {
+    if (state.refiningOptionId === optionId) {
+      state.refiningOptionId = "";
+    }
+    appHooks.renderWorkbench();
+  }
+}
+
+export async function refineAndAddPriority(dec, rawText) {
+  const clean = String(rawText || "").trim();
+  if (!dec || !clean || state.refiningPriorityFor === dec.id) return false;
+  state.refiningPriorityFor = dec.id;
+  appHooks.renderWorkbench();
+  try {
+    const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/refine`, {
+      method: "POST",
+      body: { text: clean },
+    });
+    if (state.currentDecision?.id === dec.id) {
+      const keepStep = state.currentDecision.current_step;
+      setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+    }
+    return true;
+  } catch (err) {
+    showToast(err.message || "Could not refine priority.");
+    return false;
+  } finally {
+    if (state.refiningPriorityFor === dec.id) {
+      state.refiningPriorityFor = "";
     }
     appHooks.renderWorkbench();
   }
@@ -242,9 +343,10 @@ export async function draftCommitForDecision(dec, { silent = false } = {}) {
       state.commitDraft.decision_reason = data.draft.decision_reason || state.commitDraft.decision_reason;
       state.commitDraft.first_step = data.draft.first_step || state.commitDraft.first_step;
       state.commitDraft.pivot_trigger = data.draft.pivot_trigger || state.commitDraft.pivot_trigger;
+      state.commitDraftedForOptionId = state.commitDraft.chosen_option_id || "";
     }
     if (!silent) {
-      showToast("Drafted a closing summary — edit anything you like, then commit.");
+      showToast("Drafted rationale and next step — edit anything you like.");
     }
   } catch (err) {
     if (!silent) showToast(err.message || "Could not draft closing summary.");
