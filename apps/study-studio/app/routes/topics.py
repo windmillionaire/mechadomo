@@ -14,7 +14,15 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 
 from app.config import Settings
 from app.db import Database, utc_now
-from app.prompts import DEFAULT_STUDY_LEVEL, STUDY_LEVELS, ensure_topic_workspace, normalize_study_level
+from app.practice_tests import collect_topic_mistakes, is_valid_practice_test_slug
+from app.prompts import (
+    DEFAULT_STUDY_LEVEL,
+    DEFAULT_TUTOR_MODE,
+    STUDY_LEVELS,
+    ensure_topic_workspace,
+    normalize_study_level,
+    normalize_tutor_mode,
+)
 from app.routes.deps import (
     check_member_budget,
     default_model_for,
@@ -240,6 +248,7 @@ def create_topic(
     default_effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
     user_default_level = normalize_study_level(user.get("default_level"))
     level = normalize_study_level(body.level, default=user_default_level) if body.level else user_default_level
+    tutor_mode = normalize_tutor_mode(body.tutor_mode, default=DEFAULT_TUTOR_MODE) if body.tutor_mode else DEFAULT_TUTOR_MODE
     resolved_title = body.title.strip() or infer_topic_title(body.prompt, body.filenames)
     topic = db.create_topic(
         user_id=user["id"],
@@ -248,6 +257,7 @@ def create_topic(
         model=body.model or default_model,
         effort=body.effort or default_effort,
         level=level,
+        tutor_mode=tutor_mode,
     )
     db.set_user_default_level(user["id"], level)
     ensure_topic_workspace(
@@ -257,6 +267,7 @@ def create_topic(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic["level"],
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
     return {"topic": topic}
 
@@ -281,13 +292,16 @@ def get_topic_detail(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
     artifact_token = artifact_signer.sign_artifact_scope(user["id"], topic_id)
+    mistakes_data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
     return {
         "topic": topic,
         "turns": db.list_turns(topic_id),
         "uploads": db.list_uploads(topic_id),
         "artifacts": discover_artifacts(topic_dir),
+        "mistakes_summary": mistakes_data["summary"],
         "artifact_token": artifact_token,
         "artifact_origin": cfg.artifact_origin,
         "running": agent_runner.is_running(topic_id),
@@ -304,6 +318,7 @@ def patch_topic(
     cfg = get_settings(request)
     db = get_db(request)
     normalized_level = normalize_study_level(body.level) if body.level is not None else None
+    normalized_tutor_mode = normalize_tutor_mode(body.tutor_mode) if body.tutor_mode is not None else None
     topic = db.update_topic(
         topic_id,
         user["id"],
@@ -312,6 +327,7 @@ def patch_topic(
         model=body.model,
         effort=body.effort,
         level=normalized_level,
+        tutor_mode=normalized_tutor_mode,
     )
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found.")
@@ -324,6 +340,7 @@ def patch_topic(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
     return {"topic": topic}
 
@@ -375,10 +392,19 @@ def delete_artifact(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
     if not delete_topic_artifact(topic_dir, slug, require_practice_test=False):
         raise HTTPException(status_code=404, detail="Artifact not found.")
-    return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
+    if is_valid_practice_test_slug(slug):
+        db.delete_mistake_notes_for_test(topic_id, slug)
+    mistakes_summary = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))["summary"]
+    return {
+        "ok": True,
+        "slug": slug,
+        "artifacts": discover_artifacts(topic_dir),
+        "mistakes_summary": mistakes_summary,
+    }
 
 
 @router.get("/api/topics/{topic_id}/export")

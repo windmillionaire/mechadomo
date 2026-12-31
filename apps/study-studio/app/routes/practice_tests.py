@@ -11,19 +11,29 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from app.db import VALID_MISTAKE_CAUSES, VALID_MISTAKE_STATUSES
 from app.practice_tests import (
     build_generate_test_prompts,
     build_grade_test_prompts,
+    collect_topic_mistakes,
+    create_mistakes_drill_test,
     create_retake_test,
+    extract_cleared_mistake_sources,
     finalize_generated_test,
     finalize_graded_test,
+    find_graded_mistake_question,
     is_valid_practice_test_slug,
     list_prior_test_paths,
     load_test_and_submission,
     next_practice_test_slug,
     save_submission_and_mark_grading,
 )
-from app.prompts import DEFAULT_STUDY_LEVEL, ensure_topic_workspace, normalize_study_level
+from app.prompts import (
+    DEFAULT_STUDY_LEVEL,
+    DEFAULT_TUTOR_MODE,
+    ensure_topic_workspace,
+    normalize_study_level,
+)
 from app.routes.deps import (
     check_member_budget,
     delete_topic_artifact,
@@ -36,7 +46,9 @@ from app.routes.deps import (
     resolve_model,
 )
 from app.routes.schemas import (
+    MistakeNoteUpdateRequest,
     PracticeTestCreateRequest,
+    PracticeTestMistakeDrillRequest,
     PracticeTestRetakeRequest,
     PracticeTestSubmitRequest,
 )
@@ -65,10 +77,18 @@ def delete_practice_test(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
     if not delete_topic_artifact(topic_dir, slug, require_practice_test=True):
         raise HTTPException(status_code=404, detail="Practice test not found.")
-    return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
+    db.delete_mistake_notes_for_test(topic_id, slug)
+    mistakes_summary = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))["summary"]
+    return {
+        "ok": True,
+        "slug": slug,
+        "artifacts": discover_artifacts(topic_dir),
+        "mistakes_summary": mistakes_summary,
+    }
 
 
 @router.post("/api/topics/{topic_id}/tests/generate")
@@ -104,6 +124,7 @@ async def generate_practice_test(
             topic_title=topic["title"],
             topic_description=topic["description"],
             topic_level=topic_level,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
         )
 
         slug, test_number = next_practice_test_slug(topic_dir)
@@ -206,6 +227,7 @@ def retake_practice_test(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
 
     try:
@@ -263,6 +285,7 @@ async def submit_practice_test(
             topic_title=topic["title"],
             topic_description=topic["description"],
             topic_level=topic_level,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
         )
 
         known_files = {u["filename"] for u in db.list_uploads(topic_id)}
@@ -329,6 +352,10 @@ async def submit_practice_test(
 
     def _finalize() -> str | None:
         meta = finalize_graded_test(topic_dir, slug)
+        if meta is not None and meta.get("test_meta", {}).get("status") == "graded":
+            cleared_sources = extract_cleared_mistake_sources(topic_dir, slug)
+            if cleared_sources:
+                db.auto_clear_mistakes(topic_id, cleared_sources, cleared_by_slug=slug)
         return f"artifacts/{slug}/index.html" if meta is not None else None
 
     return await stream_topic_turn(
@@ -347,3 +374,166 @@ async def submit_practice_test(
         on_complete=_finalize,
         user_suite_notes=user_suite_notes,
     )
+
+
+@router.get("/api/topics/{topic_id}/mistakes")
+def list_topic_mistakes(
+    request: Request,
+    topic_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    topic_dir = ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+    )
+    data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+    return {"topic_id": topic_id, **data}
+
+
+@router.patch("/api/topics/{topic_id}/mistakes/{slug}/{question_id}")
+def patch_topic_mistake(
+    request: Request,
+    topic_id: str,
+    slug: str,
+    question_id: str,
+    body: MistakeNoteUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+
+    if not is_valid_practice_test_slug(slug):
+        raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
+    clean_qid = (question_id or "").strip()
+    if not clean_qid or len(clean_qid) > 64 or "/" in clean_qid or ".." in clean_qid:
+        raise HTTPException(status_code=400, detail="Invalid question identifier.")
+
+    clean_cause: str | None = None
+    if body.cause is not None:
+        clean_cause = body.cause.strip().lower()
+        if clean_cause not in VALID_MISTAKE_CAUSES:
+            raise HTTPException(status_code=400, detail="Invalid mistake cause.")
+
+    clean_status: str | None = None
+    if body.status is not None:
+        clean_status = body.status.strip().lower()
+        if clean_status not in VALID_MISTAKE_STATUSES:
+            raise HTTPException(status_code=400, detail="Invalid mistake status.")
+
+    clean_note: str | None = None
+    if body.prevention_note is not None:
+        clean_note = " ".join(body.prevention_note.split()).strip()[:300]
+
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    topic_dir = ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+    )
+    if find_graded_mistake_question(topic_dir, slug, clean_qid) is None:
+        raise HTTPException(status_code=404, detail="Graded practice test question not found.")
+
+    note = db.upsert_mistake_note(
+        topic_id,
+        slug,
+        clean_qid,
+        cause=clean_cause,
+        prevention_note=clean_note,
+        status=clean_status,
+    )
+    data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+    matched = next(
+        (m for m in data["mistakes"] if m["test_slug"] == slug and m["question_id"] == clean_qid),
+        None,
+    )
+    return {
+        "note": note,
+        "mistake": matched,
+        "summary": data["summary"],
+    }
+
+
+@router.post("/api/topics/{topic_id}/tests/retake-mistakes")
+def retake_topic_mistakes(
+    request: Request,
+    topic_id: str,
+    body: PracticeTestMistakeDrillRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    artifact_signer = get_artifact_signer(request)
+
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    topic_dir = ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+    )
+
+    clean_cause = (body.cause or "").strip().lower()
+    if clean_cause and clean_cause not in VALID_MISTAKE_CAUSES and clean_cause != "unclassified":
+        raise HTTPException(status_code=400, detail="Invalid mistake cause filter.")
+
+    data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+    open_mistakes = [m for m in data["mistakes"] if m["status"] == "open"]
+
+    selected_pairs: list[tuple[str, str]]
+    if body.items:
+        allowed_open = {(m["test_slug"], m["question_id"]) for m in open_mistakes}
+        selected_pairs = []
+        for ref in body.items:
+            pair = (ref.test_slug.strip(), ref.question_id.strip())
+            if pair in allowed_open:
+                selected_pairs.append(pair)
+    else:
+        if clean_cause == "unclassified":
+            pool = [m for m in open_mistakes if not m["cause"]]
+        elif clean_cause:
+            pool = [m for m in open_mistakes if m["cause"] == clean_cause]
+        else:
+            pool = open_mistakes
+        selected_pairs = [(m["test_slug"], m["question_id"]) for m in pool]
+
+    try:
+        new_slug, meta, source_refs = create_mistakes_drill_test(
+            topic_dir,
+            selected_pairs,
+            cause_filter="" if clean_cause == "unclassified" else clean_cause,
+            limit=body.limit,
+        )
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "slug": new_slug,
+        "path": f"artifacts/{new_slug}/index.html",
+        "title": meta["title"],
+        "question_count": meta["test_meta"]["question_count"],
+        "source_mistakes": source_refs,
+        "artifacts": discover_artifacts(topic_dir),
+        "mistakes_summary": data["summary"],
+        "artifact_token": artifact_signer.sign_artifact_scope(user["id"], topic_id),
+    }

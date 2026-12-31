@@ -18,10 +18,14 @@ import {
 import {
   clearSavedTestDraft,
   compactPracticeTestLabel,
+  ERROR_LOG_PATH,
   isImageFilename,
   state,
+  STUDY_SHEET_PATH,
   syncUrlHash,
 } from "./state.js";
+import { loadTopicMistakes } from "./mistakes.js";
+import { getPinnedTurns, renderStudySheetView } from "./study_sheet.js";
 
 /** @type {Record<string, (...args: any[]) => any>} */
 const artifactsHandlers = {
@@ -120,6 +124,15 @@ export function loadArtifactFrameUrl(url) {
       clearTimeout(_artifactFrameLoadTimer);
       _artifactFrameLoadTimer = null;
     }
+    if (state.pendingJumpQid) {
+      const targetQid = state.pendingJumpQid;
+      setTimeout(() => {
+        if (state.pendingJumpQid === targetQid) {
+          postToArtifactFrame({ type: "study-studio:jump-question", qid: targetQid });
+          state.pendingJumpQid = "";
+        }
+      }, 120);
+    }
   };
   frame.classList.add("is-loading");
   frame.addEventListener("load", finishLoad, { once: true });
@@ -159,6 +172,32 @@ export function syncUploadPreviewActions() {
   }
 }
 
+export function isNativeToolPath(relPath) {
+  return relPath === ERROR_LOG_PATH || relPath === STUDY_SHEET_PATH;
+}
+
+function syncActivePreviewTabClasses(relPath) {
+  let activeTabEl = null;
+  for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
+    const isMatch = tab.dataset.artifactPath === relPath;
+    tab.classList.toggle("active", isMatch);
+    if (isMatch) activeTabEl = tab;
+  }
+  if (activeTabEl) {
+    scrollIntoViewSafe(activeTabEl, { block: "nearest", inline: "nearest", behavior: "instant" });
+  }
+  for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
+    item.classList.toggle("active", item.dataset.artifactPath === relPath);
+  }
+  for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
+    item.classList.toggle("active", item.dataset.artifactPath === relPath);
+  }
+  const errTrigger = els.sidebarTestMastery?.querySelector(".error-log-trigger");
+  if (errTrigger) {
+    errTrigger.classList.toggle("active", relPath === ERROR_LOG_PATH);
+  }
+}
+
 /**
  * @param {string} relPath
  * @param {string} [label=""]
@@ -172,13 +211,54 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
     if (!ok) return false;
   }
   state.activePreviewPath = relPath;
-  state.artifactContext = relPath.startsWith("uploads/") ? `Viewing uploaded file: ${relPath}` : "";
   state.activeTestDraft = null;
+
+  if (relPath === ERROR_LOG_PATH) {
+    state.pendingJumpQid = "";
+    state.artifactContext = "Viewing Topic Error Log (Mistake Notebook)";
+    setArtifactPaneCollapsed(false);
+    els.artifactEmpty.hidden = true;
+    els.artifactFrame.hidden = true;
+    if (els.studySheetView) els.studySheetView.hidden = true;
+    if (els.errorLogView) els.errorLogView.hidden = false;
+    if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
+    els.artifactExpandBtn.hidden = false;
+    els.artifactReloadBtn.hidden = false;
+    syncUploadPreviewActions();
+    renderArtifacts();
+    syncActivePreviewTabClasses(relPath);
+    if (!skipHash) syncUrlHash({ replace: true });
+    void loadTopicMistakes(state.activeTopicId, { force: Boolean(cacheBust) });
+    return true;
+  }
+
+  if (relPath === STUDY_SHEET_PATH) {
+    state.pendingJumpQid = "";
+    state.artifactContext = "Viewing Cornell Pinned Study Sheet";
+    setArtifactPaneCollapsed(false);
+    els.artifactEmpty.hidden = true;
+    els.artifactFrame.hidden = true;
+    if (els.errorLogView) els.errorLogView.hidden = true;
+    if (els.studySheetView) els.studySheetView.hidden = false;
+    if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = false;
+    els.artifactExpandBtn.hidden = false;
+    els.artifactReloadBtn.hidden = true;
+    syncUploadPreviewActions();
+    renderArtifacts();
+    renderStudySheetView();
+    syncActivePreviewTabClasses(relPath);
+    if (!skipHash) syncUrlHash({ replace: true });
+    return true;
+  }
+
+  state.artifactContext = relPath.startsWith("uploads/") ? `Viewing uploaded file: ${relPath}` : "";
   const isEmbedImage = relPath.startsWith("uploads/") && isImageFilename(relPath);
   const url = previewUrl(relPath, cacheBust, { embed: isEmbedImage });
   if (!url) return false;
   setArtifactPaneCollapsed(false);
   els.artifactEmpty.hidden = true;
+  if (els.errorLogView) els.errorLogView.hidden = true;
+  if (els.studySheetView) els.studySheetView.hidden = true;
   els.artifactFrame.hidden = false;
   loadArtifactFrameUrl(url);
   if (els.artifactPrintBtn) {
@@ -209,21 +289,7 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
   } else if (existingUploadTab) {
     existingUploadTab.remove();
   }
-  let activeTabEl = null;
-  for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
-    const isMatch = tab.dataset.artifactPath === relPath;
-    tab.classList.toggle("active", isMatch);
-    if (isMatch) activeTabEl = tab;
-  }
-  if (activeTabEl) {
-    scrollIntoViewSafe(activeTabEl, { block: "nearest", inline: "nearest", behavior: "instant" });
-  }
-  for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
-    item.classList.toggle("active", item.dataset.artifactPath === relPath);
-  }
-  for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
-    item.classList.toggle("active", item.dataset.artifactPath === relPath);
-  }
+  syncActivePreviewTabClasses(relPath);
   if (!skipHash) syncUrlHash({ replace: true });
   return true;
 }
@@ -248,6 +314,9 @@ export async function deleteArtifactOrTest(art) {
       clearSavedTestDraft(state.activeTopicId, art.slug);
     }
     state.artifacts = res.artifacts || state.artifacts.filter((a) => a.path !== art.path);
+    if (res.mistakes_summary) {
+      state.mistakesSummary = res.mistakes_summary;
+    }
     if (state.activePreviewPath === art.path) {
       state.activePreviewPath = "";
       state.artifactContext = "";
@@ -255,6 +324,9 @@ export async function deleteArtifactOrTest(art) {
       syncUrlHash({ replace: true });
     }
     renderArtifacts();
+    if (state.activePreviewPath === ERROR_LOG_PATH) {
+      void loadTopicMistakes(state.activeTopicId, { force: true });
+    }
     showToast(`Deleted "${art.title || art.slug}"`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Failed to delete item.", { tone: "danger" });
@@ -390,6 +462,43 @@ export function renderTestMasteryStrip(practiceTests) {
   }
   container.append(svg);
 
+  const fallbackMissed = graded.reduce(
+    (sum, a) => sum + Math.max(0, Number(a.test_meta?.missed_count || 0)),
+    0,
+  );
+  const openMistakes = state.mistakesSummary
+    ? Number(state.mistakesSummary.open_count || 0)
+    : fallbackMissed;
+  const totalMistakes = state.mistakesSummary
+    ? Number(state.mistakesSummary.total || 0)
+    : fallbackMissed;
+
+  const errorLogBtn = document.createElement("button");
+  errorLogBtn.type = "button";
+  errorLogBtn.className = "error-log-trigger" + (state.activePreviewPath === ERROR_LOG_PATH ? " active" : "");
+  const errLbl = document.createElement("span");
+  errLbl.textContent = "Error Log";
+  const errBadge = document.createElement("span");
+  if (openMistakes > 0) {
+    errBadge.className = "tb-badge tb-badge-warm num";
+    errBadge.textContent = `${openMistakes} open`;
+  } else if (totalMistakes > 0) {
+    errBadge.className = "tb-badge tb-badge-ok";
+    errBadge.textContent = "All cleared";
+  } else {
+    errBadge.className = "tb-badge num";
+    errBadge.textContent = "0 open";
+  }
+  errorLogBtn.append(errLbl, errBadge);
+  errorLogBtn.addEventListener("click", async () => {
+    const opened = await openPreview(ERROR_LOG_PATH, "Error Log", Date.now());
+    if (opened) {
+      setDrawerOpen(false);
+      setMobileView("artifact");
+    }
+  });
+  container.append(errorLogBtn);
+
   const weakCounts = new Map();
   const weakLabels = new Map();
   for (const art of graded) {
@@ -464,10 +573,15 @@ export function renderArtifacts() {
     }
     els.sidebarTestList.replaceChildren();
     els.sidebarArtifactList.replaceChildren();
-    setCountBadge(els.mobileArtifactCount, state.artifacts.length);
-
     const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
     const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
+    const pinnedCount = getPinnedTurns().length;
+    const totalMistakes = Number(state.mistakesSummary?.total || 0);
+    const openMistakes = Number(state.mistakesSummary?.open_count || 0);
+    const showErrorLogTab = totalMistakes > 0 || state.activePreviewPath === ERROR_LOG_PATH;
+    const showStudySheetTab = pinnedCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
+    const nativeCount = (showErrorLogTab ? 1 : 0) + (showStudySheetTab ? 1 : 0);
+    setCountBadge(els.mobileArtifactCount, state.artifacts.length + nativeCount);
     renderTestMasteryStrip(practiceTests);
 
     if (practiceTests.length === 0) {
@@ -488,12 +602,25 @@ export function renderArtifacts() {
 
       const row = document.createElement("span");
       row.className = "test-sidebar-row";
+      const titleCol = document.createElement("span");
+      titleCol.className = "test-sidebar-title-col";
       const titleSpan = document.createElement("span");
       titleSpan.className = "test-sidebar-title";
       titleSpan.textContent = compactPracticeTestLabel(art, { forTab: false });
-      row.append(titleSpan);
+      titleCol.append(titleSpan);
 
       const tm = art.test_meta || {};
+      if (tm.status === "graded" && tm.missed_count !== null && tm.missed_count !== undefined) {
+        const subSpan = document.createElement("span");
+        subSpan.className = "test-sidebar-sub num";
+        const qCount = Number(tm.question_count || 0);
+        subSpan.textContent = qCount > 0
+          ? `${tm.missed_count} missed · ${qCount} Qs`
+          : `${tm.missed_count} missed`;
+        titleCol.append(subSpan);
+      }
+      row.append(titleCol);
+
       const pill = document.createElement("span");
       pill.className = "test-status-pill";
       if (tm.status === "graded" && tm.percent !== null && tm.percent !== undefined) {
@@ -537,6 +664,40 @@ export function renderArtifacts() {
       emptyLi.className = "sidebar-empty-hint";
       emptyLi.textContent = "None yet";
       els.sidebarArtifactList.append(emptyLi);
+    }
+
+    if (showErrorLogTab) {
+      const errTab = document.createElement("button");
+      errTab.type = "button";
+      errTab.className = "artifact-tab" + (state.activePreviewPath === ERROR_LOG_PATH ? " active" : "");
+      errTab.dataset.artifactPath = ERROR_LOG_PATH;
+      const errTabText = document.createElement("span");
+      errTabText.textContent = "Error Log";
+      const errTabCount = document.createElement("span");
+      errTabCount.className = openMistakes > 0
+        ? "tb-badge tb-badge-warm num artifact-tab-badge"
+        : "tb-badge tb-badge-ok num artifact-tab-badge";
+      errTabCount.textContent = String(openMistakes);
+      errTab.append(errTabText, errTabCount);
+      errTab.title = `Topic Error Log (${openMistakes} open)`;
+      errTab.addEventListener("click", () => { openPreview(ERROR_LOG_PATH, "Error Log"); });
+      els.artifactTabs.append(errTab);
+    }
+
+    if (showStudySheetTab) {
+      const sheetTab = document.createElement("button");
+      sheetTab.type = "button";
+      sheetTab.className = "artifact-tab" + (state.activePreviewPath === STUDY_SHEET_PATH ? " active" : "");
+      sheetTab.dataset.artifactPath = STUDY_SHEET_PATH;
+      const sheetText = document.createElement("span");
+      sheetText.textContent = "Pinned Sheet";
+      const sheetCount = document.createElement("span");
+      sheetCount.className = "tb-badge tb-badge-warm num artifact-tab-badge";
+      sheetCount.textContent = String(pinnedCount);
+      sheetTab.append(tbIcon("pin", "sm"), sheetText, sheetCount);
+      sheetTab.title = `Cornell Study Sheet (${pinnedCount} pinned)`;
+      sheetTab.addEventListener("click", () => { openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet"); });
+      els.artifactTabs.append(sheetTab);
     }
 
     if (state.activePreviewPath && state.activePreviewPath.startsWith("uploads/")) {
@@ -618,6 +779,8 @@ export function renderArtifacts() {
     openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at, { force: true });
   } else if (!state.activePreviewPath) {
     els.artifactFrame.hidden = true;
+    if (els.errorLogView) els.errorLogView.hidden = true;
+    if (els.studySheetView) els.studySheetView.hidden = true;
     els.artifactEmpty.hidden = false;
     if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
     els.artifactExpandBtn.hidden = true;
@@ -625,5 +788,10 @@ export function renderArtifacts() {
     syncUploadPreviewActions();
     setArtifactExpanded(false);
     setArtifactPaneCollapsed(true);
+  } else if (state.activePreviewPath === STUDY_SHEET_PATH) {
+    renderStudySheetView();
+  } else if (state.activePreviewPath === ERROR_LOG_PATH && state.mistakesNeedsRefresh) {
+    state.mistakesNeedsRefresh = false;
+    void loadTopicMistakes(state.activeTopicId, { force: true });
   }
 }

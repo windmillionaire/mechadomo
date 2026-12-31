@@ -5,6 +5,14 @@ from pathlib import Path
 from toolbox_core.overrides import load_custom_prompt, merge_managed_markdown
 
 DEFAULT_STUDY_LEVEL = "college"
+DEFAULT_TUTOR_MODE = "explain"
+
+TUTOR_MODES: tuple[tuple[str, str], ...] = (
+    ("explain", "Explain"),
+    ("coach", "Coach"),
+)
+
+TUTOR_MODE_MAP: dict[str, str] = {key: label for key, label in TUTOR_MODES}
 
 STUDY_LEVELS: tuple[tuple[str, str, str], ...] = (
     (
@@ -56,6 +64,18 @@ def study_level_guidance(level: str | None) -> str:
     return STUDY_LEVEL_MAP[key][1]
 
 
+def normalize_tutor_mode(raw: str | None, *, default: str = DEFAULT_TUTOR_MODE) -> str:
+    key = (raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key in TUTOR_MODE_MAP:
+        return key
+    return default if default in TUTOR_MODE_MAP else DEFAULT_TUTOR_MODE
+
+
+def tutor_mode_label(mode: str | None) -> str:
+    key = normalize_tutor_mode(mode)
+    return TUTOR_MODE_MAP[key]
+
+
 TOPIC_AGENTS_MD = """# Study & Research Workspace Instructions
 
 You are working inside a dedicated topic workspace for a student or researcher. Match your vocabulary, pacing, depth, and examples to the topic's target level below.
@@ -96,16 +116,28 @@ def _render_agents_md(
     topic_description: str = "",
     topic_level: str = DEFAULT_STUDY_LEVEL,
     *,
+    topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
     custom_prompt: str = "",
 ) -> str:
     title = " ".join((topic_title or "").split()).strip()
     desc = " ".join((topic_description or "").split()).strip()
     lvl_label = study_level_label(topic_level)
     lvl_guidance = study_level_guidance(topic_level)
+    mode_key = normalize_tutor_mode(topic_tutor_mode)
     lines = ["", "## Current Topic"]
     if title:
         lines.append(f"- Title: {title}")
     lines.append(f"- Target level: {lvl_label} — {lvl_guidance}")
+    if mode_key == "coach":
+        lines.append(
+            "- Tutor mode: Coach (Socratic) — diagnose the student's work or misconception, give a brief nudge, "
+            "and ask ONE focused next-step question. Withhold the final answer until the student solves it, "
+            "explicitly asks to reveal the solution, or asks for a worked twin with different numbers."
+        )
+    else:
+        lines.append(
+            "- Tutor mode: Explain (Direct) — provide clear, complete step-by-step explanations and verified answers directly."
+        )
     if desc:
         lines.append(f"- Focus / notes: {desc}")
     rendered = TOPIC_AGENTS_MD.rstrip() + "\n" + "\n".join(lines) + "\n"
@@ -123,6 +155,7 @@ def ensure_topic_workspace(
     topic_title: str = "",
     topic_description: str = "",
     topic_level: str = DEFAULT_STUDY_LEVEL,
+    topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
     data_dir: Path | None = None,
 ) -> Path:
     topic_dir = (users_dir / user_id / "topics" / topic_id).resolve()
@@ -134,6 +167,7 @@ def ensure_topic_workspace(
         topic_title,
         topic_description,
         topic_level,
+        topic_tutor_mode=topic_tutor_mode,
         custom_prompt=custom_prompt,
     )
     agents_md = topic_dir / "AGENTS.md"
@@ -153,6 +187,8 @@ def build_turn_prompt(
     topic_description: str = "",
     topic_level: str = "",
     level_changed: bool = False,
+    tutor_mode: str = "",
+    mode_changed: bool = False,
     custom_prompt: str = "",
 ) -> str:
     prefix_parts: list[str] = []
@@ -172,6 +208,23 @@ def build_turn_prompt(
         prefix_parts.append(
             f"[Target level updated to: {study_level_label(topic_level)} — "
             f"{study_level_guidance(topic_level)}]"
+        )
+    raw_mode = (tutor_mode or "").strip().lower()
+    if mode_changed and raw_mode:
+        norm_mode = normalize_tutor_mode(raw_mode)
+        if norm_mode == "coach":
+            prefix_parts.append(
+                "[Tutor mode switched to: Coach — diagnose any error, ask one focused next-step question, "
+                "and withhold the final answer until the student solves it or asks to reveal.]"
+            )
+        else:
+            prefix_parts.append(
+                "[Tutor mode switched to: Explain — provide complete step-by-step derivations and verified final answers directly.]"
+            )
+    elif raw_mode == "coach":
+        prefix_parts.append(
+            "[Tutor mode: Coach — diagnose any error, ask one focused next-step question, and withhold "
+            "the final answer until the student solves it, asks for a worked twin with different numbers, or asks to reveal.]"
         )
     if attachments:
         listing = "\n".join(f"- uploads/{name}" for name in attachments)

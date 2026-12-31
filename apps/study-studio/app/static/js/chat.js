@@ -17,15 +17,21 @@ import {
   setMobileView,
   syncComposerBusyControls,
   syncRetryButtonsState,
+  syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
 import { firstCleanLine, renderProseSafe, sanitizeDefensiveStream } from "./markdown.js";
+import { loadTopicMistakes } from "./mistakes.js";
 import {
+  ERROR_LOG_PATH,
+  STUDY_SHEET_PATH,
   formatElapsed,
   formatModelLabel,
+  formatStudyLevelLabel,
   shortFilename,
   state,
 } from "./state.js";
+import { extractTurnProvenance, renderStudySheetView } from "./study_sheet.js";
 import { renderPendingAttachments, renderUploads } from "./uploads.js";
 
 const chatHandlers = {
@@ -169,13 +175,18 @@ export function renderTurnElement(turn) {
   wrap.append(userBubble);
 
   const card = document.createElement("div");
-  card.className = "assistant-card";
+  card.className = "assistant-card" + (String(turn.tutor_mode || "").toLowerCase() === "coach" ? " coach-turn" : "");
 
   const details = document.createElement("details");
   details.className = "tb-tool-trace";
   const summary = document.createElement("summary");
   let userToggledSteps = false;
   summary.addEventListener("click", () => { userToggledSteps = true; });
+  details.addEventListener("toggle", () => {
+    for (const provBtn of card.querySelectorAll("button.prov-badge[aria-expanded]")) {
+      provBtn.setAttribute("aria-expanded", String(details.open));
+    }
+  });
   const stepsList = document.createElement("ol");
   stepsList.className = "tb-tool-body steps-list";
   details.append(summary, stepsList);
@@ -320,6 +331,10 @@ export function renderTurnElement(turn) {
       if (stored) stored.is_pinned = updatedPinned;
       syncPinBtn(updatedPinned);
       renderPinnedPopover();
+      renderArtifacts();
+      if (state.activePreviewPath === STUDY_SHEET_PATH) {
+        renderStudySheetView();
+      }
       ariaNotify(updatedPinned ? "Pinned explanation" : "Removed pin");
     } catch (err) {
       showToast(err.message || "Could not update pin.", { tone: "danger" });
@@ -347,6 +362,55 @@ export function renderTurnElement(turn) {
   const updateFooter = (t, { isLatest = false } = {}) => {
     metaWrap.replaceChildren();
     actionsWrap.replaceChildren();
+    card.classList.toggle("coach-turn", String(t.tutor_mode || "").toLowerCase() === "coach");
+
+    const finalized = t.status !== "RUNNING";
+    if (finalized) {
+      const prov = extractTurnProvenance(t);
+      const toggleTrace = () => {
+        if (details.hidden) return;
+        userToggledSteps = true;
+        details.open = !details.open;
+      };
+      if (prov.pythonVerified) {
+        const pyBtn = document.createElement("button");
+        pyBtn.type = "button";
+        pyBtn.className = "prov-badge prov-badge-ok";
+        pyBtn.title = "Click to inspect the Python verification step";
+        pyBtn.setAttribute("aria-expanded", String(details.open));
+        const pySpan = document.createElement("span");
+        pySpan.textContent = "Python verified";
+        pyBtn.append(tbIcon("check", "sm"), pySpan);
+        pyBtn.addEventListener("click", toggleTrace);
+        metaWrap.append(pyBtn);
+      }
+      if (prov.filesReadCount > 0) {
+        const filesBtn = document.createElement("button");
+        filesBtn.type = "button";
+        filesBtn.className = "prov-badge";
+        filesBtn.title = `Click to inspect uploaded file reads (${prov.filesRead.join(", ")})`;
+        filesBtn.setAttribute("aria-expanded", String(details.open));
+        const fSpan = document.createElement("span");
+        fSpan.textContent = prov.filesReadLabel;
+        filesBtn.append(tbIcon("upload", "sm"), fSpan);
+        filesBtn.addEventListener("click", toggleTrace);
+        metaWrap.append(filesBtn);
+      }
+
+      const lvlLabel = formatStudyLevelLabel(t.level);
+      const isCoachTurn = String(t.tutor_mode || "").toLowerCase() === "coach";
+      if (isCoachTurn) {
+        const modeBadge = document.createElement("span");
+        modeBadge.className = "prov-badge prov-badge-accent";
+        modeBadge.textContent = lvlLabel ? `Coach · ${lvlLabel}` : "Coach";
+        metaWrap.append(modeBadge);
+      } else if (lvlLabel) {
+        const lvlBadge = document.createElement("span");
+        lvlBadge.className = "prov-badge";
+        lvlBadge.textContent = lvlLabel;
+        metaWrap.append(lvlBadge);
+      }
+    }
 
     const modelLabel = formatModelLabel(t.model);
     if (modelLabel) {
@@ -367,7 +431,6 @@ export function renderTurnElement(turn) {
       metaWrap.append(statsSpan);
     }
 
-    const finalized = t.status !== "RUNNING";
     if (finalized) {
       if (t.id && t.id !== "live") {
         syncPinBtn(t.is_pinned);
@@ -405,6 +468,7 @@ export function renderTurns() {
   });
   syncRetryButtonsState();
   renderPinnedPopover();
+  syncTutorModeControls();
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
 }
 
@@ -479,6 +543,7 @@ export function startRunningTopicPoll(topicId, turns = []) {
         state.turns = polled.turns;
         state.uploads = polled.uploads;
         state.artifacts = polled.artifacts;
+        state.mistakesSummary = polled.mistakes_summary ?? state.mistakesSummary;
         state.artifactToken = polled.artifact_token;
         state.artifactOrigin = polled.artifact_origin;
         renderTurns();
@@ -493,7 +558,10 @@ export function startRunningTopicPoll(topicId, turns = []) {
           }
         }
         renderArtifacts();
-        updateComposerPlaceholder();
+        if (state.activePreviewPath === ERROR_LOG_PATH) {
+          void loadTopicMistakes(state.activeTopicId, { force: true });
+        }
+        syncTutorModeControls();
         refreshMemberQuota();
         try {
           const list = await api("/api/topics");
@@ -546,6 +614,10 @@ export async function streamTurnRequest({
     response_md: "",
     steps: [],
     status: "RUNNING",
+    level: state.activeTopic?.level || state.defaultLevel || "",
+    tutor_mode: String(state.activeTopic?.tutor_mode || state.defaultTutorMode || "explain").toLowerCase() === "coach"
+      ? "coach"
+      : "explain",
     error: "",
   };
   const ui = renderTurnElement(liveTurn);
@@ -657,6 +729,8 @@ export async function streamTurnRequest({
       ui.wrap.dataset.turnId = payload.turn_id;
       liveTurn.status = payload.status;
       liveTurn.model = payload.model || liveTurn.model || els.modelSelect.value;
+      liveTurn.level = payload.level || liveTurn.level;
+      liveTurn.tutor_mode = payload.tutor_mode || liveTurn.tutor_mode;
       stopLiveIndicators();
       liveTurn.response_md = payload.response || liveTurn.response_md;
       liveTurn.steps = payload.steps || liveTurn.steps;
@@ -680,6 +754,10 @@ export async function streamTurnRequest({
 
       const prevByPath = new Map(state.artifacts.map((a) => [a.path, a.updated_at]));
       state.artifacts = payload.artifacts || [];
+      if (payload.mistakes_summary) {
+        state.mistakesSummary = payload.mistakes_summary;
+        state.mistakesNeedsRefresh = true;
+      }
       state.artifactToken = payload.artifact_token || state.artifactToken;
 
       if (payload.open_artifact_path) {

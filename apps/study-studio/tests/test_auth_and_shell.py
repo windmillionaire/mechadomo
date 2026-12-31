@@ -393,6 +393,8 @@ def test_pwa_manifest_sw_and_versioned_static_assets(tmp_path: Path) -> None:
         "js/markdown.js",
         "js/auth.js",
         "js/artifacts.js",
+        "js/mistakes.js",
+        "js/study_sheet.js",
         "js/uploads.js",
         "js/chat.js",
         "js/practice_tests.js",
@@ -401,7 +403,7 @@ def test_pwa_manifest_sw_and_versioned_static_assets(tmp_path: Path) -> None:
     ):
         assert split_mod in sw.text, f"/sw.js should auto-precache {split_mod}"
     sw_js_urls = re.findall(r"/static/v/[0-9a-f]+/js/[a-zA-Z0-9._-]+\.js", sw.text)
-    assert len(sw_js_urls) >= 11, f"Expected all split JS modules precached in /sw.js, got {sw_js_urls}"
+    assert len(sw_js_urls) >= 13, f"Expected all split JS modules precached in /sw.js, got {sw_js_urls}"
     for js_url in sw_js_urls:
         mod_resp = client.get(js_url)
         assert mod_resp.status_code == 200

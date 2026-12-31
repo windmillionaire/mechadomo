@@ -14,7 +14,14 @@ from fastapi.responses import StreamingResponse
 from app.artifact_auth import ArtifactTokenSigner
 from app.config import Settings
 from app.db import Database
-from app.prompts import build_turn_prompt, ensure_topic_workspace, normalize_study_level, study_level_label
+from app.practice_tests import collect_topic_mistakes
+from app.prompts import (
+    build_turn_prompt,
+    ensure_topic_workspace,
+    normalize_study_level,
+    normalize_tutor_mode,
+    study_level_label,
+)
 from app.routes.deps import (
     check_member_budget,
     get_artifact_signer,
@@ -55,6 +62,7 @@ async def stream_topic_turn(
     """Create a turn record and stream sandboxed agent events over SSE."""
     topic_id = topic["id"]
     topic_level = normalize_study_level(topic.get("level"))
+    topic_tutor_mode = normalize_tutor_mode(topic.get("tutor_mode"))
     turn = await asyncio.to_thread(
         db.create_turn,
         topic_id=topic_id,
@@ -63,6 +71,7 @@ async def stream_topic_turn(
         model=model,
         effort=effort,
         level=topic_level,
+        tutor_mode=topic_tutor_mode,
     )
 
     async def event_stream() -> AsyncIterator[str]:
@@ -205,17 +214,25 @@ async def stream_topic_turn(
                 sentry_sdk.capture_exception(exc)
 
         artifacts = await asyncio.to_thread(discover_artifacts, topic_dir)
+        mistakes_data = await asyncio.to_thread(
+            collect_topic_mistakes,
+            topic_dir,
+            db.list_mistake_notes(topic_id),
+        )
         artifact_token = artifact_signer.sign_artifact_scope(user["id"], topic_id)
         done_payload: dict[str, Any] = {
             "turn_id": turn["id"],
             "status": final_status,
             "model": model,
+            "level": topic_level,
+            "tutor_mode": topic_tutor_mode,
             "response": final_response or "".join(deltas),
             "error": final_error,
             "steps": steps,
             "usage": usage_obj,
             "duration_seconds": duration_s,
             "artifacts": artifacts,
+            "mistakes_summary": mistakes_data["summary"],
             "artifact_token": artifact_token,
         }
         if open_artifact_path:
@@ -291,6 +308,7 @@ async def create_turn_stream(
         model = resolve_model(cfg, user, body.model, topic["model"], "chat", tier=ai_tier)
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
+        topic_tutor_mode = normalize_tutor_mode(topic.get("tutor_mode"))
         topic_dir = ensure_topic_workspace(
             cfg.users_dir,
             user["id"],
@@ -298,11 +316,14 @@ async def create_turn_stream(
             topic_title=topic["title"],
             topic_description=topic["description"],
             topic_level=topic_level,
+            topic_tutor_mode=topic_tutor_mode,
         )
 
         is_first_turn = not bool(topic["agy_conversation_id"])
         prev_level = db.last_turn_level(topic_id)
         level_changed = bool(prev_level and prev_level != topic_level)
+        prev_mode = db.last_turn_tutor_mode(topic_id)
+        mode_changed = bool(prev_mode and prev_mode != topic_tutor_mode)
         custom_prompt = load_custom_prompt(cfg.data_dir)
         effective_prompt = build_turn_prompt(
             prompt_text,
@@ -312,6 +333,8 @@ async def create_turn_stream(
             topic_description=topic["description"] if is_first_turn else "",
             topic_level=topic_level,
             level_changed=level_changed,
+            tutor_mode=topic_tutor_mode,
+            mode_changed=mode_changed,
             custom_prompt=custom_prompt if is_first_turn else "",
         )
         return topic, topic_dir, attachments, model, effort, effective_prompt, user_suite_notes

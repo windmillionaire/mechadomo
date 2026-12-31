@@ -10,7 +10,13 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       const results = DATA.results || null;
       const resultsById = new Map((results?.questions || []).map((r) => [r.id, r]));
       timerInitialSec = Math.max(60, Math.round(Number(test.estimated_minutes || 15) * 60));
-      timerRemainingSec = timerInitialSec;
+      timerRemainingSec = Math.max(
+        0,
+        Math.min(
+          timerInitialSec,
+          Number.isFinite(timerRemainingSec) ? Math.floor(timerRemainingSec) : timerInitialSec,
+        ),
+      );
       retakeBtnRef = null;
       retakeBtnLabel = "";
 
@@ -331,6 +337,7 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
             flagBtn.textContent = isF ? "⚑ Flagged" : "⚑ Flag";
             card.classList.toggle("is-flagged", isF);
             updateQuestionNav();
+            postDraftState();
           });
           headRight.append(flagBtn);
         }

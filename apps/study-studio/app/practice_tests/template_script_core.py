@@ -64,7 +64,12 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
       timerRunning = false;
     }
 
-    window.addEventListener("pagehide", stopExamTimer);
+    window.addEventListener("pagehide", () => {
+      if (DATA.status === "ready" && (timerRunning || hasNonDefaultTimer())) {
+        postDraftState();
+      }
+      stopExamTimer();
+    });
 
     function syncTimerUi() {
       const wrap = document.getElementById("exam-timer");
@@ -91,23 +96,33 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
       if (timerRemainingSec <= 0) return;
       if (timerRunning) {
         stopExamTimer();
-      } else {
-        timerRunning = true;
-        timerInterval = window.setInterval(() => {
-          timerRemainingSec = Math.max(0, timerRemainingSec - 1);
-          if (timerRemainingSec <= 0) {
-            stopExamTimer();
-          }
-          syncTimerUi();
-        }, 1000);
+        syncTimerUi();
+        postDraftState();
+        return;
       }
+      timerRunning = true;
+      timerInterval = window.setInterval(() => {
+        timerRemainingSec = Math.max(0, timerRemainingSec - 1);
+        if (timerRemainingSec <= 0) {
+          stopExamTimer();
+          syncTimerUi();
+          postDraftState();
+          return;
+        }
+        syncTimerUi();
+        if (timerRemainingSec % 5 === 0) {
+          scheduleDraftSync();
+        }
+      }, 1000);
       syncTimerUi();
+      scheduleDraftSync();
     }
 
     function resetExamTimer() {
       stopExamTimer();
       timerRemainingSec = timerInitialSec;
       syncTimerUi();
+      postDraftState();
     }
 
     function isQuestionAnswered(qid) {
@@ -189,22 +204,66 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
       }
     }
 
+    function hasNonDefaultTimer() {
+      return Number.isFinite(timerRemainingSec) && timerRemainingSec >= 0 && timerRemainingSec < timerInitialSec;
+    }
+
+    function serializeFlagged() {
+      const out = {};
+      for (const q of DATA.test?.questions || []) {
+        if (flagged[q.id]) out[q.id] = true;
+      }
+      return out;
+    }
+
+    function normalizeDraftPayload(raw) {
+      if (!raw || typeof raw !== "object") return null;
+      if (raw.answers && typeof raw.answers === "object") {
+        const rawSec = raw.timerRemainingSec;
+        const parsedSec = typeof rawSec === "number" && Number.isFinite(rawSec) ? Math.floor(rawSec) : null;
+        return {
+          answers: raw.answers,
+          flagged: raw.flagged && typeof raw.flagged === "object" ? raw.flagged : {},
+          timerRemainingSec: parsedSec,
+        };
+      }
+      return {
+        answers: raw,
+        flagged: {},
+        timerRemainingSec: null,
+      };
+    }
+
     function loadLocalDraft() {
       try {
         const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === "object" ? parsed : null;
+        return normalizeDraftPayload(parsed);
       } catch {
         return null;
       }
     }
 
-    function saveLocalDraft(answers) {
+    function saveLocalDraft(answers, flaggedMap = {}, remainingSec = null) {
       try {
-        const hasAny = Object.values(answers || {}).some((a) => (a?.choice || "").trim() || (a?.text || "").trim());
-        if (hasAny) {
-          window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(answers));
+        const hasAnswers = Object.values(answers || {}).some((a) => (a?.choice || "").trim() || (a?.text || "").trim());
+        const cleanFlagged = {};
+        for (const [k, v] of Object.entries(flaggedMap || {})) {
+          if (v) cleanFlagged[k] = true;
+        }
+        const hasFlagged = Object.keys(cleanFlagged).length > 0;
+        const validTimer = typeof remainingSec === "number"
+          && Number.isFinite(remainingSec)
+          && remainingSec >= 0
+          && remainingSec < timerInitialSec;
+        if (hasAnswers || hasFlagged || validTimer) {
+          const payload = {
+            answers: answers || {},
+            flagged: cleanFlagged,
+            timerRemainingSec: validTimer ? Math.floor(remainingSec) : timerInitialSec,
+          };
+          window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
         } else {
           window.localStorage.removeItem(DRAFT_STORAGE_KEY);
         }
@@ -254,12 +313,23 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
     }
     for (const q of DATA.test?.questions || []) {
       const saved = DATA.submission?.answers?.[q.id] || {};
-      const localAns = localSavedDraft?.[q.id] || {};
+      const localAns = localSavedDraft?.answers?.[q.id] || {};
       draft[q.id] = {
         choice: saved.choice || localAns.choice || "",
         text: saved.text || localAns.text || "",
       };
+      if (DATA.status === "ready" && localSavedDraft?.flagged?.[q.id]) {
+        flagged[q.id] = true;
+      }
       pendingFiles[q.id] = [];
+    }
+    if (
+      DATA.status === "ready"
+      && localSavedDraft
+      && typeof localSavedDraft.timerRemainingSec === "number"
+      && Number.isFinite(localSavedDraft.timerRemainingSec)
+    ) {
+      timerRemainingSec = Math.max(0, Math.min(timerInitialSec, Math.floor(localSavedDraft.timerRemainingSec)));
     }
 
     function renderMathNode(tex, displayMode) {
@@ -464,8 +534,12 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
     function postDraftState() {
       const isReady = DATA.status === "ready";
       const answers = serializeDraftAnswers();
+      const flaggedMap = isReady ? serializeFlagged() : {};
+      const remainingSec = isReady
+        ? Math.max(0, Math.min(timerInitialSec, Math.floor(timerRemainingSec)))
+        : null;
       if (isReady) {
-        saveLocalDraft(answers);
+        saveLocalDraft(answers, flaggedMap, remainingSec);
       } else {
         clearLocalDraft();
       }
@@ -480,6 +554,8 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
         pendingPhotoCount,
         answeredCount,
         answers: isReady ? answers : {},
+        flagged: flaggedMap,
+        timerRemainingSec: remainingSec,
       }, "*");
     }
 
@@ -491,38 +567,76 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
       }, 180);
     }
 
-    function applyRestoredDraft(answers) {
-      if (DATA.status !== "ready" || !answers || typeof answers !== "object") return;
+    function applyRestoredDraft(answersOrPayload, incomingFlagged = null, incomingTimerSec = null) {
+      if (DATA.status !== "ready" || !answersOrPayload || typeof answersOrPayload !== "object") return;
+      const normalized = (incomingFlagged === null && incomingTimerSec === null && answersOrPayload.answers && typeof answersOrPayload.answers === "object")
+        ? normalizeDraftPayload(answersOrPayload)
+        : {
+            answers: answersOrPayload,
+            flagged: incomingFlagged && typeof incomingFlagged === "object" ? incomingFlagged : {},
+            timerRemainingSec: typeof incomingTimerSec === "number" && Number.isFinite(incomingTimerSec)
+              ? Math.floor(incomingTimerSec)
+              : null,
+          };
+      if (!normalized) return;
+      const answers = normalized.answers || {};
+      const restoredFlags = normalized.flagged || {};
       let changed = false;
       for (const q of DATA.test?.questions || []) {
         const incoming = answers[q.id];
-        if (!incoming || typeof incoming !== "object") continue;
-        if (!draft[q.id].choice && typeof incoming.choice === "string" && incoming.choice.trim()) {
-          draft[q.id].choice = incoming.choice.trim();
-          changed = true;
-          const radio = document.getElementById(`q-${q.id}-opt-${draft[q.id].choice}`);
-          if (radio) {
-            radio.checked = true;
-            const choicesWrap = radio.closest(".choices");
-            if (choicesWrap) {
-              for (const opt of choicesWrap.querySelectorAll(".choice-option")) {
-                opt.classList.toggle("selected", opt.querySelector("input")?.checked);
+        if (incoming && typeof incoming === "object") {
+          if (!draft[q.id].choice && typeof incoming.choice === "string" && incoming.choice.trim()) {
+            draft[q.id].choice = incoming.choice.trim();
+            changed = true;
+            const radio = document.getElementById(`q-${q.id}-opt-${draft[q.id].choice}`);
+            if (radio) {
+              radio.checked = true;
+              const choicesWrap = radio.closest(".choices");
+              if (choicesWrap) {
+                for (const opt of choicesWrap.querySelectorAll(".choice-option")) {
+                  opt.classList.toggle("selected", opt.querySelector("input")?.checked);
+                }
+              }
+            }
+          }
+          if (!draft[q.id].text && typeof incoming.text === "string" && incoming.text.trim()) {
+            draft[q.id].text = incoming.text;
+            changed = true;
+            const ta = document.getElementById(`answer-${q.id}`);
+            if (ta) {
+              ta.value = incoming.text;
+              const growWrap = ta.closest(".growable-textarea");
+              if (growWrap && !SUPPORTS_FIELD_SIZING) {
+                growWrap.dataset.replicatedValue = incoming.text;
               }
             }
           }
         }
-        if (!draft[q.id].text && typeof incoming.text === "string" && incoming.text.trim()) {
-          draft[q.id].text = incoming.text;
+        if (restoredFlags[q.id] && !flagged[q.id]) {
+          flagged[q.id] = true;
           changed = true;
-          const ta = document.getElementById(`answer-${q.id}`);
-          if (ta) {
-            ta.value = incoming.text;
-            const growWrap = ta.closest(".growable-textarea");
-            if (growWrap && !SUPPORTS_FIELD_SIZING) {
-              growWrap.dataset.replicatedValue = incoming.text;
+          const card = document.getElementById(`q-card-${q.id}`);
+          if (card) {
+            card.classList.add("is-flagged");
+            const flagBtn = card.querySelector(".flag-btn");
+            if (flagBtn) {
+              flagBtn.setAttribute("aria-pressed", "true");
+              flagBtn.textContent = "⚑ Flagged";
             }
           }
         }
+      }
+      if (
+        !timerRunning
+        && timerRemainingSec === timerInitialSec
+        && typeof normalized.timerRemainingSec === "number"
+        && Number.isFinite(normalized.timerRemainingSec)
+        && normalized.timerRemainingSec >= 0
+        && normalized.timerRemainingSec < timerInitialSec
+      ) {
+        timerRemainingSec = Math.floor(normalized.timerRemainingSec);
+        changed = true;
+        syncTimerUi();
       }
       if (changed) {
         updateSubmitUi();
@@ -660,7 +774,13 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
         const errEl = document.getElementById("submit-error");
         if (errEl) errEl.textContent = event.data.reason || "Could not submit right now.";
       } else if (event.data.type === "study-studio:draft-restore" && event.data.slug === DATA.slug) {
-        applyRestoredDraft(event.data.answers);
+        applyRestoredDraft(
+          event.data.answers || {},
+          event.data.flagged || {},
+          typeof event.data.timerRemainingSec === "number" ? event.data.timerRemainingSec : null,
+        );
+      } else if (event.data.type === "study-studio:jump-question" && event.data.qid) {
+        jumpToQuestion(String(event.data.qid));
       } else if (event.data.type === "study-studio:retake-failed") {
         if (retakeBtnRef) {
           retakeBtnRef.disabled = false;

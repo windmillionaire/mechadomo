@@ -11,6 +11,14 @@ from app.practice_tests.lifecycle import (
     render_practice_test_html,
     save_submission_and_mark_grading,
 )
+from app.practice_tests.mistakes import (
+    MAX_DRILL_QUESTIONS,
+    MISTAKE_CAUSE_LABELS,
+    collect_topic_mistakes,
+    create_mistakes_drill_test,
+    extract_cleared_mistake_sources,
+    find_graded_mistake_question,
+)
 from app.practice_tests.normalize import (
     normalize_results_data,
     normalize_test_data,
@@ -33,15 +41,21 @@ from app.practice_tests.template import PRACTICE_TEST_HTML_TEMPLATE
 
 __all__ = [
     "DIFFICULTY_LABELS",
+    "MAX_DRILL_QUESTIONS",
+    "MISTAKE_CAUSE_LABELS",
     "PRACTICE_TEST_HTML_TEMPLATE",
     "PRACTICE_TEST_KIND",
     "PRACTICE_TEST_SLUG_RE",
     "QUESTION_MIX_LABELS",
     "build_generate_test_prompts",
     "build_grade_test_prompts",
+    "collect_topic_mistakes",
+    "create_mistakes_drill_test",
     "create_retake_test",
+    "extract_cleared_mistake_sources",
     "finalize_generated_test",
     "finalize_graded_test",
+    "find_graded_mistake_question",
     "is_valid_practice_test_slug",
     "list_prior_test_paths",
     "load_test_and_submission",

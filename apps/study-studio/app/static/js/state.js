@@ -22,6 +22,21 @@ export function initSentry() {
 }
 
 export const VISIBLE_TOPICS_LIMIT = 5;
+export const ERROR_LOG_PATH = "__error-log__";
+export const STUDY_SHEET_PATH = "__study-sheet__";
+
+export const STUDY_LEVEL_LABELS = Object.freeze({
+  elementary: "Elementary",
+  middle: "Jr High / Middle",
+  high_school: "High School",
+  college: "College",
+  graduate: "Grad / Research",
+});
+
+export function formatStudyLevelLabel(level) {
+  const key = String(level || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  return STUDY_LEVEL_LABELS[key] || "";
+}
 
 export const state = {
   user: null,
@@ -32,6 +47,9 @@ export const state = {
   turns: [],
   uploads: [],
   artifacts: [],
+  mistakes: [],
+  mistakesSummary: null,
+  mistakesNeedsRefresh: false,
   availableModels: [],
   usage: null,
   limits: null,
@@ -40,6 +58,7 @@ export const state = {
   artifactOrigin: boot.artifactOrigin || "",
   wakeOrigin: String(boot.wakeOrigin || "").trim().replace(/\/+$/, ""),
   activePreviewPath: "",
+  pendingJumpQid: "",
   artifactContext: "",
   activeTestDraft: null,
   pendingAttachments: [],
@@ -54,6 +73,7 @@ export const state = {
   showAllTopics: false,
   defaultModel: "",
   defaultLevel: "college",
+  defaultTutorMode: "explain",
 };
 
 export function readHashState() {
@@ -230,26 +250,113 @@ export function testDraftKey(topicId, slug) {
   return `study.testDraft.${topicId || "topic"}.${slug || "test"}`;
 }
 
+export function normalizeSavedTestDraft(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.answers && typeof raw.answers === "object") {
+    const rawSec = raw.timerRemainingSec;
+    const timerRemainingSec = typeof rawSec === "number" && Number.isFinite(rawSec) && rawSec >= 0
+      ? Math.floor(rawSec)
+      : null;
+    const flagged = {};
+    if (raw.flagged && typeof raw.flagged === "object") {
+      for (const [k, v] of Object.entries(raw.flagged)) {
+        if (v) flagged[k] = true;
+      }
+    }
+    return {
+      answers: raw.answers,
+      flagged,
+      timerRemainingSec,
+    };
+  }
+  const answers = {};
+  const flagged = {};
+  let timerRemainingSec = null;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === "__flagged") {
+      if (v && typeof v === "object") {
+        for (const [fk, fv] of Object.entries(v)) {
+          if (fv) flagged[fk] = true;
+        }
+      }
+    } else if (k === "__timerRemainingSec") {
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        timerRemainingSec = Math.floor(v);
+      }
+    } else if (v && typeof v === "object") {
+      answers[k] = v;
+    }
+  }
+  return {
+    answers,
+    flagged,
+    timerRemainingSec,
+  };
+}
+
 export function loadSavedTestDraft(topicId, slug) {
   if (!topicId || !slug) return null;
   try {
     const raw = localStorage.getItem(testDraftKey(topicId, slug));
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
+    return normalizeSavedTestDraft(JSON.parse(raw));
   } catch {
     return null;
   }
 }
 
-export function saveTestDraft(topicId, slug, answers) {
+export function saveTestDraft(topicId, slug, draftPayload) {
   if (!topicId || !slug) return;
   try {
-    const hasAny = Object.values(answers || {}).some((a) => (a?.choice || "").trim() || (a?.text || "").trim());
-    if (hasAny) {
-      localStorage.setItem(testDraftKey(topicId, slug), JSON.stringify(answers));
+    const key = testDraftKey(topicId, slug);
+    const isStructured = Boolean(
+      draftPayload
+      && typeof draftPayload === "object"
+      && ("answers" in draftPayload || "flagged" in draftPayload || "timerRemainingSec" in draftPayload),
+    );
+    let prevFlagged = {};
+    let prevTimer = null;
+    if (!isStructured && typeof localStorage.getItem === "function") {
+      try {
+        const rawPrev = localStorage.getItem(key);
+        if (rawPrev) {
+          const parsed = JSON.parse(rawPrev);
+          if (parsed && typeof parsed === "object") {
+            const rawF = parsed.__flagged || parsed.flagged;
+            if (rawF && typeof rawF === "object") prevFlagged = rawF;
+            const rawT = parsed.__timerRemainingSec ?? parsed.timerRemainingSec;
+            if (typeof rawT === "number" && Number.isFinite(rawT) && rawT >= 0) prevTimer = Math.floor(rawT);
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    const rawAnswers = isStructured ? (draftPayload.answers || {}) : (draftPayload || {});
+    const answers = {};
+    for (const [k, v] of Object.entries(rawAnswers)) {
+      if (k === "__flagged" || k === "__timerRemainingSec") continue;
+      answers[k] = v;
+    }
+    const rawFlagged = isStructured ? (draftPayload.flagged || {}) : prevFlagged;
+    const flagged = {};
+    for (const [k, v] of Object.entries(rawFlagged)) {
+      if (v) flagged[k] = true;
+    }
+    const rawSec = isStructured ? draftPayload.timerRemainingSec : prevTimer;
+    const timerRemainingSec = typeof rawSec === "number" && Number.isFinite(rawSec) && rawSec >= 0
+      ? Math.floor(rawSec)
+      : null;
+
+    const hasAnswers = Object.values(answers).some((a) => (a?.choice || "").trim() || (a?.text || "").trim());
+    const hasFlagged = Object.keys(flagged).length > 0;
+    const hasTimer = timerRemainingSec !== null;
+    if (hasAnswers || hasFlagged || hasTimer) {
+      /** @type {Record<string, any>} */
+      const stored = { ...answers };
+      if (hasFlagged) stored.__flagged = flagged;
+      if (hasTimer) stored.__timerRemainingSec = timerRemainingSec;
+      localStorage.setItem(key, JSON.stringify(stored));
     } else {
-      localStorage.removeItem(testDraftKey(topicId, slug));
+      localStorage.removeItem(key);
     }
   } catch { /* ignore */ }
 }

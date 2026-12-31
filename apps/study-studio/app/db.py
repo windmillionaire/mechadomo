@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS topics (
     model TEXT NOT NULL DEFAULT '',
     effort TEXT NOT NULL DEFAULT 'high',
     level TEXT NOT NULL DEFAULT 'college',
+    tutor_mode TEXT NOT NULL DEFAULT 'explain',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS turns (
     model TEXT NOT NULL DEFAULT '',
     effort TEXT NOT NULL DEFAULT '',
     level TEXT NOT NULL DEFAULT '',
+    tutor_mode TEXT NOT NULL DEFAULT '',
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     thinking_tokens INTEGER NOT NULL DEFAULT 0,
@@ -119,11 +121,44 @@ CREATE TABLE IF NOT EXISTS api_usage (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS mistake_notes (
+    topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    test_slug TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    cause TEXT NOT NULL DEFAULT '',
+    prevention_note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    cleared_by_slug TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (topic_id, test_slug, question_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_topics_user ON topics(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_turns_topic ON turns(topic_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_uploads_topic ON uploads(topic_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_api_usage_user_date ON api_usage(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_api_usage_date ON api_usage(created_at);
+CREATE INDEX IF NOT EXISTS idx_mistake_notes_topic ON mistake_notes(topic_id, status);
+"""
+
+
+VALID_MISTAKE_CAUSES: frozenset[str] = frozenset({"", "concept", "setup", "slip", "misread"})
+VALID_MISTAKE_STATUSES: frozenset[str] = frozenset({"open", "cleared"})
+
+
+_MISTAKE_NOTES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS mistake_notes (
+    topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    test_slug TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    cause TEXT NOT NULL DEFAULT '',
+    prevention_note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    cleared_by_slug TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (topic_id, test_slug, question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mistake_notes_topic ON mistake_notes(topic_id, status);
 """
 
 
@@ -165,9 +200,23 @@ def _migrate_v2_api_usage_table(conn: sqlite3.Connection) -> None:
             conn.execute(clean)
 
 
+def _migrate_v3_mistake_notes_table(conn: sqlite3.Connection) -> None:
+    for stmt in _MISTAKE_NOTES_TABLE_SQL.strip().split(";"):
+        clean = stmt.strip()
+        if clean:
+            conn.execute(clean)
+
+
+def _migrate_v4_topic_tutor_mode(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "topics", (("tutor_mode", "TEXT NOT NULL DEFAULT 'explain'"),))
+    ensure_columns(conn, "turns", (("tutor_mode", "TEXT NOT NULL DEFAULT ''"),))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "add_api_usage_table", _migrate_v2_api_usage_table),
+    Migration(3, "add_mistake_notes_table", _migrate_v3_mistake_notes_table),
+    Migration(4, "add_topic_tutor_mode", _migrate_v4_topic_tutor_mode),
 )
 
 
@@ -233,16 +282,30 @@ class Database(SQLiteDatabase):
         model: str = "",
         effort: str = "high",
         level: str = "college",
+        tutor_mode: str = "explain",
     ) -> dict[str, Any]:
         topic_id = uuid.uuid4().hex[:12]
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO topics (id, user_id, title, description, model, effort, level, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO topics (
+                    id, user_id, title, description, model, effort, level, tutor_mode, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (topic_id, user_id, title.strip() or "Untitled Topic", description.strip(), model, effort, level, now, now),
+                (
+                    topic_id,
+                    user_id,
+                    title.strip() or "Untitled Topic",
+                    description.strip(),
+                    model,
+                    effort,
+                    level,
+                    tutor_mode or "explain",
+                    now,
+                    now,
+                ),
             )
             row = conn.execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
             return dict(row)
@@ -256,7 +319,7 @@ class Database(SQLiteDatabase):
             return dict(row) if row else None
 
     def update_topic(self, topic_id: str, user_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"title", "description", "agy_conversation_id", "model", "effort", "level"}
+        allowed = {"title", "description", "agy_conversation_id", "model", "effort", "level", "tutor_mode"}
         updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not updates:
             return self.get_topic(topic_id, user_id)
@@ -337,6 +400,14 @@ class Database(SQLiteDatabase):
             ).fetchone()
             return str(row["level"]) if row and row["level"] else ""
 
+    def last_turn_tutor_mode(self, topic_id: str) -> str:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT tutor_mode FROM turns WHERE topic_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (topic_id,),
+            ).fetchone()
+            return str(row["tutor_mode"]) if row and row["tutor_mode"] else ""
+
     def create_turn(
         self,
         *,
@@ -346,16 +417,19 @@ class Database(SQLiteDatabase):
         model: str,
         effort: str,
         level: str = "",
+        tutor_mode: str = "",
     ) -> dict[str, Any]:
         turn_id = uuid.uuid4().hex[:12]
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO turns (id, topic_id, user_prompt, attachments_json, model, effort, level, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'RUNNING', ?)
+                INSERT INTO turns (
+                    id, topic_id, user_prompt, attachments_json, model, effort, level, tutor_mode, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RUNNING', ?)
                 """,
-                (turn_id, topic_id, user_prompt, json.dumps(attachments), model, effort, level, now),
+                (turn_id, topic_id, user_prompt, json.dumps(attachments), model, effort, level, tutor_mode, now),
             )
             conn.execute("UPDATE topics SET updated_at = ? WHERE id = ?", (now, topic_id))
             row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
@@ -364,6 +438,136 @@ class Database(SQLiteDatabase):
             d["steps"] = []
             d["is_pinned"] = bool(d.get("is_pinned"))
             return d
+
+    def list_mistake_notes(self, topic_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT topic_id, test_slug, question_id, cause, prevention_note, status, cleared_by_slug, updated_at
+                FROM mistake_notes
+                WHERE topic_id = ?
+                """,
+                (topic_id,),
+            ).fetchall()
+            return {(str(r["test_slug"]), str(r["question_id"])): dict(r) for r in rows}
+
+    def upsert_mistake_note(
+        self,
+        topic_id: str,
+        test_slug: str,
+        question_id: str,
+        *,
+        cause: str | None = None,
+        prevention_note: str | None = None,
+        status: str | None = None,
+        cleared_by_slug: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT cause, prevention_note, status, cleared_by_slug
+                FROM mistake_notes
+                WHERE topic_id = ? AND test_slug = ? AND question_id = ?
+                """,
+                (topic_id, test_slug, question_id),
+            ).fetchone()
+
+            next_cause = (existing["cause"] if existing else "") if cause is None else cause
+            next_note = (existing["prevention_note"] if existing else "") if prevention_note is None else prevention_note
+            next_status = (existing["status"] if existing else "open") if status is None else status
+            if cleared_by_slug is not None:
+                next_cleared_by = cleared_by_slug
+            elif next_status == "open":
+                next_cleared_by = ""
+            else:
+                next_cleared_by = existing["cleared_by_slug"] if existing else ""
+
+            conn.execute(
+                """
+                INSERT INTO mistake_notes (
+                    topic_id, test_slug, question_id, cause, prevention_note, status, cleared_by_slug, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(topic_id, test_slug, question_id) DO UPDATE SET
+                    cause = excluded.cause,
+                    prevention_note = excluded.prevention_note,
+                    status = excluded.status,
+                    cleared_by_slug = excluded.cleared_by_slug,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    topic_id,
+                    test_slug,
+                    question_id,
+                    next_cause,
+                    next_note,
+                    next_status,
+                    next_cleared_by,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT topic_id, test_slug, question_id, cause, prevention_note, status, cleared_by_slug, updated_at
+                FROM mistake_notes
+                WHERE topic_id = ? AND test_slug = ? AND question_id = ?
+                """,
+                (topic_id, test_slug, question_id),
+            ).fetchone()
+            return dict(row)
+
+    def auto_clear_mistakes(
+        self,
+        topic_id: str,
+        source_pairs: list[tuple[str, str]],
+        *,
+        cleared_by_slug: str,
+    ) -> int:
+        if not source_pairs:
+            return 0
+        now = utc_now()
+        cleared = 0
+        seen: set[tuple[str, str]] = set()
+        with self.connect() as conn:
+            for src_slug, src_qid in source_pairs:
+                key = (str(src_slug).strip(), str(src_qid).strip())
+                if not key[0] or not key[1] or key in seen:
+                    continue
+                seen.add(key)
+                existing = conn.execute(
+                    """
+                    SELECT cause, prevention_note, status
+                    FROM mistake_notes
+                    WHERE topic_id = ? AND test_slug = ? AND question_id = ?
+                    """,
+                    (topic_id, key[0], key[1]),
+                ).fetchone()
+                cause = str(existing["cause"]) if existing else ""
+                note = str(existing["prevention_note"]) if existing else ""
+                conn.execute(
+                    """
+                    INSERT INTO mistake_notes (
+                        topic_id, test_slug, question_id, cause, prevention_note, status, cleared_by_slug, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, 'cleared', ?, ?)
+                    ON CONFLICT(topic_id, test_slug, question_id) DO UPDATE SET
+                        status = 'cleared',
+                        cleared_by_slug = excluded.cleared_by_slug,
+                        updated_at = excluded.updated_at
+                    """,
+                    (topic_id, key[0], key[1], cause, note, cleared_by_slug, now),
+                )
+                cleared += 1
+        return cleared
+
+    def delete_mistake_notes_for_test(self, topic_id: str, test_slug: str) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM mistake_notes WHERE topic_id = ? AND test_slug = ?",
+                (topic_id, test_slug),
+            )
+            return int(cur.rowcount or 0)
 
     def finish_turn(
         self,

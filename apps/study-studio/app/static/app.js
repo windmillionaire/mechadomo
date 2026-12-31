@@ -1,5 +1,5 @@
-import { disableAutofill, initSettingsModal, initToolboxTimezone } from "toolbox-ui";
-import { configureArtifactsHandlers } from "./js/artifacts.js";
+import { disableAutofill, initSettingsModal, initToolboxTimezone, showToast } from "toolbox-ui";
+import { configureArtifactsHandlers, openPreview, renderArtifacts } from "./js/artifacts.js";
 import {
   bootAuthenticated,
   configureAuthHandlers,
@@ -8,18 +8,22 @@ import {
 } from "./js/auth.js";
 import {
   configureChatHandlers,
+  scrollToAndHighlightTurn,
   sendPrompt,
   stopRunningTopicPoll,
 } from "./js/chat.js";
 import {
   els,
+  setMobileView,
   wireAnchoredPopover,
   wireStudioSplitPane,
 } from "./js/dom.js";
 import { initEvents } from "./js/events.js";
 import { hideSelectionPopover, initSelectionPopover } from "./js/markdown.js";
+import { configureMistakesHandlers } from "./js/mistakes.js";
 import { openPracticeTestDialog } from "./js/practice_tests.js";
 import { initSentry, state } from "./js/state.js";
+import { configureStudySheetHandlers } from "./js/study_sheet.js";
 import {
   bumpSelectTopicSeq,
   initTopicDialog,
@@ -72,6 +76,47 @@ configureArtifactsHandlers({
 
 configureChatHandlers({
   renderTopicList,
+});
+
+configureMistakesHandlers({
+  onSendPrompt: (prompt) => {
+    void sendPrompt(prompt, { fromArtifact: true });
+  },
+  onOpenTestQuestion: async (testSlug, qid) => {
+    const art = state.artifacts.find((a) => a.slug === testSlug);
+    if (!art) return;
+    state.pendingJumpQid = String(qid || "");
+    const opened = await openPreview(art.path, art.title, art.updated_at);
+    if (opened) setMobileView("artifact");
+  },
+  onOpenUpload: async (relPath, fname) => {
+    const opened = await openPreview(relPath, fname);
+    if (opened) setMobileView("artifact");
+  },
+  onSummaryChanged: () => {
+    renderArtifacts();
+  },
+  onDrillCreated: async (res) => {
+    state.artifacts = Array.isArray(res.artifacts) ? res.artifacts : state.artifacts;
+    state.artifactToken = res.artifact_token || state.artifactToken;
+    if (res.mistakes_summary) {
+      state.mistakesSummary = res.mistakes_summary;
+    }
+    await openPreview(res.path, res.title || res.slug, Date.now(), { force: true });
+    renderArtifacts();
+    setMobileView("artifact");
+    const qCount = Number(res.question_count || 0);
+    showToast(
+      `Ready: mistake drill (${qCount} question${qCount === 1 ? "" : "s"})`,
+      { tone: "ok" },
+    );
+  },
+});
+
+configureStudySheetHandlers({
+  onJumpToTurn: (turnId) => {
+    scrollToAndHighlightTurn(turnId);
+  },
 });
 
 const { composerCtrl } = initEvents();

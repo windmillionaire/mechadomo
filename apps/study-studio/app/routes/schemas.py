@@ -11,6 +11,7 @@ class TopicCreateRequest(BaseModel):
     model: str = ""
     effort: str = ""
     level: str = ""
+    tutor_mode: str = ""
     prompt: str = ""
     filenames: list[str] = Field(default_factory=list)
 
@@ -21,6 +22,7 @@ class TopicUpdateRequest(BaseModel):
     model: str | None = None
     effort: str | None = None
     level: str | None = None
+    tutor_mode: str | None = None
 
 
 class TurnCreateRequest(BaseModel):
@@ -46,6 +48,23 @@ class PracticeTestCreateRequest(BaseModel):
 
 class PracticeTestRetakeRequest(BaseModel):
     mode: str = "missed"
+
+
+class MistakeNoteUpdateRequest(BaseModel):
+    cause: str | None = None
+    prevention_note: str | None = None
+    status: str | None = None
+
+
+class MistakeDrillItemRef(BaseModel):
+    test_slug: str
+    question_id: str
+
+
+class PracticeTestMistakeDrillRequest(BaseModel):
+    cause: str = ""
+    limit: int = 8
+    items: list[MistakeDrillItemRef] = Field(default_factory=list)
 
 
 class PracticeTestAnswerPayload(BaseModel):

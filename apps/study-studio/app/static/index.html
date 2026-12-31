@@ -204,6 +204,10 @@
                 <option value="college">College</option>
               </select>
             </label>
+            <div id="tutor-mode-switch" class="tb-segmented tutor-mode-switch" role="group" aria-label="Tutor mode">
+              <button id="tutor-mode-explain" type="button" data-tutor-mode="explain" aria-pressed="true"><span>Explain</span></button>
+              <button id="tutor-mode-coach" type="button" data-tutor-mode="coach" data-ai="true" aria-pressed="false"><span>Coach</span></button>
+            </div>
             <label class="inline-control" for="effort-select">
               <span class="control-label">Effort</span>
               <select id="effort-select" aria-label="Reasoning effort">
@@ -230,7 +234,10 @@
             <div id="pinned-turns-popover" class="study-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
               <div class="pinned-popover-header">
                 <span class="study-popover-header">Pinned Explanations</span>
-                <button id="export-pinned-btn" type="button" class="text-btn">Export .md</button>
+                <div class="pinned-popover-actions">
+                  <button id="open-study-sheet-btn" type="button" class="text-btn">Open Study Sheet</button>
+                  <button id="export-pinned-btn" type="button" class="text-btn">Export .md</button>
+                </div>
               </div>
               <ul id="pinned-turns-list" class="pinned-turns-list"></ul>
             </div>
@@ -290,6 +297,13 @@
                 <tb-icon name="robot" size="sm"></tb-icon>
                 <span>Review Missed Work</span>
               </button>
+            </div>
+            <div id="hint-ladder" class="hint-ladder" role="group" aria-label="Coach hint ladder" hidden>
+              <span class="hint-ladder-label">Hint Ladder</span>
+              <button type="button" class="tb-chip hint-ladder-chip" data-hint-rung="nudge"><span>1. Nudge</span></button>
+              <button type="button" class="tb-chip hint-ladder-chip" data-hint-rung="check"><span>2. Check my step</span></button>
+              <button type="button" class="tb-chip hint-ladder-chip" data-hint-rung="twin"><span>3. Worked twin</span></button>
+              <button type="button" class="tb-chip hint-ladder-chip subtle" data-hint-rung="reveal"><span>4. Reveal solution</span></button>
             </div>
             <div class="composer-row">
               <label for="prompt-input" class="visually-hidden">Message</label>
@@ -390,6 +404,8 @@
           referrerpolicy="no-referrer"
           hidden
         ></iframe>
+        <div id="error-log-view" class="native-tool-view" hidden></div>
+        <div id="study-sheet-view" class="native-tool-view" hidden></div>
       </section>
     </div>
     <div id="drawer-scrim" class="drawer-scrim no-print" hidden></div>

@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from app.prompts import DEFAULT_STUDY_LEVEL, ensure_topic_workspace
+from app.prompts import DEFAULT_STUDY_LEVEL, DEFAULT_TUTOR_MODE, ensure_topic_workspace
 from app.routes.deps import get_current_user, get_db, get_settings
 from app.uploads import MAX_UPLOAD_BYTES, UploadError, save_upload
 from toolbox_core.uploads import parse_multipart_or_json
@@ -58,6 +58,7 @@ async def upload_files(
             topic_title=topic["title"],
             topic_description=topic["description"],
             topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
         )
 
     topic_dir = await asyncio.to_thread(_prepare_topic_dir)
@@ -141,6 +142,7 @@ def delete_upload(
         topic_title=topic["title"],
         topic_description=topic["description"],
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
     (topic_dir / "uploads" / deleted["filename"]).unlink(missing_ok=True)
     return {"ok": True}

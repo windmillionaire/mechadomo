@@ -55,10 +55,14 @@ export const els = {
   pinnedTurnsCount: $("pinned-turns-count"),
   pinnedTurnsPopover: $("pinned-turns-popover"),
   pinnedTurnsList: $("pinned-turns-list"),
+  openStudySheetBtn: $("open-study-sheet-btn"),
   exportPinnedBtn: $("export-pinned-btn"),
   openStudyToolsBtn: $("open-study-tools-btn"),
   modelSelect: $("model-select"),
   levelSelect: $("level-select"),
+  tutorModeSwitch: $("tutor-mode-switch"),
+  tutorModeExplainBtn: $("tutor-mode-explain"),
+  tutorModeCoachBtn: $("tutor-mode-coach"),
   effortSelect: $("effort-select"),
   renameTopicBtn: $("rename-topic-btn"),
   deleteTopicBtn: $("delete-topic-btn"),
@@ -71,6 +75,7 @@ export const els = {
   bgRunningText: $("bg-running-text"),
   bgRunningElapsed: $("bg-running-elapsed"),
   composer: $("composer"),
+  hintLadder: $("hint-ladder"),
   pendingAttachments: $("pending-attachments"),
   attachmentQuickActions: $("attachment-quick-actions"),
   promptInput: $("prompt-input"),
@@ -91,6 +96,8 @@ export const els = {
   artifactEmpty: $("artifact-empty"),
   artifactCreateChips: $("artifact-create-chips"),
   artifactFrame: $("artifact-frame"),
+  errorLogView: $("error-log-view"),
+  studySheetView: $("study-sheet-view"),
   selectionAskPopover: $("selection-ask-popover"),
   mobileArtifactCount: $("mobile-artifact-count"),
   mobileFilesCount: $("mobile-files-count"),
@@ -207,9 +214,29 @@ export function setMobileView(panel) {
   }
 }
 
+export function getActiveTutorMode() {
+  const raw = state.activeTopic?.tutor_mode || state.defaultTutorMode || "explain";
+  return String(raw).trim().toLowerCase() === "coach" ? "coach" : "explain";
+}
+
+export function syncTutorModeControls() {
+  const isCoach = getActiveTutorMode() === "coach";
+  els.tutorModeExplainBtn?.setAttribute("aria-pressed", String(!isCoach));
+  els.tutorModeCoachBtn?.setAttribute("aria-pressed", String(isCoach));
+  updateComposerPlaceholder();
+}
+
 export function updateComposerPlaceholder() {
+  const isCoach = getActiveTutorMode() === "coach";
+  if (els.hintLadder) {
+    els.hintLadder.hidden = !(isCoach && Boolean(state.activeTopicId) && state.turns.length > 0);
+  }
   if (!state.activeTopic) {
     els.promptInput.placeholder = "Ask a question, or attach a photo or PDF…";
+    return;
+  }
+  if (isCoach && state.turns.length > 0) {
+    els.promptInput.placeholder = "Try a step, or pick a Hint Ladder rung…";
     return;
   }
   const { text: shortTitle, truncated } = truncateAtWord(state.activeTopic.title || "this topic", 34);
@@ -223,6 +250,9 @@ export function syncComposerBusyControls() {
   els.sendBtn.disabled = busy;
   for (const chip of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-attach-action]"))) {
     chip.disabled = busy;
+  }
+  for (const rung of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-hint-rung]"))) {
+    rung.disabled = busy;
   }
 }
 

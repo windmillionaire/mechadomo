@@ -22,15 +22,20 @@ import {
 import {
   closePopover,
   els,
+  getActiveTutorMode,
   setArtifactPaneCollapsed,
   setDrawerOpen,
   setMobileView,
   syncComposerBusyControls,
   syncEffortVisibility,
+  syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
 import { hideSelectionPopover } from "./markdown.js";
+import { resetMistakesViewState } from "./mistakes.js";
 import {
+  ERROR_LOG_PATH,
+  STUDY_SHEET_PATH,
   VISIBLE_TOPICS_LIMIT,
   cleanPreviewText,
   formatRelativeTime,
@@ -309,11 +314,14 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   hideSelectionPopover();
   closePopover(els.pinnedTurnsPopover);
   closePopover(els.newArtifactPopover);
+  resetMistakesViewState();
   state.activeTopicId = topicId;
   state.activeTopic = null;
   state.activePreviewPath = "";
+  state.pendingJumpQid = "";
   state.artifactContext = "";
   state.activeTestDraft = null;
+  state.mistakesSummary = null;
   state.pendingAttachments = [];
   clearStagedFiles();
   const data = await api(`/api/topics/${topicId}`);
@@ -322,6 +330,7 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   state.turns = data.turns;
   state.uploads = data.uploads;
   state.artifacts = data.artifacts;
+  state.mistakesSummary = data.mistakes_summary || null;
   state.artifactToken = data.artifact_token;
   state.artifactOrigin = data.artifact_origin;
 
@@ -354,6 +363,7 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   }
   els.effortSelect.value = data.topic.effort || "high";
   syncEffortVisibility();
+  syncTutorModeControls();
 
   renderTopicList();
   renderUploads();
@@ -361,12 +371,18 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   renderTurns();
 
   if (initialPreview) {
-    const matchedArt = state.artifacts.find((a) => a.path === initialPreview);
-    const matchedUpload = state.uploads.find((u) => `uploads/${u.filename}` === initialPreview);
-    if (matchedArt) {
-      await openPreview(matchedArt.path, matchedArt.title, matchedArt.updated_at, { force: true, skipHash: true });
-    } else if (matchedUpload) {
-      await openPreview(initialPreview, matchedUpload.filename, "", { force: true, skipHash: true });
+    if (initialPreview === ERROR_LOG_PATH) {
+      await openPreview(ERROR_LOG_PATH, "Error Log", "", { force: true, skipHash: true });
+    } else if (initialPreview === STUDY_SHEET_PATH) {
+      await openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet", "", { force: true, skipHash: true });
+    } else {
+      const matchedArt = state.artifacts.find((a) => a.path === initialPreview);
+      const matchedUpload = state.uploads.find((u) => `uploads/${u.filename}` === initialPreview);
+      if (matchedArt) {
+        await openPreview(matchedArt.path, matchedArt.title, matchedArt.updated_at, { force: true, skipHash: true });
+      } else if (matchedUpload) {
+        await openPreview(initialPreview, matchedUpload.filename, "", { force: true, skipHash: true });
+      }
     }
     if (reqSeq !== selectTopicSeq || !state.user) return false;
   }
@@ -421,15 +437,18 @@ export async function deleteTopicById(topicId, title) {
         state.artifacts = [];
         state.uploads = [];
         state.turns = [];
+        state.mistakesSummary = null;
+        resetMistakesViewState();
         state.pendingAttachments = [];
         clearStagedFiles();
         state.activePreviewPath = "";
+        state.pendingJumpQid = "";
         state.artifactContext = "";
         els.activeTopicTitle.textContent = "";
         document.title = "Study Studio";
         els.appShell.classList.remove("has-active-topic");
         syncUrlHash({ replace: true });
-        updateComposerPlaceholder();
+        syncTutorModeControls();
         renderPendingAttachments();
         renderPinnedPopover();
         renderArtifacts();
@@ -466,6 +485,7 @@ export async function ensureActiveTopicForComposer({ promptText = "", filenames 
         filenames: allNames,
         description: "",
         level,
+        tutor_mode: getActiveTutorMode(),
         model,
         effort,
       }),
@@ -626,7 +646,7 @@ export async function loadInitialTopics() {
   } else {
     els.activeTopicTitle.textContent = "";
     els.appShell.classList.remove("has-active-topic");
-    updateComposerPlaceholder();
+    syncTutorModeControls();
     els.emptyState.hidden = false;
     els.topicBar.hidden = false;
     els.chatScroll.hidden = true;

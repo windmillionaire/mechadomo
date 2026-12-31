@@ -16,13 +16,16 @@ import { sendPrompt } from "./chat.js";
 import {
   closePopover,
   els,
+  getActiveTutorMode,
   previewUrl,
   setArtifactExpanded,
   setArtifactPaneCollapsed,
   setDrawerOpen,
   setMobileView,
   syncEffortVisibility,
+  syncTutorModeControls,
 } from "./dom.js";
+import { loadTopicMistakes } from "./mistakes.js";
 import {
   generatePracticeTest,
   openPracticeTestDialog,
@@ -31,6 +34,7 @@ import {
 } from "./practice_tests.js";
 import {
   clearSavedTestDraft,
+  ERROR_LOG_PATH,
   getActivePracticeTestSlug,
   isImageFilename,
   isTypingTarget,
@@ -38,8 +42,10 @@ import {
   readHashState,
   saveTestDraft,
   state,
+  STUDY_SHEET_PATH,
   syncUrlHash,
 } from "./state.js";
+import { printCornellStudySheet } from "./study_sheet.js";
 import {
   deleteTopicById,
   ensureActiveTopicForComposer,
@@ -60,6 +66,12 @@ const ARTIFACT_CREATE_PROMPTS = {
   flashcards: "Build an interactive spaced-repetition flashcards artifact for this topic covering the key definitions, formulas, and common pitfalls from our discussion and uploaded materials.",
   "study-guide": "Build a clean, printable interactive study guide artifact for this topic with structured summaries, worked examples, and quick self-check questions.",
   visualizer: "Build an interactive concept visualizer / formula explorer artifact for this topic with intuitive controls so I can experiment with how the concepts behave.",
+};
+
+const HINT_LADDER_PROMPTS = {
+  nudge: "Give me a small nudge for the very next step only — do not reveal the final answer.",
+  twin: "Show me a complete worked twin problem with different numbers using the same method, so I can apply the pattern to solve my own problem.",
+  reveal: "Reveal the complete worked solution and verified final answer for this problem step by step.",
 };
 
 export function initEvents() {
@@ -89,6 +101,13 @@ export function initEvents() {
     state.topicSearchQuery = els.topicSearchInput.value || "";
     renderTopicList();
     scheduleFullTextSearch(state.topicSearchQuery);
+  });
+
+  els.openStudySheetBtn?.addEventListener("click", async () => {
+    if (!state.activeTopicId) return;
+    closePopover(els.pinnedTurnsPopover);
+    const opened = await openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet");
+    if (opened) setMobileView("artifact");
   });
 
   els.exportPinnedBtn?.addEventListener("click", () => {
@@ -168,6 +187,42 @@ export function initEvents() {
     }
   });
 
+  for (const modeBtn of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-tutor-mode]"))) {
+    modeBtn.addEventListener("click", async () => {
+      const nextMode = modeBtn.dataset.tutorMode === "coach" ? "coach" : "explain";
+      const prevMode = getActiveTutorMode();
+      if (nextMode === prevMode) return;
+      state.defaultTutorMode = nextMode;
+      if (!state.activeTopicId) {
+        syncTutorModeControls();
+        return;
+      }
+      if (state.activeTopic) {
+        state.activeTopic.tutor_mode = nextMode;
+      }
+      syncTutorModeControls();
+      try {
+        const res = await api(`/api/topics/${state.activeTopicId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ tutor_mode: nextMode }),
+        });
+        state.activeTopic = res.topic;
+        syncTutorModeControls();
+        showToast(
+          nextMode === "coach"
+            ? "Coach mode — guides one step at a time"
+            : "Explain mode — direct worked steps",
+          { durationMs: 2600 },
+        );
+      } catch (err) {
+        if (state.activeTopic) state.activeTopic.tutor_mode = prevMode;
+        state.defaultTutorMode = prevMode;
+        syncTutorModeControls();
+        showToast(err.message || "Failed to update tutor mode.", { tone: "danger" });
+      }
+    });
+  }
+
   // Composer focus scroll, submission, paste, and quick actions
   els.promptInput.addEventListener("focus", () => {
     const scroller = els.chatScroll;
@@ -227,6 +282,30 @@ export function initEvents() {
       showToast("Formatted pasted table as Markdown", { tone: "ok", durationMs: 2600 });
     },
   });
+
+  for (const rungBtn of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-hint-rung]"))) {
+    rungBtn.addEventListener("click", async () => {
+      if (state.streaming || state.bgRunning || state.creatingTopic) {
+        if (!state.creatingTopic) showToast("Wait for the current response to finish first.");
+        return;
+      }
+      const rung = rungBtn.dataset.hintRung;
+      if (rung === "check") {
+        if (!els.promptInput.value.trim()) {
+          els.promptInput.value = "My next step: ";
+        }
+        composerCtrl.resize();
+        els.promptInput.focus();
+        const end = els.promptInput.value.length;
+        els.promptInput.selectionStart = els.promptInput.selectionEnd = end;
+        return;
+      }
+      const prompt = HINT_LADDER_PROMPTS[rung];
+      if (prompt) {
+        await sendPrompt(prompt);
+      }
+    });
+  }
 
   for (const actionChip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-attach-action]"))) {
     actionChip.addEventListener("click", async () => {
@@ -360,6 +439,10 @@ export function initEvents() {
 
   els.artifactPrintBtn?.addEventListener("click", () => {
     if (!state.activePreviewPath) return;
+    if (state.activePreviewPath === STUDY_SHEET_PATH) {
+      printCornellStudySheet();
+      return;
+    }
     if (els.artifactFrame.contentWindow && state.activePreviewPath.startsWith("artifacts/")) {
       postToArtifactFrame({ type: "study-studio:print" });
     } else {
@@ -408,6 +491,10 @@ export function initEvents() {
 
   els.artifactReloadBtn.addEventListener("click", async () => {
     if (!state.activePreviewPath) return;
+    if (state.activePreviewPath === ERROR_LOG_PATH) {
+      void loadTopicMistakes(state.activeTopicId, { force: true });
+      return;
+    }
     const ok = await confirmLeavePracticeTestIfNeeded(state.activePreviewPath, { isReload: true });
     if (!ok) return;
     state.artifactContext = state.activePreviewPath.startsWith("uploads/")
@@ -448,12 +535,18 @@ export function initEvents() {
     }
     if (hash.topic === state.activeTopicId) {
       if (hash.preview && hash.preview !== state.activePreviewPath) {
-        const art = state.artifacts.find((a) => a.path === hash.preview);
-        const up = state.uploads.find((u) => `uploads/${u.filename}` === hash.preview);
-        if (art) {
-          await openPreview(art.path, art.title, art.updated_at, { skipHash: true });
-        } else if (up) {
-          await openPreview(hash.preview, up.filename, "", { skipHash: true });
+        if (hash.preview === ERROR_LOG_PATH) {
+          await openPreview(ERROR_LOG_PATH, "Error Log", "", { skipHash: true });
+        } else if (hash.preview === STUDY_SHEET_PATH) {
+          await openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet", "", { skipHash: true });
+        } else {
+          const art = state.artifacts.find((a) => a.path === hash.preview);
+          const up = state.uploads.find((u) => `uploads/${u.filename}` === hash.preview);
+          if (art) {
+            await openPreview(art.path, art.title, art.updated_at, { skipHash: true });
+          } else if (up) {
+            await openPreview(hash.preview, up.filename, "", { skipHash: true });
+          }
         }
       } else if (!hash.preview && state.activePreviewPath) {
         const ok = await confirmLeavePracticeTestIfNeeded("");
@@ -465,6 +558,8 @@ export function initEvents() {
         state.artifactContext = "";
         state.activeTestDraft = null;
         els.artifactFrame.hidden = true;
+        if (els.errorLogView) els.errorLogView.hidden = true;
+        if (els.studySheetView) els.studySheetView.hidden = true;
         els.artifactEmpty.hidden = false;
         if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
         els.artifactExpandBtn.hidden = true;
@@ -492,6 +587,11 @@ export function initEvents() {
     if (!event.data || typeof event.data !== "object") return;
     if (event.data.type === "study-studio:context") {
       state.artifactContext = String(event.data.summary || "").trim().slice(0, 600);
+      if (state.pendingJumpQid) {
+        const qid = state.pendingJumpQid;
+        state.pendingJumpQid = "";
+        postToArtifactFrame({ type: "study-studio:jump-question", qid });
+      }
       return;
     }
     if (event.data.type === "study-studio:draft-request") {
@@ -499,7 +599,13 @@ export function initEvents() {
       if (!slug || slug !== getActivePracticeTestSlug()) return;
       const saved = loadSavedTestDraft(state.activeTopicId, slug);
       if (saved) {
-        postToArtifactFrame({ type: "study-studio:draft-restore", slug, answers: saved });
+        postToArtifactFrame({
+          type: "study-studio:draft-restore",
+          slug,
+          answers: saved.answers || {},
+          flagged: saved.flagged || {},
+          timerRemainingSec: saved.timerRemainingSec,
+        });
       }
       return;
     }
@@ -511,7 +617,13 @@ export function initEvents() {
       const pendingPhotoCount = Math.max(0, Number(event.data.pendingPhotoCount || 0));
       const answeredCount = Math.max(0, Number(event.data.answeredCount || 0));
       if (status === "ready") {
-        saveTestDraft(state.activeTopicId, slug, event.data.answers || {});
+        saveTestDraft(state.activeTopicId, slug, {
+          answers: event.data.answers || {},
+          flagged: event.data.flagged || {},
+          timerRemainingSec: typeof event.data.timerRemainingSec === "number"
+            ? event.data.timerRemainingSec
+            : null,
+        });
         state.activeTestDraft = hasUnsavedDraft
           ? { topicId: state.activeTopicId, slug, hasUnsavedDraft: true, pendingPhotoCount, answeredCount }
           : null;

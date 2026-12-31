@@ -66,7 +66,7 @@ def normalize_test_data(raw: Any, *, test_number: int) -> dict[str, Any]:
         if not prompt:
             continue
 
-        questions.append({
+        entry: dict[str, Any] = {
             "id": qid,
             "type": qtype,
             "points": _clean_number(pts),
@@ -75,7 +75,13 @@ def normalize_test_data(raw: Any, *, test_number: int) -> dict[str, Any]:
             "choices": choices,
             "answer_key": str(item.get("answer_key") or item.get("answer") or "").strip(),
             "rubric": str(item.get("rubric") or item.get("explanation") or "").strip(),
-        })
+        }
+        src_slug = str(item.get("source_test_slug") or "").strip()
+        src_qid = str(item.get("source_question_id") or "").strip()[:64]
+        if src_slug and src_qid:
+            entry["source_test_slug"] = src_slug
+            entry["source_question_id"] = src_qid
+        questions.append(entry)
 
     if not questions:
         raise ValueError("test.json did not contain any valid questions.")

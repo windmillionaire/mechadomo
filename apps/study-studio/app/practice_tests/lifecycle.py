@@ -184,7 +184,10 @@ def create_retake_test(
     retake_questions: list[dict[str, Any]] = []
     for idx, q in enumerate(selected, start=1):
         copied = dict(q)
+        orig_qid = str(q.get("id") or f"q{idx}")
         copied["id"] = f"q{idx}"
+        copied["source_test_slug"] = str(q.get("source_test_slug") or source_slug)
+        copied["source_question_id"] = str(q.get("source_question_id") or orig_qid)
         if isinstance(q.get("choices"), list):
             copied["choices"] = [dict(c) for c in q["choices"]]
         retake_questions.append(copied)
