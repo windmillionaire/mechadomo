@@ -24,9 +24,12 @@ export const state = {
   reviewQueue: null,
   reviewIndex: 0,
   cardRevealed: false,
+  listenTranscriptPeeked: false,
   cardShownAt: Date.now(),
   cardSpeakResult: null,
   cardEvalSeq: 0,
+  lastReviewUndo: null,
+  lastReviewUndoToast: null,
   // Watch state
   videos: [],
   suggestedQueries: [],
@@ -36,6 +39,7 @@ export const state = {
   ytPlayer: null,
   loopTimer: null,
   activeLoopPhraseId: "",
+  pendingAutoLoop: null,
   shadowEvalSeq: 0,
   // Speak state
   drills: [],
@@ -43,10 +47,19 @@ export const state = {
   troubleSpots: [],
   activeDrill: null,
   freeSpeakMode: false,
+  speakSoundFilter: "",
   speakEvalSeq: 0,
-  // Decks state
+  // Decks & Print state
   allCards: [],
+  allCardsProfileId: "",
   allCardDecks: [],
+  cardsLeitnerFilter: "",
+  cardsSort: { key: "", direction: "ascending" },
+  printFormat: "fold",
+  printTestFolded: false,
+  printIncludeNotes: true,
+  printIncludeTicks: true,
+  printCheckedTicks: new Set(),
   // Tutor state
   threads: [],
   activeThreadId: "",
@@ -55,6 +68,7 @@ export const state = {
   tutorThreadsInFlight: null,
   // Audio playback & recording
   activeAudio: null,
+  activeAudioCleanup: null,
   recorder: null,
   recorderKey: "",
   recorderCancel: null,

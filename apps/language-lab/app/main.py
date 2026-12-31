@@ -231,7 +231,7 @@ def create_language_app(
                 {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"},
                 {"label": "Export CSV", "url": "/api/export?format=csv", "format": "csv"},
             ],
-            "print": False,
+            "print": True,
             "sample": None,
             "reset": None,
         },

@@ -70,6 +70,12 @@ class ReviewSyncPayload(BaseModel):
     reviews: list[ReviewGradePayload] = Field(max_length=200)
 
 
+class ReviewUndoPayload(BaseModel):
+    review_log_id: str = ""
+    client_review_id: str = ""
+    card_id: str = ""
+
+
 class TTSPhrasePayload(BaseModel):
     text: str
     voice_dialect: str = "es-MX"
@@ -113,6 +119,33 @@ def review_grade(
     )
     if not res:
         raise HTTPException(status_code=404, detail="Card not found.")
+    return {"ok": True, **res}
+
+
+@router.post("/api/review/undo")
+def review_undo(
+    body: ReviewUndoPayload,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    if not (body.review_log_id.strip() or body.client_review_id.strip() or body.card_id.strip()):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide review_log_id, client_review_id, or card_id.",
+        )
+    try:
+        res = rt.db.undo_review(
+            user["id"],
+            review_log_id=body.review_log_id,
+            client_review_id=body.client_review_id,
+            card_id=body.card_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not res:
+        raise HTTPException(status_code=404, detail="Review log not found.")
     return {"ok": True, **res}
 
 

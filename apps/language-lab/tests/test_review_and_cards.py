@@ -492,3 +492,424 @@ def test_tabs_separated_profile_table_and_tab_bar_alignment_markup() -> None:
     assert "inline-size: min(100%, 1060px);" in css
     assert "margin-inline: auto;" in css
 
+
+def test_fsrs_single_step_grade_undo_and_offline_sync_compatibility(tmp_path: Path) -> None:
+    """Atomic 1-step grade Undo restores exact FSRS snapshot, rejects stale logs, and supports offline client_review_id."""
+    client, _, _ = signed_in_client(tmp_path)
+    q0 = client.get("/api/review/queue").json()
+    card = q0["cards"][0]
+    orig_due = card["due_at"]
+    assert card["state"] == "new"
+    assert card["reps"] == 0
+    assert card["lapses"] == 0
+    assert card["leitner_box"] == 1
+    assert card["is_leech"] is False
+
+    # 1. Grade fresh card (Good = 3) -> returns review_log_id
+    g1 = client.post(
+        "/api/review/grade",
+        json={"card_id": card["id"], "grade": 3, "elapsed_ms": 1800, "client_review_id": "cli-undo-1"},
+    )
+    assert g1.status_code == 200
+    g1_body = g1.json()
+    log1_id = g1_body["review_log_id"]
+    assert log1_id.startswith("rev_")
+    assert g1_body["card"]["reps"] == 1
+    assert g1_body["card"]["state"] == "review"
+    assert client.get("/api/review/queue").json()["reviewed_today"] == 1
+
+    # Undo by review_log_id restores exact pre-review snapshot & review count
+    u1 = client.post("/api/review/undo", json={"review_log_id": log1_id})
+    assert u1.status_code == 200
+    u1_body = u1.json()
+    assert u1_body["ok"] is True
+    assert u1_body["undone_log_id"] == log1_id
+    assert u1_body["undone_grade"] == 3
+    restored = u1_body["card"]
+    assert restored["state"] == "new"
+    assert restored["reps"] == 0
+    assert restored["lapses"] == 0
+    assert restored["stability"] == 0.0
+    assert restored["due_at"] == orig_due
+    assert client.get("/api/review/queue").json()["reviewed_today"] == 0
+
+    # Double-undo of already-removed review log returns 404
+    assert client.post("/api/review/undo", json={"review_log_id": log1_id}).status_code == 404
+
+    # 2. Multi-step sequence: grade Good -> grade Again; trying to undo older log1 returns 409 Conflict
+    r_a = client.post("/api/review/grade", json={"card_id": card["id"], "grade": 3}).json()
+    post_a = r_a["card"]
+    r_b = client.post("/api/review/grade", json={"card_id": card["id"], "grade": 1}).json()
+    assert r_b["card"]["state"] == "relearning"
+    assert r_b["card"]["lapses"] == 1
+
+    assert client.post("/api/review/undo", json={"review_log_id": r_a["review_log_id"]}).status_code == 409
+
+    # Undoing the latest log (r_b) restores exact post-r_a state
+    u_b = client.post("/api/review/undo", json={"review_log_id": r_b["review_log_id"]}).json()
+    assert u_b["card"]["state"] == post_a["state"]
+    assert u_b["card"]["stability"] == post_a["stability"]
+    assert u_b["card"]["difficulty"] == post_a["difficulty"]
+    assert u_b["card"]["reps"] == post_a["reps"]
+    assert u_b["card"]["lapses"] == 0
+    assert u_b["card"]["due_at"] == post_a["due_at"]
+
+    # 3. Offline review synced via /api/review/sync can be undone by client_review_id
+    card2 = q0["cards"][1]
+    sync_resp = client.post(
+        "/api/review/sync",
+        json={"reviews": [{"card_id": card2["id"], "grade": 4, "client_review_id": "offline-sync-undo-1"}]},
+    ).json()
+    assert sync_resp["synced"] == 1
+    u_off = client.post("/api/review/undo", json={"client_review_id": "offline-sync-undo-1"})
+    assert u_off.status_code == 200
+    assert u_off.json()["card"]["state"] == "new"
+    assert u_off.json()["card"]["reps"] == 0
+
+    # Validation: empty undo payload returns 400
+    assert client.post("/api/review/undo", json={}).status_code == 400
+
+
+def test_mined_clip_provenance_and_leitner_leech_hydration(tmp_path: Path) -> None:
+    """Mined YouTube cards expose clip provenance & video_title; cards expose CORE-3 leitner_box and is_leech."""
+    client, _, _ = signed_in_client(tmp_path, youtube_api_key="yt-key-123")
+    cur = client.post("/api/videos/curate", json={"query": "Barcelona tapas", "topic_tag": "Food"}).json()
+    vid = cur["videos"][0]
+
+    mined = client.post(
+        f"/api/videos/{vid['id']}/mine",
+        json={
+            "phrase": "Ponme una caña, por favor.",
+            "meaning": "Get me a draft beer, please.",
+            "card_type": "listen",
+            "deck": "YouTube Immersion",
+            "start_sec": 42,
+            "end_sec": 47,
+        },
+    ).json()["card"]
+
+    assert mined["video_id"] == vid["youtube_id"]
+    assert mined["clip_start_sec"] == 42
+    assert mined["clip_end_sec"] == 47
+    assert mined["video_title"] == vid["title"]
+    assert mined["video_record_id"] == vid["id"]
+    assert mined["leitner_box"] == 1
+    assert mined["is_leech"] is False
+
+    # Also verify /api/cards returns leitner_box and is_leech after 3 lapses
+    for _ in range(2):
+        client.post("/api/review/grade", json={"card_id": mined["id"], "grade": 1})
+    mid_cards = {c["id"]: c for c in client.get("/api/cards").json()["cards"]}
+    assert mid_cards[mined["id"]]["lapses"] == 2
+    assert mid_cards[mined["id"]]["leitner_box"] == 2
+    assert mid_cards[mined["id"]]["is_leech"] is False
+
+    client.post("/api/review/grade", json={"card_id": mined["id"], "grade": 1})
+    after_cards = {c["id"]: c for c in client.get("/api/cards").json()["cards"]}
+    assert after_cards[mined["id"]]["lapses"] == 3
+    assert after_cards[mined["id"]]["is_leech"] is True
+
+
+def test_wave_c_ui_primitives_and_js_helpers_node_runtime(tmp_path: Path) -> None:
+    """Verify CORE-1/2/4 wiring in static assets and exercise pure JS helpers + offline undo via Node."""
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    review_js = (static_dir / "js" / "views" / "review.js").read_text(encoding="utf-8")
+    decks_js = (static_dir / "js" / "views" / "decks.js").read_text(encoding="utf-8")
+
+    # LANGUAGE-1: inline Undo button, .tb-kbd-hint, listen masking, clip jump
+    assert 'id="review-undo-btn"' in html
+    assert "tb-kbd-hint" in html and "tb-kbd-hint" in review_js
+    assert "jumpToSourceClip" in review_js
+
+    # LANGUAGE-2: trajectory badge, trouble filter pill, dual-track deck
+    assert 'id="speak-trajectory-wrap"' in html
+    assert 'id="speak-drill-filter-btn"' in html
+    assert ".dual-track-deck" in css
+
+    # LANGUAGE-3: Leitner strip, CORE-2 sortable table, CORE-1 fold-over print & printSection
+    assert 'id="leitner-filter-strip"' in html
+    assert 'id="cards-table"' in html
+    assert 'command="--sort"' in html
+    assert 'class="tb-sort-btn"' in html
+    assert 'id="print-sheet-dialog"' in html
+    assert 'id="print-sheet-root"' in html
+    assert "wireSortableTable" in decks_js
+    assert "printSection" in decks_js
+    assert "tb-print-cols-2-fold" in decks_js
+
+    # Exercise pure JS helpers in Node (parseListenFront, parseClozeFront, buildHighlightedBlindSegments, leitnerBoxForCard)
+    script = f"""
+const reviewSrc = await import("node:fs").then(fs => fs.readFileSync({str(static_dir / "js/views/review.js")!r}, "utf8"));
+const audioSrc = await import("node:fs").then(fs => fs.readFileSync({str(static_dir / "js/audio.js")!r}, "utf8"));
+const decksSrc = await import("node:fs").then(fs => fs.readFileSync({str(static_dir / "js/views/decks.js")!r}, "utf8"));
+
+function extractFn(src, name) {{
+  const idx = src.indexOf("export function " + name);
+  if (idx < 0) throw new Error("Missing " + name);
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < src.length; i++) {{
+    if (src[i] === "{{") {{ depth++; started = true; }}
+    else if (src[i] === "}}") {{ depth--; if (started && depth === 0) {{ end = i + 1; break; }} }}
+  }}
+  return src.slice(idx, end).replace(/^export /, "");
+}}
+
+const parseListenFront = new Function(extractFn(reviewSrc, "parseListenFront") + "; return parseListenFront;")();
+const parseClozeFront = new Function(extractFn(reviewSrc, "parseClozeFront") + "; return parseClozeFront;")();
+const matchFix = (() => {{
+  const idx = audioSrc.indexOf("function _matchSpanToFixIndex");
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < audioSrc.length; i++) {{
+    if (audioSrc[i] === "{{") {{ depth++; started = true; }}
+    else if (audioSrc[i] === "}}") {{ depth--; if (started && depth === 0) {{ end = i + 1; break; }} }}
+  }}
+  return audioSrc.slice(idx, end);
+}})();
+const buildHighlightedBlindSegments = new Function(
+  matchFix + ";" + extractFn(audioSrc, "buildHighlightedBlindSegments") + "; return buildHighlightedBlindSegments;"
+)();
+const leitnerBoxForCard = new Function(extractFn(decksSrc, "leitnerBoxForCard") + "; return leitnerBoxForCard;")();
+
+const l1 = parseListenFront("A local says: «Sigue derecho dos cuadras.»");
+if (l1.cue !== "A local says:" || l1.script !== "«Sigue derecho dos cuadras.»") throw new Error("parseListenFront failed: " + JSON.stringify(l1));
+
+const c1 = parseClozeFront("Complete: «¿Este plato ___ nueces?» (Does this dish contain nuts?)", "lleva — «¿Este plato lleva nueces?»");
+if (!c1.hasBlank || c1.fillText !== "lleva" || c1.hint !== "Does this dish contain nuts?") throw new Error("parseClozeFront failed: " + JSON.stringify(c1));
+
+const b1 = buildHighlightedBlindSegments(
+  "Me pones un café con hielow pala llevar",
+  ["hielow", "pala llevar", "missing span"],
+  [
+    {{ sound: "Single-tap R", what_happened: "para sounded like pala", how_to_fix: "tap once" }},
+    {{ sound: "Pure vowels", what_happened: "hielow glided", how_to_fix: "hold lips still" }},
+  ]
+);
+const blurrySegs = b1.segments.filter(s => s.blurry);
+if (blurrySegs.length !== 2 || blurrySegs[0].fixIndex !== 1 || blurrySegs[1].fixIndex !== 0) throw new Error("blurry span match failed: " + JSON.stringify(b1));
+if (b1.unmatchedSpans.length !== 1 || b1.unmatchedSpans[0].text !== "missing span") throw new Error("unmatched span failed");
+
+if (leitnerBoxForCard({{ state: "new", reps: 0 }}) !== 1) throw new Error("box 1 failed");
+if (leitnerBoxForCard({{ state: "review", reps: 3, interval_days: 10 }}) !== 3) throw new Error("box 3 failed");
+if (leitnerBoxForCard({{ state: "review", reps: 9, interval_days: 65 }}) !== 5) throw new Error("box 5 failed");
+console.log("OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node helper check failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "OK" in proc.stdout
+
+
+def test_review_offline_queue_undo_js_runtime() -> None:
+    """Exercise real review.js submitReviewGrade + undoLastReviewGrade across offline, online, and synced states."""
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    review_url = (static_dir / "js" / "views" / "review.js").as_uri()
+    state_url = (static_dir / "js" / "state.js").as_uri()
+
+    script = f"""
+import module from "node:module";
+
+// In-memory offline reviewQueue stub matching offline_queue.js API
+const queuedItems = new Map();
+const fetchCalls = [];
+let fetchMode = "offline";
+
+const mockToolboxUi = `
+export function createQueryEpoch() {{
+  let seq = 0;
+  return {{
+    next() {{ const id = ++seq; return {{ isCurrent: () => id === seq, signal: undefined }}; }},
+    abort() {{ seq++; }},
+  }};
+}}
+export function showToast() {{ return {{ dismiss() {{}} }}; }}
+export function showUndoToast() {{ return {{ dismiss() {{}} }}; }}
+export function swapPanel(_root, fn) {{ fn?.(); }}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function scrollIntoViewSafe() {{}}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+export function checkServerAwake() {{ return Promise.resolve(true); }}
+export function createOfflineQueue() {{
+  return {{
+    enqueue: async (kind, payload, clientId, owner) => {{
+      const rec = {{ client_id: clientId, kind, payload, user_scope: owner }};
+      globalThis.__queuedItems.set(clientId, rec);
+      return rec;
+    }},
+    list: async () => Array.from(globalThis.__queuedItems.values()),
+    remove: async (ids) => {{ for (const id of ids) globalThis.__queuedItems.delete(id); }},
+    count: async () => globalThis.__queuedItems.size,
+    clear: async () => globalThis.__queuedItems.clear(),
+    setUserScope: () => {{}},
+    claimUnowned: async () => {{}},
+  }};
+}}
+`;
+
+globalThis.__queuedItems = queuedItems;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+// Minimal DOM stub for review.js rendering
+const elements = new Map();
+function makeEl(tag = "div", id = "") {{
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    className: "",
+    textContent: "",
+    value: "",
+    dataset: {{}},
+    style: {{ setProperty() {{}} }},
+    children: [],
+    classList: {{
+      add() {{}},
+      remove() {{}},
+      toggle() {{}},
+      contains() {{ return false; }},
+    }},
+    setAttribute() {{}},
+    removeAttribute() {{}},
+    getAttribute() {{ return ""; }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+  }};
+  if (id) elements.set(id, el);
+  return el;
+}}
+
+globalThis.window = globalThis;
+globalThis.document = {{
+  getElementById(id) {{
+    if (!elements.has(id)) makeEl("div", id);
+    return elements.get(id);
+  }},
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (t) => ({{ textContent: t }}),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  activeElement: null,
+}};
+globalThis.fetch = async (url, opts = {{}}) => {{
+  fetchCalls.push({{ url, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null }});
+  if (fetchMode === "offline") {{
+    throw new Error("Network offline");
+  }}
+  if (url === "/api/review/grade") {{
+    return {{
+      ok: true,
+      status: 200,
+      json: async () => ({{ ok: true, review_log_id: "rev_srv_1", card: {{ id: "c1", reps: 1, state: "review" }} }}),
+    }};
+  }}
+  if (url === "/api/review/undo") {{
+    return {{
+      ok: true,
+      status: 200,
+      json: async () => ({{ ok: true, card: {{ id: "c1", reps: 0, state: "new", front: "Hola", back: "Hello", deck: "Basics", card_type: "recall" }} }}),
+    }};
+  }}
+  return {{ ok: true, status: 200, json: async () => ({{}}) }};
+}};
+
+const {{ state }} = await import({state_url!r});
+const {{ submitReviewGrade, undoLastReviewGrade }} = await import({review_url!r});
+
+const sampleCard = {{
+  id: "c1",
+  profile_id: "p1",
+  deck: "Basics",
+  card_type: "recall",
+  front: "Hello",
+  back: "Hola",
+  state: "new",
+  reps: 0,
+  interval_previews: {{ "1": "10m", "2": "12h", "3": "1d", "4": "4d" }},
+}};
+
+function resetSession() {{
+  queuedItems.clear();
+  fetchCalls.length = 0;
+  state.user = {{ id: "usr_1", accent_mode: "deep" }};
+  state.profile = {{ id: "p1", name: "Spanish", target_lang: "es", spoken_dialect: "es-MX", listening_dialect: "es-MX", cefr_level: "A2", due_count: 5, card_count: 5 }};
+  state.profiles = [state.profile];
+  state.viewedProfileId = "p1";
+  state.reviewQueue = {{ profile: state.profile, cards: [{{ ...sampleCard }}], due_total: 5, reviewed_today: 2, streak_days: 3, decks: [] }};
+  state.reviewIndex = 0;
+  state.cardRevealed = true;
+  state.lastReviewUndo = null;
+  state.lastReviewUndoToast = null;
+}}
+
+// Case 1: Offline grade -> enqueues in offline queue -> Undo removes locally with ZERO /api/review/undo call
+resetSession();
+fetchMode = "offline";
+await submitReviewGrade(sampleCard, 3);
+if (queuedItems.size !== 1) throw new Error("Expected 1 queued offline review");
+if (state.reviewIndex !== 1 || state.reviewQueue.due_total !== 4 || state.reviewQueue.reviewed_today !== 3) {{
+  throw new Error("Optimistic advance counters wrong");
+}}
+await undoLastReviewGrade();
+if (queuedItems.size !== 0) throw new Error("Expected offline queue entry to be removed on Undo");
+if (fetchCalls.some(c => c.url === "/api/review/undo")) throw new Error("Offline undo should not call server undo");
+if (state.reviewIndex !== 0 || state.reviewQueue.due_total !== 5 || state.reviewQueue.reviewed_today !== 2 || !state.cardRevealed) {{
+  throw new Error("Offline undo did not restore session state");
+}}
+
+// Case 2: Online grade -> Undo calls /api/review/undo with review_log_id and restores card
+resetSession();
+fetchMode = "online";
+await submitReviewGrade(sampleCard, 3);
+if (state.lastReviewUndo?.reviewLogId !== "rev_srv_1") throw new Error("Expected review_log_id stored");
+await undoLastReviewGrade();
+const undoCall = fetchCalls.find(c => c.url === "/api/review/undo");
+if (!undoCall || undoCall.body.review_log_id !== "rev_srv_1") throw new Error("Expected server /api/review/undo with review_log_id");
+if (state.reviewIndex !== 0 || state.lastReviewUndo !== null) throw new Error("Online undo did not restore reviewIndex");
+
+// Case 3: Offline grade that already synced before Undo -> queue empty -> falls back to /api/review/undo by client_review_id
+resetSession();
+fetchMode = "offline";
+await submitReviewGrade(sampleCard, 4);
+const cid = state.lastReviewUndo.clientReviewId;
+queuedItems.clear(); // simulate background syncPendingReviews() flushing queue
+fetchMode = "online";
+await undoLastReviewGrade();
+const syncedUndoCall = fetchCalls.find(c => c.url === "/api/review/undo");
+if (!syncedUndoCall || syncedUndoCall.body.client_review_id !== cid) throw new Error("Expected synced offline undo by client_review_id");
+
+console.log("OFFLINE_UNDO_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Offline queue undo Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "OFFLINE_UNDO_OK" in proc.stdout
+

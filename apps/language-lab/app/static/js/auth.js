@@ -7,7 +7,7 @@ import {
   showToast,
 } from "toolbox-ui";
 import { apiJson, loadPublicConfig } from "./api.js";
-import { cancelRecording, stopActiveAudio } from "./audio.js";
+import { cancelRecording, clearPhraseAudioCache, stopActiveAudio } from "./audio.js";
 import { $ } from "./dom.js";
 import { refreshOfflineBadge, reviewQueue, syncPendingReviews } from "./offline.js";
 import { actions, refs, state } from "./state.js";
@@ -63,7 +63,9 @@ export async function signOut() {
   $("suite-menu")?.close?.();
   cancelRecording();
   flushPendingUndoCommits({ keepalive: true });
+  actions.clearLastReviewUndo?.();
   stopActiveAudio();
+  clearPhraseAudioCache();
   actions.stopVideoLoop?.();
   try {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });

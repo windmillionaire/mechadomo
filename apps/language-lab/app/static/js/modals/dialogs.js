@@ -411,6 +411,7 @@ export function wireModalEvents() {
       await apiJson("/api/speak/drills", {
         method: "POST",
         body: JSON.stringify({
+          profile_id: state.profile?.id || "",
           title: $("drill-title-input").value.trim(),
           category: $("drill-category-input").value,
           difficulty: $("drill-diff-input").value.trim(),

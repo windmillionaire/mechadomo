@@ -7,7 +7,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from app.routes.deps import AppRuntime, enforce_usage_caps, get_current_user, get_runtime
+from app.routes.deps import (
+    AppRuntime,
+    enforce_usage_caps,
+    get_current_user,
+    get_runtime,
+    resolve_user_profile,
+)
 from app.starter_decks import PRESET_CATALOG
 from app.youtube import YouTubeError, extract_youtube_id
 
@@ -117,12 +123,13 @@ def _suggested_youtube_queries_for_profile(prof: dict[str, Any]) -> list[dict[st
 
 @router.get("/api/videos")
 def list_videos(
+    profile_id: str = Query(default=""),
     status: str = Query(default="all"),
     topic_tag: str = Query(default=""),
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], profile_id)
     return {
         "profile_id": prof["id"],
         "youtube_search_configured": bool(rt.cfg.youtube_api_key),

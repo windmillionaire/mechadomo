@@ -2,14 +2,43 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
 
 from app.db.base import DatabaseBase
 from app.db.schema import _new_id, utc_now
-from app.fsrs import preview_intervals, schedule_review, to_iso_utc, utc_now_dt
+from app.fsrs import (
+    extract_fsrs_snapshot,
+    is_leech,
+    leitner_box,
+    preview_intervals,
+    restore_fsrs_snapshot,
+    schedule_review,
+    to_iso_utc,
+    utc_now_dt,
+)
 from toolbox_core.tz import local_day_bounds_utc, today_in_tz, utc_iso_to_local_date
+
+LANGUAGE_LEECH_THRESHOLD = 3
+
+_CARD_SELECT_COLUMNS = """
+    c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
+    r.interval_days, r.due_at, r.last_reviewed_at,
+    CASE WHEN c.video_id != '' THEN COALESCE(
+        (SELECT v.title FROM videos v
+         WHERE v.user_id = c.user_id AND v.profile_id = c.profile_id
+           AND (v.youtube_id = c.video_id OR v.id = c.video_id)
+         LIMIT 1), ''
+    ) ELSE '' END AS video_title,
+    CASE WHEN c.video_id != '' THEN COALESCE(
+        (SELECT v.id FROM videos v
+         WHERE v.user_id = c.user_id AND v.profile_id = c.profile_id
+           AND (v.youtube_id = c.video_id OR v.id = c.video_id)
+         LIMIT 1), ''
+    ) ELSE '' END AS video_record_id
+"""
 
 
 class CardsMixin(DatabaseBase):
@@ -18,6 +47,10 @@ class CardsMixin(DatabaseBase):
     def _hydrate_card(self, row: sqlite3.Row, *, include_previews: bool = False) -> dict[str, Any]:
         d = dict(row)
         d["suspended"] = bool(d.get("suspended"))
+        d["video_title"] = str(d.get("video_title") or "")
+        d["video_record_id"] = str(d.get("video_record_id") or "")
+        d["leitner_box"] = leitner_box(d)
+        d["is_leech"] = is_leech(d.get("lapses"), threshold=LANGUAGE_LEECH_THRESHOLD)
         if include_previews:
             d["interval_previews"] = preview_intervals(d)
         return d
@@ -129,8 +162,7 @@ class CardsMixin(DatabaseBase):
 
     def _get_card(self, conn: sqlite3.Connection, user_id: str, card_id: str) -> dict[str, Any] | None:
         row = conn.execute(
-            """SELECT c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
-                      r.interval_days, r.due_at, r.last_reviewed_at
+            f"""SELECT {_CARD_SELECT_COLUMNS}
                FROM cards c
                JOIN card_reviews r ON r.card_id = c.id
                WHERE c.user_id = ? AND c.id = ?""",
@@ -165,8 +197,7 @@ class CardsMixin(DatabaseBase):
         where = " AND ".join(clauses)
         with self.connect() as conn:
             rows = conn.execute(
-                f"""SELECT c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
-                           r.interval_days, r.due_at, r.last_reviewed_at
+                f"""SELECT {_CARD_SELECT_COLUMNS}
                     FROM cards c
                     JOIN card_reviews r ON r.card_id = c.id
                     WHERE {where}
@@ -266,8 +297,7 @@ class CardsMixin(DatabaseBase):
                 ).fetchone()[0]
             )
             due_reviews = conn.execute(
-                f"""SELECT c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
-                           r.interval_days, r.due_at, r.last_reviewed_at
+                f"""SELECT {_CARD_SELECT_COLUMNS}
                     FROM cards c
                     JOIN card_reviews r ON r.card_id = c.id
                     WHERE c.user_id = ? AND c.profile_id = ? AND c.suspended = 0
@@ -281,8 +311,7 @@ class CardsMixin(DatabaseBase):
             new_cards = []
             if remaining_new > 0 and len(due_reviews) < limit:
                 new_cards = conn.execute(
-                    f"""SELECT c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
-                               r.interval_days, r.due_at, r.last_reviewed_at
+                    f"""SELECT {_CARD_SELECT_COLUMNS}
                         FROM cards c
                         JOIN card_reviews r ON r.card_id = c.id
                         WHERE c.user_id = ? AND c.profile_id = ? AND c.suspended = 0
@@ -344,12 +373,18 @@ class CardsMixin(DatabaseBase):
             client_review_id = (client_review_id or "").strip()
             if client_review_id:
                 dup = conn.execute(
-                    "SELECT card_id FROM review_logs WHERE user_id = ? AND client_review_id = ?",
+                    "SELECT id, card_id FROM review_logs WHERE user_id = ? AND client_review_id = ?",
                     (user_id, client_review_id),
                 ).fetchone()
                 if dup:
-                    return {"card": card, "deduped": True} if dup["card_id"] == card_id else None
+                    return (
+                        {"card": card, "review_log_id": str(dup["id"]), "deduped": True}
+                        if dup["card_id"] == card_id
+                        else None
+                    )
 
+            prev_snapshot = extract_fsrs_snapshot(card)
+            prev_state_json = json.dumps(prev_snapshot, ensure_ascii=False)
             scheduled = schedule_review(card, grade, now=reviewed_at)
             log_id = _new_id("rev")
             conn.execute(
@@ -373,8 +408,8 @@ class CardsMixin(DatabaseBase):
             conn.execute(
                 """INSERT INTO review_logs (
                     id, user_id, profile_id, card_id, grade, elapsed_ms,
-                    speaking_attempt_id, client_review_id, reviewed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    speaking_attempt_id, client_review_id, prev_state_json, reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     log_id,
                     user_id,
@@ -383,12 +418,96 @@ class CardsMixin(DatabaseBase):
                     int(grade),
                     max(0, int(elapsed_ms or 0)),
                     (speaking_attempt_id or "").strip(),
-                    (client_review_id or "").strip(),
+                    client_review_id,
+                    prev_state_json,
                     scheduled["last_reviewed_at"],
                 ),
             )
             updated = self._get_card(conn, user_id, card_id)
-        return {"card": updated, "scheduled": scheduled, "deduped": False}
+        return {"card": updated, "scheduled": scheduled, "review_log_id": log_id, "deduped": False}
+
+    def undo_review(
+        self,
+        user_id: str,
+        *,
+        review_log_id: str = "",
+        client_review_id: str = "",
+        card_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Atomically undo the most recent FSRS grade for a card using its stored snapshot."""
+        clean_log_id = (review_log_id or "").strip()
+        clean_client_id = (client_review_id or "").strip()
+        clean_card_id = (card_id or "").strip()
+        if not (clean_log_id or clean_client_id or clean_card_id):
+            raise ValueError("Provide review_log_id, client_review_id, or card_id to undo.")
+
+        with self.transaction() as conn:
+            row: sqlite3.Row | None = None
+            if clean_log_id:
+                row = conn.execute(
+                    "SELECT * FROM review_logs WHERE user_id = ? AND id = ?",
+                    (user_id, clean_log_id),
+                ).fetchone()
+            elif clean_client_id:
+                row = conn.execute(
+                    "SELECT * FROM review_logs WHERE user_id = ? AND client_review_id = ?",
+                    (user_id, clean_client_id),
+                ).fetchone()
+            elif clean_card_id:
+                row = conn.execute(
+                    """SELECT * FROM review_logs
+                       WHERE user_id = ? AND card_id = ?
+                       ORDER BY rowid DESC LIMIT 1""",
+                    (user_id, clean_card_id),
+                ).fetchone()
+            if not row:
+                return None
+
+            target_card_id = str(row["card_id"])
+            if clean_card_id and target_card_id != clean_card_id:
+                return None
+
+            latest = conn.execute(
+                """SELECT id FROM review_logs
+                   WHERE user_id = ? AND card_id = ?
+                   ORDER BY rowid DESC LIMIT 1""",
+                (user_id, target_card_id),
+            ).fetchone()
+            if latest and str(latest["id"]) != str(row["id"]):
+                raise LookupError("Only the most recent review for this card can be undone.")
+
+            restored = restore_fsrs_snapshot(row["prev_state_json"])
+            conn.execute(
+                """UPDATE card_reviews
+                   SET state = ?, stability = ?, difficulty = ?, reps = ?, lapses = ?,
+                       interval_days = ?, due_at = ?, last_reviewed_at = ?
+                   WHERE card_id = ? AND user_id = ?""",
+                (
+                    restored["state"],
+                    restored["stability"],
+                    restored["difficulty"],
+                    restored["reps"],
+                    restored["lapses"],
+                    restored["interval_days"],
+                    restored["due_at"],
+                    restored["last_reviewed_at"],
+                    target_card_id,
+                    user_id,
+                ),
+            )
+            conn.execute(
+                "DELETE FROM review_logs WHERE id = ? AND user_id = ?",
+                (row["id"], user_id),
+            )
+            restored_card = self._get_card(conn, user_id, target_card_id)
+        if not restored_card:
+            return None
+        return {
+            "card": restored_card,
+            "undone_log_id": str(row["id"]),
+            "undone_grade": int(row["grade"]),
+            "restored_state": restored,
+        }
 
     def compute_streak_days(self, user_id: str, profile_id: str, *, tz_name: str = "UTC") -> int:
         cutoff_iso = to_iso_utc(utc_now_dt() - timedelta(days=105))

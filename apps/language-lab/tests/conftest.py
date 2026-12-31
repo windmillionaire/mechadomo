@@ -76,10 +76,13 @@ class FakeAudioCoach(GeminiAudioCoach):
         duration_sec: float = 0.0,
     ) -> dict[str, Any]:
         self.calls.append({"mime_type": mime_type, "mode": mode, "target": target_text})
+        is_fast = mode == "fast"
         return {
             "intelligibility": "understood_with_accent",
             "headline": "A local in Barcelona will understand you right away.",
             "blind_heard": "Me pones un café con hielo pala llevar",
+            "first_listen_clarity": "" if is_fast else "minor_effort",
+            "ambiguous_spans": [] if is_fast else ["pala llevar"],
             "fixes": [
                 {
                     "sound": "Single-tap r in 'para'",
@@ -97,9 +100,9 @@ class FakeAudioCoach(GeminiAudioCoach):
                 }
             ],
             "suggested_fsrs_grade": 3,
-            "model_used": "gemini-helium" if mode == "fast" else "gemini-4-neon",
-            "eval_mode": "fast" if mode == "fast" else "neon",
-            "passes": 1 if mode == "fast" else 2,
+            "model_used": "gemini-helium" if is_fast else "gemini-4-neon",
+            "eval_mode": "fast" if is_fast else "deep",
+            "passes": 1 if is_fast else 2,
             "usage": {"input_tokens": 420, "output_tokens": 180, "cached_tokens": 0},
         }
 

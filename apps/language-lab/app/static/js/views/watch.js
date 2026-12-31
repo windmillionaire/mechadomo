@@ -1,10 +1,12 @@
-import { scrollIntoViewSafe, showToast, showUndoToast, swapPanel, tbIcon } from "toolbox-ui";
+import { createQueryEpoch, scrollIntoViewSafe, showToast, showUndoToast, swapPanel, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { cancelRecording, evaluateAudioBlob, renderFeedbackCard, toggleRecording } from "../audio.js";
 import { $, formatDuration, setBtnLoading } from "../dom.js";
-import { actions, state } from "../state.js";
+import { actions, getDeckProfile, state } from "../state.js";
 
 // ── TAB 2: WATCH (Curated YouTube Immersion & A-B Loop Shadowing) ────────────
+
+const videosEpoch = createQueryEpoch();
 
 function loadYouTubeIframeApi() {
   const win = /** @type {any} */ (window);
@@ -30,23 +32,32 @@ export function stopVideoLoop() {
     state.loopTimer = null;
   }
   state.activeLoopPhraseId = "";
+  state.pendingAutoLoop = null;
   const bar = $("loop-status-bar");
   if (bar) bar.hidden = true;
   document.querySelectorAll(".phrase-item.looping").forEach((el) => el.classList.remove("looping"));
 }
 
 export function startVideoLoop(phrase) {
-  stopVideoLoop();
+  if (state.loopTimer) {
+    window.clearInterval(state.loopTimer);
+    state.loopTimer = null;
+  }
   if (!state.ytPlayer?.seekTo) {
-    showToast("Video player is still loading — tap again in a second.", { tone: "warm" });
+    state.pendingAutoLoop = phrase;
+    showToast("Video player is loading — clip loop will start automatically.", { tone: "accent" });
     return;
   }
+  state.pendingAutoLoop = null;
   state.activeLoopPhraseId = phrase.id || phrase.phrase;
   const start = Math.max(0, Number(phrase.start_sec || 0));
   const end = Math.max(start + 2, Number(phrase.end_sec || start + 5));
   state.ytPlayer.seekTo(start, true);
   state.ytPlayer.playVideo();
-  $("loop-status-text").textContent = `Looping ${phrase.timestamp || formatDuration(start)}–${formatDuration(end)}: “${phrase.phrase}”`;
+  const rangeStart = phrase.timestamp || formatDuration(start) || "0:00";
+  const rangeEnd = formatDuration(end);
+  const labelPhrase = phrase.phrase ? `: “${phrase.phrase}”` : "";
+  $("loop-status-text").textContent = `Looping ${rangeStart}–${rangeEnd}${labelPhrase}`;
   $("loop-status-bar").hidden = false;
   for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".phrase-item"))) {
     el.classList.toggle("looping", el.dataset.phraseId === state.activeLoopPhraseId);
@@ -60,8 +71,12 @@ export function startVideoLoop(phrase) {
   }, 250);
 }
 
-export async function mountVideoPlayer(youtubeId) {
-  stopVideoLoop();
+export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
+  if (state.loopTimer) {
+    window.clearInterval(state.loopTimer);
+    state.loopTimer = null;
+  }
+  state.ytPlayer = null;
   const mount = $("yt-player-mount");
   mount.replaceChildren();
   const inner = document.createElement("div");
@@ -73,19 +88,33 @@ export async function mountVideoPlayer(youtubeId) {
       host: "https://www.youtube-nocookie.com",
       videoId: youtubeId,
       playerVars: { rel: 0, modestbranding: 1, playsinline: 1 },
+      events: {
+        onReady: () => {
+          onReady?.();
+        },
+      },
     });
   } catch {
     const iframe = document.createElement("iframe");
-    iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeId)}?rel=0&playsinline=1`;
+    const startSec = Number(state.pendingAutoLoop?.start_sec || 0);
+    const startParam = startSec > 0 ? `&start=${Math.floor(startSec)}` : "";
+    iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeId)}?rel=0&playsinline=1${startParam}`;
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
     iframe.allowFullscreen = true;
+    iframe.title = state.activeVideo?.title || "YouTube video player";
     mount.replaceChildren(iframe);
   }
 }
 
-export async function loadVideos() {
+export async function loadVideos({ profileId = "" } = {}) {
+  const token = videosEpoch.next();
+  const pid = profileId || state.profile?.id || "";
+  const params = new URLSearchParams();
+  params.set("status", state.videoStatusFilter);
+  if (pid) params.set("profile_id", pid);
   try {
-    const data = await apiJson(`/api/videos?status=${encodeURIComponent(state.videoStatusFilter)}`);
+    const data = await apiJson(`/api/videos?${params.toString()}`, { signal: token.signal });
+    if (!token.isCurrent()) return;
     state.videos = data.videos || [];
     state.suggestedQueries = data.suggested_queries || [];
     const pill = $("yt-status-pill");
@@ -100,6 +129,7 @@ export async function loadVideos() {
     }
     renderWatchTab();
   } catch (err) {
+    if (err?.name === "AbortError" || !token.isCurrent()) return;
     showToast(err.message || "Could not load videos.", { tone: "danger" });
   }
 }
@@ -130,8 +160,7 @@ export function renderWatchTab() {
     h.textContent = "No videos in your immersion queue yet";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent =
-      "Pick a topic above or paste a YouTube URL to add a clip.";
+    p.textContent = "Pick a topic above or paste a YouTube URL to add a clip.";
     empty.append(h, p);
     grid.append(empty);
     return;
@@ -214,10 +243,12 @@ export function renderWatchTab() {
   }
 }
 
-export function openVideoTheater(video) {
+export function openVideoTheater(video, { autoLoop = null } = {}) {
   cancelRecording();
+  stopVideoLoop();
   state.shadowEvalSeq += 1;
   state.activeVideo = video;
+  state.pendingAutoLoop = autoLoop || null;
   const theater = $("video-theater");
   swapPanel(
     $("panel-watch"),
@@ -229,8 +260,49 @@ export function openVideoTheater(video) {
   $("shadow-feedback-host").hidden = true;
   $("shadow-feedback-host").replaceChildren();
   renderTheaterHeaderAndSheet();
-  mountVideoPlayer(video.youtube_id);
+  void mountVideoPlayer(video.youtube_id, {
+    onReady: () => {
+      if (state.pendingAutoLoop && state.activeVideo?.youtube_id === video.youtube_id) {
+        const clip = state.pendingAutoLoop;
+        state.pendingAutoLoop = null;
+        startVideoLoop(clip);
+      }
+    },
+  });
   scrollIntoViewSafe(theater, { block: "nearest" });
+}
+
+/**
+ * Jump directly from a YouTube-mined flashcard to Watch Theater and start its exact A-B loop.
+ * @param {Record<string, any>} card
+ */
+export async function jumpToSourceClip(card) {
+  const videoId = String(card?.video_id || "").trim();
+  if (!videoId) return;
+  const clip = {
+    id: `mined:${card.id}`,
+    start_sec: Math.max(0, Number(card.clip_start_sec || 0)),
+    end_sec: Math.max(0, Number(card.clip_end_sec || 0)),
+    phrase: card.example || card.back || card.front || "",
+  };
+  const pid = String(card.profile_id || getDeckProfile()?.id || state.profile?.id || "");
+  actions.switchTab?.("watch");
+  await loadVideos({ profileId: pid });
+
+  const matched =
+    state.videos.find((v) => v.youtube_id === videoId || v.id === videoId) || {
+      id: String(card.video_record_id || ""),
+      youtube_id: videoId,
+      title: String(card.video_title || "Mined Source Clip"),
+      channel: "",
+      duration_sec: 0,
+      topic_tag: card.deck || "YouTube Immersion",
+      dialect_tag: card.voice_dialect || "",
+      cefr_estimate: "",
+      status: "queued",
+      breakdown: {},
+    };
+  openVideoTheater(matched, { autoLoop: clip });
 }
 
 export function renderTheaterHeaderAndSheet() {
@@ -248,7 +320,12 @@ export function renderTheaterHeaderAndSheet() {
   $("theater-pace-badge").textContent = bd.speech_pace ? `Pace: ${bd.speech_pace}` : "";
   $("theater-pace-badge").hidden = !bd.speech_pace;
 
+  const analyzeBtn = $("theater-analyze-btn");
   const watchedBtn = $("theater-watched-btn");
+  const hasSavedVideoId = Boolean(v.id);
+  analyzeBtn.hidden = !hasSavedVideoId;
+  watchedBtn.hidden = !hasSavedVideoId;
+
   if (v.status === "watched") {
     const span = document.createElement("span");
     span.textContent = "Watched";
@@ -267,8 +344,9 @@ export function renderTheaterHeaderAndSheet() {
     box.className = "list-item-card";
     const p = document.createElement("p");
     p.className = "muted small-copy";
-    p.textContent =
-      "Select Break Down to extract timestamped phrases and dialect notes.";
+    p.textContent = hasSavedVideoId
+      ? "Select Break Down to extract timestamped phrases and dialect notes."
+      : "Playing mined source clip directly from flashcard provenance.";
     box.append(p);
     sheet.append(box);
     return;
@@ -435,24 +513,25 @@ export function renderTheaterHeaderAndSheet() {
 
   if (bd.comprehension_checks?.length) {
     const det = document.createElement("details");
+    det.className = "tb-disclosure";
     det.style.marginTop = "0.75rem";
     const sum = document.createElement("summary");
-    sum.style.cursor = "pointer";
-    sum.style.fontWeight = "600";
     sum.textContent = `Quick Comprehension Check (${bd.comprehension_checks.length})`;
     det.append(sum);
+    const body = document.createElement("div");
+    body.className = "attempt-disclosure-body";
     for (const chk of bd.comprehension_checks) {
       const box = document.createElement("div");
       box.className = "list-item-card";
-      box.style.marginTop = "0.4rem";
       const q = document.createElement("strong");
       q.textContent = chk.question;
       const a = document.createElement("div");
       a.className = "muted small-copy";
       a.textContent = chk.answer;
       box.append(q, a);
-      det.append(box);
+      body.append(box);
     }
+    det.append(body);
     sheet.append(det);
   }
 }
@@ -516,7 +595,7 @@ export function wireWatchEvents() {
       input.value = "";
       await loadVideos();
       openVideoTheater(res.video);
-      showToast("Added YouTube video! Tap 'Break Down with Gemini' for key phrases.", { tone: "ok" });
+      showToast("Added YouTube video — select Break Down for key phrases.", { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Could not add video.", { tone: "danger" });
     } finally {
@@ -551,7 +630,7 @@ export function wireWatchEvents() {
   $("loop-stop-btn").addEventListener("click", stopVideoLoop);
 
   $("theater-analyze-btn").addEventListener("click", async () => {
-    if (!state.activeVideo) return;
+    if (!state.activeVideo?.id) return;
     const btn = $("theater-analyze-btn");
     setBtnLoading(btn, true);
     try {
@@ -561,7 +640,7 @@ export function wireWatchEvents() {
       state.activeVideo = res.video;
       renderTheaterHeaderAndSheet();
       await loadVideos();
-      showToast("Study breakdown ready — tap any phrase to loop & shadow!", { tone: "ok" });
+      showToast("Study breakdown ready — tap any phrase to loop and shadow.", { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Video analysis failed.", { tone: "danger" });
     } finally {
@@ -570,7 +649,7 @@ export function wireWatchEvents() {
   });
 
   $("theater-watched-btn").addEventListener("click", async () => {
-    if (!state.activeVideo) return;
+    if (!state.activeVideo?.id) return;
     const next = state.activeVideo.status === "watched" ? "queued" : "watched";
     const res = await apiJson(`/api/videos/${encodeURIComponent(state.activeVideo.id)}`, {
       method: "PATCH",

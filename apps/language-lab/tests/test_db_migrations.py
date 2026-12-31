@@ -21,7 +21,7 @@ def test_language_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> No
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -47,15 +47,84 @@ def test_language_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Pat
 
     db = Database(db_path)
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
     user = db.get_user("u_old")
     assert user is not None and user["email"] == "old@example.com"
 
     # Re-instantiate and verify fast-path idempotency.
     db2 = Database(db_path)
     with db2.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
     assert db2.get_user("u_old") is not None
+
+
+def test_language_v1_to_v2_additive_migration_and_idempotency(tmp_path: Path) -> None:
+    """Upgrading a pre-existing v1 DB adds review_logs.prev_state_json and speaking_attempts Pass-1 columns cleanly."""
+    db_path = tmp_path / "v1_lang.db"
+    # Build a v1 schema lacking the v2 columns
+    v1_schema = (
+        SCHEMA_SQL.replace("    prev_state_json TEXT NOT NULL DEFAULT '{}',\n", "")
+        .replace("    ambiguous_spans_json TEXT NOT NULL DEFAULT '[]',\n", "")
+        .replace("    first_listen_clarity TEXT NOT NULL DEFAULT '',\n", "")
+    )
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(v1_schema)
+        conn.execute(
+            """INSERT INTO users (id, email, name, picture, role, active_profile_id, accent_mode, created_at, updated_at)
+               VALUES ('u_v1', 'v1@example.com', 'V1 User', '', 'member', 'p_v1', 'deep', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"""
+        )
+        conn.execute(
+            """INSERT INTO language_profiles (id, user_id, name, created_at, updated_at)
+               VALUES ('p_v1', 'u_v1', 'Spanish V1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"""
+        )
+        conn.execute(
+            """INSERT INTO cards (id, user_id, profile_id, deck, card_type, front, back, created_at, updated_at)
+               VALUES ('c_v1', 'u_v1', 'p_v1', 'Basics', 'recall', 'Hello', 'Hola', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"""
+        )
+        conn.execute(
+            """INSERT INTO card_reviews (card_id, user_id, profile_id, state, stability, difficulty, reps, lapses, interval_days, due_at, last_reviewed_at)
+               VALUES ('c_v1', 'u_v1', 'p_v1', 'review', 3.7, 5.1, 1, 0, 4.0, '2026-01-05T00:00:00Z', '2026-01-01T00:00:00Z')"""
+        )
+        conn.execute(
+            """INSERT INTO review_logs (id, user_id, profile_id, card_id, grade, elapsed_ms, speaking_attempt_id, client_review_id, reviewed_at)
+               VALUES ('rev_legacy', 'u_v1', 'p_v1', 'c_v1', 3, 1500, '', '', '2026-01-01T00:00:00Z')"""
+        )
+        conn.execute(
+            """INSERT INTO speaking_attempts (id, user_id, profile_id, blind_heard, intelligibility, headline, created_at)
+               VALUES ('spk_v1', 'u_v1', 'p_v1', 'hola', 'clear_natural', 'Great', '2026-01-01T00:00:00Z')"""
+        )
+        conn.execute("PRAGMA user_version = 1;")
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = Database(db_path)
+    with db.connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        rev_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(review_logs)").fetchall()}
+        spk_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(speaking_attempts)").fetchall()}
+        assert "prev_state_json" in rev_cols
+        assert {"ambiguous_spans_json", "first_listen_clarity"}.issubset(spk_cols)
+        row = conn.execute("SELECT prev_state_json FROM review_logs WHERE id = 'rev_legacy'").fetchone()
+        assert row["prev_state_json"] == "{}"
+
+    # Legacy speaking attempt hydrates cleanly with empty Pass-1 fields
+    attempts = db.list_speaking_attempts("u_v1", "p_v1")
+    assert len(attempts) == 1
+    assert attempts[0]["ambiguous_spans"] == []
+    assert attempts[0]["first_listen_clarity"] == ""
+
+    # Legacy review log with '{}' snapshot refuses undo cleanly without mutating card_reviews
+    with pytest.raises(ValueError, match="empty"):
+        db.undo_review("u_v1", review_log_id="rev_legacy")
+    card_after = db.get_card("u_v1", "c_v1")
+    assert card_after is not None and card_after["reps"] == 1 and card_after["state"] == "review"
+
+    # Re-opening DB is strictly idempotent
+    db2 = Database(db_path)
+    with db2.connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
 
 def test_language_rmw_methods_atomic_inside_transaction(tmp_path: Path) -> None:

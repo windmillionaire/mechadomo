@@ -70,12 +70,31 @@ class SpeakingMixin(DatabaseBase):
             out.append(d)
         return out
 
-    def delete_speak_drill(self, user_id: str, drill_id: str) -> bool:
+    def get_speak_drill(self, user_id: str, drill_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
-            cur = conn.execute(
-                "DELETE FROM speak_drills WHERE user_id = ? AND id = ?",
+            row = conn.execute(
+                "SELECT * FROM speak_drills WHERE user_id = ? AND id = ?",
                 (user_id, drill_id),
-            )
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["focus_sounds"] = _json_loads(d.pop("focus_sounds_json", "[]"), [])
+            return d
+
+    def delete_speak_drill(self, user_id: str, drill_id: str, *, profile_id: str = "") -> bool:
+        pid = (profile_id or "").strip()
+        with self.connect() as conn:
+            if pid:
+                cur = conn.execute(
+                    "DELETE FROM speak_drills WHERE user_id = ? AND profile_id = ? AND id = ?",
+                    (user_id, pid, drill_id),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM speak_drills WHERE user_id = ? AND id = ?",
+                    (user_id, drill_id),
+                )
             return cur.rowcount > 0
 
     def record_speaking_attempt(
@@ -97,6 +116,8 @@ class SpeakingMixin(DatabaseBase):
         fixes: list[dict[str, Any]] | None = None,
         natural_alt: str = "",
         trouble_tags: list[dict[str, Any]] | None = None,
+        ambiguous_spans: list[str] | None = None,
+        first_listen_clarity: str = "",
         model_used: str = "",
         eval_mode: str = "neon",
     ) -> dict[str, Any]:
@@ -104,14 +125,16 @@ class SpeakingMixin(DatabaseBase):
         now = utc_now()
         fixes_list = fixes or []
         tags_list = trouble_tags or []
+        spans_list = [str(s).strip()[:120] for s in (ambiguous_spans or []) if str(s).strip()][:5]
+        clean_clarity = str(first_listen_clarity or "").strip()[:32]
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO speaking_attempts (
                     id, user_id, profile_id, card_id, video_id, drill_id, prompt_text,
                     target_text, audio_filename, audio_mime, duration_sec, blind_heard,
                     intelligibility, headline, fixes_json, natural_alt, trouble_tags_json,
-                    model_used, eval_mode, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    ambiguous_spans_json, first_listen_clarity, model_used, eval_mode, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     aid,
                     user_id,
@@ -130,6 +153,8 @@ class SpeakingMixin(DatabaseBase):
                     json.dumps(fixes_list, ensure_ascii=False),
                     natural_alt[:400],
                     json.dumps(tags_list, ensure_ascii=False),
+                    json.dumps(spans_list, ensure_ascii=False),
+                    clean_clarity,
                     model_used[:60],
                     eval_mode[:20],
                     now,
@@ -139,8 +164,8 @@ class SpeakingMixin(DatabaseBase):
                 conn.execute(
                     """UPDATE speak_drills
                        SET completed_count = completed_count + 1, last_intelligibility = ?
-                       WHERE user_id = ? AND id = ?""",
-                    (intelligibility, user_id, drill_id),
+                       WHERE user_id = ? AND profile_id = ? AND id = ?""",
+                    (intelligibility, user_id, profile_id, drill_id),
                 )
             for t in tags_list:
                 tag_key = str(t.get("tag") or "").strip().lower()[:60]
@@ -181,6 +206,9 @@ class SpeakingMixin(DatabaseBase):
         d = dict(row)
         d["fixes"] = _json_loads(d.pop("fixes_json", "[]"), [])
         d["trouble_tags"] = _json_loads(d.pop("trouble_tags_json", "[]"), [])
+        raw_spans = _json_loads(d.pop("ambiguous_spans_json", "[]"), [])
+        d["ambiguous_spans"] = [str(s).strip() for s in raw_spans if str(s).strip()] if isinstance(raw_spans, list) else []
+        d["first_listen_clarity"] = str(d.get("first_listen_clarity") or "")
         return d
 
     def list_speaking_attempts(
@@ -209,10 +237,24 @@ class SpeakingMixin(DatabaseBase):
             ).fetchall()
             return [{**dict(r), "resolved": bool(r["resolved"])} for r in rows]
 
-    def toggle_trouble_spot_resolved(self, user_id: str, trouble_id: str, resolved: bool) -> bool:
+    def toggle_trouble_spot_resolved(
+        self,
+        user_id: str,
+        trouble_id: str,
+        resolved: bool,
+        *,
+        profile_id: str = "",
+    ) -> bool:
+        pid = (profile_id or "").strip()
         with self.connect() as conn:
-            cur = conn.execute(
-                "UPDATE trouble_spots SET resolved = ? WHERE user_id = ? AND id = ?",
-                (1 if resolved else 0, user_id, trouble_id),
-            )
+            if pid:
+                cur = conn.execute(
+                    "UPDATE trouble_spots SET resolved = ? WHERE user_id = ? AND profile_id = ? AND id = ?",
+                    (1 if resolved else 0, user_id, pid, trouble_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE trouble_spots SET resolved = ? WHERE user_id = ? AND id = ?",
+                    (1 if resolved else 0, user_id, trouble_id),
+                )
             return cur.rowcount > 0

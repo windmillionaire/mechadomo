@@ -411,6 +411,7 @@ def test_unified_settings_agents_md_preservation_and_accent_mode_mapping(tmp_pat
     assert any(dl["tab"] == "review" and dl.get("hash") == "#tab=review&view=cards" for dl in sdata["app"]["deep_links"])
     assert any("/api/export?format=json" in a["url"] for a in sdata["data_actions"]["exports"])
     assert any("/api/export?format=csv" in a["url"] for a in sdata["data_actions"]["exports"])
+    assert sdata["data_actions"]["print"] is True
 
     # Switch accent_mode via unified app-settings endpoint (and verify legacy 'neon' maps to 'deep')
     p_fast = client.patch("/api/suite/app-settings", json={"values": {"accent_mode": "fast"}})

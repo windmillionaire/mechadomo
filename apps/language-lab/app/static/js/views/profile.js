@@ -34,10 +34,25 @@ function formatDialectSummary(prof) {
 export function resetTransientProfileViews() {
   cancelRecording();
   actions.stopVideoLoop?.();
+  actions.clearLastReviewUndo?.();
   state.reviewDeckFilter = "";
+  state.listenTranscriptPeeked = false;
   state.activeVideo = null;
+  state.pendingAutoLoop = null;
   state.activeDrill = null;
+  state.drills = [];
+  state.attempts = [];
+  state.troubleSpots = [];
   state.freeSpeakMode = false;
+  state.speakSoundFilter = "";
+  state.allCards = [];
+  state.allCardsProfileId = "";
+  state.cardsLeitnerFilter = "";
+  const speakRes = $("speak-result-host");
+  if (speakRes) {
+    speakRes.hidden = true;
+    speakRes.replaceChildren();
+  }
   const theater = $("video-theater");
   if (theater) theater.hidden = true;
   const searchInput = $("cards-search-input");

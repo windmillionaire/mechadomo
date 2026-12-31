@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -20,6 +21,7 @@ from app.routes.deps import (
     get_runtime,
     parse_form_or_json,
     prune_old_recordings,
+    resolve_user_profile,
 )
 from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES, ExtractionError
 
@@ -28,7 +30,24 @@ router = APIRouter()
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 
 
+def _attach_audio_availability(rec_dir: Path, attempt: dict[str, Any]) -> dict[str, Any]:
+    fname = str(attempt.get("audio_filename") or "").strip()
+    is_valid_name = bool(fname and ".." not in fname and _SAFE_FILENAME_RE.match(fname))
+    has_file = False
+    if is_valid_name:
+        resolved_dir = rec_dir.resolve()
+        candidate = (resolved_dir / fname).resolve()
+        has_file = candidate.is_relative_to(resolved_dir) and candidate.is_file()
+    return {
+        **attempt,
+        "audio_available": has_file,
+        "audio_expired": bool(fname and not has_file),
+        "audio_url": f"/api/speak/recording/{fname}" if has_file else "",
+    }
+
+
 class DrillCreatePayload(BaseModel):
+    profile_id: str = ""
     title: str
     category: str = "scenario"
     difficulty: str = "A2"
@@ -39,6 +58,7 @@ class DrillCreatePayload(BaseModel):
 
 class TroubleUpdatePayload(BaseModel):
     resolved: bool
+    profile_id: str = ""
 
 
 @router.post("/api/speak/evaluate")
@@ -72,7 +92,22 @@ async def speak_evaluate(
             found = rt.db.get_profile(user["id"], req_profile_id)
             if not found:
                 raise HTTPException(status_code=404, detail="Profile not found.")
+            if drill_id:
+                drill = rt.db.get_speak_drill(user["id"], drill_id)
+                if not drill or str(drill["profile_id"]) != str(found["id"]):
+                    raise HTTPException(status_code=404, detail="Speaking drill not found in this profile.")
+            if card_id:
+                card = rt.db.get_card(user["id"], card_id)
+                if not card or str(card["profile_id"]) != str(found["id"]):
+                    raise HTTPException(status_code=404, detail="Card not found in this profile.")
             return found
+        if drill_id:
+            drill = rt.db.get_speak_drill(user["id"], drill_id)
+            if not drill:
+                raise HTTPException(status_code=404, detail="Speaking drill not found.")
+            drill_prof = rt.db.get_profile(user["id"], str(drill["profile_id"]))
+            if drill_prof:
+                return drill_prof
         if card_id:
             card = rt.db.get_card(user["id"], card_id)
             if card:
@@ -134,10 +169,12 @@ async def speak_evaluate(
             fixes=result["fixes"],
             natural_alt=result["natural_alt"],
             trouble_tags=result["trouble_tags"],
+            ambiguous_spans=result.get("ambiguous_spans") or [],
+            first_listen_clarity=str(result.get("first_listen_clarity") or ""),
             model_used=result["model_used"],
             eval_mode=result["eval_mode"],
         )
-        return rec_filename, saved_attempt
+        return rec_filename, _attach_audio_availability(rec_dir, saved_attempt)
 
     rec_name, attempt = await asyncio.to_thread(_persist_recording_and_attempt)
     return {
@@ -166,14 +203,21 @@ def get_recording(
 
 @router.get("/api/speak/drills")
 def list_drills(
+    profile_id: str = Query(default=""),
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], profile_id)
+    rec_dir = rt.cfg.user_recordings_dir(user["id"])
+    prune_old_recordings(rec_dir)
+    attempts = [
+        _attach_audio_availability(rec_dir, att)
+        for att in rt.db.list_speaking_attempts(user["id"], prof["id"], limit=25)
+    ]
     return {
         "profile_id": prof["id"],
         "drills": rt.db.list_speak_drills(user["id"], prof["id"]),
-        "attempts": rt.db.list_speaking_attempts(user["id"], prof["id"], limit=15),
+        "attempts": attempts,
         "trouble_spots": rt.db.list_trouble_spots(user["id"], prof["id"]),
     }
 
@@ -184,7 +228,7 @@ def create_drill(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    prof = rt.db.get_active_profile(user["id"])
+    prof = resolve_user_profile(rt, user["id"], body.profile_id)
     drill = rt.db.add_speak_drill(
         user["id"],
         prof["id"],
@@ -197,6 +241,22 @@ def create_drill(
         source="manual",
     )
     return {"ok": True, "drill": drill}
+
+
+@router.delete("/api/speak/drills/{drill_id}")
+def delete_drill(
+    drill_id: str,
+    profile_id: str = Query(default=""),
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    pid = ""
+    if profile_id.strip():
+        prof = resolve_user_profile(rt, user["id"], profile_id)
+        pid = str(prof["id"])
+    if not rt.db.delete_speak_drill(user["id"], drill_id, profile_id=pid):
+        raise HTTPException(status_code=404, detail="Speaking drill not found.")
+    return {"ok": True, "deleted_id": drill_id}
 
 
 @router.post("/api/drills/extract")
@@ -241,6 +301,10 @@ def update_trouble_spot(
     rt: AppRuntime = Depends(get_runtime),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    if not rt.db.toggle_trouble_spot_resolved(user["id"], trouble_id, body.resolved):
+    pid = ""
+    if body.profile_id.strip():
+        prof = resolve_user_profile(rt, user["id"], body.profile_id)
+        pid = str(prof["id"])
+    if not rt.db.toggle_trouble_spot_resolved(user["id"], trouble_id, body.resolved, profile_id=pid):
         raise HTTPException(status_code=404, detail="Trouble spot not found.")
     return {"ok": True}

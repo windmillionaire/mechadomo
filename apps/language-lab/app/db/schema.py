@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS review_logs (
     elapsed_ms INTEGER NOT NULL DEFAULT 0,
     speaking_attempt_id TEXT NOT NULL DEFAULT '',
     client_review_id TEXT NOT NULL DEFAULT '',
+    prev_state_json TEXT NOT NULL DEFAULT '{}',
     reviewed_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_logs_user ON review_logs(user_id, profile_id, reviewed_at);
@@ -191,6 +192,8 @@ CREATE TABLE IF NOT EXISTS speaking_attempts (
     fixes_json TEXT NOT NULL DEFAULT '[]',
     natural_alt TEXT NOT NULL DEFAULT '',
     trouble_tags_json TEXT NOT NULL DEFAULT '[]',
+    ambiguous_spans_json TEXT NOT NULL DEFAULT '[]',
+    first_listen_clarity TEXT NOT NULL DEFAULT '',
     model_used TEXT NOT NULL DEFAULT '',
     eval_mode TEXT NOT NULL DEFAULT 'neon',
     created_at TEXT NOT NULL

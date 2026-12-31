@@ -8,7 +8,15 @@ from datetime import UTC, datetime, timedelta
 from io import BytesIO
 
 from app.audio_coach import _wrap_pcm_as_wav
-from app.fsrs import preview_intervals, schedule_review
+from app.fsrs import (
+    extract_fsrs_snapshot,
+    forecast_due_load,
+    is_leech,
+    leitner_box,
+    preview_intervals,
+    restore_fsrs_snapshot,
+    schedule_review,
+)
 from app.prompts import StreamingProposalSanitizer, extract_proposals
 from app.youtube import extract_youtube_id, parse_iso8601_duration
 
@@ -32,6 +40,21 @@ def test_fsrs_progression_and_lapse() -> None:
     assert lapse["state"] == "relearning"
     assert lapse["lapses"] == 1
     assert lapse["interval_label"] == "10m"
+
+    # CORE-3 FSRS diagnostics & snapshot round-trip
+    assert leitner_box({"state": "new", "reps": 0}) == 1
+    assert leitner_box(lapse) == 2
+    assert leitner_box({"state": "review", "reps": 4, "interval_days": 10.0}) == 3
+    assert leitner_box({"state": "review", "reps": 8, "interval_days": 28.0}) == 4
+    assert leitner_box({"state": "review", "reps": 12, "interval_days": 75.0}) == 5
+    assert is_leech(2, threshold=3) is False
+    assert is_leech(3, threshold=3) is True
+    snap = extract_fsrs_snapshot(r2)
+    restored = restore_fsrs_snapshot(snap)
+    assert restored["stability"] == r2["stability"]
+    assert restored["reps"] == r2["reps"]
+    forecast = forecast_due_load([r1, r2], "UTC", days=7, now=t0)
+    assert len(forecast) == 7
 
 
 def test_youtube_url_and_duration_parsing() -> None:

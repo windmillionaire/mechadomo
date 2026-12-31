@@ -214,7 +214,14 @@
                 </div>
               </div>
 
-              <div id="review-deck-chips" class="tb-chip-bar" role="group" aria-label="Filter review queue by deck"></div>
+              <div class="row-between review-toolbar-row">
+                <div id="review-deck-chips" class="tb-chip-bar" role="group" aria-label="Filter review queue by deck"></div>
+                <button type="button" id="review-undo-btn" class="btn btn-ghost btn-sm" hidden>
+                  <tb-icon name="undo" size="sm"></tb-icon>
+                  <span>Undo last</span>
+                  <kbd class="tb-kbd-hint">Z</kbd>
+                </button>
+              </div>
 
               <div id="review-card-host" class="flashcard-stage">
                 <article class="card tb-skeleton" aria-busy="true">
@@ -245,6 +252,10 @@
                 <div class="section-head">
                   <h3>Cards (<span id="cards-total-count" class="num">0</span>)</h3>
                   <div class="row-inline wrap">
+                    <button type="button" id="open-print-sheet-btn" class="btn btn-secondary btn-sm">
+                      <tb-icon name="bookmark" size="sm"></tb-icon>
+                      <span>Print Sheet</span>
+                    </button>
                     <a id="deck-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>
                       <tb-icon name="download" size="sm"></tb-icon>
                       <span>Export CSV</span>
@@ -255,6 +266,8 @@
                     </button>
                   </div>
                 </div>
+
+                <div id="leitner-filter-strip" class="leitner-strip" role="group" aria-label="Filter by Leitner mastery box"></div>
 
                 <div class="filter-bar">
                   <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
@@ -283,14 +296,35 @@
                 </div>
 
                 <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Flashcards table">
-                  <table>
+                  <table id="cards-table">
+                    <caption class="visually-hidden">Flashcards in active deck</caption>
                     <thead>
                       <tr>
-                        <th scope="col">Front / Prompt</th>
-                        <th scope="col">Target / Back</th>
-                        <th scope="col">Deck</th>
-                        <th scope="col">Type</th>
-                        <th scope="col">FSRS</th>
+                        <th scope="col" data-sort-key="front" data-sort-type="text">
+                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="front">
+                            <span>Front / Prompt</span>
+                          </button>
+                        </th>
+                        <th scope="col" data-sort-key="back" data-sort-type="text">
+                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="back">
+                            <span>Target / Back</span>
+                          </button>
+                        </th>
+                        <th scope="col" data-sort-key="deck" data-sort-type="text">
+                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="deck">
+                            <span>Deck</span>
+                          </button>
+                        </th>
+                        <th scope="col" data-sort-key="card_type" data-sort-type="text">
+                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="card_type">
+                            <span>Type</span>
+                          </button>
+                        </th>
+                        <th scope="col" data-sort-key="interval_days" data-sort-type="number">
+                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="interval_days">
+                            <span>FSRS</span>
+                          </button>
+                        </th>
                         <th scope="col" class="actions-col">Actions</th>
                       </tr>
                     </thead>
@@ -440,6 +474,14 @@
                 </div>
               </div>
 
+              <div id="speak-trajectory-wrap" class="row-inline wrap speak-trajectory-row" hidden>
+                <span id="speak-trajectory-badge" class="pill pill-ok"></span>
+                <button type="button" id="speak-hear-first-btn" class="btn btn-secondary btn-sm" hidden>
+                  <span>Hear 1st Take</span>
+                </button>
+                <span id="speak-first-expired-note" class="muted tiny" hidden>1st take audio expired (30d)</span>
+              </div>
+
               <div id="speak-prompt-box" class="prompt-box"></div>
 
               <div id="speak-free-inputs" class="free-speak-inputs" hidden>
@@ -475,7 +517,13 @@
             <div class="two-col-grid">
               <div class="card">
                 <div class="section-head">
-                  <h3>Speaking Drills</h3>
+                  <div class="row-inline wrap">
+                    <h3>Speaking Drills</h3>
+                    <button type="button" id="speak-drill-filter-btn" class="tb-chip" aria-pressed="true" hidden>
+                      <span id="speak-drill-filter-label"></span>
+                      <tb-icon name="close" size="sm"></tb-icon>
+                    </button>
+                  </div>
                   <button type="button" id="add-drill-btn" class="btn btn-secondary btn-sm">
                     <tb-icon name="plus" size="sm"></tb-icon>
                     <span>New Drill</span>
@@ -486,7 +534,10 @@
 
               <div class="card">
                 <div class="section-head">
-                  <h3>Accent Trouble Log</h3>
+                  <div>
+                    <h3>Accent Trouble Log</h3>
+                    <span id="speak-trouble-hint" class="muted tiny">Tap a sound to filter drills</span>
+                  </div>
                   <button type="button" id="drill-troubles-tutor-btn" class="btn btn-ai btn-sm">
                     <tb-icon name="robot"></tb-icon>
                     <span>Ask Tutor to Drill</span>
@@ -889,6 +940,53 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="print-sheet-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="print-sheet-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="print-sheet-dialog-title" class="tb-dialog-title">Print Study Sheet</h2>
+        <button type="button" class="btn-icon" commandfor="print-sheet-dialog" command="close" aria-label="Close print sheet dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="row-between wrap">
+          <div id="print-format-toggle" class="tb-segmented" role="group" aria-label="Print layout format">
+            <button type="button" data-print-format="fold" aria-pressed="true"><span>Fold-Over Quiz</span></button>
+            <button type="button" data-print-format="pocket" aria-pressed="false"><span>Pocket Phrasebook</span></button>
+          </div>
+          <button type="button" id="print-test-fold-btn" class="btn btn-secondary btn-sm">
+            <span>Test Fold (Hide Answers)</span>
+          </button>
+        </div>
+
+        <div class="row-between wrap print-options-row">
+          <div class="row-inline wrap">
+            <label class="print-opt-check" for="print-opt-notes">
+              <input type="checkbox" id="print-opt-notes" checked>
+              <span>Include dialect notes</span>
+            </label>
+            <label id="print-opt-ticks-wrap" class="print-opt-check" for="print-opt-ticks">
+              <input type="checkbox" id="print-opt-ticks" checked>
+              <span>Include recall boxes</span>
+            </label>
+          </div>
+          <span id="print-sheet-meta" class="muted tiny num"></span>
+        </div>
+
+        <div id="print-preview-host" class="paper-sheet-preview"></div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="print-sheet-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="print-sheet-confirm-btn" class="btn btn-primary">
+          <span>Print / Save PDF</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- CORE-1 Isolated Print Sheet Target -->
+  <section id="print-sheet-root" class="tb-print-sheet tb-print-only" aria-label="Printable study sheet"></section>
 
   <!-- Unified Settings Modal -->
   <tb-settings-modal id="settings-modal"></tb-settings-modal>

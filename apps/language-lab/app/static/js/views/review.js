@@ -1,17 +1,99 @@
-import { showToast, swapPanel } from "toolbox-ui";
+import { createQueryEpoch, showToast, showUndoToast, swapPanel, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   cancelRecording,
   evaluateAudioBlob,
   playCardAudio,
   renderFeedbackCard,
+  stopActiveAudio,
   toggleRecording,
 } from "../audio.js";
-import { $, computeDaysUntil, setCountBadge } from "../dom.js";
+import { $, computeDaysUntil, formatDuration, setCountBadge } from "../dom.js";
 import { refreshOfflineBadge, reviewQueue } from "../offline.js";
 import { actions, getDeckProfile, state } from "../state.js";
 
 // ── TAB 1: REVIEW & DECK (Scoped Profile Deck Header, Study Queue, Cards) ────
+
+const reviewQueueEpoch = createQueryEpoch();
+
+const GRADE_NAMES = { 1: "Again", 2: "Hard", 3: "Good", 4: "Easy" };
+
+/**
+ * Split a `listen` card front into a spoiler-free cue and a masked target-language script.
+ * @param {string} rawFront
+ * @returns {{ cue: string, script: string }}
+ */
+export function parseListenFront(rawFront) {
+  const text = String(rawFront || "").trim();
+  const m = text.match(/«([^»]+)»/);
+  if (m) {
+    const script = `«${m[1].trim()}»`;
+    const before = text.slice(0, m.index).trim();
+    const after = text.slice((m.index || 0) + m[0].length).trim();
+    const cue = [before, after].filter(Boolean).join(" ").trim() || "Listen to the native clip:";
+    return { cue, script };
+  }
+  return {
+    cue: "Listen to the native audio:",
+    script: text,
+  };
+}
+
+/**
+ * Parse a `cloze` card front (`___`) and extract its fill token and optional trailing hint.
+ * @param {string} rawFront
+ * @param {string} rawBack
+ * @returns {{ before: string, after: string, hasBlank: boolean, fillText: string, hint: string }}
+ */
+export function parseClozeFront(rawFront, rawBack) {
+  let text = String(rawFront || "").trim();
+  let hint = "";
+  const hintMatch = text.match(/\s*\(([^()]{4,140})\)\s*$/);
+  if (hintMatch) {
+    hint = hintMatch[1].trim();
+    text = text.slice(0, hintMatch.index).trim();
+  }
+  text = text.replace(/^Complete:\s*/i, "").trim();
+
+  const blankMatch = text.match(/_{2,}/);
+  const backStr = String(rawBack || "").trim();
+  const fillText = backStr.split(/\s+[—–-]\s+|\s*:\s*/)[0].trim() || backStr || "___";
+  if (!blankMatch) {
+    return { before: text, after: "", hasBlank: false, fillText, hint };
+  }
+  const idx = blankMatch.index || 0;
+  return {
+    before: text.slice(0, idx),
+    after: text.slice(idx + blankMatch[0].length),
+    hasBlank: true,
+    fillText,
+    hint,
+  };
+}
+
+function makeKbdHint(label) {
+  const kbd = document.createElement("kbd");
+  kbd.className = "tb-kbd-hint";
+  kbd.textContent = label;
+  return kbd;
+}
+
+export function clearLastReviewUndo() {
+  state.lastReviewUndo = null;
+  if (state.lastReviewUndoToast) {
+    const toast = state.lastReviewUndoToast;
+    state.lastReviewUndoToast = null;
+    toast.dismiss?.();
+  }
+  const btn = $("review-undo-btn");
+  if (btn) btn.hidden = true;
+}
+
+function syncUndoButton() {
+  const btn = $("review-undo-btn");
+  if (!btn) return;
+  btn.hidden = !state.lastReviewUndo;
+}
 
 export function renderDeckContextHeader() {
   const p = getDeckProfile();
@@ -90,6 +172,7 @@ export function renderDeckContextHeader() {
 
 export function setDeckView(view, { updateHash = true } = {}) {
   cancelRecording();
+  stopActiveAudio();
   const next = view === "cards" ? "cards" : "study";
   state.deckView = next;
   const panel = $("panel-review");
@@ -108,18 +191,23 @@ export function setDeckView(view, { updateHash = true } = {}) {
 
 export async function loadReviewQueue({ profileId = "" } = {}) {
   cancelRecording();
+  stopActiveAudio();
+  clearLastReviewUndo();
   state.cardEvalSeq += 1;
+  const token = reviewQueueEpoch.next();
   const pid = profileId || getDeckProfile()?.id || "";
   const params = new URLSearchParams();
   if (pid) params.set("profile_id", pid);
   if (state.reviewDeckFilter) params.set("deck", state.reviewDeckFilter);
   const qs = params.toString() ? `?${params.toString()}` : "";
   try {
-    const data = await apiJson(`/api/review/queue${qs}`);
+    const data = await apiJson(`/api/review/queue${qs}`, { signal: token.signal });
+    if (!token.isCurrent()) return;
     if (pid && getDeckProfile()?.id !== pid) return;
     state.reviewQueue = data;
     state.reviewIndex = 0;
     state.cardRevealed = false;
+    state.listenTranscriptPeeked = false;
     state.cardSpeakResult = null;
     state.cardShownAt = Date.now();
     if (data.profile?.id && !state.reviewDeckFilter) {
@@ -132,7 +220,23 @@ export async function loadReviewQueue({ profileId = "" } = {}) {
     renderDeckContextHeader();
     renderReviewTab();
   } catch (err) {
+    if (err?.name === "AbortError" || !token.isCurrent()) return;
     showToast(err.message || "Could not load review queue.", { tone: "danger" });
+  }
+}
+
+export function playCurrentReviewCardAudio(speed = "normal") {
+  const host = $("review-card-host");
+  const target = /** @type {HTMLButtonElement | null} */ (
+    host?.querySelector(speed === "slow" ? "[data-card-audio='slow']" : "[data-card-audio='normal']")
+  );
+  if (target) {
+    target.click();
+    return;
+  }
+  const card = state.reviewQueue?.cards?.[state.reviewIndex];
+  if (card) {
+    void playCardAudio(card.id, speed);
   }
 }
 
@@ -143,6 +247,7 @@ export function renderReviewTab() {
   $("kpi-due").textContent = String(q.due_total || 0);
   $("kpi-reviewed").textContent = String(q.reviewed_today || 0);
   $("kpi-streak").textContent = `${q.streak_days || 0}d`;
+  syncUndoButton();
 
   const dueBadge = $("tab-due-badge");
   const rem = Math.max(0, (q.cards?.length || 0) - state.reviewIndex);
@@ -194,53 +299,213 @@ export function renderReviewTab() {
   const wrap = document.createElement("article");
   wrap.className = `flashcard-card${card.card_type === "sign" ? " is-sign" : ""}`;
 
+  // Card header: type, deck, dialect, and dormant YouTube Source Clip provenance chip
   const top = document.createElement("div");
   top.className = "row-between";
   const leftBadges = document.createElement("div");
   leftBadges.className = "row-inline wrap";
   const typeBadge = document.createElement("span");
-  typeBadge.className = card.card_type === "speak" ? "pill pill-accent" : "badge";
+  typeBadge.className = card.card_type === "speak" || card.card_type === "listen" ? "pill pill-accent" : "badge";
   typeBadge.textContent = card.card_type.charAt(0).toUpperCase() + card.card_type.slice(1);
   const deckBadge = document.createElement("span");
   deckBadge.className = "badge";
   deckBadge.textContent = card.deck;
   const voiceBadge = document.createElement("span");
-  voiceBadge.className = "muted tiny";
+  voiceBadge.className = "muted tiny num";
   voiceBadge.textContent = `${card.voice_dialect || ""} · Card ${state.reviewIndex + 1} of ${cards.length}`;
   leftBadges.append(typeBadge, deckBadge, voiceBadge);
   top.append(leftBadges);
+
+  if (card.video_id) {
+    const startSec = Number(card.clip_start_sec || 0);
+    const endSec = Number(card.clip_end_sec || 0);
+    const rangeTxt =
+      endSec > startSec
+        ? ` · ${formatDuration(startSec) || "0:00"}–${formatDuration(endSec)}`
+        : startSec > 0
+          ? ` · ${formatDuration(startSec)}`
+          : "";
+    const clipBtn = document.createElement("button");
+    clipBtn.type = "button";
+    clipBtn.className = "source-clip-btn";
+    clipBtn.title = card.video_title
+      ? `Open “${card.video_title}” in Watch and loop this clip`
+      : "Open source video in Watch and loop this clip";
+    const clipSpan = document.createElement("span");
+    clipSpan.textContent = `Source clip${rangeTxt}`;
+    clipBtn.append(tbIcon("external", "sm"), clipSpan);
+    clipBtn.addEventListener("click", () => {
+      stopActiveAudio();
+      actions.jumpToSourceClip?.(card);
+    });
+    top.append(clipBtn);
+  }
   wrap.append(top);
 
-  const front = document.createElement("div");
-  front.className = "flashcard-front";
-  if (card.card_type === "sign") {
+  // Card Front (Audio-First Listen Stage | Styled Cloze Slot | Sign Banner | Standard Prompt)
+  const isListen = card.card_type === "listen";
+  /** @type {HTMLElement | null} */
+  let listenFill = null;
+  /** @type {HTMLElement | null} */
+  let listenStatus = null;
+
+  if (isListen) {
+    const parsed = parseListenFront(card.front);
+    const stage = document.createElement("div");
+    stage.className = "blind-listen-stage";
+
+    const stageHead = document.createElement("div");
+    stageHead.className = "row-between";
+    const cueLbl = document.createElement("span");
+    cueLbl.className = "blind-cue-label";
+    cueLbl.textContent = parsed.cue;
+    listenStatus = document.createElement("span");
+    listenStatus.className = "muted tiny num";
+    listenStatus.textContent = "Audio-first";
+    stageHead.append(cueLbl, listenStatus);
+
+    const waveBar = document.createElement("div");
+    waveBar.className = "audio-wave-bar";
+
+    const playNormal = document.createElement("button");
+    playNormal.type = "button";
+    playNormal.className = "btn btn-primary btn-sm";
+    playNormal.dataset.cardAudio = "normal";
+    const pnSpan = document.createElement("span");
+    pnSpan.textContent = "Listen";
+    playNormal.append(pnSpan, makeKbdHint("R"));
+
+    const playSlow = document.createElement("button");
+    playSlow.type = "button";
+    playSlow.className = "btn btn-secondary btn-sm";
+    playSlow.dataset.cardAudio = "slow";
+    const psSpan = document.createElement("span");
+    psSpan.textContent = "Slow";
+    playSlow.append(psSpan, makeKbdHint("S"));
+
+    const prog = document.createElement("div");
+    prog.className = "tb-progress";
+    prog.setAttribute("aria-hidden", "true");
+    listenFill = document.createElement("span");
+    listenFill.className = "tb-progress-fill";
+    prog.append(listenFill);
+
+    const wireListenPlay = (btn, speed) => {
+      btn.addEventListener("click", () => {
+        void playCardAudio(card.id, speed, btn, {
+          onProgress: (ratio) => listenFill?.style.setProperty("--progress", String(ratio)),
+          onStatus: (txt) => {
+            if (listenStatus) listenStatus.textContent = txt;
+          },
+          onEnd: () => {
+            listenFill?.style.setProperty("--progress", "0");
+            if (listenStatus) listenStatus.textContent = "Ready";
+          },
+        });
+      });
+    };
+    wireListenPlay(playNormal, "normal");
+    wireListenPlay(playSlow, "slow");
+
+    waveBar.append(playNormal, playSlow, prog);
+
+    const maskRow = document.createElement("div");
+    maskRow.className = "transcript-mask";
+    maskRow.dataset.listenScript = parsed.script;
+
+    const scriptVisible = state.listenTranscriptPeeked || state.cardRevealed;
+    const maskText = document.createElement("span");
+    maskText.className = scriptVisible ? "transcript-revealed" : "transcript-hidden-note";
+    maskText.dataset.listenMaskText = "true";
+    maskText.textContent = scriptVisible
+      ? parsed.script
+      : "Transcript hidden until reveal — listen first";
+    maskRow.append(maskText);
+
+    if (!state.cardRevealed) {
+      const peekBtn = document.createElement("button");
+      peekBtn.type = "button";
+      peekBtn.className = "tb-chip";
+      peekBtn.dataset.listenPeekBtn = "true";
+      peekBtn.setAttribute("aria-pressed", String(state.listenTranscriptPeeked));
+      const pkSpan = document.createElement("span");
+      pkSpan.textContent = state.listenTranscriptPeeked ? "Hide script" : "Peek transcript";
+      peekBtn.append(pkSpan);
+      peekBtn.addEventListener("click", () => {
+        state.listenTranscriptPeeked = !state.listenTranscriptPeeked;
+        const show = state.listenTranscriptPeeked || state.cardRevealed;
+        maskText.className = show ? "transcript-revealed" : "transcript-hidden-note";
+        maskText.textContent = show ? parsed.script : "Transcript hidden until reveal — listen first";
+        peekBtn.setAttribute("aria-pressed", String(state.listenTranscriptPeeked));
+        pkSpan.textContent = state.listenTranscriptPeeked ? "Hide script" : "Peek transcript";
+      });
+      maskRow.append(peekBtn);
+    }
+
+    stage.append(stageHead, waveBar, maskRow);
+    wrap.append(stage);
+  } else if (card.card_type === "cloze") {
+    const parsed = parseClozeFront(card.front, card.back);
+    const front = document.createElement("div");
+    front.className = "flashcard-front";
+    if (parsed.hasBlank) {
+      if (parsed.before) front.append(document.createTextNode(parsed.before));
+      const slot = document.createElement("span");
+      slot.className = state.cardRevealed ? "cloze-slot filled" : "cloze-slot";
+      slot.dataset.clozeFill = parsed.fillText;
+      slot.textContent = state.cardRevealed ? parsed.fillText : "___";
+      front.append(slot);
+      if (parsed.after) front.append(document.createTextNode(parsed.after));
+    } else {
+      front.textContent = card.front;
+    }
+    wrap.append(front);
+    if (parsed.hint) {
+      const hintEl = document.createElement("div");
+      hintEl.className = "muted tiny cloze-hint";
+      hintEl.textContent = parsed.hint;
+      wrap.append(hintEl);
+    }
+  } else if (card.card_type === "sign") {
+    const front = document.createElement("div");
+    front.className = "flashcard-front";
     const signBox = document.createElement("span");
     signBox.className = "sign-banner";
     signBox.textContent = card.front;
     front.append(signBox);
+    wrap.append(front);
   } else {
+    const front = document.createElement("div");
+    front.className = "flashcard-front";
     front.textContent = card.front;
+    wrap.append(front);
   }
-  wrap.append(front);
 
+  // Audio & Accent Action Bar
   const audioBar = document.createElement("div");
   audioBar.className = "flashcard-audio-bar";
 
-  const playNormal = document.createElement("button");
-  playNormal.type = "button";
-  playNormal.className = "btn btn-secondary btn-sm";
-  const pnSpan = document.createElement("span");
-  pnSpan.textContent = "Listen";
-  playNormal.append(pnSpan);
-  playNormal.addEventListener("click", () => playCardAudio(card.id, "normal", playNormal));
+  if (!isListen) {
+    const playNormal = document.createElement("button");
+    playNormal.type = "button";
+    playNormal.className = "btn btn-secondary btn-sm";
+    playNormal.dataset.cardAudio = "normal";
+    const pnSpan = document.createElement("span");
+    pnSpan.textContent = "Listen";
+    playNormal.append(pnSpan, makeKbdHint("R"));
+    playNormal.addEventListener("click", () => playCardAudio(card.id, "normal", playNormal));
 
-  const playSlow = document.createElement("button");
-  playSlow.type = "button";
-  playSlow.className = "btn btn-secondary btn-sm";
-  const psSpan = document.createElement("span");
-  psSpan.textContent = "Slow";
-  playSlow.append(psSpan);
-  playSlow.addEventListener("click", () => playCardAudio(card.id, "slow", playSlow));
+    const playSlow = document.createElement("button");
+    playSlow.type = "button";
+    playSlow.className = "btn btn-secondary btn-sm";
+    playSlow.dataset.cardAudio = "slow";
+    const psSpan = document.createElement("span");
+    psSpan.textContent = "Slow";
+    playSlow.append(psSpan, makeKbdHint("S"));
+    playSlow.addEventListener("click", () => playCardAudio(card.id, "slow", playSlow));
+
+    audioBar.append(playNormal, playSlow);
+  }
 
   const speakBtn = document.createElement("button");
   speakBtn.type = "button";
@@ -300,6 +565,7 @@ export function renderReviewTab() {
             promptText: card.front,
             targetText: targetPhrase,
             cardId: targetCardId,
+            profileId: card.profile_id || getDeckProfile()?.id || "",
           });
           const activeCard = state.reviewQueue?.cards?.[state.reviewIndex];
           if (mySeq !== state.cardEvalSeq || activeCard?.id !== targetCardId) {
@@ -307,7 +573,7 @@ export function renderReviewTab() {
           }
           state.cardSpeakResult = res;
           renderFeedbackCard(inlineFb, res, {
-            targetText: card.back,
+            targetText: targetPhrase,
             voiceDialect: card.voice_dialect,
           });
           revealCurrentCardAnswer({ suggestedGrade: res?.suggested_fsrs_grade || 0 });
@@ -332,12 +598,14 @@ export function renderReviewTab() {
   modeChip.append(mcSpan);
   modeChip.addEventListener("click", () => actions.toggleAccentMode?.());
 
-  audioBar.append(playNormal, playSlow, speakBtn, modeChip);
+  audioBar.append(speakBtn, modeChip);
   wrap.append(audioBar);
 
   if (state.cardSpeakResult && state.cardSpeakResult.attempt?.card_id === card.id) {
+    const targetPhrase =
+      card.card_type === "listen" || card.card_type === "sign" ? card.example || card.front : card.back;
     renderFeedbackCard(inlineFb, state.cardSpeakResult, {
-      targetText: card.back,
+      targetText: targetPhrase,
       voiceDialect: card.voice_dialect,
     });
   }
@@ -349,8 +617,8 @@ export function renderReviewTab() {
   revBtn.className = "btn btn-primary full-width";
   revBtn.hidden = state.cardRevealed;
   const rSpan = document.createElement("span");
-  rSpan.textContent = "Show Answer (Space)";
-  revBtn.append(rSpan);
+  rSpan.textContent = "Show Answer";
+  revBtn.append(rSpan, makeKbdHint("Space"));
   revBtn.addEventListener("click", () => {
     revealCurrentCardAnswer();
   });
@@ -382,6 +650,8 @@ export function renderReviewTab() {
   const suggested = state.cardSpeakResult?.suggested_fsrs_grade || 0;
   const grid = document.createElement("div");
   grid.className = "fsrs-grade-grid";
+  grid.setAttribute("role", "group");
+  grid.setAttribute("aria-label", "Rate recall");
   /** @type {Array<[number, string]>} */
   const labels = [
     [1, "Again"],
@@ -422,6 +692,23 @@ export function revealCurrentCardAnswer({ suggestedGrade = null } = {}) {
   const hadFocusOnReveal = revBtn && document.activeElement === revBtn;
   state.cardRevealed = true;
 
+  // Unmask listen transcript & fill cloze slots in place without losing DOM focus
+  const maskRow = /** @type {HTMLElement | null} */ (wrap.querySelector(".transcript-mask"));
+  if (maskRow) {
+    const script = maskRow.dataset.listenScript || "";
+    const maskText = maskRow.querySelector("[data-listen-mask-text]");
+    if (maskText && script) {
+      maskText.className = "transcript-revealed";
+      maskText.textContent = script;
+    }
+    const peekBtn = /** @type {HTMLElement | null} */ (maskRow.querySelector("[data-listen-peek-btn]"));
+    if (peekBtn) peekBtn.hidden = true;
+  }
+  for (const slot of /** @type {NodeListOf<HTMLElement>} */ (wrap.querySelectorAll(".cloze-slot"))) {
+    slot.classList.add("filled");
+    if (slot.dataset.clozeFill) slot.textContent = slot.dataset.clozeFill;
+  }
+
   if (suggestedGrade !== null) {
     const gradeVal = Number(suggestedGrade) || 0;
     for (const btn of ans.querySelectorAll(".grade-btn")) {
@@ -450,7 +737,15 @@ export function revealCurrentCardAnswer({ suggestedGrade = null } = {}) {
 
 export async function submitReviewGrade(card, grade) {
   cancelRecording();
+  stopActiveAudio();
   state.cardEvalSeq += 1;
+
+  if (state.lastReviewUndoToast) {
+    const prevToast = state.lastReviewUndoToast;
+    state.lastReviewUndoToast = null;
+    prevToast.dismiss?.();
+  }
+
   const elapsedMs = Math.max(0, Date.now() - state.cardShownAt);
   const owner = state.user?.id || "";
   const clientReviewId = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -464,31 +759,163 @@ export async function submitReviewGrade(card, grade) {
     reviewed_at: new Date().toISOString(),
   };
 
+  const prevIndex = state.reviewIndex;
+  const prevReviewedToday = Number(state.reviewQueue?.reviewed_today || 0);
+  const prevDueTotal = Number(state.reviewQueue?.due_total || 0);
+  const prof = state.profiles.find((x) => x.id === state.reviewQueue?.profile?.id);
+  const prevProfDue = prof ? Number(prof.due_count || 0) : 0;
+  const intervalLabel = card.interval_previews?.[String(grade)] || "";
+
+  const undoRec = {
+    card: { ...card },
+    prevIndex,
+    prevReviewedToday,
+    prevDueTotal,
+    prevProfDue,
+    grade,
+    intervalLabel,
+    clientReviewId,
+    reviewLogId: "",
+    queuedOffline: false,
+    gradeFailed: false,
+    owner,
+    inFlight: null,
+    cancelled: false,
+    undoing: false,
+  };
+  state.lastReviewUndo = undoRec;
+
   state.reviewIndex += 1;
   state.cardRevealed = false;
+  state.listenTranscriptPeeked = false;
   state.cardSpeakResult = null;
   state.cardShownAt = Date.now();
   if (state.reviewQueue) {
-    state.reviewQueue.reviewed_today = (state.reviewQueue.reviewed_today || 0) + 1;
-    state.reviewQueue.due_total = Math.max(0, (state.reviewQueue.due_total || 0) - 1);
-    const prof = state.profiles.find((x) => x.id === state.reviewQueue?.profile?.id);
-    if (prof && Number(prof.due_count || 0) > 0) {
-      prof.due_count = Number(prof.due_count) - 1;
+    state.reviewQueue.reviewed_today = prevReviewedToday + 1;
+    state.reviewQueue.due_total = Math.max(0, prevDueTotal - 1);
+    if (prof && prevProfDue > 0) {
+      prof.due_count = prevProfDue - 1;
     }
   }
   renderDeckContextHeader();
   renderReviewTab();
 
+  const gradeName = GRADE_NAMES[grade] || "Graded";
+  const toastMsg = intervalLabel ? `Rated ${gradeName} (${intervalLabel})` : `Rated ${gradeName}`;
+  state.lastReviewUndoToast = showUndoToast(toastMsg, {
+    durationMs: 6000,
+    tone: "ok",
+    undoLabel: "Undo",
+    onUndo: () => {
+      void undoLastReviewGrade();
+    },
+  });
+
+  undoRec.inFlight = (async () => {
+    try {
+      const res = await apiJson("/api/review/grade", {
+        method: "POST",
+        headers: { "X-Toolbox-Queue-Owner": owner },
+        body: JSON.stringify(payload),
+      });
+      undoRec.reviewLogId = String(res.review_log_id || "");
+    } catch {
+      undoRec.gradeFailed = true;
+      if (undoRec.cancelled) return;
+      await reviewQueue.enqueue("review_grade", payload, clientReviewId, owner);
+      undoRec.queuedOffline = true;
+      await refreshOfflineBadge();
+      if (state.lastReviewUndo === undoRec && !undoRec.cancelled) {
+        state.lastReviewUndoToast?.dismiss?.();
+        state.lastReviewUndoToast = showUndoToast("Saved review offline — will sync automatically.", {
+          durationMs: 6000,
+          tone: "warm",
+          undoLabel: "Undo",
+          onUndo: () => {
+            void undoLastReviewGrade();
+          },
+        });
+      }
+    }
+  })();
+
+  await undoRec.inFlight;
+}
+
+export async function undoLastReviewGrade() {
+  const rec = state.lastReviewUndo;
+  if (!rec || rec.undoing) return;
+  rec.undoing = true;
+  rec.cancelled = true;
+  cancelRecording();
+  stopActiveAudio();
+
+  if (state.lastReviewUndoToast) {
+    const t = state.lastReviewUndoToast;
+    state.lastReviewUndoToast = null;
+    t.dismiss?.();
+  }
+
+  const undoBtn = $("review-undo-btn");
+  if (undoBtn) undoBtn.disabled = true;
+
   try {
-    await apiJson("/api/review/grade", {
-      method: "POST",
-      headers: { "X-Toolbox-Queue-Owner": owner },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    await reviewQueue.enqueue("review_grade", payload, clientReviewId, owner);
-    await refreshOfflineBadge();
-    showToast("Saved review offline — will sync automatically.", { tone: "warm" });
+    if (rec.inFlight) {
+      await rec.inFlight.catch(() => undefined);
+    }
+
+    // 1. Check offline IndexedDB reviewQueue first (offline undo requires zero network roundtrip)
+    const pending = await reviewQueue.list();
+    const isQueuedOffline = pending.some(
+      (item) => item.client_id === rec.clientReviewId || item.payload?.client_review_id === rec.clientReviewId,
+    );
+
+    let restoredCard = rec.card;
+    if (isQueuedOffline) {
+      await reviewQueue.remove([rec.clientReviewId], rec.owner);
+      await refreshOfflineBadge();
+    } else if (rec.gradeFailed && !rec.queuedOffline && !rec.reviewLogId) {
+      // Grade failed and was cancelled before offline enqueue — nothing to undo on server
+      restoredCard = rec.card;
+    } else if (rec.reviewLogId || rec.clientReviewId) {
+      // 2. Server-side atomic FSRS snapshot restore (covers online grades & offline grades that already synced)
+      const res = await apiJson("/api/review/undo", {
+        method: "POST",
+        body: JSON.stringify({
+          review_log_id: rec.reviewLogId,
+          client_review_id: rec.clientReviewId,
+          card_id: rec.card.id,
+        }),
+      });
+      if (res.card) restoredCard = res.card;
+    }
+
+    if (state.reviewQueue && Array.isArray(state.reviewQueue.cards)) {
+      state.reviewQueue.cards[rec.prevIndex] = restoredCard;
+      state.reviewQueue.reviewed_today = rec.prevReviewedToday;
+      state.reviewQueue.due_total = rec.prevDueTotal;
+    }
+    const prof = state.profiles.find((x) => x.id === state.reviewQueue?.profile?.id);
+    if (prof) {
+      prof.due_count = rec.prevProfDue;
+    }
+
+    state.reviewIndex = rec.prevIndex;
+    state.cardRevealed = true;
+    state.listenTranscriptPeeked = false;
+    state.cardSpeakResult = null;
+    state.cardShownAt = Date.now();
+    state.lastReviewUndo = null;
+
+    renderDeckContextHeader();
+    renderReviewTab();
+    showToast("Undid last grade — card restored.", { tone: "accent" });
+  } catch (err) {
+    rec.undoing = false;
+    rec.cancelled = false;
+    showToast(err.message || "Could not undo last grade.", { tone: "danger" });
+  } finally {
+    if (undoBtn) undoBtn.disabled = false;
   }
 }
 
@@ -502,6 +929,9 @@ export function wireReviewEvents() {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
     actions.switchTab?.("profile");
+  });
+  $("review-undo-btn").addEventListener("click", () => {
+    void undoLastReviewGrade();
   });
   $("review-empty-add-card-btn").addEventListener("click", () => actions.openCardDialog?.(null));
   $("review-empty-browse-cards-btn").addEventListener("click", () => setDeckView("cards"));

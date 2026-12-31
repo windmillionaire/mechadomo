@@ -32,7 +32,7 @@ import {
 } from "./js/modals/dialogs.js";
 import { syncPendingReviews } from "./js/offline.js";
 import { actions, getDeckProfile, refs, state } from "./js/state.js";
-import { loadAllCards, wireDecksEvents } from "./js/views/decks.js";
+import { loadAllCards, openPrintSheetDialog, wireDecksEvents } from "./js/views/decks.js";
 import {
   loadProfiles,
   renderProfilesTab,
@@ -40,16 +40,19 @@ import {
   wireProfileEvents,
 } from "./js/views/profile.js";
 import {
+  clearLastReviewUndo,
   loadReviewQueue,
+  playCurrentReviewCardAudio,
   renderDeckContextHeader,
   renderReviewTab,
   revealCurrentCardAnswer,
   setDeckView,
   submitReviewGrade,
+  undoLastReviewGrade,
   wireReviewEvents,
 } from "./js/views/review.js";
 import { loadSpeakData, wireSpeakEvents } from "./js/views/speak.js";
-import { loadVideos, stopVideoLoop, wireWatchEvents } from "./js/views/watch.js";
+import { jumpToSourceClip, loadVideos, stopVideoLoop, wireWatchEvents } from "./js/views/watch.js";
 
 // ── Tabs, Per-Profile Deck Navigation & URL Hash Sync ────────────────────────
 
@@ -196,13 +199,16 @@ function registerActions() {
     openProfileDeck,
     applyHashState,
     loadReviewQueue,
+    clearLastReviewUndo,
     renderDeckContextHeader,
     renderReviewTab,
     setDeckView,
     loadVideos,
+    jumpToSourceClip,
     stopVideoLoop,
     loadSpeakData,
     loadAllCards,
+    openPrintSheetDialog,
     loadProfiles,
     renderProfilesTab,
     loadTutorThreads,
@@ -253,6 +259,24 @@ function wireEvents() {
       revealCurrentCardAnswer();
       return;
     }
+    if (state.activeTab === "review" && state.deckView === "study") {
+      const low = e.key.toLowerCase();
+      if (low === "r" && state.reviewQueue?.cards?.[state.reviewIndex]) {
+        e.preventDefault();
+        playCurrentReviewCardAudio("normal");
+        return;
+      }
+      if (low === "s" && state.reviewQueue?.cards?.[state.reviewIndex]) {
+        e.preventDefault();
+        playCurrentReviewCardAudio("slow");
+        return;
+      }
+      if (low === "z" && state.lastReviewUndo) {
+        e.preventDefault();
+        void undoLastReviewGrade();
+        return;
+      }
+    }
     if (
       state.activeTab === "review" &&
       state.deckView === "study" &&
@@ -272,6 +296,21 @@ function wireEvents() {
       switchTab(tabMap[e.key]);
     }
   });
+
+  // Route Settings -> Data & AI -> Print directly into our Print Study Sheet dialog
+  $("settings-modal")?.addEventListener(
+    "click",
+    (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const printBtn = target?.closest("[data-tb-settings-print]");
+      if (!printBtn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      $("settings-modal")?.close?.();
+      void openPrintSheetDialog();
+    },
+    true,
+  );
 
   let lastNavUrl = "";
   let navDedupeTimer = 0;
@@ -320,8 +359,11 @@ async function init() {
     shortcuts: [
       { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Tutor" },
       { keys: ["A"], description: "Toggle AI Tutor" },
-      { keys: ["1", "4"], description: "Switch tabs (or rate flipped card)" },
       { keys: ["Space"], description: "Reveal flashcard answer" },
+      { keys: ["R"], description: "Listen to current card" },
+      { keys: ["S"], description: "Listen slowly (0.75×)" },
+      { keys: ["Z"], description: "Undo last flashcard grade" },
+      { keys: ["1", "4"], description: "Switch tabs (or rate flipped card)" },
       { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
