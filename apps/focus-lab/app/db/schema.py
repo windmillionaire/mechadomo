@@ -229,6 +229,26 @@ CREATE TABLE IF NOT EXISTS dismissed_tag_suggestions (
     created_at TEXT NOT NULL,
     PRIMARY KEY (user_id, slug)
 );
+
+CREATE TABLE IF NOT EXISTS capture_stamps (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    focus INTEGER,
+    mood INTEGER,
+    energy INTEGER,
+    med_event TEXT NOT NULL DEFAULT '',
+    med_id TEXT NOT NULL DEFAULT '',
+    med_name TEXT NOT NULL DEFAULT '',
+    med_events_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_capture_stamps_user
+    ON capture_stamps(user_id, sort_order ASC, created_at ASC);
 """
 
 DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [

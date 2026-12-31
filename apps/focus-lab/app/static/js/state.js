@@ -3,7 +3,6 @@ import {
   FACET_SLOTS,
   FALLBACK_TAGS,
   defaultFacetConfig,
-  loadQuickPresetsFromStorage,
   localDateIso,
   titleCaseLabel,
 } from "./format.js";
@@ -66,6 +65,7 @@ export const state = {
   fullCatalogLoaded: false,
   experimentsFilter: "all",
   verdictExpId: "",
+  verdictExpTitle: "",
   verdictDraft: { helped: "", effort: "", status: "playbook" },
   summaryMarkdown: "",
   advisorOpen: false,
@@ -80,7 +80,7 @@ export const state = {
   overlayExperimentId: "",
   showAllActivities: false,
   showAllSignals: false,
-  quickPresets: loadQuickPresetsFromStorage(),
+  captureStamps: [],
   timelineFilterOpen: false,
   timelineFilter: {
     query: "",
@@ -103,6 +103,7 @@ export const state = {
     meds: new Set(),
     ideas: new Set(),
     threads: new Set(),
+    stamps: new Set(),
   },
 };
 

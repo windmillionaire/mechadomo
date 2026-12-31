@@ -206,6 +206,7 @@ def export_user_data(
             "medication_changes": rt.db.list_medication_changes(uid, limit=1000),
             "tags": rt.db.list_user_tags(uid, include_inactive=True),
             "dismissed_tag_suggestions": sorted(rt.db.list_dismissed_tag_suggestions(uid)),
+            "capture_stamps": rt.db.list_capture_stamps(uid, limit=50),
             "pulses": pulses,
             "daily_logs": rt.db.list_daily_logs(uid, limit=10000),
             "experiments": rt.db.list_experiments(uid),

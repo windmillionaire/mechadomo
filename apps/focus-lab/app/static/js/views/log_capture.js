@@ -1,4 +1,4 @@
-import { flashAutofilled, makeUiIcon, openDialog, scrollIntoViewSafe } from "toolbox-ui";
+import { closeDialog, flashAutofilled, makeUiIcon, openDialog, scrollIntoViewSafe } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, setBtnLabel, showToast } from "../dom.js";
 import {
@@ -12,7 +12,6 @@ import {
   localTimeHHMM,
   medDisplayName,
   pulseMedEventsList,
-  saveQuickPresetsToStorage,
 } from "../format.js";
 import {
   buildPendingCheckinMap,
@@ -339,6 +338,8 @@ export function syncPulseFormUi() {
       setBtnLabel(noteBtn, "Add a note", { icon: "plus" });
     }
   }
+  const saveStampBtn = $("pulse-save-stamp-btn");
+  if (saveStampBtn) saveStampBtn.hidden = !hasPulseContentInput();
   $("pulse-clear-btn").hidden = !hasPulseInput();
 }
 
@@ -355,7 +356,23 @@ function summarizePulsePreset(p) {
     parts.push(tagLabelFor(slug));
   }
   if (p.note) parts.push(`"${p.note.slice(0, 28)}"`);
-  return parts.join(" · ") || "Quick log routine";
+  return parts.join(" · ") || "Capture stamp";
+}
+
+function buildStampPayloadFromForm() {
+  const note = ($("pulse-note")?.value || "").trim();
+  const medPayload = buildMedPayloadFromDraft(state.pulseDraft, activeMedications());
+  return {
+    focus: state.pulseDraft.focus,
+    mood: state.pulseDraft.mood,
+    energy: state.pulseDraft.energy,
+    med_event: medPayload.med_event,
+    med_id: medPayload.med_id,
+    med_name: medPayload.med_name,
+    med_events: medPayload.med_events,
+    tags: [...state.pulseDraft.tags],
+    note,
+  };
 }
 
 async function quickSubmitPulseWithUndo(payload, toastLabel) {
@@ -483,38 +500,54 @@ export function renderQuickPresetsBar() {
   const row = $("quick-presets-row");
   if (!bar || !row) return;
   row.replaceChildren();
-  const presets = state.quickPresets || [];
-  bar.hidden = presets.length === 0;
-  for (const preset of presets) {
+  const stamps = (state.captureStamps || []).filter((s) => !state.pendingDeletes.stamps.has(s.id));
+  bar.hidden = stamps.length === 0;
+  for (const stamp of stamps) {
     const pill = document.createElement("span");
     pill.className = "preset-pill";
 
+    const summary = summarizePulsePreset(stamp);
     const runBtn = document.createElement("button");
     runBtn.type = "button";
     runBtn.className = "preset-run-btn";
-    runBtn.textContent = preset.name;
-    runBtn.title = `1-tap log: ${summarizePulsePreset(preset)}`;
-    runBtn.addEventListener("click", () => runQuickPreset(preset));
+    runBtn.textContent = stamp.name;
+    runBtn.title = `Apply: ${summary}`;
+    runBtn.setAttribute("aria-label", `Apply stamp ${stamp.name}: ${summary}`);
+    runBtn.addEventListener("click", () => applyCaptureStamp(stamp));
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-chip-close btn-icon-danger preset-del-btn";
-    delBtn.ariaLabel = `Remove preset ${preset.name}`;
-    delBtn.title = "Remove preset";
+    delBtn.ariaLabel = `Delete stamp ${stamp.name}`;
+    delBtn.title = "Delete stamp";
     delBtn.append(makeUiIcon("close", "ui-icon-sm"));
     delBtn.addEventListener("click", () => {
-      const removed = preset;
-      const idx = state.quickPresets.findIndex((p) => p.id === preset.id);
-      if (idx < 0) return;
-      state.quickPresets.splice(idx, 1);
-      saveQuickPresetsToStorage(state.quickPresets);
+      state.pendingDeletes.stamps.add(stamp.id);
       renderQuickPresetsBar();
-      showToast(`Removed preset "${removed.name}"`, {
+      showToast(`Deleted stamp "${stamp.name}"`, {
         tone: "warm",
         onUndo: () => {
-          state.quickPresets.splice(Math.min(idx, state.quickPresets.length), 0, removed);
-          saveQuickPresetsToStorage(state.quickPresets);
+          state.pendingDeletes.stamps.delete(stamp.id);
           renderQuickPresetsBar();
+        },
+        onCommit: async () => {
+          try {
+            const resp = await fetch(`/api/stamps/${encodeURIComponent(stamp.id)}`, {
+              method: "DELETE",
+              credentials: "same-origin",
+              keepalive: true,
+            });
+            if (!resp.ok && resp.status !== 404) {
+              throw new Error("Failed to delete stamp");
+            }
+            state.pendingDeletes.stamps.delete(stamp.id);
+            state.captureStamps = (state.captureStamps || []).filter((s) => s.id !== stamp.id);
+            renderQuickPresetsBar();
+          } catch (err) {
+            state.pendingDeletes.stamps.delete(stamp.id);
+            renderQuickPresetsBar();
+            showToast(err.message || "Failed to delete stamp", { tone: "danger" });
+          }
         },
       });
     });
@@ -524,26 +557,121 @@ export function renderQuickPresetsBar() {
   }
 }
 
-async function runQuickPreset(preset) {
-  const nowDate = localDateIso();
-  const nowTime = localTimeHHMM();
+function applyCaptureStamp(stamp) {
+  const actives = activeMedications();
+  const stampMedEvents = pulseMedEventsList(stamp);
+  const nextMedEvents = {};
+  let fallbackMedEvent = "";
+
+  if (actives.length) {
+    for (const ev of stampMedEvents) {
+      let target =
+        (ev.med_id && actives.find((m) => m.id === ev.med_id)) ||
+        (ev.med_name && actives.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
+      if (!target && ev.med_name) {
+        const lowerName = ev.med_name.toLowerCase();
+        const byBase = actives.filter((m) => lowerName.startsWith(String(m.name || "").trim().toLowerCase()));
+        if (byBase.length === 1) target = byBase[0];
+      }
+      if (!target && !ev.med_id && !ev.med_name && actives.length === 1) {
+        target = actives[0];
+      }
+      if (target) {
+        nextMedEvents[target.id] = ev.event;
+      }
+    }
+  } else {
+    fallbackMedEvent = stampMedEvents[0]?.event || stamp.med_event || "";
+  }
+
+  const activeTagSlugs = new Set(
+    (state.userTags || [])
+      .filter((t) => !state.pendingDeletes.tags.has(t.slug))
+      .map((t) => t.slug),
+  );
+  const appliedTags = (Array.isArray(stamp.tags) ? stamp.tags : []).filter((s) => activeTagSlugs.has(s));
+
+  state.pulseDraft.focus = stamp.focus ?? null;
+  state.pulseDraft.mood = stamp.mood ?? null;
+  state.pulseDraft.energy = stamp.energy ?? null;
+  state.pulseDraft.med_event = fallbackMedEvent;
+  state.pulseDraft.med_events = nextMedEvents;
+  state.pulseDraft.tags = appliedTags;
+
+  const noteEl = $("pulse-note");
+  const stampNote = String(stamp.note || "").trim();
+  if (noteEl) noteEl.value = stampNote;
+  setPulseNoteOpen(Boolean(stampNote));
+  syncPulseFormUi();
+
+  const touched = [];
+  if (state.pulseDraft.focus != null && $("facet-group-focus")) touched.push($("facet-group-focus"));
+  if (state.pulseDraft.mood != null && $("facet-group-mood")) touched.push($("facet-group-mood"));
+  if (state.pulseDraft.energy != null && $("facet-group-energy")) touched.push($("facet-group-energy"));
+  if ((fallbackMedEvent || Object.keys(nextMedEvents).length > 0) && $("pulse-med-fieldset")) {
+    touched.push($("pulse-med-fieldset"));
+  }
+  if (appliedTags.length && $("pulse-tags-fieldset")) touched.push($("pulse-tags-fieldset"));
+  if (stampNote && $("pulse-note-wrap")) touched.push($("pulse-note-wrap"));
+  if (touched.length) flashAutofilled(touched);
+
+  const statusEl = $("capture-status");
+  if (statusEl) {
+    statusEl.textContent = `Applied "${stamp.name}"`;
+    setTimeout(() => {
+      if (statusEl.textContent === `Applied "${stamp.name}"`) statusEl.textContent = "";
+    }, 2400);
+  }
+}
+
+function openSaveStampDialog() {
+  if (!hasPulseContentInput()) {
+    showToast("Select at least one rating, med, tag, or note first.", { tone: "warm" });
+    return;
+  }
+  const dlg = $("save-stamp-dialog");
+  const inp = $("save-stamp-name");
+  const preview = $("save-stamp-preview");
+  if (!dlg || !inp) return;
+  if (preview) {
+    preview.textContent = summarizePulsePreset(buildStampPayloadFromForm());
+  }
+  inp.value = "";
+  openDialog(dlg, { initialFocus: inp });
+}
+
+async function submitSaveStamp(e) {
+  e.preventDefault();
+  const inp = $("save-stamp-name");
+  const name = (inp?.value || "").trim();
+  if (!name) return;
   const payload = {
-    local_date: nowDate,
-    time_label: nowTime,
-    tz: detectClientTimezone(),
-    focus: preset.focus ?? null,
-    mood: preset.mood ?? null,
-    energy: preset.energy ?? null,
-    med_event: preset.med_event || "",
-    med_id: preset.med_id || "",
-    med_name: preset.med_name || "",
-    med_events: Array.isArray(preset.med_events) ? preset.med_events : [],
-    tags: Array.isArray(preset.tags) ? [...preset.tags] : [],
-    activity: preset.activity || "",
-    note: preset.note || "",
-    client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    ...buildStampPayloadFromForm(),
   };
-  await quickSubmitPulseWithUndo(payload, `Logged "${preset.name}"`);
+  const submitBtn = $("save-stamp-submit-btn");
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const res = await apiJson("/api/stamps", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (Array.isArray(res.stamps)) {
+      state.captureStamps = res.stamps;
+    } else if (res.stamp) {
+      state.captureStamps = [
+        ...(state.captureStamps || []).filter((s) => s.id !== res.stamp.id),
+        res.stamp,
+      ];
+    }
+    closeDialog($("save-stamp-dialog"), "");
+    renderQuickPresetsBar();
+    showToast(`Saved stamp "${res.stamp?.name || name}"`, { tone: "ok" });
+  } catch (err) {
+    showToast(err.message || "Could not save stamp", { tone: "danger" });
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
 }
 
 export function resetPulseForm() {
@@ -703,6 +831,8 @@ export function wireLogCaptureEvents() {
     setPulseNoteOpen(next);
     if (next) $("pulse-note")?.focus();
   });
+  $("pulse-save-stamp-btn")?.addEventListener("click", openSaveStampDialog);
+  $("save-stamp-form")?.addEventListener("submit", submitSaveStamp);
   $("pulse-time-toggle-btn").addEventListener("click", () => {
     setPulseCustomTimeOpen(!state.pulseDraft.customTimeOpen);
     syncPulseFormUi();

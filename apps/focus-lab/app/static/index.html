@@ -166,8 +166,8 @@
                 <span id="capture-status" class="save-badge" role="status" aria-live="polite"></span>
               </div>
 
-              <div id="quick-presets-bar" class="quick-presets-bar" aria-label="Quick log routine presets" hidden>
-                <span class="presets-label tiny muted">Routines</span>
+              <div id="quick-presets-bar" class="quick-presets-bar" aria-label="Capture stamps" hidden>
+                <span class="presets-label tiny muted">Stamps</span>
                 <div id="quick-presets-row" class="chip-row compact-chips"></div>
               </div>
 
@@ -226,6 +226,7 @@
 
                 <div class="log-extras-row">
                   <button type="button" id="pulse-note-toggle-btn" class="inline-link-btn" aria-expanded="false">+ Add a note</button>
+                  <button type="button" id="pulse-save-stamp-btn" class="inline-link-btn" hidden>Save as stamp</button>
                   <button type="button" id="pulse-time-toggle-btn" class="inline-link-btn log-time-toggle" aria-expanded="false">Different time?</button>
                 </div>
 
@@ -995,9 +996,12 @@
           >
         </div>
       </div>
-      <div class="tb-dialog-foot">
-        <button type="button" class="btn btn-ghost" commandfor="verdict-dialog" command="close"><span>Cancel</span></button>
-        <button type="submit" class="btn btn-primary"><span>Save</span></button>
+      <div class="tb-dialog-foot verdict-dialog-foot">
+        <button type="button" id="verdict-extend-btn" class="btn btn-secondary"><span>Extend +7d</span></button>
+        <div class="verdict-foot-actions">
+          <button type="button" class="btn btn-ghost" commandfor="verdict-dialog" command="close"><span>Cancel</span></button>
+          <button type="submit" class="btn btn-primary"><span>Save</span></button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -1276,6 +1280,42 @@
       <div class="tb-dialog-foot">
         <button type="button" class="btn btn-ghost" commandfor="edit-pulse-dialog" command="close"><span>Cancel</span></button>
         <button type="submit" id="edit-pulse-save-btn" class="btn btn-primary"><span>Save changes</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Save Capture Stamp -->
+  <dialog id="save-stamp-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="save-stamp-title">
+    <form id="save-stamp-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="save-stamp-title" class="tb-dialog-title">Save capture stamp</h2>
+        <button type="button" class="btn-icon" commandfor="save-stamp-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="save-stamp-preview" class="sub-panel tiny muted"></div>
+        <div class="field-row">
+          <label for="save-stamp-name" class="field-label">Stamp name</label>
+          <input
+            type="text"
+            id="save-stamp-name"
+            name="stamp_name"
+            required
+            maxlength="40"
+            placeholder="e.g. Morning med + protein"
+            enterkeyhint="done"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="save-stamp-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="save-stamp-submit-btn" class="btn btn-primary"><span>Save stamp</span></button>
       </div>
     </form>
   </dialog>

@@ -266,6 +266,7 @@ async function loadDashboard() {
     state.hasHiddenDefaults = Boolean(data.has_hidden_defaults);
     state.medications = Array.isArray(data.medications) ? data.medications : [];
     state.medicationChanges = Array.isArray(data.medication_changes) ? data.medication_changes : [];
+    state.captureStamps = Array.isArray(data.capture_stamps) ? data.capture_stamps : [];
 
     const activeIds = new Set(activeMedications().map((m) => m.id));
     for (const key of Object.keys(state.pulseDraft.med_events || {})) {

@@ -62,6 +62,10 @@ class ExperimentPatchRequest(BaseModel):
     rotate_after_date: str | None = None
 
 
+class ExperimentExtendRequest(BaseModel):
+    days: int = Field(default=7, ge=1, le=30)
+
+
 class ExperimentCheckinRequest(BaseModel):
     local_date: str = ""
     status: str = "done"
@@ -251,6 +255,36 @@ def patch_experiment(
     if not updated:
         raise HTTPException(status_code=404, detail="Experiment not found.")
     return {"experiment": updated}
+
+
+@router.post("/api/experiments/{experiment_id}/extend")
+def extend_experiment(
+    request: Request,
+    experiment_id: str,
+    req: ExperimentExtendRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    tz = user_tz(rt, request, user["id"])
+    today_dt = today_in_tz(tz)
+    try:
+        updated = rt.db.extend_experiment(
+            user["id"],
+            experiment_id,
+            days=req.days,
+            today_date=today_dt,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Experiment not found.")
+    start_d = date.fromisoformat(str(updated["start_date"])[:10])
+    target_end_date = (start_d + timedelta(days=max(1, int(updated["target_days"])) - 1)).isoformat()
+    return {
+        "experiment": updated,
+        "extended_by": req.days,
+        "target_end_date": target_end_date,
+    }
 
 
 @router.delete("/api/experiments/{experiment_id}")

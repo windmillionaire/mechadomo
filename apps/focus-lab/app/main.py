@@ -141,6 +141,7 @@ def create_focus_app(
         sw_cacheable_api_paths=[
             "/api/dashboard",
             "/api/pulses",
+            "/api/stamps",
             "/api/catalog/deal",
             "/api/catalog/all",
             "/api/experiments",

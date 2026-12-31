@@ -369,3 +369,179 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
     assert "/js/advisor.js" in sw_resp.text
     assert "/js/views/patterns.js" in sw_resp.text
     assert "/_toolbox/ui/v/" in sw_resp.text
+
+
+def test_experiment_matched_7d_pre_trial_baseline_and_fallback(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    login_as(client, cfg, "admin@example.com")
+
+    # 1. Seed older non-done days (20-23 days before trial) with high scores (3/3/3)
+    #    to verify they do NOT dilute the matched 7-day pre-trial window.
+    for d in ("2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29"):
+        assert (
+            client.post(
+                "/api/pulses",
+                json={"local_date": d, "time_label": "10:00", "focus": 3, "mood": 3, "energy": 3},
+            ).status_code
+            == 200
+        )
+
+    # 2. Seed 3 days in the matched 7-day pre-trial window (2026-12-13..2026-12-19) with low scores (1/1/2)
+    for d in ("2026-12-14", "2026-12-16", "2026-12-19"):
+        assert (
+            client.post(
+                "/api/pulses",
+                json={"local_date": d, "time_label": "10:00", "focus": 1, "mood": 1, "energy": 2},
+            ).status_code
+            == 200
+        )
+
+    # 3. Start experiment on 2026-12-20 and log 3 done days with high scores (3/3/3)
+    exp = client.post(
+        "/api/experiments",
+        json={"title": "Morning walk", "rule_text": "10m walk", "start_date": "2026-12-20", "target_days": 7},
+    ).json()["experiment"]
+    for d in ("2026-12-20", "2026-12-21", "2026-12-22"):
+        assert (
+            client.post(
+                "/api/pulses",
+                json={"local_date": d, "time_label": "10:00", "focus": 3, "mood": 3, "energy": 3},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(f"/api/experiments/{exp['id']}/checkin", json={"local_date": d, "status": "done"}).status_code
+            == 200
+        )
+
+    # 4. Also create a second experiment starting 2026-12-05 whose 7d pre-trial window (Nov 28..Dec 4)
+    #    Wait: pick start_date 2026-12-08 so pre-trial [Dec 1..Dec 7] has 0 logged days -> fallback!
+    exp_fb = client.post(
+        "/api/experiments",
+        json={"title": "No phone before noon", "rule_text": "Phone away", "start_date": "2026-12-08", "target_days": 7},
+    ).json()["experiment"]
+    for d in ("2026-12-08", "2026-12-09"):
+        assert (
+            client.post(
+                "/api/pulses",
+                json={"local_date": d, "time_label": "10:00", "focus": 2, "mood": 2, "energy": 2},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                f"/api/experiments/{exp_fb['id']}/checkin", json={"local_date": d, "status": "done"}
+            ).status_code
+            == 200
+        )
+
+    dash = client.get("/api/dashboard?today=2026-12-24&window_days=30").json()
+    exps_by_id = {e["id"]: e for e in dash["analytics"]["experiments"]}
+
+    # Matched 7-day pre-trial debrief uses ONLY 2026-12-13..2026-12-19 (focus_off == 1.0, not diluted!)
+    m_imp = exps_by_id[exp["id"]]["impact"]
+    assert m_imp["sufficient"] is True
+    assert m_imp["baseline_mode"] == "pre_trial_7d"
+    assert m_imp["baseline_label"] == "Pre-trial 7d"
+    assert m_imp["baseline_start"] == "2026-12-13"
+    assert m_imp["baseline_end"] == "2026-12-19"
+    assert m_imp["pre_trial_days"] == 3
+    assert m_imp["off_days"] == 3
+    assert m_imp["on_days"] == 3
+    assert m_imp["focus_on"] == 3.0
+    assert m_imp["focus_off"] == 1.0
+    assert m_imp["focus_delta"] == 2.0
+    assert m_imp["mood_delta"] == 2.0
+    assert m_imp["energy_delta"] == 1.0
+    assert exps_by_id[exp["id"]]["target_end_date"] == "2026-12-26"
+
+    # Insufficient pre-trial window (<2 days) falls back cleanly to non-done days with explicit label
+    fb_imp = exps_by_id[exp_fb["id"]]["impact"]
+    assert fb_imp["sufficient"] is True
+    assert fb_imp["baseline_mode"] == "all_off_days"
+    assert fb_imp["baseline_label"] == "Non-done days"
+    assert fb_imp["baseline_start"] == ""
+    assert fb_imp["baseline_end"] == ""
+    assert fb_imp["pre_trial_days"] == 0
+    assert fb_imp["on_days"] == 2
+    assert fb_imp["off_days"] >= 4
+
+
+def test_extend_experiment_endpoint_overdue_isolation_and_markup(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from tests.conftest import make_user_client
+
+    cfg = make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    login_as(client, cfg, "admin@example.com")
+
+    today = date.today()
+    start_recent = (today - timedelta(days=5)).isoformat()
+    exp = client.post(
+        "/api/experiments",
+        json={"title": "Desk stretch", "rule_text": "Stretch 5m", "start_date": start_recent, "target_days": 7},
+    ).json()["experiment"]
+    eid = exp["id"]
+
+    # Check in 5 days so experiment is ready_for_verdict
+    for offset in range(5):
+        day = (today - timedelta(days=5 - offset)).isoformat()
+        assert (
+            client.put(f"/api/experiments/{eid}/checkin", json={"local_date": day, "status": "done"}).status_code
+            == 200
+        )
+
+    dash_before = client.get(f"/api/dashboard?today={today.isoformat()}").json()
+    e_before = next(e for e in dash_before["analytics"]["experiments"] if e["id"] == eid)
+    assert e_before["ready_for_verdict"] is True
+    assert e_before["target_days"] == 7
+
+    # Extend +7d -> target_days becomes 14, target_end_date shifts +7d, ready_for_verdict clears
+    ext = client.post(f"/api/experiments/{eid}/extend", json={"days": 7})
+    assert ext.status_code == 200, ext.text
+    ext_body = ext.json()
+    assert ext_body["extended_by"] == 7
+    assert ext_body["experiment"]["target_days"] == 14
+    expected_end = (date.fromisoformat(start_recent) + timedelta(days=13)).isoformat()
+    assert ext_body["target_end_date"] == expected_end
+
+    dash_after = client.get(f"/api/dashboard?today={today.isoformat()}").json()
+    e_after = next(e for e in dash_after["analytics"]["experiments"] if e["id"] == eid)
+    assert e_after["target_days"] == 14
+    assert e_after["target_end_date"] == expected_end
+    assert e_after["days_remaining"] == 8
+    assert e_after["ready_for_verdict"] is False
+
+    # Overdue experiment (started 20 days ago, target_days=7) extends from elapsed_days (21) + 7 = 28
+    start_overdue = (today - timedelta(days=20)).isoformat()
+    exp_old = client.post(
+        "/api/experiments",
+        json={"title": "Hydrate", "rule_text": "Water bottle", "start_date": start_overdue, "target_days": 7},
+    ).json()["experiment"]
+    ext_old = client.post(f"/api/experiments/{exp_old['id']}/extend", json={"days": 7})
+    assert ext_old.status_code == 200
+    assert ext_old.json()["experiment"]["target_days"] == 28
+    assert ext_old.json()["target_end_date"] == (today + timedelta(days=7)).isoformat()
+
+    # Non-active experiment cannot be extended (400)
+    assert client.patch(f"/api/experiments/{eid}", json={"status": "playbook"}).status_code == 200
+    assert client.post(f"/api/experiments/{eid}/extend", json={"days": 7}).status_code == 400
+
+    # Invalid days rejected (422)
+    assert client.post(f"/api/experiments/{exp_old['id']}/extend", json={"days": 0}).status_code == 422
+    assert client.post(f"/api/experiments/{exp_old['id']}/extend", json={"days": 31}).status_code == 422
+
+    # Strict per-user isolation (404 for another user)
+    client_b, _ = make_user_client(app, cfg, email="son@example.com", name="Son")
+    assert client_b.post(f"/api/experiments/{exp_old['id']}/extend", json={"days": 7}).status_code == 404
+    assert client.post("/api/experiments/exp_missing/extend", json={"days": 7}).status_code == 404
+
+    # Shell HTML contains #verdict-extend-btn inside #verdict-dialog
+    html = client.get("/").text
+    assert 'id="verdict-dialog"' in html
+    assert 'id="verdict-extend-btn"' in html
+    assert "Extend +7d" in html

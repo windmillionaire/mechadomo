@@ -26,9 +26,9 @@ def test_focus_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"push_preferences", "push_subscriptions", "medication_changes"} <= tables
+        assert {"push_preferences", "push_subscriptions", "medication_changes", "capture_stamps"} <= tables
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -136,9 +136,9 @@ def test_focus_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) 
     assert "est_usd" in _table_cols(db, "usage_events")
 
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"push_preferences", "push_subscriptions", "medication_changes"} <= tables
+        assert {"push_preferences", "push_subscriptions", "medication_changes", "capture_stamps"} <= tables
 
     # Re-instantiating hits fast-path and preserves legacy data intact.
     db2 = FocusDB(db_path)
@@ -163,9 +163,9 @@ def test_focus_v2_to_v3_medication_changes_migration_idempotent(tmp_path: Path) 
 
     upgraded = FocusDB(db_path)
     with upgraded._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert "medication_changes" in tables
+        assert {"medication_changes", "capture_stamps"} <= tables
 
     # Existing medication row preserved intact, and re-opening is idempotent
     meds = upgraded.list_medications(uid)
@@ -180,6 +180,42 @@ def test_focus_v2_to_v3_medication_changes_migration_idempotent(tmp_path: Path) 
             raise RuntimeError("abort")
     assert upgraded_again.list_medications(uid)[0]["dose"] == "20mg"
     assert upgraded_again.list_medication_changes(uid) == []
+
+
+def test_focus_v3_to_v4_capture_stamps_migration_idempotent(tmp_path: Path) -> None:
+    """Upgrading a pre-existing v3 DB adds capture_stamps without disturbing existing rows."""
+    db_path = tmp_path / "v3_focus.db"
+    db_init = FocusDB(db_path)
+    uid = db_init.upsert_user(email="u3@example.com", name="U3", picture="", role="admin")["id"]
+    pulse = db_init.create_pulse(uid, {"local_date": "2026-10-01", "focus": 3, "note": "existing"})
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE capture_stamps;")
+        conn.execute("PRAGMA user_version = 3;")
+        conn.commit()
+
+    upgraded = FocusDB(db_path)
+    with upgraded._connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert "capture_stamps" in tables
+
+    assert upgraded.get_pulse(uid, pulse["id"]) is not None
+    assert upgraded.list_capture_stamps(uid) == []
+
+    # Re-opening hits fast-path idempotently
+    reopened = FocusDB(db_path)
+    stamp = reopened.create_capture_stamp(
+        uid, {"name": "Morning check", "focus": 3, "tags": ["ate_protein"]}
+    )
+    assert stamp["name"] == "Morning check"
+
+    # Transactional rollback rolls back capture_stamps writes cleanly
+    with pytest.raises(RuntimeError, match="abort"):
+        with reopened.transaction():
+            reopened.create_capture_stamp(uid, {"name": "Rolled back", "mood": 1})
+            raise RuntimeError("abort")
+    assert [s["name"] for s in reopened.list_capture_stamps(uid)] == ["Morning check"]
 
 
 def test_focus_rmw_methods_participate_in_atomic_transactions(tmp_path: Path) -> None:

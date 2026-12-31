@@ -52,7 +52,7 @@ class ExperimentsMixin(FocusDBBase):
         if effort not in {"low", "medium", "high"}:
             effort = "low"
         try:
-            target_days = max(3, min(30, int(data.get("target_days") or 7)))
+            target_days = max(3, min(90, int(data.get("target_days") or 7)))
         except (TypeError, ValueError):
             target_days = 7
         source = str(data.get("source") or "user").strip().lower()
@@ -167,7 +167,7 @@ class ExperimentsMixin(FocusDBBase):
             status = "active"
         start_date = str(data.get("start_date") or date.today().isoformat())[:10]
         try:
-            target_days = max(3, min(30, int(data.get("target_days") or 7)))
+            target_days = max(3, min(90, int(data.get("target_days") or 7)))
         except (TypeError, ValueError):
             target_days = 7
 
@@ -266,7 +266,7 @@ class ExperimentsMixin(FocusDBBase):
                     vals.append(raw_eff)
             if "target_days" in updates:
                 try:
-                    td = max(3, min(30, int(updates["target_days"])))
+                    td = max(3, min(90, int(updates["target_days"])))
                     cols.append("target_days = ?")
                     vals.append(td)
                 except (TypeError, ValueError):
@@ -322,6 +322,43 @@ class ExperimentsMixin(FocusDBBase):
             vals.append(now)
             vals.extend([experiment_id, user_id])
             conn.execute(f"UPDATE experiments SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
+            row = conn.execute(
+                "SELECT * FROM experiments WHERE id = ? AND user_id = ?",
+                (experiment_id, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def extend_experiment(
+        self,
+        user_id: str,
+        experiment_id: str,
+        *,
+        days: int = 7,
+        today_date: date | None = None,
+    ) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            cur = self.get_experiment(user_id, experiment_id)
+            if not cur:
+                return None
+            if str(cur.get("status") or "") != "active":
+                raise ValueError("Only active experiments can be extended.")
+            add_days = max(1, min(30, int(days)))
+            ref_today = today_date or date.today()
+            try:
+                start_d = date.fromisoformat(str(cur.get("start_date") or ref_today.isoformat())[:10])
+            except ValueError:
+                start_d = ref_today
+            elapsed_days = max(1, (ref_today - start_d).days + 1)
+            cur_target = int(cur.get("target_days") or 7)
+            base_days = max(cur_target, elapsed_days)
+            if base_days >= 90:
+                raise ValueError("Experiment is already at the 90-day maximum duration.")
+            new_target = min(90, base_days + add_days)
+            now = utc_now_iso()
+            conn.execute(
+                "UPDATE experiments SET target_days = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (new_target, now, experiment_id, user_id),
+            )
             row = conn.execute(
                 "SELECT * FROM experiments WHERE id = ? AND user_id = ?",
                 (experiment_id, user_id),

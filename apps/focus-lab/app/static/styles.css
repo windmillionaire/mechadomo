@@ -588,7 +588,8 @@
   .suggestion-pill,
   .preset-pill {
     display: inline-flex;
-    align-items: center;
+    align-items: stretch;
+    max-inline-size: 100%;
     border-radius: var(--radius-xs);
     border: 1px solid var(--border);
     background: var(--surface);
@@ -608,9 +609,13 @@
     font-family: inherit;
     font-size: 0.82rem;
     font-weight: 600;
-    padding: 0.28rem 0.5rem 0.28rem 0.68rem;
+    min-inline-size: 0;
+    min-block-size: 32px;
+    padding: 0.28rem 0.55rem 0.28rem 0.68rem;
     border-radius: var(--radius-xs) 0 0 var(--radius-xs);
     cursor: pointer;
+    text-align: start;
+    overflow-wrap: break-word;
   }
 
   .suggestion-add-btn:hover,
@@ -624,9 +629,10 @@
     border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
     align-self: stretch;
     height: auto;
-    min-block-size: 20px;
-    min-inline-size: 26px;
-    inline-size: 26px;
+    min-block-size: 32px;
+    min-inline-size: 28px;
+    inline-size: 28px;
+    flex-shrink: 0;
   }
 
   .quick-presets-bar {
@@ -644,6 +650,54 @@
   .presets-label {
     font-weight: 600;
     flex-shrink: 0;
+  }
+
+  .verdict-baseline-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .verdict-metrics-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .verdict-metric-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .verdict-metric-label {
+    font-weight: 600;
+    min-inline-size: 4.5rem;
+  }
+
+  .verdict-metric-vals {
+    color: var(--muted);
+  }
+
+  .verdict-dialog-foot {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .verdict-foot-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-inline-start: auto;
+  }
+
+  .exp-baseline-badge {
+    font-weight: 600;
   }
 
   /* ── Log Form Extras & Sticky Submit Bar ────────────────────────────────── */
@@ -2788,6 +2842,21 @@
     .inline-link-btn {
       min-block-size: var(--target-size);
       padding-inline: 0.5rem;
+    }
+
+    .preset-pill {
+      min-block-size: var(--target-size);
+    }
+
+    .preset-run-btn {
+      min-block-size: var(--target-size);
+      padding: 0.45rem 0.65rem 0.45rem 0.78rem;
+    }
+
+    .preset-del-btn {
+      min-block-size: var(--target-size);
+      min-inline-size: var(--target-size);
+      inline-size: var(--target-size);
     }
   }
 

@@ -1348,12 +1348,14 @@ def build_analytics_bundle(
         skipped_dates = {c["local_date"] for c in c_list if c["status"] == "skipped"}
 
         start_d = date.fromisoformat(exp["start_date"][:10])
+        start_iso = start_d.isoformat()
         elapsed_days = max(1, (today - start_d).days + 1)
         target_days = int(exp.get("target_days") or 7)
+        target_end_date = (start_d + timedelta(days=max(1, target_days) - 1)).isoformat()
         days_remaining = max(0, target_days - elapsed_days)
-        cycle_done = sum(1 for d in done_dates if d >= exp["start_date"][:10])
-        cycle_partial = sum(1 for d in partial_dates if d >= exp["start_date"][:10])
-        cycle_logged = sum(1 for d in (done_dates | skipped_dates) if d >= exp["start_date"][:10])
+        cycle_done = sum(1 for d in done_dates if d >= start_iso)
+        cycle_partial = sum(1 for d in partial_dates if d >= start_iso)
+        cycle_logged = sum(1 for d in (done_dates | skipped_dates) if d >= start_iso)
 
         # Consecutive done/partial days ending today (or yesterday if today is still unlogged)
         current_streak = 0
@@ -1369,19 +1371,66 @@ def build_analytics_bundle(
                 current_streak += 1
                 cursor -= timedelta(days=1)
 
-        on_days = [day_map[d] for d in done_dates if d in day_map]
-        off_days = [r for d, r in day_map.items() if d not in done_dates and r["has_signal"]]
+        # Matched 7-day pre-trial baseline [start_d - 7d .. start_d - 1d],
+        # falling back to non-done logged days when the pre-trial week has <2 rated days.
+        pre_start = (start_d - timedelta(days=7)).isoformat()
+        pre_end = (start_d - timedelta(days=1)).isoformat()
+        if int(exp.get("rotated_count") or 0) > 0:
+            on_days = [day_map[d] for d in done_dates if d >= start_iso and d in day_map]
+        else:
+            on_days = [day_map[d] for d in done_dates if d in day_map]
+
+        pre_trial_days = [
+            r
+            for d, r in day_map.items()
+            if pre_start <= d <= pre_end
+            and d not in done_dates
+            and r["has_signal"]
+            and any(r[slot] is not None for slot in FACET_SLOTS)
+        ]
+        all_off_rated = [
+            r
+            for d, r in day_map.items()
+            if d not in done_dates
+            and r["has_signal"]
+            and any(r[slot] is not None for slot in FACET_SLOTS)
+        ]
+        all_off_days = (
+            all_off_rated
+            if all_off_rated
+            else [r for d, r in day_map.items() if d not in done_dates and r["has_signal"]]
+        )
+
+        use_pre_trial = len(pre_trial_days) >= 2
+        off_days = pre_trial_days if use_pre_trial else all_off_days
+        baseline_mode = "pre_trial_7d" if use_pre_trial else "all_off_days"
+        baseline_label = "Pre-trial 7d" if use_pre_trial else "Non-done days"
+
+        focus_on = _avg([r["focus"] for r in on_days if r["focus"] is not None])
+        focus_off = _avg([r["focus"] for r in off_days if r["focus"] is not None])
+        mood_on = _avg([r["mood"] for r in on_days if r["mood"] is not None])
+        mood_off = _avg([r["mood"] for r in off_days if r["mood"] is not None])
+        energy_on = _avg([r["energy"] for r in on_days if r["energy"] is not None])
+        energy_off = _avg([r["energy"] for r in off_days if r["energy"] is not None])
 
         impact = {
             "sufficient": len(on_days) >= 2 and len(off_days) >= 2,
+            "baseline_mode": baseline_mode,
+            "baseline_label": baseline_label,
+            "baseline_start": pre_start if use_pre_trial else "",
+            "baseline_end": pre_end if use_pre_trial else "",
+            "pre_trial_days": len(pre_trial_days),
             "on_days": len(on_days),
             "off_days": len(off_days),
-            "focus_on": _avg([r["focus"] for r in on_days if r["focus"] is not None]),
-            "focus_off": _avg([r["focus"] for r in off_days if r["focus"] is not None]),
-            "mood_on": _avg([r["mood"] for r in on_days if r["mood"] is not None]),
-            "mood_off": _avg([r["mood"] for r in off_days if r["mood"] is not None]),
-            "energy_on": _avg([r["energy"] for r in on_days if r["energy"] is not None]),
-            "energy_off": _avg([r["energy"] for r in off_days if r["energy"] is not None]),
+            "focus_on": focus_on,
+            "focus_off": focus_off,
+            "focus_delta": _diff_opt(focus_on, focus_off, 2),
+            "mood_on": mood_on,
+            "mood_off": mood_off,
+            "mood_delta": _diff_opt(mood_on, mood_off, 2),
+            "energy_on": energy_on,
+            "energy_off": energy_off,
+            "energy_delta": _diff_opt(energy_on, energy_off, 2),
         }
 
         today_checkin = next((c for c in c_list if c["local_date"] == today_str[:10]), None)
@@ -1400,6 +1449,7 @@ def build_analytics_bundle(
             "effort": effort_key,
             "goal_label": (GOALS.get(exp["goal"]) or {}).get("short", "General"),
             "effort_label": (EFFORTS.get(effort_key) or {}).get("short", "Low"),
+            "target_end_date": target_end_date,
             "elapsed_days": elapsed_days,
             "days_remaining": days_remaining,
             "current_streak": current_streak,

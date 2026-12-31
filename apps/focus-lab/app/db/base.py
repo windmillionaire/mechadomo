@@ -67,10 +67,37 @@ def _migrate_v3_medication_changes(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v4_capture_stamps(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS capture_stamps (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            focus INTEGER,
+            mood INTEGER,
+            energy INTEGER,
+            med_event TEXT NOT NULL DEFAULT '',
+            med_id TEXT NOT NULL DEFAULT '',
+            med_name TEXT NOT NULL DEFAULT '',
+            med_events_json TEXT NOT NULL DEFAULT '[]',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            note TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 100,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_capture_stamps_user
+            ON capture_stamps(user_id, sort_order ASC, created_at ASC);
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "push_reminders_tables", _migrate_v2_push_tables),
     Migration(3, "medication_changes_table", _migrate_v3_medication_changes),
+    Migration(4, "capture_stamps_table", _migrate_v4_capture_stamps),
 )
 
 

@@ -221,11 +221,21 @@ export function renderLabActiveExperiments() {
       const fOff = exp.impact.focus_off;
       const mOn = exp.impact.mood_on;
       const mOff = exp.impact.mood_off;
+      const baseShort =
+        exp.impact.baseline_mode === "pre_trial_7d" ? "pre-trial 7d" : "non-done days";
+
+      const baseTag = document.createElement("span");
+      baseTag.className = "badge exp-baseline-badge";
+      baseTag.textContent =
+        exp.impact.baseline_mode === "pre_trial_7d"
+          ? `vs pre-trial 7d (${exp.impact.off_days}d)`
+          : `vs non-done (${exp.impact.off_days}d)`;
+      impRow.append(baseTag);
 
       const fGroup = document.createElement("span");
       fGroup.className = "exp-impact-item";
       const fSpan = document.createElement("span");
-      fSpan.textContent = `${fLbl} ${fmtScore(fOn)} on vs ${fmtScore(fOff)} off`;
+      fSpan.textContent = `${fLbl} ${fmtScore(fOn)} vs ${fmtScore(fOff)}`;
       fGroup.append(fSpan);
 
       if (fOn != null && fOff != null) {
@@ -254,11 +264,12 @@ export function renderLabActiveExperiments() {
         }
         impRow.append(mGroup);
       }
+      impRow.title = `Comparing ${exp.impact.on_days} done days against ${baseShort}`;
       card.append(impRow);
     } else if ((exp.impact?.on_days || 0) > 0) {
       const hint = document.createElement("div");
       hint.className = "tiny muted num";
-      hint.textContent = `Comparison shows after 2 done & 2 other days (${exp.impact.on_days} on / ${exp.impact.off_days} off so far).`;
+      hint.textContent = `Comparison shows after 2 done & 2 baseline days (${exp.impact.on_days} done · ${exp.impact.off_days} baseline so far).`;
       card.append(hint);
     }
 
@@ -397,7 +408,9 @@ export function renderExperimentsList() {
     if (exp.impact?.sufficient) {
       const imp = document.createElement("div");
       imp.className = "tiny muted num";
-      imp.textContent = `Done ${exp.impact.on_days}d · ${fLbl} ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · ${mLbl} ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}`;
+      const baseLbl =
+        exp.impact.baseline_mode === "pre_trial_7d" ? "pre-trial 7d" : "non-done days";
+      imp.textContent = `Done ${exp.impact.on_days}d vs ${baseLbl} (${exp.impact.off_days}d) · ${fLbl} ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · ${mLbl} ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}`;
       card.append(imp);
     }
 

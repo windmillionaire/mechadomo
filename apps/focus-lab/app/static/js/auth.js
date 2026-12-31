@@ -155,6 +155,9 @@ export async function handleLogout() {
   state.suitePrefs = null;
   state.capabilities = {};
   state.dashboard = null;
+  state.captureStamps = [];
+  state.medications = [];
+  state.medicationChanges = [];
   state.facetConfig = defaultFacetConfig();
   state.activeThreadId = "";
   state.showEnergySeries = false;

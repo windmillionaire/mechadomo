@@ -91,6 +91,34 @@ class OfflineSyncRequest(BaseModel):
     items: list[OfflineSyncItem] = Field(default_factory=list)
 
 
+class CaptureStampCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    focus: int | None = None
+    mood: int | None = None
+    energy: int | None = None
+    med_event: str = ""
+    med_id: str = ""
+    med_name: str = ""
+    med_events: list[PulseMedEvent] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    note: str = ""
+    sort_order: int | None = None
+
+
+class CaptureStampPatchRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    focus: int | None = None
+    mood: int | None = None
+    energy: int | None = None
+    med_event: str | None = None
+    med_id: str | None = None
+    med_name: str | None = None
+    med_events: list[PulseMedEvent] | None = None
+    tags: list[str] | None = None
+    note: str | None = None
+    sort_order: int | None = None
+
+
 @router.get("/api/dashboard")
 def get_dashboard(
     request: Request,
@@ -119,6 +147,7 @@ def get_dashboard(
     )
     medications = rt.db.list_medications(uid)
     medication_changes = rt.db.list_medication_changes(uid)
+    capture_stamps = rt.db.list_capture_stamps(uid)
     facet_config = rt.db.get_facet_config(uid)
     dismissed_slugs = rt.db.list_dismissed_tag_suggestions(uid)
     tag_suggestions = suggest_tags_from_history(
@@ -157,6 +186,7 @@ def get_dashboard(
         "has_hidden_defaults": has_hidden_defaults,
         "medications": medications,
         "medication_changes": medication_changes,
+        "capture_stamps": capture_stamps,
         "facet_config": facet_config,
         "analytics": analytics,
         "profile": {**profile, "effective_timezone": tz},
@@ -281,6 +311,59 @@ def delete_pulse(
     rt = get_runtime(request)
     if not rt.db.delete_pulse(user["id"], pulse_id):
         raise HTTPException(status_code=404, detail="Moment not found.")
+    return {"ok": True}
+
+
+@router.get("/api/stamps")
+def list_capture_stamps(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    return {"stamps": rt.db.list_capture_stamps(user["id"])}
+
+
+@router.post("/api/stamps")
+def create_capture_stamp(
+    request: Request,
+    req: CaptureStampCreateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    try:
+        saved = rt.db.create_capture_stamp(user["id"], req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"stamp": saved, "stamps": rt.db.list_capture_stamps(user["id"])}
+
+
+@router.patch("/api/stamps/{stamp_id}")
+def patch_capture_stamp(
+    request: Request,
+    stamp_id: str,
+    req: CaptureStampPatchRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    updates = req.model_dump(exclude_unset=True)
+    try:
+        updated = rt.db.update_capture_stamp(user["id"], stamp_id, updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Capture stamp not found.")
+    return {"stamp": updated}
+
+
+@router.delete("/api/stamps/{stamp_id}")
+def delete_capture_stamp(
+    request: Request,
+    stamp_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    rt = get_runtime(request)
+    if not rt.db.delete_capture_stamp(user["id"], stamp_id):
+        raise HTTPException(status_code=404, detail="Capture stamp not found.")
     return {"ok": True}
 
 

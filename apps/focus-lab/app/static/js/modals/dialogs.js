@@ -5,10 +5,12 @@ import {
   FACET_SLOTS,
   buildMedPayloadFromDraft,
   buildOccurredAtIso,
+  fmtDelta,
   fmtScore,
   localDateIso,
   medDisplayName,
   normalizeMedTypeForSelect,
+  prettyShortDate,
   pulseMedEventsList,
 } from "../format.js";
 import {
@@ -218,10 +220,19 @@ async function submitEditPulse(e) {
 
 // ── Create / Edit Experiment & Habit Modal ───────────────────────────────────
 
+function clearDynamicExpDaysOption() {
+  const sel = $("custom-exp-days");
+  if (!sel) return;
+  for (const opt of sel.querySelectorAll('option[data-dynamic-days="true"]')) {
+    opt.remove();
+  }
+}
+
 export function openCreateExperimentDialog() {
   state.editExpId = "";
   state.createAsHabit = false;
   $("custom-exp-title").textContent = "Custom experiment";
+  clearDynamicExpDaysOption();
   $("custom-exp-form").reset();
   $("custom-exp-days").value = "7";
   $("custom-exp-days-row").hidden = false;
@@ -236,6 +247,7 @@ export function openCreateHabitDialog() {
   state.editExpId = "";
   state.createAsHabit = true;
   $("custom-exp-title").textContent = "Add habit";
+  clearDynamicExpDaysOption();
   $("custom-exp-form").reset();
   $("custom-exp-days").value = "7";
   $("custom-exp-days-row").hidden = true;
@@ -250,12 +262,21 @@ export function openEditExperimentDialog(exp) {
   state.editExpId = exp.id;
   state.createAsHabit = exp.status === "playbook";
   $("custom-exp-title").textContent = exp.status === "playbook" ? "Edit habit" : "Edit experiment";
+  clearDynamicExpDaysOption();
   $("custom-exp-name").value = exp.title || "";
   $("custom-exp-rule").value = exp.rule_text || "";
   $("custom-exp-goal").value = exp.goal || "custom";
   $("custom-exp-effort").value = exp.effort || exp.lift || "low";
+  const daysSel = $("custom-exp-days");
   const td = String(exp.target_days || 7);
-  $("custom-exp-days").value = [...$("custom-exp-days").options].some((o) => o.value === td) ? td : "7";
+  if (![...daysSel.options].some((o) => o.value === td)) {
+    const dyn = document.createElement("option");
+    dyn.value = td;
+    dyn.textContent = `${td} days`;
+    dyn.dataset.dynamicDays = "true";
+    daysSel.append(dyn);
+  }
+  daysSel.value = td;
   $("custom-exp-days-row").hidden = exp.status === "playbook";
   $("save-idea-only-btn").hidden = true;
   setBtnLabel($("custom-exp-submit-btn"), "Save changes");
@@ -266,8 +287,14 @@ export function openEditExperimentDialog(exp) {
 
 // ── Experiment Review Modal ──────────────────────────────────────────────────
 
+function fmtBaselineSpan(startIso, endIso) {
+  if (!startIso || !endIso) return "";
+  return `${prettyShortDate(startIso)} – ${prettyShortDate(endIso)}`;
+}
+
 export function openVerdictDialog(exp) {
   state.verdictExpId = exp.id;
+  state.verdictExpTitle = exp.title || "";
   state.verdictDraft = {
     helped: exp.verdict_helped || "",
     effort: exp.verdict_effort || "",
@@ -276,25 +303,115 @@ export function openVerdictDialog(exp) {
   $("verdict-exp-name").textContent = exp.title;
   $("verdict-note").value = exp.verdict_note || "";
 
+  const extendBtn = $("verdict-extend-btn");
+  if (extendBtn) {
+    extendBtn.hidden = exp.status !== "active";
+    extendBtn.disabled = false;
+  }
+
   const statsBox = $("verdict-stats-box");
   statsBox.replaceChildren();
   const line1 = document.createElement("div");
   line1.className = "tiny num";
   const doneN = Number(exp.cycle_done) || 0;
   const elapsedN = Number(exp.elapsed_days) || 1;
-  line1.textContent = `${doneN} done ${doneN === 1 ? "day" : "days"} across ${elapsedN} ${elapsedN === 1 ? "day" : "days"} of trial.`;
+  const targetN = Number(exp.target_days) || 7;
+  const endTxt = exp.target_end_date ? ` · ends ${prettyShortDate(exp.target_end_date)}` : "";
+  line1.textContent = `${doneN} done ${doneN === 1 ? "day" : "days"} across ${elapsedN} of ${targetN} ${targetN === 1 ? "day" : "days"}${endTxt}.`;
   statsBox.append(line1);
-  if (exp.impact?.sufficient) {
+
+  const imp = exp.impact;
+  if (imp?.sufficient) {
+    const isPreTrial = imp.baseline_mode === "pre_trial_7d";
+    const metaRow = document.createElement("div");
+    metaRow.className = "verdict-baseline-meta";
+
+    const badge = document.createElement("span");
+    badge.className = isPreTrial ? "badge badge-accent" : "badge";
+    badge.textContent = isPreTrial ? "Matched pre-trial 7d" : "Non-done days baseline";
+    metaRow.append(badge);
+
+    const detail = document.createElement("span");
+    detail.className = "tiny muted num";
+    if (isPreTrial) {
+      const spanTxt = fmtBaselineSpan(imp.baseline_start, imp.baseline_end);
+      detail.textContent = `${imp.on_days}d done vs ${imp.off_days}d baseline${spanTxt ? ` (${spanTxt})` : ""}`;
+    } else {
+      detail.textContent = `${imp.on_days}d done vs ${imp.off_days}d other logged (pre-trial week had <2 logged days)`;
+    }
+    metaRow.append(detail);
+    statsBox.append(metaRow);
+
+    const metrics = document.createElement("div");
+    metrics.className = "verdict-metrics-list num";
+    for (const slot of FACET_SLOTS) {
+      const sp = facetSpec(slot);
+      if (!sp.enabled) continue;
+      const onVal = imp[`${slot}_on`];
+      const offVal = imp[`${slot}_off`];
+      if (onVal == null && offVal == null) continue;
+
+      const row = document.createElement("div");
+      row.className = "verdict-metric-row tiny";
+      const lbl = document.createElement("span");
+      lbl.className = "verdict-metric-label";
+      lbl.textContent = sp.label;
+
+      const vals = document.createElement("span");
+      vals.className = "verdict-metric-vals";
+      vals.textContent = `${fmtScore(onVal)} vs ${fmtScore(offVal)}`;
+
+      row.append(lbl, vals);
+      if (onVal != null && offVal != null) {
+        const delta = Math.round((onVal - offVal) * 100) / 100;
+        const dEl = document.createElement("span");
+        if (Math.abs(delta) < 0.1) {
+          dEl.className = "tb-delta tb-delta-flat";
+          dEl.textContent = "0.00";
+        } else {
+          dEl.className = delta > 0 ? "tb-delta tb-delta-pos" : "tb-delta tb-delta-neg";
+          dEl.textContent = fmtDelta(delta);
+        }
+        row.append(dEl);
+      }
+      metrics.append(row);
+    }
+    if (metrics.childElementCount > 0) {
+      statsBox.append(metrics);
+    }
+  } else if (imp) {
     const line2 = document.createElement("div");
     line2.className = "tiny muted num";
-    const fLbl = facetSpec("focus").label;
-    const mLbl = facetSpec("mood").label;
-    line2.textContent = `Done days vs. other days — ${fLbl}: ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · ${mLbl}: ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}.`;
+    line2.textContent = `Baseline comparison needs at least 2 done days and 2 baseline days (${imp.on_days || 0} done · ${imp.pre_trial_days || 0} pre-trial logged so far).`;
     statsBox.append(line2);
   }
 
   syncVerdictUi();
   openDialog($("verdict-dialog"));
+}
+
+async function handleExtendExperiment() {
+  if (!state.verdictExpId) return;
+  const btn = $("verdict-extend-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson(`/api/experiments/${state.verdictExpId}/extend`, {
+      method: "POST",
+      body: JSON.stringify({ days: 7 }),
+    });
+    const newTarget = res.experiment?.target_days;
+    const title = res.experiment?.title || state.verdictExpTitle || "Experiment";
+    closeDialog($("verdict-dialog"), "");
+    showToast(
+      newTarget ? `Extended "${title}" by 7 days (${newTarget}d trial)` : `Extended "${title}" by 7 days`,
+      { tone: "ok" },
+    );
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message || "Could not extend experiment", { tone: "danger" });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function syncVerdictUi() {
@@ -642,4 +759,5 @@ export function wireModalEvents() {
     }
   }
   $("verdict-form").addEventListener("submit", submitVerdict);
+  $("verdict-extend-btn")?.addEventListener("click", handleExtendExperiment);
 }

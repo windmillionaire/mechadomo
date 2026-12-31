@@ -72,7 +72,6 @@ export const MED_TYPE_TEXT = {
   other: "Other",
 };
 
-export const QUICK_PRESETS_STORAGE_KEY = "focus.quickPresets";
 export const TAB_ORDER = ["log", "lab", "habits", "patterns", "setup"];
 export const ALL_PANELS = ["log", "lab", "habits", "patterns", "setup", "doctor"];
 export const VALID_WINDOWS = new Set([14, 30, 60, 90]);
@@ -331,26 +330,6 @@ export function fmtDelta(val) {
   if (val == null || !Number.isFinite(Number(val))) return "";
   const n = Number(val);
   return `${n > 0 ? "+" : ""}${n.toFixed(2)}`;
-}
-
-export function loadQuickPresetsFromStorage() {
-  try {
-    const raw = localStorage.getItem(QUICK_PRESETS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((p) => p && typeof p === "object" && p.id && p.name).slice(0, 8);
-  } catch {
-    return [];
-  }
-}
-
-export function saveQuickPresetsToStorage(presets) {
-  try {
-    localStorage.setItem(QUICK_PRESETS_STORAGE_KEY, JSON.stringify((presets || []).slice(0, 8)));
-  } catch {
-    /* ignore storage quota errors */
-  }
 }
 
 export function pulseTimestampMs(pulse) {

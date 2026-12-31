@@ -574,3 +574,280 @@ class LogsPulsesMixin(FocusDBBase):
                 (user_id, limit),
             ).fetchall()
             return [str(r["activity"]).strip() for r in rows if str(r["activity"]).strip()]
+
+    # ── Capture Stamps (reusable 1-tap Log capture presets) ──────────────────
+
+    MAX_CAPTURE_STAMPS = 12
+
+    @classmethod
+    def _row_to_capture_stamp(cls, row: sqlite3.Row) -> dict[str, Any]:
+        return cls._row_to_pulse(row)
+
+    def _resolve_stamp_med_fields(
+        self,
+        conn: sqlite3.Connection,
+        user_id: str,
+        data: dict[str, Any],
+    ) -> tuple[str, str, str, list[dict[str, str]]]:
+        med_events = self._normalize_med_events(conn, user_id, data.get("med_events"))
+        if med_events:
+            primary = self._pick_primary_med_event(med_events)
+            assert primary is not None
+            return primary["event"], primary["med_id"], primary["med_name"], med_events
+
+        med_event = str(data.get("med_event") or "").strip().lower()
+        if med_event not in VALID_MED_EVENTS:
+            med_event = ""
+        med_id = str(data.get("med_id") or "").strip()[:60]
+        med_name = str(data.get("med_name") or "").strip()[:120]
+        med_type = ""
+        if med_id:
+            mrow = conn.execute(
+                "SELECT name, dose, med_type FROM medications WHERE id = ? AND user_id = ?",
+                (med_id, user_id),
+            ).fetchone()
+            if mrow:
+                if not med_name:
+                    med_name = f"{mrow['name']} {mrow['dose']}".strip()[:120]
+                med_type = str(mrow["med_type"] or "").strip().lower()
+            else:
+                med_id = ""
+        if not med_event:
+            return "", "", "", []
+        if med_event == "no_med" and not med_id and not med_name:
+            med_id = ""
+            med_name = ""
+        return (
+            med_event,
+            med_id,
+            med_name,
+            [
+                {
+                    "med_id": med_id,
+                    "med_name": med_name,
+                    "med_type": med_type if med_type in VALID_MED_TYPES else "",
+                    "event": med_event,
+                }
+            ],
+        )
+
+    def list_capture_stamps(self, user_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM capture_stamps
+                WHERE user_id = ?
+                ORDER BY sort_order ASC, created_at ASC
+                LIMIT ?
+                """,
+                (user_id, max(1, min(50, int(limit)))),
+            ).fetchall()
+            return [self._row_to_capture_stamp(r) for r in rows]
+
+    def get_capture_stamp(self, user_id: str, stamp_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM capture_stamps WHERE id = ? AND user_id = ?",
+                (stamp_id, user_id),
+            ).fetchone()
+            return self._row_to_capture_stamp(row) if row else None
+
+    def create_capture_stamp(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        name = str(data.get("name") or "").strip()[:40]
+        if not name:
+            raise ValueError("Stamp name is required.")
+        focus = _clean_scale(data.get("focus"))
+        mood = _clean_scale(data.get("mood"))
+        energy = _clean_scale(data.get("energy"))
+        tags = _clean_tags(data.get("tags"))
+        note = str(data.get("note") or "").strip()[:300]
+        now = utc_now_iso()
+
+        with self.transaction() as conn:
+            med_event, med_id, med_name, med_events = self._resolve_stamp_med_fields(conn, user_id, data)
+            if (
+                focus is None
+                and mood is None
+                and energy is None
+                and not med_event
+                and not med_events
+                and not tags
+                and not note
+            ):
+                raise ValueError("Select at least one rating, medication, tag, or note before saving a stamp.")
+
+            existing = conn.execute(
+                "SELECT id FROM capture_stamps WHERE user_id = ? AND LOWER(name) = LOWER(?)",
+                (user_id, name),
+            ).fetchone()
+            if existing is not None:
+                sid = str(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE capture_stamps
+                    SET name = ?, focus = ?, mood = ?, energy = ?,
+                        med_event = ?, med_id = ?, med_name = ?, med_events_json = ?,
+                        tags_json = ?, note = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        name,
+                        focus,
+                        mood,
+                        energy,
+                        med_event,
+                        med_id,
+                        med_name,
+                        json.dumps(med_events),
+                        json.dumps(tags),
+                        note,
+                        now,
+                        sid,
+                        user_id,
+                    ),
+                )
+            else:
+                cnt_row = conn.execute(
+                    "SELECT COUNT(1) AS cnt, COALESCE(MAX(sort_order), 0) AS max_ord FROM capture_stamps WHERE user_id = ?",
+                    (user_id,),
+                ).fetchone()
+                cnt = int(cnt_row["cnt"]) if cnt_row else 0
+                if cnt >= self.MAX_CAPTURE_STAMPS:
+                    raise ValueError(
+                        f"You can save up to {self.MAX_CAPTURE_STAMPS} capture stamps. Remove one first."
+                    )
+                max_ord = int(cnt_row["max_ord"]) if cnt_row else 0
+                try:
+                    sort_order = int(data["sort_order"]) if data.get("sort_order") is not None else max_ord + 10
+                except (TypeError, ValueError):
+                    sort_order = max_ord + 10
+                sid = new_id("stp")
+                conn.execute(
+                    """
+                    INSERT INTO capture_stamps (
+                        id, user_id, name, focus, mood, energy,
+                        med_event, med_id, med_name, med_events_json,
+                        tags_json, note, sort_order, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sid,
+                        user_id,
+                        name,
+                        focus,
+                        mood,
+                        energy,
+                        med_event,
+                        med_id,
+                        med_name,
+                        json.dumps(med_events),
+                        json.dumps(tags),
+                        note,
+                        sort_order,
+                        now,
+                        now,
+                    ),
+                )
+            saved = conn.execute(
+                "SELECT * FROM capture_stamps WHERE id = ? AND user_id = ?",
+                (sid, user_id),
+            ).fetchone()
+            assert saved is not None
+            return self._row_to_capture_stamp(saved)
+
+    def update_capture_stamp(
+        self,
+        user_id: str,
+        stamp_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            cur = self.get_capture_stamp(user_id, stamp_id)
+            if not cur:
+                return None
+
+            name = str(updates["name"]).strip()[:40] if "name" in updates else cur["name"]
+            if not name:
+                raise ValueError("Stamp name is required.")
+
+            dup = conn.execute(
+                "SELECT id FROM capture_stamps WHERE user_id = ? AND LOWER(name) = LOWER(?) AND id != ?",
+                (user_id, name, stamp_id),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError("A stamp with that name already exists.")
+
+            focus = _clean_scale(updates["focus"]) if "focus" in updates else cur["focus"]
+            mood = _clean_scale(updates["mood"]) if "mood" in updates else cur["mood"]
+            energy = _clean_scale(updates["energy"]) if "energy" in updates else cur["energy"]
+            tags = _clean_tags(updates["tags"]) if "tags" in updates else list(cur["tags"])
+            note = str(updates["note"] or "").strip()[:300] if "note" in updates else cur["note"]
+            try:
+                sort_order = (
+                    int(updates["sort_order"])
+                    if "sort_order" in updates and updates["sort_order"] is not None
+                    else int(cur.get("sort_order") or 100)
+                )
+            except (TypeError, ValueError):
+                sort_order = int(cur.get("sort_order") or 100)
+
+            has_med_update = any(k in updates for k in ("med_events", "med_event", "med_id", "med_name"))
+            if has_med_update:
+                med_event, med_id, med_name, med_events = self._resolve_stamp_med_fields(conn, user_id, updates)
+            else:
+                med_event = cur["med_event"]
+                med_id = cur["med_id"]
+                med_name = cur["med_name"]
+                med_events = list(cur.get("med_events") or [])
+
+            if (
+                focus is None
+                and mood is None
+                and energy is None
+                and not med_event
+                and not med_events
+                and not tags
+                and not note
+            ):
+                raise ValueError("Select at least one rating, medication, tag, or note before saving a stamp.")
+
+            now = utc_now_iso()
+            conn.execute(
+                """
+                UPDATE capture_stamps
+                SET name = ?, focus = ?, mood = ?, energy = ?,
+                    med_event = ?, med_id = ?, med_name = ?, med_events_json = ?,
+                    tags_json = ?, note = ?, sort_order = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    name,
+                    focus,
+                    mood,
+                    energy,
+                    med_event,
+                    med_id,
+                    med_name,
+                    json.dumps(med_events),
+                    json.dumps(tags),
+                    note,
+                    sort_order,
+                    now,
+                    stamp_id,
+                    user_id,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM capture_stamps WHERE id = ? AND user_id = ?",
+                (stamp_id, user_id),
+            ).fetchone()
+            return self._row_to_capture_stamp(row) if row else None
+
+    def delete_capture_stamp(self, user_id: str, stamp_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM capture_stamps WHERE id = ? AND user_id = ?",
+                (stamp_id, user_id),
+            )
+            return cur.rowcount > 0
