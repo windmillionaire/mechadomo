@@ -28,6 +28,46 @@ ALLOWED_HEALTH_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
     }
 )
 
+UPDATE_INTERVENTION_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    {
+        "intervention_id",
+        "title",
+        "rule_text",
+        "hypothesis",
+        "status",
+        "target_metric",
+        "target_direction",
+        "auto_detect_rule",
+        "outcome_lag_days",
+        "start_date",
+        "planned_end_date",
+        "duration_days",
+        "baseline_days",
+        "proven_effect_summary",
+        "outcome_notes",
+        "regimen_id",
+        "target_biomarker",
+    }
+)
+
+_UPDATE_INTERVENTION_UNDO_KEYS: tuple[str, ...] = (
+    "title",
+    "rule_text",
+    "hypothesis",
+    "status",
+    "target_metric",
+    "target_direction",
+    "auto_detect_rule",
+    "outcome_lag_days",
+    "start_date",
+    "planned_end_date",
+    "baseline_days",
+    "proven_effect_summary",
+    "outcome_notes",
+    "regimen_id",
+    "target_biomarker",
+)
+
 
 @dataclass
 class HealthProposalContext:
@@ -100,7 +140,14 @@ def _apply_create_intervention(
         "start_date": start_s,
         "planned_end_date": planned_end,
         "duration_days": dur,
+        "regimen_id": payload.get("regimen_id"),
+        "target_biomarker": str(payload.get("target_biomarker") or ""),
     }
+    if payload.get("baseline_days") is not None and payload.get("baseline_days") != "":
+        try:
+            iv_data["baseline_days"] = max(5, min(60, int(payload["baseline_days"])))
+        except (TypeError, ValueError):
+            pass
     if payload.get("outcome_lag_days") is not None and payload.get("outcome_lag_days") != "":
         try:
             iv_data["outcome_lag_days"] = max(0, min(3, int(payload["outcome_lag_days"])))
@@ -194,38 +241,85 @@ def _apply_graduate_intervention(payload: dict[str, Any], ctx: HealthProposalCon
     )
 
 
-def _apply_update_intervention(payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
+def _apply_update_intervention(
+    payload: dict[str, Any],
+    ctx: HealthProposalContext,
+    *,
+    registry: ProposalRegistry | None = None,
+) -> ProposalApplyResult:
     iid = str(payload.get("intervention_id") or "").strip()
     prev = ctx.db.get_intervention(ctx.user_id, iid) if iid else None
     if not prev:
         raise ProposalError("Target intervention not found.", status_code=404)
 
-    upd = {
-        k: payload[k]
-        for k in ("status", "outcome_notes", "proven_effect_summary", "rule_text", "outcome_lag_days")
-        if k in payload
-    }
+    if registry is not None:
+        raw_upd = registry.filter_allowed_fields("update_intervention", payload, exclude=("intervention_id",))
+    else:
+        raw_upd = {
+            k: v
+            for k, v in payload.items()
+            if k in UPDATE_INTERVENTION_ALLOWED_FIELDS and k != "intervention_id"
+        }
+
+    upd: dict[str, Any] = {}
+    for k, v in raw_upd.items():
+        if v is None and k not in {"regimen_id"}:
+            continue
+        if k == "duration_days":
+            continue
+        if k == "outcome_lag_days":
+            try:
+                upd[k] = max(0, min(3, int(v)))
+            except (TypeError, ValueError):
+                continue
+        elif k == "baseline_days":
+            try:
+                upd[k] = max(5, min(60, int(v)))
+            except (TypeError, ValueError):
+                continue
+        elif k == "target_direction":
+            norm_dir = str(v).strip().lower()
+            if norm_dir in {"higher", "lower"}:
+                upd[k] = norm_dir
+        elif k in {"start_date", "planned_end_date"}:
+            s_val = str(v).strip()[:10]
+            if s_val:
+                upd[k] = s_val
+        elif k == "regimen_id":
+            upd[k] = str(v or "").strip() or None
+        else:
+            upd[k] = v
+
     if upd.get("status") == "testing" and prev.get("status") == "idea":
-        today_s = ctx.today_dt.isoformat()
-        upd.setdefault("start_date", today_s)
-        upd.setdefault("planned_end_date", (ctx.today_dt + timedelta(days=14)).isoformat())
+        upd.setdefault("start_date", ctx.today_dt.isoformat())
+
+    raw_duration = raw_upd.get("duration_days")
+    if raw_duration is not None and raw_duration != "" and "planned_end_date" not in upd:
+        try:
+            dur = max(3, min(180, int(raw_duration)))
+        except (TypeError, ValueError):
+            dur = 14
+        base_start = str(upd.get("start_date") or prev.get("start_date") or ctx.today_dt.isoformat())[:10]
+        try:
+            upd["planned_end_date"] = (date.fromisoformat(base_start) + timedelta(days=dur)).isoformat()
+        except ValueError:
+            upd["planned_end_date"] = (ctx.today_dt + timedelta(days=dur)).isoformat()
+    elif upd.get("status") == "testing" and prev.get("status") == "idea" and "planned_end_date" not in upd:
+        base_start = str(upd.get("start_date") or ctx.today_dt.isoformat())[:10]
+        try:
+            upd["planned_end_date"] = (date.fromisoformat(base_start) + timedelta(days=14)).isoformat()
+        except ValueError:
+            upd["planned_end_date"] = (ctx.today_dt + timedelta(days=14)).isoformat()
 
     updated = ctx.db.update_intervention(ctx.user_id, iid, upd, today_date=ctx.today_dt)
     if not updated:
         raise ProposalError("Target intervention not found.", status_code=404)
+    previous_snapshot = {key: prev.get(key) for key in _UPDATE_INTERVENTION_UNDO_KEYS}
     return ProposalApplyResult(
         summary=f'Updated "{updated["title"]}".',
         undo_payload={
             "intervention_id": iid,
-            "previous": {
-                "status": prev.get("status"),
-                "outcome_notes": prev.get("outcome_notes", ""),
-                "proven_effect_summary": prev.get("proven_effect_summary", ""),
-                "rule_text": prev.get("rule_text", ""),
-                "outcome_lag_days": prev.get("outcome_lag_days", 0),
-                "start_date": prev.get("start_date", ""),
-                "planned_end_date": prev.get("planned_end_date", ""),
-            },
+            "previous": previous_snapshot,
         },
         data={"intervention": updated},
         refresh_hints=["dashboard", "interventions"],
@@ -315,6 +409,7 @@ def _apply_add_med_regimen(payload: dict[str, Any], ctx: HealthProposalContext) 
             "dose": str(payload.get("dose") or ""),
             "schedule_slot": str(payload.get("schedule_slot") or "morning"),
             "schedule_day": str(payload.get("schedule_day") or ""),
+            "intended_effect": str(payload.get("intended_effect") or ""),
             "notes": str(payload.get("notes") or ctx.proposal_summary or ""),
         },
     )
@@ -763,11 +858,12 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthPropo
     )
     registry.register(
         "update_intervention",
-        description="Update an intervention's stage, notes, rule, or outcome lag.",
-        apply_fn=_apply_update_intervention,
+        description="Update an intervention's title, rule, hypothesis, stage, target metric/biomarker, auto-detect rule, timing, duration, baseline window, or notes.",
+        apply_fn=lambda payload, ctx: _apply_update_intervention(payload, ctx, registry=registry),
         undo_fn=_undo_update_intervention,
         risk="low",
         refresh_hints=("dashboard", "interventions"),
+        allowed_fields=UPDATE_INTERVENTION_ALLOWED_FIELDS,
     )
     registry.register(
         "add_doctor_question",

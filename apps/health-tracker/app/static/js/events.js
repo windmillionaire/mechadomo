@@ -3,6 +3,7 @@
 import {
   focusIfFinePointer,
   initShortcutsDialog,
+  printSection,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -58,14 +59,14 @@ import {
   syncTimezoneCookie,
   wireTablePaste,
 } from "./dom.js";
-import { displayWeightToLb } from "./format.js";
+import { currentProfile, displayWeightToLb } from "./format.js";
 import { wireModalForms } from "./modals/forms.js";
 import { addAttachedFiles, clearAttachedFiles, drainPendingShares, handleOmniSubmit } from "./omni.js";
 import { disablePushOnThisDevice } from "./push.js";
 import { CM_PER_IN, VALID_DAYS, VALID_TABS, appHooks, state } from "./state.js";
-import { renderLabsTable, setProfileDirty } from "./views/meds_labs.js";
+import { renderLabsTable, renderMedsLabsProfile, setProfileDirty } from "./views/meds_labs.js";
 import { renderTimeline } from "./views/timeline.js";
-import { renderBpChart, renderSleepChart } from "./views/trends.js";
+import { renderBpChart, renderSleepChart, renderTrendsTab } from "./views/trends.js";
 
 let shortcutsCtrl = null;
 
@@ -418,6 +419,30 @@ export function wireEvents() {
   // Modal forms, autofill controllers & lab PDF upload
   wireModalForms();
 
+  // Regimen Trial Ledger filter chips & Flowsheet band layer filters
+  $("meds-kind-filters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-med-filter]");
+    if (!btn) return;
+    state.medsFilter = btn.dataset.medFilter || "all";
+    for (const b of $("meds-kind-filters").querySelectorAll("button[data-med-filter]")) {
+      b.setAttribute("aria-pressed", String(b === btn));
+    }
+    renderMedsLabsProfile(currentProfile());
+  });
+  $("flowsheet-layer-filters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-band-filter]");
+    if (!btn) return;
+    state.flowsheetFilter = btn.dataset.bandFilter || "all";
+    for (const b of $("flowsheet-layer-filters").querySelectorAll("button[data-band-filter]")) {
+      b.setAttribute("aria-pressed", String(b === btn));
+    }
+    if (state.dashboard) renderTrendsTab(state.dashboard);
+  });
+  $("flowsheet-clear-btn")?.addEventListener("click", () => {
+    state.selectedBandId = "";
+    if (state.dashboard) renderTrendsTab(state.dashboard);
+  });
+
   // Labs filters & Trends chart mode toggles (H2 BP All|AM|PM & H6 Sleep Duration|Quality & Recovery)
   $("labs-search")?.addEventListener("input", (e) => {
     state.labsSearch = e.target.value || "";
@@ -521,7 +546,18 @@ export function wireEvents() {
       setTimeout(() => (span.textContent = "Copy Markdown"), 1500);
     }
   });
-  $("print-doctor-btn").addEventListener("click", () => window.print());
+  $("print-doctor-btn").addEventListener("click", async () => {
+    const det = /** @type {HTMLDetailsElement | null} */ ($("doctor-summary-disclosure"));
+    if (det && !det.open) det.open = true;
+    if (!state.doctorSummary && state.user) {
+      await loadDoctorSummary();
+    }
+    const doc = state.doctorSummary;
+    const printTitle = doc
+      ? `Health Summary — Last ${doc.days} Days (${doc.window_start} to ${doc.window_end})`
+      : "Personal Health Summary";
+    printSection("#doctor-summary-body", { title: printTitle });
+  });
 
   // Weekly Review zero-leak streaming & proposal CTA
   $("open-weekly-review-thread-btn")?.addEventListener("click", async () => {

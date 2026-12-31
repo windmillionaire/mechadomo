@@ -3440,11 +3440,671 @@
     border-bottom: 0;
   }
 
-  /* ===== Print Styles for Doctor Summary ===== */
+  .doctor-changes-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.32rem;
+  }
+
+  .doctor-change-row {
+    display: grid;
+    grid-template-columns: 6.2rem minmax(0, 1fr);
+    gap: 0.55rem;
+    align-items: baseline;
+    font-size: 0.83rem;
+    line-height: 1.4;
+    padding: 0.34rem 0.55rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .doctor-change-date {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  /* ===== HEALTH-1: Supplement & Medication Trial Ledger ===== */
+  .ledger-item {
+    gap: 0.55rem;
+    padding: 0.85rem 0.95rem;
+    background: var(--surface);
+  }
+
+  .ledger-item.is-trial {
+    border-color: var(--accent-border);
+  }
+
+  .ledger-item.is-stopped {
+    opacity: 0.84;
+    background: var(--bg);
+  }
+
+  .ledger-med-name {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .med-dose-tag {
+    font-size: 0.78rem;
+    font-weight: 650;
+    padding: 0.14rem 0.45rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  .intent-strip {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+    line-height: 1.42;
+    color: var(--text);
+  }
+
+  .intent-label {
+    font-size: 0.69rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .ledger-notes-line {
+    line-height: 1.4;
+  }
+
+  .dose-history {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.45rem;
+    padding: 0.48rem 0.65rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-size: 0.77rem;
+  }
+
+  .dose-step {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.14rem 0.46rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+
+  .dose-step.is-current {
+    border-color: var(--accent-border);
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-weight: 650;
+  }
+
+  .dose-arrow {
+    display: inline-flex;
+    align-items: center;
+    color: var(--muted);
+    user-select: none;
+  }
+
+  .dose-note-line {
+    flex: 1 0 100%;
+    font-size: 0.77rem;
+    color: var(--muted);
+    margin-top: 0.1rem;
+  }
+
+  .inline-drawer-form {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.6rem;
+    padding: 0.7rem 0.8rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-border);
+    background: var(--surface-2);
+  }
+
+  .inline-drawer-form .form-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .inline-drawer-form input,
+  .inline-drawer-form select {
+    inline-size: 100%;
+    background: var(--surface);
+    min-block-size: max(36px, var(--target-size));
+  }
+
+  @media (pointer: fine) {
+    .inline-drawer-form input,
+    .inline-drawer-form select {
+      font-size: 0.86rem;
+    }
+  }
+
+  .effect-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.55rem;
+    padding-top: 0.55rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .effect-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    padding: 0.52rem 0.66rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    min-inline-size: 0;
+  }
+
+  .effect-k {
+    font-size: 0.69rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .effect-v {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.28;
+    overflow-wrap: anywhere;
+  }
+
+  .effect-sub {
+    font-size: 0.75rem;
+    color: var(--muted);
+    line-height: 1.32;
+  }
+
+  .ledger-dots-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+    margin-top: 0.22rem;
+  }
+
+  .ledger-dot-sq {
+    inline-size: 12px;
+    block-size: 12px;
+    border-radius: 3px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: inline-block;
+  }
+
+  .ledger-dot-sq.is-done {
+    background: var(--tb-viz-done);
+    border-color: transparent;
+  }
+
+  .ledger-dot-sq.is-missed {
+    background: var(--danger);
+    border-color: transparent;
+    opacity: 0.85;
+  }
+
+  .ledger-dot-sq.is-partial {
+    background: var(--warm);
+    border-color: transparent;
+  }
+
+  .ledger-dot-sq.is-on_track {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .ledger-dot-sq.is-pre_start {
+    opacity: 0.35;
+  }
+
+  .ledger-lab-track {
+    position: relative;
+    block-size: 8px;
+    border-radius: 999px;
+    background: var(--tb-viz-track);
+    margin-top: 0.32rem;
+    inline-size: 100%;
+  }
+
+  .ledger-lab-zone {
+    position: absolute;
+    inset-block: 0;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--ok) 26%, transparent);
+  }
+
+  .ledger-lab-dot-prev,
+  .ledger-lab-dot-now {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+  }
+
+  .ledger-lab-dot-prev {
+    inline-size: 9px;
+    block-size: 9px;
+    background: var(--surface);
+    border: 2px solid var(--muted);
+  }
+
+  .ledger-lab-dot-now {
+    inline-size: 11px;
+    block-size: 11px;
+    background: var(--ok);
+    border: 2px solid var(--surface);
+  }
+
+  .ledger-lab-dot-now.is-warn {
+    background: var(--warm);
+  }
+
+  /* ===== HEALTH-2: Powsner-Tufte Flowsheet Band Strip & Lab Interval Chips ===== */
+  .flowsheet-card {
+    gap: 0.65rem;
+    padding: 0.9rem 1rem;
+  }
+
+  .flowsheet-head {
+    gap: 0.5rem 0.75rem;
+    align-items: center;
+  }
+
+  .flowsheet-controls {
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .flowsheet-band-rows {
+    display: grid;
+    gap: 0.42rem;
+  }
+
+  .flowsheet-band-row {
+    appearance: none;
+    inline-size: 100%;
+    text-align: start;
+    font-family: inherit;
+    display: grid;
+    grid-template-columns: 180px minmax(0, 1fr);
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.36rem 0.55rem;
+    min-block-size: max(40px, var(--target-size));
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .flowsheet-band-row:hover {
+      border-color: var(--accent-border);
+      background: var(--surface-2);
+    }
+  }
+
+  .flowsheet-band-row[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+
+  .flowsheet-band-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 0.08rem;
+    min-inline-size: 0;
+  }
+
+  .flowsheet-band-name {
+    font-size: 0.82rem;
+    font-weight: 650;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .flowsheet-band-sub {
+    font-size: 0.71rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .flowsheet-band-track {
+    position: relative;
+    block-size: 24px;
+    border-radius: var(--radius-xs);
+    background: var(--tb-viz-track);
+    overflow: hidden;
+    min-inline-size: 0;
+  }
+
+  .flowsheet-band-span {
+    position: absolute;
+    inset-block: 2px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    padding-inline: 0.42rem;
+    font-size: 0.71rem;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border: 1px solid transparent;
+  }
+
+  .flowsheet-band-span.kind-med {
+    background: color-mix(in oklab, var(--tb-series-4) 18%, var(--surface));
+    border-color: color-mix(in oklab, var(--tb-series-4) 46%, var(--border));
+    color: var(--tb-series-4);
+  }
+
+  .flowsheet-band-span.kind-med-step {
+    background: color-mix(in oklab, var(--tb-series-4) 28%, var(--surface));
+    border-color: var(--tb-series-4);
+    border-inline-start-width: 3px;
+    color: var(--tb-series-4);
+  }
+
+  .flowsheet-band-span.kind-habit {
+    background: var(--ok-tint);
+    border-color: var(--ok-border);
+    color: var(--ok);
+  }
+
+  .flowsheet-band-span.kind-exp {
+    background: var(--warm-tint);
+    border-color: var(--warm-border);
+    color: var(--warm);
+  }
+
+  .flowsheet-band-span.is-continued-left {
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+    border-inline-start-style: dashed;
+  }
+
+  .flowsheet-scrub-line {
+    position: absolute;
+    inset-block: 0;
+    inline-size: 2px;
+    background: var(--accent);
+    transform: translateX(-1px);
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .flowsheet-phase-readout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.75rem;
+    padding: 0.5rem 0.68rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
+    font-size: 0.82rem;
+  }
+
+  .flowsheet-phase-metrics {
+    flex-wrap: wrap;
+    gap: 0.45rem 0.85rem;
+  }
+
+  .flowsheet-phase-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+  }
+
+  .trends-scrub-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.75rem;
+    padding: 0.5rem 0.8rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 0.81rem;
+  }
+
+  .lab-interval-chip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.55rem;
+    padding: 0.36rem 0.6rem;
+    margin-inline-start: 0.6rem;
+    border-inline-start: 2px solid var(--accent-border);
+    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+    background: var(--bg);
+    font-size: 0.78rem;
+  }
+
+  .lab-interval-text {
+    line-height: 1.38;
+  }
+
+  /* ===== HEALTH-3: N-of-1 Verdict Cards & Update Proposal Diff ===== */
+  .exp-verdict-card {
+    gap: 0.6rem;
+    padding: 0.85rem 0.95rem;
+    background: var(--surface);
+  }
+
+  .exp-verdict-card.is-window-complete {
+    border-color: var(--ok-border);
+  }
+
+  .exp-head-controls {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.38rem;
+  }
+
+  .exp-baseline-seg {
+    flex-shrink: 0;
+  }
+
+  .exp-hyp-box {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    padding: 0.48rem 0.66rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    border-inline-start: 3px solid var(--accent);
+    background: var(--bg);
+    font-size: 0.83rem;
+    line-height: 1.4;
+  }
+
+  .exp-hyp-box strong {
+    font-size: 0.71rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+
+  .exp-split-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.55rem;
+  }
+
+  .exp-split-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.18rem;
+    padding: 0.55rem 0.68rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    min-inline-size: 0;
+  }
+
+  .exp-split-cell.is-highlight {
+    border-color: var(--ok-border);
+    background: var(--ok-tint);
+  }
+
+  .exp-split-k {
+    font-size: 0.69rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .exp-split-val {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.25;
+  }
+
+  .exp-split-sub {
+    font-size: 0.74rem;
+    color: var(--muted);
+    line-height: 1.32;
+  }
+
+  .exp-verdict-bar {
+    padding: 0.62rem 0.75rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--ok-border);
+    background: var(--ok-tint);
+  }
+
+  .exp-archive-form {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .exp-archive-form input {
+    flex: 1 1 200px;
+    min-inline-size: 0;
+    background: var(--surface);
+    min-block-size: max(34px, var(--target-size));
+  }
+
+  @media (pointer: fine) {
+    .exp-archive-form input {
+      font-size: 0.85rem;
+    }
+  }
+
+  .proposal-diff-table {
+    margin: 0;
+  }
+
+  .proposal-diff-old {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+
+  .proposal-diff-new {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  /* ===== Responsive Collapses for HEALTH-1 / HEALTH-2 / HEALTH-3 ===== */
+  @container main-pane (width < 600px) {
+    .inline-drawer-form,
+    .effect-grid,
+    .exp-split-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .flowsheet-band-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.35rem;
+    }
+
+    .doctor-change-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.15rem;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .inline-drawer-form,
+    .effect-grid,
+    .exp-split-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .flowsheet-band-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.35rem;
+    }
+
+    .doctor-change-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.15rem;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .flowsheet-band-row {
+      min-block-size: 44px;
+    }
+
+    .exp-baseline-seg button {
+      min-block-size: 44px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .flowsheet-band-row {
+      transition: none;
+    }
+  }
+
+  /* ===== Print Styles for Doctor Summary (harmonized with CORE-1 printSection) ===== */
   @media print {
-    .panel-body,
-    .doctor-disclosure,
-    .doctor-disclosure-body,
+    body:not([data-tb-printing-section="true"]) .panel-body,
+    body:not([data-tb-printing-section="true"]) .doctor-disclosure,
+    body:not([data-tb-printing-section="true"]) .doctor-disclosure-body,
     .doctor-sheet {
       height: auto !important;
       overflow: visible !important;
@@ -3456,25 +4116,27 @@
       padding: 0 !important;
     }
 
-    #panel-today,
-    #panel-playbook,
-    #panel-trends,
-    #panel-settings {
+    body:not([data-tb-printing-section="true"]) #panel-today,
+    body:not([data-tb-printing-section="true"]) #panel-playbook,
+    body:not([data-tb-printing-section="true"]) #panel-trends,
+    body:not([data-tb-printing-section="true"]) #panel-settings {
       display: none !important;
     }
 
-    #panel-meds {
+    body:not([data-tb-printing-section="true"]) #panel-meds {
       display: block !important;
     }
 
-    .doctor-kpi-card {
+    .doctor-kpi-card,
+    .doctor-change-row {
       background: #ffffff !important;
       border-color: #d4d4d4 !important;
+      color: #111111 !important;
       break-inside: avoid;
     }
 
     .doctor-section {
-      margin-top: 0.9rem;
+      margin-top: 0.85rem;
       break-inside: avoid;
     }
   }

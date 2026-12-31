@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS med_regimen (
     active INTEGER NOT NULL DEFAULT 1,
     started_on TEXT NOT NULL DEFAULT '',
     ended_on TEXT NOT NULL DEFAULT '',
+    intended_effect TEXT NOT NULL DEFAULT '',
     change_note TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     is_sample INTEGER NOT NULL DEFAULT 0,
@@ -153,6 +154,18 @@ CREATE TABLE IF NOT EXISTS med_regimen (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_med_regimen_user ON med_regimen(user_id, active DESC, schedule_slot, name);
+
+CREATE TABLE IF NOT EXISTS med_dose_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    regimen_id TEXT NOT NULL REFERENCES med_regimen(id) ON DELETE CASCADE,
+    dose TEXT NOT NULL DEFAULT '',
+    effective_on TEXT NOT NULL,
+    change_reason TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_med_dose_history_regimen ON med_dose_history(user_id, regimen_id, effective_on ASC, created_at ASC);
 
 CREATE TABLE IF NOT EXISTS med_events (
     id TEXT PRIMARY KEY,
@@ -207,6 +220,8 @@ CREATE TABLE IF NOT EXISTS interventions (
     baseline_days INTEGER NOT NULL DEFAULT 14,
     proven_effect_summary TEXT NOT NULL DEFAULT '',
     outcome_notes TEXT NOT NULL DEFAULT '',
+    regimen_id TEXT REFERENCES med_regimen(id) ON DELETE SET NULL,
+    target_biomarker TEXT NOT NULL DEFAULT '',
     is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -352,6 +367,7 @@ def _row_to_vital(row: sqlite3.Row) -> dict[str, Any]:
 
 _SAMPLE_TABLES = (
     "med_events",
+    "med_dose_history",
     "intervention_checkins",
     "health_entries",
     "vitals",
@@ -435,7 +451,7 @@ def infer_outcome_lag_days(
 ) -> int:
     metric = str(target_metric or "").strip().lower()
     rule = str(auto_detect_rule or "").strip().lower()
-    if metric in {"sleep_hours", "sleep_quality"}:
+    if metric in {"sleep_hours", "sleep_quality", "awakenings", "hrv_ms", "resting_hr"}:
         if rule in _SLEEP_LAG_RULES:
             return 1
         combined = f"{title} {rule_text} {hypothesis}"

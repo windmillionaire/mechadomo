@@ -198,17 +198,127 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
     results.sort(key=lambda r: (order.get(r["confidence"], 9), -abs(r["delta"])))
     return results
 
+def _welch_t_and_confidence(
+    group_a: list[float],
+    group_b: list[float],
+    *,
+    min_group_n: int = 5,
+) -> tuple[float | None, str]:
+    """Compute Welch's two-sample |t|-statistic and calm confidence tier."""
+    n1, n2 = len(group_a), len(group_b)
+    if n1 < 2 or n2 < 2:
+        return None, "insufficient"
+    avg1 = mean(group_a)
+    avg2 = mean(group_b)
+    delta = avg1 - avg2
+    var1 = sum((x - avg1) ** 2 for x in group_a) / (n1 - 1)
+    var2 = sum((x - avg2) ** 2 for x in group_b) / (n2 - 1)
+    se = math.sqrt((var1 / n1) + (var2 / n2))
+    if se == 0.0:
+        t_stat = float("inf") if delta != 0.0 else 0.0
+    else:
+        t_stat = abs(delta) / se
+    rounded_t = None if math.isinf(t_stat) else round(t_stat, 2)
+    if n1 < min_group_n or n2 < min_group_n:
+        return rounded_t, "insufficient"
+    total_n = n1 + n2
+    if n1 >= 8 and n2 >= 8 and t_stat >= 1.96:
+        return rounded_t, "strong"
+    if total_n >= 12 and t_stat >= 1.2:
+        return rounded_t, "moderate"
+    return rounded_t, "emerging"
+
+
+def _evaluate_lab_biomarker_outcome(
+    target_biomarker: str,
+    start_s: str,
+    target_dir: str,
+    labs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Pair the latest lab draw on/before start_s against the latest draw after start_s."""
+    needle = target_biomarker.strip().lower()
+    matching = [
+        lb
+        for lb in labs
+        if str(lb.get("biomarker") or "").strip().lower() == needle and str(lb.get("test_date") or "").strip()
+    ]
+    matching.sort(key=lambda x: str(x.get("test_date") or ""))
+    pre_draws = [lb for lb in matching if str(lb.get("test_date") or "")[:10] <= start_s]
+    post_draws = [lb for lb in matching if str(lb.get("test_date") or "")[:10] > start_s]
+    pre_draw = pre_draws[-1] if pre_draws else None
+    post_draw = post_draws[-1] if post_draws else None
+    ref_src = post_draw or pre_draw or {}
+
+    def _pack(draw: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not draw:
+            return None
+        return {
+            "id": draw.get("id", ""),
+            "test_date": str(draw.get("test_date") or "")[:10],
+            "value_num": draw.get("value_num"),
+            "value_text": str(draw.get("value_text") or (draw.get("value_num") if draw.get("value_num") is not None else "")),
+            "flag": str(draw.get("flag") or "normal"),
+            "panel_name": str(draw.get("panel_name") or ""),
+        }
+
+    delta: float | None = None
+    improving: bool | None = None
+    if (
+        pre_draw
+        and post_draw
+        and pre_draw.get("value_num") is not None
+        and post_draw.get("value_num") is not None
+    ):
+        diff = float(post_draw["value_num"]) - float(pre_draw["value_num"])
+        delta = round(diff, 2) if abs(diff) < 10 else round(diff, 1)
+        if delta != 0:
+            improving = (delta > 0) if target_dir == "higher" else (delta < 0)
+
+    ref_low = ref_src.get("ref_low")
+    ref_high = ref_src.get("ref_high")
+    status = "pending_baseline"
+    if pre_draw and not post_draw:
+        status = "pending_followup"
+    elif post_draw and not pre_draw:
+        status = "pending_baseline"
+    elif pre_draw and post_draw:
+        post_flag = str(post_draw.get("flag") or "normal").lower()
+        pre_flag = str(pre_draw.get("flag") or "normal").lower()
+        if post_flag == "normal" and (pre_flag != "normal" or improving is True):
+            status = "target_reached"
+        elif improving is True:
+            status = "improving"
+        else:
+            status = "no_clear_change"
+
+    return {
+        "biomarker": str(ref_src.get("biomarker") or target_biomarker),
+        "unit": str(ref_src.get("unit") or ""),
+        "ref_low": ref_low,
+        "ref_high": ref_high,
+        "pre_draw": _pack(pre_draw),
+        "post_draw": _pack(post_draw),
+        "delta": delta,
+        "improving": improving,
+        "status": status,
+    }
+
+
 def evaluate_interventions(
     interventions: list[dict[str, Any]],
     checkins: list[dict[str, Any]],
     series: list[dict[str, Any]],
     *,
     today: date | None = None,
+    med_events: list[dict[str, Any]] | None = None,
+    labs: list[dict[str, Any]] | None = None,
+    meds: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Evaluate all interventions (Playbook, Testing, Paused, Archived) with:
-    - Manual + auto-detected daily status
-    - Baseline vs. Experiment delta (for 'testing')
+    - Manual + auto-detected daily status (including linked med_events via regimen_id)
+    - Baseline vs. Experiment delta, compliant-day split, & Welch signal strength
+    - Pre/post lab biomarker pairing when target_biomarker is set
     - Rolling 7d/30d adherence, streak, & Regression / Drift Watch (for 'playbook')
     Returns (evaluated_interventions, regression_alerts).
     """
@@ -220,12 +330,34 @@ def evaluate_interventions(
     for c in checkins:
         manual_by_int[c["intervention_id"]][c["local_date"]] = c
 
+    med_taken_by_regimen: dict[str, set[str]] = defaultdict(set)
+    med_missed_by_regimen: dict[str, set[str]] = defaultdict(set)
+    med_any_event_dates: set[str] = set()
+    for me in med_events or []:
+        rid = str(me.get("regimen_id") or "").strip()
+        ds = str(me.get("local_date") or "")[:10]
+        if not ds:
+            continue
+        med_any_event_dates.add(ds)
+        if not rid:
+            continue
+        st = str(me.get("status") or "taken").strip().lower()
+        if st == "taken":
+            med_taken_by_regimen[rid].add(ds)
+        elif st in {"missed", "skipped"}:
+            med_missed_by_regimen[rid].add(ds)
+
+    meds_by_id = {str(m.get("id") or ""): m for m in (meds or []) if m.get("id")}
+
     evaluated: list[dict[str, Any]] = []
     regression_alerts: list[dict[str, Any]] = []
 
     for item in interventions:
         iid = item["id"]
         status = item["status"]
+        regimen_id = str(item.get("regimen_id") or "").strip() or None
+        linked_med = meds_by_id.get(regimen_id) if regimen_id else None
+        target_biomarker = str(item.get("target_biomarker") or "").strip()
         metric_key = item.get("target_metric") or "sleep_hours"
         meta = METRIC_META.get(metric_key, {"label": metric_key, "unit": "", "good_dir": "higher", "digits": 2})
         target_dir = item.get("target_direction") or meta["good_dir"]
@@ -236,7 +368,7 @@ def evaluate_interventions(
             start_dt = date.fromisoformat(start_s)
         except ValueError:
             start_dt = ref
-        baseline_days = max(5, int(item.get("baseline_days") or 14))
+        baseline_days = max(5, min(60, int(item.get("baseline_days") or 14)))
         planned_days = 14
         if item.get("planned_end_date"):
             try:
@@ -244,12 +376,24 @@ def evaluate_interventions(
             except ValueError:
                 planned_days = 14
 
+        lab_outcome = (
+            _evaluate_lab_biomarker_outcome(target_biomarker, start_s, target_dir, labs or [])
+            if target_biomarker
+            else None
+        )
+        eff_metric_label = lab_outcome["biomarker"] if lab_outcome else meta["label"]
+        eff_metric_unit = lab_outcome["unit"] if lab_outcome else meta["unit"]
+
         if status == "idea":
             rec = dict(item)
             rec.update(
                 {
-                    "metric_label": meta["label"],
-                    "metric_unit": meta["unit"],
+                    "regimen_id": regimen_id,
+                    "target_biomarker": target_biomarker,
+                    "linked_med_name": linked_med["name"] if linked_med else "",
+                    "linked_med_slot": linked_med.get("schedule_slot", "") if linked_med else "",
+                    "metric_label": eff_metric_label,
+                    "metric_unit": eff_metric_unit,
                     "outcome_lag_days": lag,
                     "today_status": "idea",
                     "today_source": "",
@@ -267,6 +411,15 @@ def evaluate_interventions(
                     "during_n": 0,
                     "delta": None,
                     "improving": None,
+                    "adherent_avg": None,
+                    "adherent_n": 0,
+                    "adherent_delta": None,
+                    "untaken_avg": None,
+                    "untaken_n": 0,
+                    "welch_t": None,
+                    "signal_confidence": "insufficient",
+                    "trial_verdict": "too_early",
+                    "lab_outcome": lab_outcome,
                     "regression_alert": None,
                 }
             )
@@ -274,13 +427,28 @@ def evaluate_interventions(
             continue
 
         def _day_status(
-            ds: str, _iid: str = iid, _rule: str = auto_rule, _start: str = start_s
+            ds: str,
+            _iid: str = iid,
+            _rule: str = auto_rule,
+            _start: str = start_s,
+            _rid: str | None = regimen_id,
         ) -> tuple[str | None, str]:
             if ds < _start:
                 return "pre_start", ""
             man = manual_by_int.get(_iid, {}).get(ds)
             if man:
                 return str(man["status"]), str(man.get("source") or "manual")
+            if _rid:
+                if ds in med_taken_by_regimen.get(_rid, set()):
+                    return "done", "med_log"
+                if ds in med_missed_by_regimen.get(_rid, set()):
+                    return "missed", "med_log"
+                if ds == today_str:
+                    return None, ""
+                day_rec = series_by_date.get(ds)
+                if (day_rec and day_rec.get("has_any_log")) or ds in med_any_event_dates:
+                    return "missed", "med_log"
+                return None, ""
             auto = auto_detect_intervention_status(_rule, series_by_date.get(ds), is_today=(ds == today_str))
             if auto:
                 return auto, "auto"
@@ -332,6 +500,7 @@ def evaluate_interventions(
         base_vals: list[float] = []
         during_vals: list[float] = []
         adherent_metric_vals: list[float] = []
+        untaken_metric_vals: list[float] = []
         recent7_metric_vals: list[float] = []
         recent7_set = set(last7_days)
 
@@ -349,41 +518,87 @@ def evaluate_interventions(
             val = rec_t.get(_mkey)
             return float(val) if val is not None else None
 
-        for d in series:
-            ds = d["date"]
-            fval = _lagged_metric(ds)
-            if fval is None:
-                continue
-            if base_start <= ds <= base_end:
-                base_vals.append(fval)
-            if ds >= start_s:
-                during_vals.append(fval)
-                st, _ = _day_status(ds)
-                if st == "done":
-                    adherent_metric_vals.append(fval)
-            if ds in recent7_set:
-                recent7_metric_vals.append(fval)
+        if not lab_outcome:
+            for d in series:
+                ds = d["date"]
+                fval = _lagged_metric(ds)
+                if fval is None:
+                    continue
+                if base_start <= ds <= base_end:
+                    base_vals.append(fval)
+                if ds >= start_s:
+                    during_vals.append(fval)
+                    st, _ = _day_status(ds)
+                    if st == "done":
+                        adherent_metric_vals.append(fval)
+                    elif st in {"missed", "partial"}:
+                        untaken_metric_vals.append(fval)
+                if ds in recent7_set:
+                    recent7_metric_vals.append(fval)
 
-        base_avg = round(mean(base_vals), meta["digits"]) if base_vals else None
-        during_avg = round(mean(during_vals), meta["digits"]) if during_vals else None
-        delta = round(during_avg - base_avg, meta["digits"]) if (base_avg is not None and during_avg is not None) else None
+        digits = meta["digits"]
+        base_avg = round(mean(base_vals), digits) if base_vals else None
+        during_avg = round(mean(during_vals), digits) if during_vals else None
+        delta = (
+            round(during_avg - base_avg, digits)
+            if (base_avg is not None and during_avg is not None)
+            else None
+        )
         improving = None
         if delta is not None:
             improving = (delta > 0) if target_dir == "higher" else (delta < 0)
 
+        adherent_avg = round(mean(adherent_metric_vals), digits) if adherent_metric_vals else None
+        adherent_delta = (
+            round(adherent_avg - base_avg, digits)
+            if (adherent_avg is not None and base_avg is not None)
+            else None
+        )
+        untaken_avg = round(mean(untaken_metric_vals), digits) if untaken_metric_vals else None
+
+        # Welch signal strength (comparing compliant days vs baseline when >=3 compliant, else all trial days)
+        signal_group = adherent_metric_vals if len(adherent_metric_vals) >= 3 else during_vals
+        welch_t, signal_confidence = _welch_t_and_confidence(signal_group, base_vals, min_group_n=5)
+
+        if lab_outcome:
+            delta = lab_outcome["delta"]
+            improving = lab_outcome["improving"]
+            trial_verdict = (
+                "helping"
+                if lab_outcome["status"] in {"target_reached", "improving"}
+                else ("too_early" if lab_outcome["status"].startswith("pending") else "no_clear_change")
+            )
+        else:
+            eff_n = len(signal_group)
+            eff_delta = adherent_delta if adherent_delta is not None else delta
+            eff_improving = (
+                ((eff_delta > 0) if target_dir == "higher" else (eff_delta < 0))
+                if eff_delta is not None and eff_delta != 0
+                else False
+            )
+            if eff_n < 5 or len(base_vals) < 3 or eff_delta is None:
+                trial_verdict = "too_early"
+            elif eff_improving and (signal_confidence in {"strong", "moderate"} or abs(eff_delta) > 0):
+                trial_verdict = "helping"
+            else:
+                trial_verdict = "no_clear_change"
+
         # Regression / Drift Watch for Graduated Playbook Habits!
         regression_alert: dict[str, Any] | None = None
-        if status == "playbook":
+        if status == "playbook" and not lab_outcome:
             adh_7_pct = (last7_done / max(1, last7_tracked)) if last7_tracked >= 3 else None
-            adherent_avg = mean(adherent_metric_vals) if len(adherent_metric_vals) >= 4 else None
+            adherent_avg_raw = mean(adherent_metric_vals) if len(adherent_metric_vals) >= 4 else None
             recent7_avg = mean(recent7_metric_vals) if len(recent7_metric_vals) >= 3 else None
             metric_slip = None
-            if adherent_avg is not None and recent7_avg is not None:
-                diff = recent7_avg - adherent_avg
-                # Slip = moving opposite of target_dir
-                slipped = (diff < -0.25) if target_dir == "higher" else (diff > 2.0 if meta["unit"] == "mmHg" else diff > 0.3)
+            if adherent_avg_raw is not None and recent7_avg is not None:
+                diff = recent7_avg - adherent_avg_raw
+                slipped = (
+                    (diff < -0.25)
+                    if target_dir == "higher"
+                    else (diff > 2.0 if meta["unit"] == "mmHg" else diff > 0.3)
+                )
                 if slipped:
-                    metric_slip = round(diff, meta["digits"])
+                    metric_slip = round(diff, digits)
 
             if adh_7_pct is not None and adh_7_pct < 0.65:
                 msg = f"Adherence slipped to {last7_done}/{last7_tracked} days this week"
@@ -406,8 +621,12 @@ def evaluate_interventions(
         rec = dict(item)
         rec.update(
             {
-                "metric_label": meta["label"],
-                "metric_unit": meta["unit"],
+                "regimen_id": regimen_id,
+                "target_biomarker": target_biomarker,
+                "linked_med_name": linked_med["name"] if linked_med else "",
+                "linked_med_slot": linked_med.get("schedule_slot", "") if linked_med else "",
+                "metric_label": eff_metric_label,
+                "metric_unit": eff_metric_unit,
                 "outcome_lag_days": lag,
                 "today_status": today_status or "pending",
                 "today_source": today_source,
@@ -425,6 +644,15 @@ def evaluate_interventions(
                 "during_n": len(during_vals),
                 "delta": delta,
                 "improving": improving,
+                "adherent_avg": adherent_avg,
+                "adherent_n": len(adherent_metric_vals),
+                "adherent_delta": adherent_delta,
+                "untaken_avg": untaken_avg,
+                "untaken_n": len(untaken_metric_vals),
+                "welch_t": welch_t,
+                "signal_confidence": signal_confidence,
+                "trial_verdict": trial_verdict,
+                "lab_outcome": lab_outcome,
                 "regression_alert": regression_alert,
             }
         )
@@ -432,24 +660,45 @@ def evaluate_interventions(
 
     return evaluated, regression_alerts
 
+
 def compute_timeline_markers(
     meds: list[dict[str, Any]], interventions: list[dict[str, Any]], start_date: str
 ) -> list[dict[str, str]]:
-    """Vertical markers for charts: med starts/stops & intervention start/graduation."""
+    """Vertical markers for charts: med starts/stops, dose steps & intervention start/graduation."""
     markers: list[dict[str, str]] = []
     for m in meds:
-        if m.get("started_on") and m["started_on"] >= start_date:
+        started_on = str(m.get("started_on") or "")[:10]
+        if started_on and started_on >= start_date:
             markers.append(
                 {
-                    "date": m["started_on"],
+                    "date": started_on,
                     "kind": "med",
                     "label": f"Started {m['name']} {m.get('dose', '')}".strip(),
                 }
             )
-        if m.get("ended_on") and m["ended_on"] >= start_date:
+        steps = sorted(
+            (m.get("dose_history") or []),
+            key=lambda s: (str(s.get("effective_on") or ""), str(s.get("created_at") or "")),
+        )
+        for idx, step in enumerate(steps):
+            eff = str(step.get("effective_on") or "")[:10]
+            if not eff or eff < start_date:
+                continue
+            if idx == 0 and eff == started_on:
+                continue
+            dose_txt = str(step.get("dose") or "").strip()
             markers.append(
                 {
-                    "date": m["ended_on"],
+                    "date": eff,
+                    "kind": "med",
+                    "label": f"{m['name']} → {dose_txt}" if dose_txt else f"Updated {m['name']}",
+                }
+            )
+        ended_on = str(m.get("ended_on") or "")[:10]
+        if ended_on and ended_on >= start_date:
+            markers.append(
+                {
+                    "date": ended_on,
                     "kind": "med",
                     "label": f"Stopped {m['name']}",
                 }
@@ -474,3 +723,221 @@ def compute_timeline_markers(
             )
     markers.sort(key=lambda x: x["date"])
     return markers
+
+
+def compute_timeline_spans(
+    meds: list[dict[str, Any]],
+    interventions: list[dict[str, Any]],
+    start_date: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Powsner–Tufte aligned horizontal duration bands overlapping [start_date, end_date].
+
+    Includes pre-window active regimens/habits (`started_before_window=True`) and splits
+    medication bands into dose-step sub-segments whenever `med_dose_history` exists.
+    """
+    if not start_date or not end_date or start_date > end_date:
+        return []
+
+    linked_by_regimen: dict[str, dict[str, Any]] = {}
+    for iv in interventions:
+        rid = str(iv.get("regimen_id") or "").strip()
+        if rid and iv.get("status") in {"testing", "playbook"}:
+            linked_by_regimen[rid] = iv
+
+    spans: list[dict[str, Any]] = []
+
+    for m in meds:
+        m_start = str(m.get("started_on") or "")[:10]
+        if not m_start:
+            continue
+        m_end_raw = str(m.get("ended_on") or "")[:10]
+        m_end = m_end_raw if (not m.get("active") and m_end_raw) else end_date
+        if m_start > end_date or m_end < start_date:
+            continue
+
+        clipped_start = max(m_start, start_date)
+        clipped_end = min(m_end, end_date)
+        started_before = m_start < start_date
+
+        raw_steps = sorted(
+            (m.get("dose_history") or []),
+            key=lambda s: (str(s.get("effective_on") or ""), str(s.get("created_at") or "")),
+        )
+        # Collapse duplicate effective dates to latest step on that date
+        dedup_steps: list[dict[str, Any]] = []
+        for s in raw_steps:
+            eff = str(s.get("effective_on") or "")[:10]
+            if not eff:
+                continue
+            if dedup_steps and dedup_steps[-1]["effective_on"] == eff:
+                dedup_steps[-1] = {**s, "effective_on": eff}
+            else:
+                dedup_steps.append({**s, "effective_on": eff})
+
+        segments: list[dict[str, Any]] = []
+        if dedup_steps:
+            before_or_at = [s for s in dedup_steps if s["effective_on"] <= clipped_start]
+            in_win_steps = [s for s in dedup_steps if clipped_start < s["effective_on"] <= clipped_end]
+            initial_dose = (
+                str(before_or_at[-1].get("dose") or m.get("dose") or "").strip()
+                if before_or_at
+                else str(dedup_steps[0].get("dose") or m.get("dose") or "").strip()
+            )
+            initial_reason = (
+                str(before_or_at[-1].get("change_reason") or "").strip()
+                if before_or_at
+                else str(m.get("change_note") or "").strip()
+            )
+
+            cursor_start = clipped_start
+            cur_dose = initial_dose
+            cur_reason = initial_reason
+            is_step = False
+            for step in in_win_steps:
+                step_date = step["effective_on"]
+                try:
+                    prev_end = (date.fromisoformat(step_date) - timedelta(days=1)).isoformat()
+                except ValueError:
+                    prev_end = step_date
+                if prev_end >= cursor_start:
+                    segments.append(
+                        {
+                            "start_date": cursor_start,
+                            "end_date": prev_end,
+                            "dose": cur_dose,
+                            "label": cur_dose or m["name"],
+                            "is_step_change": is_step,
+                            "started_before_window": started_before and cursor_start == clipped_start,
+                            "change_reason": cur_reason,
+                        }
+                    )
+                cursor_start = step_date
+                cur_dose = str(step.get("dose") or cur_dose).strip()
+                cur_reason = str(step.get("change_reason") or "").strip()
+                is_step = True
+
+            segments.append(
+                {
+                    "start_date": cursor_start,
+                    "end_date": clipped_end,
+                    "dose": cur_dose,
+                    "label": cur_dose or m["name"],
+                    "is_step_change": is_step,
+                    "started_before_window": started_before and cursor_start == clipped_start,
+                    "change_reason": cur_reason,
+                }
+            )
+        else:
+            dose_txt = str(m.get("dose") or "").strip()
+            segments.append(
+                {
+                    "start_date": clipped_start,
+                    "end_date": clipped_end,
+                    "dose": dose_txt,
+                    "label": dose_txt or m["name"],
+                    "is_step_change": False,
+                    "started_before_window": started_before,
+                    "change_reason": str(m.get("change_note") or "").strip(),
+                }
+            )
+
+        linked_iv = linked_by_regimen.get(str(m.get("id") or ""))
+        last_step_seg = next((seg for seg in reversed(segments) if seg["is_step_change"]), None)
+        hl_start = last_step_seg["start_date"] if last_step_seg else clipped_start
+        hl_end = clipped_end
+
+        spans.append(
+            {
+                "id": f"med:{m['id']}",
+                "source_id": m["id"],
+                "name": m["name"],
+                "kind": "med",
+                "sub_kind": str(m.get("kind") or "medication"),
+                "dose": str(m.get("dose") or ""),
+                "active": bool(m.get("active")),
+                "started_on": m_start,
+                "ended_on": m_end_raw,
+                "started_before_window": started_before,
+                "is_trial": bool(linked_iv),
+                "linked_intervention_id": linked_iv["id"] if linked_iv else "",
+                "segments": segments,
+                "highlight_start": hl_start,
+                "highlight_end": hl_end,
+            }
+        )
+
+    for iv in interventions:
+        st = str(iv.get("status") or "")
+        if st not in {"testing", "playbook", "archived"}:
+            continue
+        iv_start = str(iv.get("start_date") or "")[:10]
+        if not iv_start:
+            continue
+        if st == "archived":
+            iv_end_raw = str(iv.get("archived_at") or iv.get("planned_end_date") or "")[:10]
+            if not iv_end_raw or iv_end_raw < start_date:
+                continue
+            iv_end = iv_end_raw
+        else:
+            iv_end = end_date
+        if iv_start > end_date or iv_end < start_date:
+            continue
+
+        clipped_start = max(iv_start, start_date)
+        clipped_end = min(iv_end, end_date)
+        started_before = iv_start < start_date
+        span_kind = "habit" if st == "playbook" else "exp"
+        grad_date = str(iv.get("graduated_at") or "")[:10]
+        label_parts: list[str] = []
+        if st == "playbook":
+            label_parts.append("Proven habit")
+        elif st == "archived":
+            label_parts.append("Archived trial")
+        else:
+            label_parts.append("Active trial")
+        adh30_d = iv.get("adherence_30d_done")
+        adh30_t = iv.get("adherence_30d_total")
+        if adh30_t:
+            pct = round((int(adh30_d or 0) / int(adh30_t)) * 100)
+            label_parts.append(f"{pct}% adherence")
+
+        spans.append(
+            {
+                "id": f"iv:{iv['id']}",
+                "source_id": iv["id"],
+                "name": iv["title"],
+                "kind": span_kind,
+                "sub_kind": st,
+                "dose": "",
+                "active": st in {"testing", "playbook"},
+                "started_on": iv_start,
+                "ended_on": iv_end if st == "archived" else "",
+                "graduated_on": grad_date if st == "playbook" else "",
+                "started_before_window": started_before,
+                "is_trial": st == "testing",
+                "regimen_id": str(iv.get("regimen_id") or ""),
+                "segments": [
+                    {
+                        "start_date": clipped_start,
+                        "end_date": clipped_end,
+                        "dose": "",
+                        "label": " · ".join(label_parts),
+                        "is_step_change": False,
+                        "started_before_window": started_before,
+                        "change_reason": str(iv.get("proven_effect_summary") or iv.get("rule_text") or ""),
+                    }
+                ],
+                "highlight_start": clipped_start,
+                "highlight_end": clipped_end,
+            }
+        )
+
+    # Order: meds with dose steps / active trials first, then other active meds, then trials, then habits
+    def _sort_key(sp: dict[str, Any]) -> tuple[int, int, str]:
+        has_step = 0 if any(seg.get("is_step_change") for seg in sp.get("segments") or []) else 1
+        kind_rank = {"med": 0, "exp": 1, "habit": 2}.get(sp["kind"], 3)
+        return (kind_rank, has_step, str(sp["name"]).lower())
+
+    spans.sort(key=_sort_key)
+    return spans

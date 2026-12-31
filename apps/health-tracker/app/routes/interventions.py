@@ -128,11 +128,23 @@ def update_intervention(
 ) -> dict[str, Any]:
     db = get_db(request)
     tz = user_tz(request, db, user["id"])
+    ref_today = today_in_tz(tz)
+    updates = req.model_dump(exclude_none=True)
+    dur = updates.pop("duration_days", None)
+    if dur is not None and "planned_end_date" not in updates:
+        existing = db.get_intervention(user["id"], intervention_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Intervention not found.")
+        base_start = str(updates.get("start_date") or existing.get("start_date") or ref_today.isoformat())[:10]
+        try:
+            updates["planned_end_date"] = (date.fromisoformat(base_start) + timedelta(days=int(dur))).isoformat()
+        except ValueError:
+            updates["planned_end_date"] = (ref_today + timedelta(days=int(dur))).isoformat()
     updated = db.update_intervention(
         user["id"],
         intervention_id,
-        req.model_dump(exclude_none=True),
-        today_date=today_in_tz(tz),
+        updates,
+        today_date=ref_today,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Intervention not found.")

@@ -124,13 +124,90 @@ export function buildProposalPreview(pr) {
     if (Array.isArray(p.tags) && p.tags.length) rows.push(["Tags", p.tags.join(", ")]);
     const bodyTxt = String(p.body_md || p.body || "").trim();
     if (bodyTxt) rows.push(["Guide", bodyTxt.length > 180 ? `${bodyTxt.slice(0, 177).trimEnd()}…` : bodyTxt]);
-  } else if (pr.action === "graduate_intervention" || pr.action === "update_intervention") {
+  } else if (pr.action === "graduate_intervention") {
     const targetIv = (state.dashboard?.interventions || []).find((i) => i.id === p.intervention_id);
     if (targetIv) rows.push(["Habit", targetIv.title]);
-    if (p.status) rows.push(["New stage", p.status]);
     if (p.proven_effect_summary) rows.push(["Effect", p.proven_effect_summary]);
-    if (p.rule_text) rows.push(["Rule", p.rule_text]);
     if (p.outcome_notes) rows.push(["Notes", p.outcome_notes]);
+  } else if (pr.action === "update_intervention") {
+    const targetIv = (state.dashboard?.interventions || []).find((i) => i.id === p.intervention_id);
+    /** @type {Array<{ label: string, oldVal: string, newVal: string }>} */
+    const diffRows = [];
+    const fmtAuto = (r) => (r ? AUTO_RULE_LABELS[r] || String(r).replaceAll("_", " ") : "Manual");
+    const fmtMetric = (m) => (m ? METRIC_LABELS[m] || String(m).replaceAll("_", " ") : "");
+    const fmtLag = (v) => (Number(v || 0) >= 1 ? `Next-day (+${Number(v)}d lag)` : "Same-day (0d)");
+    const addDiff = (label, oldRaw, newRaw) => {
+      const nextStr = String(newRaw ?? "").trim();
+      const prevStr = String(oldRaw ?? "").trim();
+      diffRows.push({ label, oldVal: prevStr && prevStr !== nextStr ? prevStr : "", newVal: nextStr || "—" });
+    };
+
+    if (targetIv && p.title === undefined) {
+      diffRows.push({ label: "Experiment", oldVal: "", newVal: targetIv.title });
+    }
+    if (p.title !== undefined && p.title !== null) addDiff("Title", targetIv?.title, p.title);
+    if (p.rule_text !== undefined && p.rule_text !== null) addDiff("Rule", targetIv?.rule_text, p.rule_text);
+    if (p.hypothesis !== undefined && p.hypothesis !== null) addDiff("Hypothesis", targetIv?.hypothesis, p.hypothesis);
+    if (p.status !== undefined && p.status !== null) addDiff("Stage", targetIv?.status, p.status);
+    if (p.target_metric !== undefined && p.target_metric !== null) {
+      addDiff("Target", fmtMetric(targetIv?.target_metric), fmtMetric(p.target_metric));
+    }
+    if (p.target_direction !== undefined && p.target_direction !== null) {
+      addDiff("Direction", targetIv?.target_direction, `${p.target_direction} is better`);
+    }
+    if (p.target_biomarker !== undefined && p.target_biomarker !== null) {
+      addDiff("Biomarker", targetIv?.target_biomarker, p.target_biomarker || "None");
+    }
+    if (p.auto_detect_rule !== undefined && p.auto_detect_rule !== null) {
+      addDiff("Auto-detect", targetIv ? fmtAuto(targetIv.auto_detect_rule) : "", fmtAuto(p.auto_detect_rule));
+    }
+    if (p.outcome_lag_days !== undefined && p.outcome_lag_days !== null) {
+      addDiff("Timing", targetIv ? fmtLag(targetIv.outcome_lag_days) : "", fmtLag(p.outcome_lag_days));
+    }
+    if (p.start_date !== undefined && p.start_date !== null) addDiff("Start date", targetIv?.start_date, p.start_date);
+    if (p.duration_days !== undefined && p.duration_days !== null) {
+      const oldDur = targetIv?.planned_days ? `${targetIv.planned_days} days` : "";
+      addDiff("Duration", oldDur, `${p.duration_days} days`);
+    }
+    if (p.planned_end_date !== undefined && p.planned_end_date !== null) {
+      addDiff("Planned end", targetIv?.planned_end_date, p.planned_end_date);
+    }
+    if (p.baseline_days !== undefined && p.baseline_days !== null) {
+      const oldBase = targetIv?.baseline_days ? `${targetIv.baseline_days} days` : "";
+      addDiff("Baseline", oldBase, `${p.baseline_days} days`);
+    }
+    if (p.proven_effect_summary !== undefined && p.proven_effect_summary !== null) {
+      addDiff("Effect", targetIv?.proven_effect_summary, p.proven_effect_summary);
+    }
+    if (p.outcome_notes !== undefined && p.outcome_notes !== null) {
+      addDiff("Notes", targetIv?.outcome_notes, p.outcome_notes);
+    }
+    if (!diffRows.length) return null;
+    const dl = document.createElement("dl");
+    dl.className = "proposal-payload-preview proposal-diff-table";
+    for (const row of diffRows) {
+      const item = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.textContent = row.label;
+      const dd = document.createElement("dd");
+      if (row.oldVal) {
+        const oldSpan = document.createElement("span");
+        oldSpan.className = "proposal-diff-old";
+        oldSpan.textContent = row.oldVal;
+        const newSpan = document.createElement("span");
+        newSpan.className = "proposal-diff-new";
+        newSpan.textContent = row.newVal;
+        dd.append(oldSpan, document.createTextNode(" → "), newSpan);
+      } else {
+        const newSpan = document.createElement("span");
+        newSpan.className = "proposal-diff-new";
+        newSpan.textContent = row.newVal;
+        dd.append(newSpan);
+      }
+      item.append(dt, dd);
+      dl.append(item);
+    }
+    return dl;
   } else if (pr.action === "add_doctor_question") {
     rows.push(["Question", p.question || pr.summary || pr.title]);
   } else if (pr.action === "update_health_notes") {

@@ -1,12 +1,354 @@
-/* Health Tracker — Trends Tab Charts, Correlations & Weekly Reviews */
+/* Health Tracker — Trends Tab Charts, Flowsheet Band Strip, Correlations & Weekly Reviews */
 
 import { flashAutofilled, openDialog, renderMarkdown, tbIcon } from "toolbox-ui";
-import { renderBarChart, renderLineChart } from "../../charts.js";
+import { renderBarChart, renderLineChart, syncChartsScrubDate } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
-import { $, setButtonText } from "../dom.js";
-import { formatStatusLabel, inferOutcomeLagDaysClient, isMetric, lbToDisplay } from "../format.js";
+import { $, localIsoDate, setButtonText } from "../dom.js";
+import { formatStatusLabel, formatWeight, inferOutcomeLagDaysClient, isMetric, lbToDisplay } from "../format.js";
 import { entryAutofillControllers } from "../modals/editors.js";
 import { CORRELATION_EXPERIMENT_PRESETS, LB_PER_KG, LOWER_IS_BETTER_METRICS, state } from "../state.js";
+
+function fmtShortDate(iso) {
+  const s = String(iso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function getSelectedBand(dash) {
+  const spans = dash?.timeline_spans || [];
+  if (!state.selectedBandId) return null;
+  return spans.find((b) => b.id === state.selectedBandId) || null;
+}
+
+function getActiveHighlightRange(dash) {
+  const sel = getSelectedBand(dash);
+  if (!sel || !sel.highlight_start || !sel.highlight_end) return null;
+  return [sel.highlight_start, sel.highlight_end];
+}
+
+function computePhaseSummary(band, series, prof) {
+  if (!band || !Array.isArray(series) || !series.length) return [];
+  const start = band.highlight_start;
+  const end = band.highlight_end;
+  const preRows = series.filter((d) => d.date < start);
+  const duringRows = series.filter((d) => d.date >= start && d.date <= end);
+
+  const avgOf = (rows, key) => {
+    const vals = rows.map((r) => r[key]).filter((v) => v !== null && v !== undefined && !Number.isNaN(Number(v)));
+    if (!vals.length) return null;
+    return { avg: vals.reduce((a, b) => a + Number(b), 0) / vals.length, n: vals.length };
+  };
+
+  const specs = [
+    { key: "sleep_hours", label: "Sleep", unit: "h", digits: 1, good: "higher" },
+    { key: "bp_systolic", label: "Systolic BP", unit: " mmHg", digits: 1, good: "lower" },
+    { key: "awakenings", label: "Awakenings", unit: "/nt", digits: 1, good: "lower" },
+    {
+      key: "weight_lb",
+      label: "Weight",
+      unit: isMetric(prof) ? " kg" : " lb",
+      digits: 1,
+      good: "lower",
+      transform: (v) => (isMetric(prof) ? v / LB_PER_KG : v),
+    },
+    { key: "active_min", label: "Active", unit: "m", digits: 0, good: "higher" },
+  ];
+
+  const metrics = [];
+  for (const sp of specs) {
+    const pre = avgOf(preRows, sp.key);
+    const dur = avgOf(duringRows, sp.key);
+    if (!dur) continue;
+    const tx = sp.transform || ((v) => v);
+    const durV = Number(tx(dur.avg).toFixed(sp.digits));
+    if (pre) {
+      const preV = Number(tx(pre.avg).toFixed(sp.digits));
+      const diff = Number((durV - preV).toFixed(sp.digits));
+      const favorable = diff === 0 ? null : sp.good === "higher" ? diff > 0 : diff < 0;
+      metrics.push({
+        label: sp.label,
+        text: `${preV}${sp.unit} → ${durV}${sp.unit}`,
+        deltaText: `${diff > 0 ? "+" : ""}${diff}${sp.unit}`,
+        tone: favorable === true ? "pos" : favorable === false ? "neg" : "flat",
+        nText: `n=${pre.n} vs ${dur.n}`,
+      });
+    } else {
+      metrics.push({
+        label: sp.label,
+        text: `${durV}${sp.unit} avg`,
+        deltaText: `n=${dur.n}`,
+        tone: "flat",
+        nText: "",
+      });
+    }
+  }
+  return metrics.slice(0, 3);
+}
+
+function updateBandScrubLines(dash, dateStr) {
+  const host = $("flowsheet-band-rows");
+  if (!host) return;
+  const dates = (dash?.series || []).map((d) => d.date);
+  const idx = dateStr ? dates.indexOf(dateStr) : -1;
+  const pct = idx >= 0 && dates.length > 1 ? (idx / (dates.length - 1)) * 100 : -1;
+
+  for (const track of host.querySelectorAll(".flowsheet-band-track")) {
+    let line = /** @type {HTMLElement | null} */ (track.querySelector(".flowsheet-scrub-line"));
+    if (pct < 0) {
+      if (line) line.hidden = true;
+      continue;
+    }
+    if (!line) {
+      line = document.createElement("span");
+      line.className = "flowsheet-scrub-line";
+      line.setAttribute("aria-hidden", "true");
+      track.append(line);
+    }
+    line.hidden = false;
+    line.style.left = `${pct.toFixed(2)}%`;
+  }
+}
+
+export function updateTrendsScrubStrip(dash, dateStr) {
+  const strip = $("trends-scrub-strip");
+  if (!strip) return;
+  const series = dash?.series || [];
+  const spans = dash?.timeline_spans || [];
+  const cleanDate = String(dateStr || "").slice(0, 10);
+
+  if (!cleanDate) {
+    if (!spans.length) {
+      strip.hidden = true;
+      return;
+    }
+    strip.hidden = false;
+    strip.replaceChildren();
+    const hint = document.createElement("span");
+    hint.className = "muted";
+    hint.textContent = "Hover, tap, or use arrow keys on any chart day to inspect vitals and active stack together.";
+    const winSpan = document.createElement("span");
+    winSpan.className = "muted tiny";
+    if (series.length) {
+      winSpan.textContent = `${fmtShortDate(series[0].date)} – ${fmtShortDate(series[series.length - 1].date)}`;
+    }
+    strip.append(hint, winSpan);
+    return;
+  }
+
+  const dayRec = series.find((d) => d.date === cleanDate);
+  if (!dayRec) {
+    strip.hidden = true;
+    return;
+  }
+  const prof = dash?.profile || {};
+  strip.hidden = false;
+  strip.replaceChildren();
+
+  const left = document.createElement("span");
+  const dateStrong = document.createElement("strong");
+  dateStrong.textContent = fmtShortDate(cleanDate);
+  const vitalsBits = [];
+  if (dayRec.sleep_hours != null) vitalsBits.push(`Sleep ${dayRec.sleep_hours}h`);
+  if (dayRec.bp_systolic != null && dayRec.bp_diastolic != null) {
+    vitalsBits.push(`BP ${Math.round(dayRec.bp_systolic)}/${Math.round(dayRec.bp_diastolic)}`);
+  }
+  if (dayRec.weight_lb != null) vitalsBits.push(formatWeight(dayRec.weight_lb, prof));
+  if (dayRec.active_min > 0) vitalsBits.push(`${dayRec.active_min}m active`);
+  if (dayRec.energy != null) vitalsBits.push(`Energy ${dayRec.energy}/5`);
+  left.append(
+    dateStrong,
+    document.createTextNode(vitalsBits.length ? ` · ${vitalsBits.join(" · ")}` : " · No vitals logged"),
+  );
+
+  const activeItems = [];
+  for (const b of spans) {
+    const seg = (b.segments || []).find((s) => cleanDate >= s.start_date && cleanDate <= s.end_date);
+    if (!seg) continue;
+    activeItems.push(seg.dose ? `${b.name} (${seg.dose})` : b.name);
+  }
+  const right = document.createElement("span");
+  right.className = "muted tiny";
+  right.textContent = activeItems.length ? `Active: ${activeItems.slice(0, 4).join(" · ")}` : "No active regimen bands";
+  strip.append(left, right);
+}
+
+function handleChartScrub(dash, dateStr) {
+  state.scrubDate = String(dateStr || "").slice(0, 10);
+  syncChartsScrubDate(state.scrubDate);
+  updateBandScrubLines(dash, state.scrubDate);
+  updateTrendsScrubStrip(dash, state.scrubDate);
+}
+
+export function renderFlowsheetBandStrip(dash) {
+  const card = $("trends-flowsheet-card");
+  const rowsHost = $("flowsheet-band-rows");
+  const readoutEl = $("flowsheet-phase-readout");
+  const clearBtn = $("flowsheet-clear-btn");
+  const headingEl = $("flowsheet-heading");
+  if (!card || !rowsHost) return;
+
+  const series = dash?.series || [];
+  const spans = dash?.timeline_spans || [];
+  if (!spans.length || !series.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const winStart = series[0].date;
+  const winEnd = series[series.length - 1].date;
+  if (headingEl) {
+    headingEl.textContent = `Active Regimen & Trial Bands (${fmtShortDate(winStart)} – ${fmtShortDate(winEnd)})`;
+  }
+
+  const filterBar = $("flowsheet-layer-filters");
+  if (filterBar) {
+    for (const b of filterBar.querySelectorAll("button[data-band-filter]")) {
+      b.setAttribute("aria-pressed", String((b.dataset.bandFilter || "all") === state.flowsheetFilter));
+    }
+  }
+
+  const visibleSpans = spans.filter((sp) => {
+    if (state.flowsheetFilter === "all") return true;
+    if (state.flowsheetFilter === "med") return sp.kind === "med";
+    if (state.flowsheetFilter === "habit") return sp.kind === "habit" || sp.kind === "exp" || Boolean(sp.is_trial);
+    return true;
+  });
+
+  if (state.selectedBandId && !visibleSpans.some((b) => b.id === state.selectedBandId)) {
+    state.selectedBandId = "";
+  }
+
+  rowsHost.replaceChildren();
+  const dates = series.map((d) => d.date);
+  const totalSpan = Math.max(1, dates.length - 1);
+  const pctForDate = (iso) => {
+    const idx = dates.indexOf(iso);
+    if (idx >= 0) return (idx / totalSpan) * 100;
+    if (iso <= winStart) return 0;
+    if (iso >= winEnd) return 100;
+    const msStart = Date.parse(`${winStart}T00:00:00Z`);
+    const msEnd = Date.parse(`${winEnd}T00:00:00Z`);
+    const msCur = Date.parse(`${iso}T00:00:00Z`);
+    if (!Number.isFinite(msStart) || !Number.isFinite(msEnd) || msEnd <= msStart) return 0;
+    return Math.max(0, Math.min(100, ((msCur - msStart) / (msEnd - msStart)) * 100));
+  };
+
+  if (!visibleSpans.length) {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = "No bands in this layer for the selected timeframe.";
+    rowsHost.append(p);
+  }
+
+  for (const sp of visibleSpans) {
+    const isSel = sp.id === state.selectedBandId;
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "flowsheet-band-row";
+    row.setAttribute("aria-pressed", String(isSel));
+    row.addEventListener("click", () => {
+      state.selectedBandId = isSel ? "" : sp.id;
+      renderTrendsTab(dash);
+    });
+
+    const meta = document.createElement("div");
+    meta.className = "flowsheet-band-meta";
+    const nameEl = document.createElement("span");
+    nameEl.className = "flowsheet-band-name";
+    nameEl.textContent = sp.name;
+    const subEl = document.createElement("span");
+    subEl.className = "flowsheet-band-sub num";
+    const segs = sp.segments || [];
+    const doseTrail =
+      sp.kind === "med" && segs.length > 1
+        ? segs.map((s) => s.dose).filter(Boolean).join(" → ")
+        : sp.dose || (sp.kind === "habit" ? "Proven habit" : "Active trial");
+    const originPrefix = sp.started_before_window ? `Since ${fmtShortDate(sp.started_on)}` : `Started ${fmtShortDate(sp.started_on)}`;
+    subEl.textContent = doseTrail ? `${originPrefix} · ${doseTrail}` : originPrefix;
+    meta.append(nameEl, subEl);
+
+    const track = document.createElement("div");
+    track.className = "flowsheet-band-track";
+    for (const seg of segs) {
+      const leftPct = pctForDate(seg.start_date);
+      const rightPct = pctForDate(seg.end_date);
+      const widthPct = Math.max(4, rightPct - leftPct);
+      const segEl = document.createElement("span");
+      const kindCls =
+        sp.kind === "med"
+          ? seg.is_step_change
+            ? "kind-med-step"
+            : "kind-med"
+          : sp.kind === "habit"
+            ? "kind-habit"
+            : "kind-exp";
+      segEl.className = `flowsheet-band-span ${kindCls}${seg.started_before_window ? " is-continued-left" : ""}`;
+      segEl.style.left = `${leftPct.toFixed(2)}%`;
+      segEl.style.width = `${Math.min(100 - leftPct, widthPct).toFixed(2)}%`;
+      segEl.textContent = seg.is_step_change
+        ? `${seg.label} (${fmtShortDate(seg.start_date)})`
+        : seg.label;
+      track.append(segEl);
+    }
+
+    row.append(meta, track);
+    rowsHost.append(row);
+  }
+
+  const selBand = getSelectedBand(dash);
+  if (clearBtn) clearBtn.hidden = !selBand;
+  if (readoutEl) {
+    if (!selBand) {
+      readoutEl.hidden = true;
+    } else {
+      readoutEl.hidden = false;
+      readoutEl.replaceChildren();
+      const headSpan = document.createElement("span");
+      const titleStrong = document.createElement("strong");
+      titleStrong.textContent = `${selBand.name}`;
+      headSpan.append(
+        titleStrong,
+        document.createTextNode(
+          ` (${fmtShortDate(selBand.highlight_start)} – ${fmtShortDate(selBand.highlight_end)}):`,
+        ),
+      );
+      readoutEl.append(headSpan);
+
+      const metrics = computePhaseSummary(selBand, series, dash.profile || {});
+      if (metrics.length) {
+        const chipsWrap = document.createElement("div");
+        chipsWrap.className = "row-inline flowsheet-phase-metrics";
+        for (const m of metrics) {
+          const item = document.createElement("span");
+          item.className = "flowsheet-phase-item";
+          const lbl = document.createElement("span");
+          lbl.textContent = `${m.label} ${m.text} `;
+          const delta = document.createElement("span");
+          delta.className = `tb-delta tb-delta-${m.tone} num`;
+          delta.textContent = m.deltaText;
+          item.append(lbl, delta);
+          if (m.nText) {
+            const nEl = document.createElement("span");
+            nEl.className = "muted tiny";
+            nEl.textContent = ` (${m.nText})`;
+            item.append(nEl);
+          }
+          chipsWrap.append(item);
+        }
+        readoutEl.append(chipsWrap);
+      } else {
+        const noData = document.createElement("span");
+        noData.className = "muted";
+        noData.textContent = "Phase shaded across charts below.";
+        readoutEl.append(noData);
+      }
+    }
+  }
+
+  updateBandScrubLines(dash, state.scrubDate);
+  updateTrendsScrubStrip(dash, state.scrubDate);
+}
 
 export function openPrefilledInterventionDialog(corr) {
   const base = CORRELATION_EXPERIMENT_PRESETS[corr?.id] || {
@@ -38,6 +380,8 @@ export function openPrefilledInterventionDialog(corr) {
         }),
   );
   $("if-days").value = String(base.duration_days || 14);
+  if ($("if-start-date")) $("if-start-date").value = localIsoDate();
+  if ($("if-baseline-days")) $("if-baseline-days").value = "14";
   $("if-days-wrap").hidden = false;
   $("if-edit-extras").hidden = true;
   $("if-hyp").value = corr?.summary
@@ -56,6 +400,7 @@ export function renderBpChart(dash) {
   const markers = dash?.markers || [];
   const prof = dash?.profile || {};
   const mode = state.bpChartMode || "all";
+  const highlightRange = getActiveHighlightRange(dash);
 
   let lines;
   let emptyText = "Not enough blood pressure readings yet.";
@@ -83,6 +428,9 @@ export function renderBpChart(dash) {
     unit: "mmHg",
     targetLine: prof.target_bp_sys || 120,
     markers,
+    highlightRange,
+    scrubDate: state.scrubDate,
+    onScrub: (ds) => handleChartScrub(dash, ds),
     emptyText,
     lines,
   });
@@ -95,6 +443,7 @@ export function renderSleepChart(dash) {
   const mode = state.sleepChartMode || "duration";
   const titleEl = $("chart-sleep-title");
   const legendEl = $("chart-sleep-legend");
+  const highlightRange = getActiveHighlightRange(dash);
 
   if (mode === "recovery") {
     if (titleEl) titleEl.textContent = "Sleep Quality & Recovery";
@@ -116,6 +465,9 @@ export function renderSleepChart(dash) {
       rightYMin: 1,
       rightYMax: 5,
       markers,
+      highlightRange,
+      scrubDate: state.scrubDate,
+      onScrub: (ds) => handleChartScrub(dash, ds),
       emptyText: "Log sleep quality, resting HR, or HRV to see recovery trends.",
       lines: [
         { key: "resting_hr", label: "Resting HR", color: "var(--danger)", width: 2.0, unit: "bpm" },
@@ -138,6 +490,9 @@ export function renderSleepChart(dash) {
     unit: "hrs",
     targetLine: prof.target_sleep_hours || 7.5,
     markers,
+    highlightRange,
+    scrubDate: state.scrubDate,
+    onScrub: (ds) => handleChartScrub(dash, ds),
     lines: [{ key: "sleep_hours", label: "Sleep", color: "var(--purple)", width: 2.2 }],
   });
 }
@@ -203,9 +558,12 @@ export function renderTrendsTab(dash) {
     }
   }
 
+  renderFlowsheetBandStrip(dash);
+
   const series = dash.series || [];
   const markers = dash.markers || [];
   const prof = dash.profile || {};
+  const highlightRange = getActiveHighlightRange(dash);
   const metricUnits = isMetric(prof);
   const weightSeries = metricUnits
     ? series.map((d) => ({
@@ -224,6 +582,9 @@ export function renderTrendsTab(dash) {
     unit: metricUnits ? "kg" : "lb",
     targetLine: lbToDisplay(prof.target_weight_lb, prof),
     markers,
+    highlightRange,
+    scrubDate: state.scrubDate,
+    onScrub: (ds) => handleChartScrub(dash, ds),
     lines: [
       { key: "weight_disp", label: "Daily Weight", color: "var(--accent)", width: 1.6, pointRadius: 3 },
       { key: "weight_ma7_disp", label: "7-Day MA", color: "var(--warm)", width: 2.5, hidePoints: true },
@@ -241,6 +602,9 @@ export function renderTrendsTab(dash) {
     targetLine: 30,
     color: "var(--ok)",
     markers,
+    highlightRange,
+    scrubDate: state.scrubDate,
+    onScrub: (ds) => handleChartScrub(dash, ds),
   });
 
   renderLineChart($("chart-checkin"), series, {
@@ -249,6 +613,9 @@ export function renderTrendsTab(dash) {
     yMin: 1,
     yMax: 5,
     markers,
+    highlightRange,
+    scrubDate: state.scrubDate,
+    onScrub: (ds) => handleChartScrub(dash, ds),
     emptyText: "Log Energy (1–5) in Check-In to chart daily trends.",
     lines: [{ key: "energy", label: "Energy", color: "var(--ok)", width: 2.1 }],
   });

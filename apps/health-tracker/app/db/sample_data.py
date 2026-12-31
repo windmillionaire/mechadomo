@@ -114,7 +114,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                 (user_id, _json_dumps(changes)),
             )
 
-        # Medications & Supplements (with a realistic change date 20 days ago)
+        # Medications & Supplements (with realistic titration & change dates)
         m1 = self.create_med(
             user_id,
             {
@@ -123,6 +123,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                 "dose": "5 mg",
                 "schedule_slot": "morning",
                 "started_on": (ref - timedelta(days=120)).isoformat(),
+                "intended_effect": "Maintenance morning blood pressure control (<125/80 mmHg)",
                 "notes": "BP management — take with breakfast",
                 "is_sample": True,
             },
@@ -135,6 +136,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                 "dose": "2000 IU",
                 "schedule_slot": "morning",
                 "started_on": (ref - timedelta(days=90)).isoformat(),
+                "intended_effect": "Raise serum 25-OH Vitamin D above 50 ng/mL",
                 "is_sample": True,
             },
         )
@@ -143,13 +145,23 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
             {
                 "name": "Magnesium Glycinate",
                 "kind": "supplement",
-                "dose": "400 mg",
+                "dose": "200 mg",
                 "schedule_slot": "bedtime",
-                "started_on": (ref - timedelta(days=18)).isoformat(),
-                "change_note": "Started 400mg before bed to test sleep continuity",
+                "started_on": (ref - timedelta(days=26)).isoformat(),
+                "intended_effect": "Reduce 3 AM awakenings and improve overnight sleep continuity",
+                "change_note": "Started 200 mg before bed to establish baseline tolerance",
                 "is_sample": True,
             },
         )
+        self.record_med_dose_change(
+            user_id,
+            m3["id"],
+            dose="400 mg",
+            effective_on=(ref - timedelta(days=18)).isoformat(),
+            change_reason="Increased to 400 mg before bed to test sleep continuity",
+            is_sample=True,
+        )
+        m3 = self.get_med(user_id, m3["id"]) or m3
 
         # Labs
         lab_dt = (ref - timedelta(days=48)).isoformat()

@@ -347,6 +347,9 @@ def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -
         "labs": [],
         "summary": "Logged coffee and BP 130/79 (pulse 72).",
     }
+    from toolbox_core.tz import today_in_tz
+
+    recent_day = today_in_tz("UTC").isoformat()
     runner = FakeRunner(parse_response=nested_ai_out)
     app = create_health_app(make_settings(tmp_path), runner=runner)
     client = TestClient(app)
@@ -357,8 +360,8 @@ def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -
         "/api/omni-log",
         data={
             "text": "bp 130/79 and pulse 72",
-            "local_date": "2026-12-24",
-            "occurred_at": "2026-12-24T07:46",
+            "local_date": recent_day,
+            "occurred_at": f"{recent_day}T07:46",
         },
     )
     assert r_bp.status_code == 200, r_bp.text
@@ -370,15 +373,15 @@ def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -
     assert v0["systolic"] == 130
     assert v0["diastolic"] == 79
     assert v0["pulse"] == 72
-    assert v0["recorded_at"] == "2026-12-24T07:46"
+    assert v0["recorded_at"] == f"{recent_day}T07:46"
 
     # Compound text goes to AI; nested metrics & heart_rate alias still save intact
     r_mix = client.post(
         "/api/omni-log",
         data={
             "text": "coffee, bp 130/79 and pulse 72",
-            "local_date": "2026-12-24",
-            "occurred_at": "2026-12-24T08:10",
+            "local_date": recent_day,
+            "occurred_at": f"{recent_day}T08:10",
         },
     )
     assert r_mix.status_code == 200, r_mix.text
@@ -396,11 +399,11 @@ def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -
     uid = app.state.db.upsert_user(email="admin@example.com", name="admin", picture="", role="admin")["id"]
     app.state.db.create_vital(
         uid,
-        {"vital_type": "bp", "local_date": "2026-12-24", "recorded_at": "2026-12-24T07:46", "systolic": None, "diastolic": None},
+        {"vital_type": "bp", "local_date": recent_day, "recorded_at": f"{recent_day}T07:46", "systolic": None, "diastolic": None},
     )
     app.state.db.create_vital(
         uid,
-        {"vital_type": "bp", "local_date": "2026-12-24", "recorded_at": "2026-12-24T07:47", "systolic": 135, "diastolic": None},
+        {"vital_type": "bp", "local_date": recent_day, "recorded_at": f"{recent_day}T07:47", "systolic": 135, "diastolic": None},
     )
     dash = client.get("/api/dashboard?days=30").json()
     assert dash["kpis"]["bp_sys_7d"] == 130

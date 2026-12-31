@@ -56,8 +56,37 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"UPDATE {tbl} SET is_sample = 1 WHERE source = 'sample'")
 
 
+def _migrate_v2_trial_ledger(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "med_regimen", (("intended_effect", "TEXT NOT NULL DEFAULT ''"),))
+    ensure_columns(
+        conn,
+        "interventions",
+        (
+            ("regimen_id", "TEXT REFERENCES med_regimen(id) ON DELETE SET NULL"),
+            ("target_biomarker", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    )
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS med_dose_history (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            regimen_id TEXT NOT NULL REFERENCES med_regimen(id) ON DELETE CASCADE,
+            dose TEXT NOT NULL DEFAULT '',
+            effective_on TEXT NOT NULL,
+            change_reason TEXT NOT NULL DEFAULT '',
+            is_sample INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_med_dose_history_regimen
+            ON med_dose_history(user_id, regimen_id, effective_on ASC, created_at ASC);
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "trial_ledger_dose_history", _migrate_v2_trial_ledger),
 )
 
 

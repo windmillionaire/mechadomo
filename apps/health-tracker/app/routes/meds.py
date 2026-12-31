@@ -23,6 +23,7 @@ from app.routes.deps import (
 )
 from app.routes.schemas import (
     MedCreateRequest,
+    MedDoseChangeRequest,
     MedEventCreateRequest,
     MedStackLogRequest,
     MedUpdateRequest,
@@ -39,6 +40,7 @@ def list_meds(request: Request, user: dict[str, Any] = Depends(get_current_user)
     return {
         "meds": db.list_meds(user["id"]),
         "recent_events": db.list_med_events(user["id"], limit=500),
+        "dose_history": db.list_med_dose_history(user["id"]),
     }
 
 
@@ -100,10 +102,45 @@ async def extract_med_from_photo(
 def update_med(
     request: Request, med_id: str, req: MedUpdateRequest, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
-    updated = get_db(request).update_med(user["id"], med_id, req.model_dump(exclude_none=True))
+    db = get_db(request)
+    updates = req.model_dump(exclude_none=True)
+    dose_eff = str(updates.pop("dose_effective_on", "") or "").strip()[:10]
+    existing = db.get_med(user["id"], med_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Medication not found.")
+    if dose_eff and "dose" in updates and str(updates["dose"]).strip() != str(existing.get("dose") or "").strip():
+        db.record_med_dose_change(
+            user["id"],
+            med_id,
+            dose=str(updates["dose"]).strip(),
+            effective_on=dose_eff,
+            change_reason=str(updates.get("change_note") or "").strip(),
+        )
+    updated = db.update_med(user["id"], med_id, updates) if updates else db.get_med(user["id"], med_id)
     if not updated:
         raise HTTPException(status_code=404, detail="Medication not found.")
     return updated
+
+
+@router.post("/api/meds/{med_id}/dose-change")
+def record_med_dose_change(
+    request: Request,
+    med_id: str,
+    req: MedDoseChangeRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    eff_on = (req.effective_on or "").strip()[:10] or today_iso_in_tz(user_tz(request, db, user["id"]))
+    result = db.record_med_dose_change(
+        user["id"],
+        med_id,
+        dose=req.dose.strip(),
+        effective_on=eff_on,
+        change_reason=req.change_reason.strip(),
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail="Medication not found.")
+    return {"ok": True, **result}
 
 
 @router.delete("/api/meds/{med_id}")

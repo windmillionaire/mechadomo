@@ -637,7 +637,15 @@ def export_user_workspace(
         encoding="utf-8",
     )
     (ws / "meds_and_labs.json").write_text(
-        json.dumps({"regimen": meds, "recent_med_events": med_events[:300], "labs": labs}, indent=2),
+        json.dumps(
+            {
+                "regimen": meds,
+                "dose_history": db.list_med_dose_history(user_id),
+                "recent_med_events": med_events[:300],
+                "labs": labs,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     (ws / "protocols.json").write_text(json.dumps(protocols, indent=2), encoding="utf-8")

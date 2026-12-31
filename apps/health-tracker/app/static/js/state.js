@@ -5,7 +5,16 @@ export const CM_PER_IN = 2.54;
 export const KM_PER_MI = 1.60934;
 export const VALID_TABS = ["today", "playbook", "trends", "meds", "settings"];
 export const VALID_DAYS = new Set([14, 30, 90]);
-export const LOWER_IS_BETTER_METRICS = new Set(["bp_systolic", "bp_diastolic", "weight_lb", "stress", "glucose_mg_dl"]);
+export const LOWER_IS_BETTER_METRICS = new Set([
+  "awakenings",
+  "resting_hr",
+  "bp_systolic",
+  "bp_diastolic",
+  "weight_lb",
+  "stress",
+  "symptom_count",
+  "glucose_mg_dl",
+]);
 
 export const WEEKDAY_MAP = {
   mon: "monday",
@@ -30,6 +39,9 @@ export const WEEKDAY_MAP = {
 export const METRIC_LABELS = {
   sleep_hours: "Sleep Duration (hrs)",
   sleep_quality: "Sleep Quality (/5)",
+  awakenings: "Night Awakenings (/night)",
+  hrv_ms: "Overnight HRV (ms)",
+  resting_hr: "Resting HR (bpm)",
   bp_systolic: "Systolic BP (mmHg)",
   bp_diastolic: "Diastolic BP (mmHg)",
   weight_lb: "Weight",
@@ -37,6 +49,7 @@ export const METRIC_LABELS = {
   mood: "Mood (/5)",
   stress: "Stress (/5)",
   active_min: "Active Minutes",
+  symptom_count: "Daily Symptoms (/day)",
   glucose_mg_dl: "Blood Glucose (mg/dL)",
 };
 
@@ -141,6 +154,13 @@ export const state = {
   expandedLabBiomarkers: new Set(),
   bpChartMode: "all",
   sleepChartMode: "duration",
+  medsFilter: "all",
+  medInlineForm: { id: null, kind: null },
+  editingMedOrigDose: "",
+  flowsheetFilter: "all",
+  selectedBandId: "",
+  scrubDate: "",
+  playbookArchiveOpenId: "",
   profileDirty: false,
   profileFormUnits: "us",
   dashboard: null,

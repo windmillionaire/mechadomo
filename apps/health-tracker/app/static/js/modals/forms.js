@@ -223,6 +223,8 @@ export function wireModalForms() {
     setButtonText($("if-submit-btn"), "Save Intervention");
     $("if-id").value = "";
     if ($("if-lag")) $("if-lag").value = "0";
+    if ($("if-start-date")) $("if-start-date").value = localIsoDate();
+    if ($("if-baseline-days")) $("if-baseline-days").value = "14";
     $("if-days-wrap").hidden = false;
     $("if-edit-extras").hidden = true;
     entryAutofillControllers.intervention?.reset({ mode: "autofill" });
@@ -265,6 +267,9 @@ export function wireModalForms() {
     const fd = new FormData(e.target);
     const lagDays = Number(fd.get("outcome_lag_days") || 0);
     const statusVal = String(fd.get("status") || "testing");
+    const startVal = String(fd.get("start_date") || "").trim() || localIsoDate();
+    const durationVal = Math.max(3, Math.min(180, Number(fd.get("duration_days") || 14)));
+    const baselineVal = Math.max(5, Math.min(60, Number(fd.get("baseline_days") || 14)));
     try {
       if (editId) {
         await apiJson(`/api/interventions/${editId}`, {
@@ -277,6 +282,9 @@ export function wireModalForms() {
             target_direction: String(fd.get("target_direction") || "higher"),
             auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
             outcome_lag_days: lagDays,
+            start_date: startVal,
+            duration_days: durationVal,
+            baseline_days: baselineVal,
             hypothesis: String(fd.get("hypothesis") || "").trim(),
             proven_effect_summary: String(fd.get("proven_effect_summary") || "").trim(),
             outcome_notes: String(fd.get("outcome_notes") || "").trim(),
@@ -294,9 +302,10 @@ export function wireModalForms() {
             target_direction: String(fd.get("target_direction") || "higher"),
             auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
             outcome_lag_days: lagDays,
-            duration_days: Number(fd.get("duration_days") || 14),
+            duration_days: durationVal,
+            baseline_days: baselineVal,
             hypothesis: String(fd.get("hypothesis") || "").trim(),
-            start_date: localIsoDate(),
+            start_date: startVal,
           }),
         });
         showToast(statusVal === "idea" ? "Saved to Ideas / Up Next" : "Created habit / experiment", { tone: "ok" });
@@ -312,14 +321,28 @@ export function wireModalForms() {
   const syncMedDayVisibility = () => {
     $("mf-day-wrap").hidden = $("mf-slot").value !== "weekly";
   };
+  const syncMedDoseDateVisibility = () => {
+    const wrap = $("mf-dose-effective-wrap");
+    if (!wrap) return;
+    const isEditing = Boolean($("mf-id").value.trim());
+    const curDose = String($("mf-dose").value || "").trim();
+    const changed = isEditing && curDose !== "" && curDose !== state.editingMedOrigDose;
+    wrap.hidden = !changed;
+    if (changed && $("mf-dose-effective") && !$("mf-dose-effective").value) {
+      $("mf-dose-effective").value = localIsoDate();
+    }
+  };
   $("mf-slot").addEventListener("change", syncMedDayVisibility);
+  $("mf-dose")?.addEventListener("input", syncMedDoseDateVisibility);
   $("new-med-btn").addEventListener("click", () => {
     $("med-form").reset();
     $("med-dialog-title").textContent = "Add Medication / Supplement";
     setButtonText($("mf-submit-btn"), "Add to Regimen");
     $("mf-id").value = "";
+    state.editingMedOrigDose = "";
     $("mf-started").value = localIsoDate();
     $("mf-ended-wrap").hidden = true;
+    if ($("mf-dose-effective-wrap")) $("mf-dose-effective-wrap").hidden = true;
     syncMedDayVisibility();
     entryAutofillControllers.med?.reset({ mode: "autofill" });
     openDialog($("med-dialog"));
@@ -330,17 +353,24 @@ export function wireModalForms() {
     const editId = $("mf-id").value.trim();
     const fd = new FormData(e.target);
     const slot = String(fd.get("schedule_slot") || "morning");
+    const nextDose = String(fd.get("dose") || "").trim();
     const payload = {
       name: String(fd.get("name") || "").trim(),
       kind: String(fd.get("kind") || "medication"),
-      dose: String(fd.get("dose") || "").trim(),
+      dose: nextDose,
       schedule_slot: slot,
       schedule_day: slot === "weekly" ? String(fd.get("schedule_day") || "friday") : "",
       started_on: String(fd.get("started_on") || localIsoDate()),
+      intended_effect: String(fd.get("intended_effect") || "").trim(),
+      change_note: String(fd.get("change_note") || "").trim(),
       notes: String(fd.get("notes") || "").trim(),
     };
     if (editId) {
       payload.ended_on = String(fd.get("ended_on") || "");
+      const effDate = String(fd.get("dose_effective_on") || "").trim();
+      if (effDate && nextDose && nextDose !== state.editingMedOrigDose) {
+        payload.dose_effective_on = effDate;
+      }
     }
     try {
       await apiJson(editId ? `/api/meds/${editId}` : "/api/meds", {

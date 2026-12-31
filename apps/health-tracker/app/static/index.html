@@ -443,6 +443,27 @@
             </div>
           </div>
 
+          <div id="trends-flowsheet-card" class="card flowsheet-card" hidden>
+            <div class="row-between flowsheet-head">
+              <div>
+                <h3 id="flowsheet-heading">Active Regimen &amp; Trial Bands</h3>
+                <p class="muted sub-caption">Select a band to shade its phase across every chart below.</p>
+              </div>
+              <div class="row-inline flowsheet-controls">
+                <div class="tb-chip-bar" id="flowsheet-layer-filters" role="group" aria-label="Filter flowsheet bands">
+                  <button type="button" class="tb-chip" data-band-filter="all" aria-pressed="true"><span>All</span></button>
+                  <button type="button" class="tb-chip" data-band-filter="med" aria-pressed="false"><span>Supps &amp; Meds</span></button>
+                  <button type="button" class="tb-chip" data-band-filter="habit" aria-pressed="false"><span>Habits &amp; Trials</span></button>
+                </div>
+                <button type="button" id="flowsheet-clear-btn" class="btn btn-ghost btn-sm" hidden><span>Clear Phase</span></button>
+              </div>
+            </div>
+            <div id="flowsheet-band-rows" class="flowsheet-band-rows"></div>
+            <div id="flowsheet-phase-readout" class="flowsheet-phase-readout num" role="status" aria-live="polite" hidden></div>
+          </div>
+
+          <div id="trends-scrub-strip" class="trends-scrub-strip num" role="status" aria-live="polite" hidden></div>
+
           <div class="charts-grid">
             <div class="card">
               <div class="row-between">
@@ -543,7 +564,14 @@
               <h3>Medications &amp; Supplements</h3>
               <button type="button" id="new-med-btn" class="btn btn-primary btn-sm"><span>+ Add Med / Supp</span></button>
             </div>
-            <p class="muted sub-caption">Start and stop dates appear as markers on trend charts.</p>
+            <p class="muted sub-caption">Dose history, intended effect, and linked trial outcomes.</p>
+            <div class="tb-chip-bar" id="meds-kind-filters" role="group" aria-label="Filter regimen">
+              <button type="button" class="tb-chip" data-med-filter="all" aria-pressed="true"><span>Active</span></button>
+              <button type="button" class="tb-chip" data-med-filter="supplement" aria-pressed="false"><span>Supplements</span></button>
+              <button type="button" class="tb-chip" data-med-filter="medication" aria-pressed="false"><span>Medications</span></button>
+              <button type="button" class="tb-chip" data-med-filter="trials" aria-pressed="false"><span>Linked Trials</span></button>
+              <button type="button" class="tb-chip" data-med-filter="stopped" aria-pressed="false"><span>Stopped</span></button>
+            </div>
             <div id="meds-list" class="stack-sm"></div>
           </div>
 
@@ -604,7 +632,7 @@
                   <button type="button" id="doctor-export-csv-btn" class="btn btn-ghost btn-sm"><span>CSV</span></button>
                 </div>
               </div>
-              <article id="doctor-summary-body" class="doctor-sheet"></article>
+              <article id="doctor-summary-body" class="doctor-sheet tb-print-sheet"></article>
             </div>
           </details>
         </section>
@@ -888,6 +916,9 @@
               <select id="if-metric" name="target_metric" autocomplete="off" data-1p-ignore="true">
                 <option value="sleep_hours">Sleep Duration (hrs)</option>
                 <option value="sleep_quality">Sleep Quality (/5)</option>
+                <option value="awakenings">Night Awakenings (/night)</option>
+                <option value="hrv_ms">Overnight HRV (ms)</option>
+                <option value="resting_hr">Resting HR (bpm)</option>
                 <option value="bp_systolic">Systolic BP (mmHg)</option>
                 <option value="bp_diastolic">Diastolic BP (mmHg)</option>
                 <option value="weight_lb">Weight</option>
@@ -895,6 +926,7 @@
                 <option value="mood">Mood (/5)</option>
                 <option value="stress">Stress (/5)</option>
                 <option value="active_min">Active Minutes</option>
+                <option value="symptom_count">Daily Symptoms (/day)</option>
                 <option value="glucose_mg_dl">Blood Glucose (mg/dL)</option>
               </select>
             </div>
@@ -929,7 +961,19 @@
             </div>
             <div class="field" id="if-days-wrap">
               <label for="if-days">Trial Length (days)</label>
-              <input id="if-days" name="duration_days" type="number" min="5" max="90" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="if-days" name="duration_days" type="number" min="3" max="180" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="if-start-date">Start Date</label>
+              <input id="if-start-date" name="start_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="if-baseline-days">Baseline Window</label>
+              <select id="if-baseline-days" name="baseline_days" autocomplete="off" data-1p-ignore="true">
+                <option value="7">7 days pre-start</option>
+                <option value="14" selected>14 days pre-start</option>
+                <option value="30">30 days pre-start</option>
+              </select>
             </div>
             <div class="field field-full">
               <label for="if-hyp">Hypothesis / Notes</label>
@@ -1060,9 +1104,21 @@
               <label for="mf-ended">Ended On (optional)</label>
               <input id="mf-ended" name="ended_on" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
+            <div class="field" id="mf-dose-effective-wrap" hidden>
+              <label for="mf-dose-effective">Dose Change Date</label>
+              <input id="mf-dose-effective" name="dose_effective_on" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
             <div class="field field-full">
-              <label for="mf-notes">Notes / Reason</label>
-              <input id="mf-notes" name="notes" type="text" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <label for="mf-intended">Intended Effect</label>
+              <input id="mf-intended" name="intended_effect" type="text" maxlength="300" placeholder="e.g. Fewer night wakeups" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field field-full">
+              <label for="mf-change-note">Change Note</label>
+              <input id="mf-change-note" name="change_note" type="text" maxlength="300" placeholder="e.g. Increased to 400 mg" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field field-full">
+              <label for="mf-notes">Notes / Dosing Instructions</label>
+              <input id="mf-notes" name="notes" type="text" maxlength="400" placeholder="e.g. Take with breakfast" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
           </div>
         </div>

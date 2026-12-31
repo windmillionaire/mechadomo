@@ -529,3 +529,59 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     assert ':root[data-kb-open="true"] .advisor-prompts' in css
     assert "decorateHealthProposalCard" in app_js
     assert "syncCheckinBar" in app_js
+
+
+def test_health1_to_health3_ui_and_js_contracts() -> None:
+    """Verify HEALTH-1/2/3 DOM hooks, CORE-1 printSection, CORE-4 viz tokens, and Node helper logic."""
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+
+    for dom_id in (
+        'id="trends-flowsheet-card"',
+        'id="flowsheet-layer-filters"',
+        'id="flowsheet-band-rows"',
+        'id="trends-scrub-strip"',
+        'id="meds-kind-filters"',
+        'id="if-start-date"',
+        'id="if-baseline-days"',
+        'id="mf-intended"',
+        'id="mf-change-note"',
+        'id="mf-dose-effective-wrap"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+
+    # CORE-1 printSection + tb-print-sheet wiring for Doctor Brief
+    assert 'id="doctor-summary-body" class="doctor-sheet tb-print-sheet"' in html
+    events_js = (static_dir / "js" / "events.js").read_text(encoding="utf-8")
+    assert "printSection(" in events_js
+    assert '"#doctor-summary-body"' in events_js
+
+    # CORE-4 viz tokens & semantic delta classes
+    assert "var(--tb-viz-track)" in css
+    assert "var(--tb-series-4)" in css
+    assert "tb-delta-pos" in app_js and "tb-delta-neg" in app_js
+
+    # Proposal diff table for update_intervention
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    assert "proposal-diff-table" in advisor_js
+    assert "proposal-diff-old" in advisor_js
+    assert "proposal-diff-new" in advisor_js
+
+    # Node check for new recovery lag defaults and linked-med/lab timing lines in format.js
+    format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
+    node_check = f"""
+import assert from "node:assert/strict";
+import {{ inferOutcomeLagDaysClient, formatHabitTimingLine }} from {format_uri!r};
+assert.equal(inferOutcomeLagDaysClient({{ target_metric: "awakenings", title: "Bedtime magnesium" }}), 1);
+assert.equal(inferOutcomeLagDaysClient({{ target_metric: "hrv_ms", rule_text: "Evening walk" }}), 1);
+assert.equal(inferOutcomeLagDaysClient({{ target_metric: "resting_hr", auto_detect_rule: "no_alcohol" }}), 1);
+assert.equal(inferOutcomeLagDaysClient({{ target_metric: "bp_systolic", auto_detect_rule: "sodium_under_2300" }}), 1);
+assert.ok(formatHabitTimingLine({{ regimen_id: "med_1", linked_med_slot: "bedtime", target_metric: "awakenings", outcome_lag_days: 1 }}).includes("Today's Bedtime med log"));
+assert.ok(formatHabitTimingLine({{ target_biomarker: "Vitamin D, 25-OH", target_metric: "sleep_hours" }}).includes("Vitamin D, 25-OH"));
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node HEALTH-1..3 helper check failed: {res.stderr}"

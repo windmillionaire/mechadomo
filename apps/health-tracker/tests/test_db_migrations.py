@@ -26,7 +26,7 @@ def test_health_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -143,7 +143,7 @@ def test_health_legacy_user_version_zero_upgrade_backfill_and_idempotency(tmp_pa
         assert "is_sample" in _table_cols(db, tbl)
 
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
         flags = {
             r["id"]: int(r["is_sample"])
             for r in conn.execute("SELECT id, is_sample FROM health_entries").fetchall()
@@ -232,3 +232,107 @@ def test_health_advisor_store_contract(tmp_path: Path) -> None:
     assert db.delete_thread(u2, th["id"]) is False
     assert db.delete_thread(u1, th["id"]) is True
     assert db.get_thread(u1, th["id"]) is None
+
+
+def test_health_migration_v1_to_v2_trial_ledger_and_idempotency(tmp_path: Path) -> None:
+    """Upgrading a pre-existing v1 DB adds med_dose_history and trial-ledger columns losslessly."""
+    db_path = tmp_path / "v1_health.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                picture TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'member',
+                created_at TEXT NOT NULL,
+                last_login_at TEXT NOT NULL
+            );
+            CREATE TABLE med_regimen (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'medication',
+                dose TEXT NOT NULL DEFAULT '',
+                schedule_slot TEXT NOT NULL DEFAULT 'morning',
+                schedule_day TEXT NOT NULL DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1,
+                started_on TEXT NOT NULL DEFAULT '',
+                ended_on TEXT NOT NULL DEFAULT '',
+                change_note TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                is_sample INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE interventions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                rule_text TEXT NOT NULL,
+                hypothesis TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'testing',
+                target_metric TEXT NOT NULL DEFAULT 'sleep_hours',
+                target_direction TEXT NOT NULL DEFAULT 'higher',
+                auto_detect_rule TEXT NOT NULL DEFAULT '',
+                outcome_lag_days INTEGER NOT NULL DEFAULT 0,
+                start_date TEXT NOT NULL,
+                planned_end_date TEXT NOT NULL,
+                graduated_at TEXT NOT NULL DEFAULT '',
+                archived_at TEXT NOT NULL DEFAULT '',
+                baseline_days INTEGER NOT NULL DEFAULT 14,
+                proven_effect_summary TEXT NOT NULL DEFAULT '',
+                outcome_notes TEXT NOT NULL DEFAULT '',
+                is_sample INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO users VALUES ('u1', 'u1@example.com', 'U1', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO med_regimen (id, user_id, name, kind, dose, schedule_slot, active, started_on, notes, created_at, updated_at)
+            VALUES ('med_old', 'u1', 'Magnesium Glycinate', 'supplement', '200 mg', 'bedtime', 1, '2026-02-01', 'Before bed', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z');
+            INSERT INTO interventions (id, user_id, title, rule_text, start_date, planned_end_date, created_at, updated_at)
+            VALUES ('int_old', 'u1', 'Evening Walk', 'Walk 25m', '2026-02-10', '2026-02-24', '2026-02-10T00:00:00Z', '2026-02-10T00:00:00Z');
+            PRAGMA user_version = 1;
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = Database(db_path)
+    with db.connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert "med_dose_history" in tables
+
+    assert "intended_effect" in _table_cols(db, "med_regimen")
+    assert {"regimen_id", "target_biomarker"} <= _table_cols(db, "interventions")
+    assert {"id", "regimen_id", "user_id", "dose", "effective_on", "change_reason", "is_sample"} <= _table_cols(
+        db, "med_dose_history"
+    )
+
+    # Existing legacy rows preserved intact; recording a dose change auto-seeds legacy baseline step first
+    step_res = db.record_med_dose_change(
+        "u1",
+        "med_old",
+        dose="400 mg",
+        effective_on="2026-03-01",
+        change_reason="Titrated up for fewer awakenings",
+    )
+    assert step_res is not None
+    updated_med = step_res["med"]
+    assert updated_med["dose"] == "400 mg"
+    assert step_res["step"]["dose"] == "400 mg"
+    steps = updated_med["dose_history"]
+    assert len(steps) == 2
+    assert steps[0]["dose"] == "200 mg"
+    assert steps[0]["effective_on"] == "2026-02-01"
+    assert steps[1]["dose"] == "400 mg"
+    assert steps[1]["effective_on"] == "2026-03-01"
+
+    # Re-opening DB is idempotent
+    db2 = Database(db_path)
+    assert db2.get_intervention("u1", "int_old")["title"] == "Evening Walk"
+    assert len(db2.list_med_dose_history("u1", "med_old")) == 2

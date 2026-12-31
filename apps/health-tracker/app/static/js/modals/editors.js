@@ -184,6 +184,14 @@ export function applyMedFields(fields) {
     $("mf-started").value = fields.started_on;
     touched.push($("mf-started"));
   }
+  if (fields.intended_effect && $("mf-intended")) {
+    $("mf-intended").value = fields.intended_effect;
+    touched.push($("mf-intended"));
+  }
+  if (fields.change_note && $("mf-change-note")) {
+    $("mf-change-note").value = fields.change_note;
+    touched.push($("mf-change-note"));
+  }
   if (fields.notes) {
     $("mf-notes").value = fields.notes;
     touched.push($("mf-notes"));
@@ -225,9 +233,16 @@ export function applyInterventionFields(fields) {
     touched.push($("if-lag"));
   }
   const days = fields.trial_days || fields.duration_days;
-  if (days && !$("if-days-wrap").hidden) {
-    $("if-days").value = String(Math.max(5, Math.min(90, Number(days) || 14)));
+  if (days && $("if-days")) {
+    $("if-days").value = String(Math.max(3, Math.min(180, Number(days) || 14)));
     touched.push($("if-days"));
+  }
+  if (fields.baseline_days && $("if-baseline-days")) {
+    const bVal = String(fields.baseline_days);
+    if ($("if-baseline-days").querySelector(`option[value="${bVal}"]`)) {
+      $("if-baseline-days").value = bVal;
+      touched.push($("if-baseline-days"));
+    }
   }
   if (fields.hypothesis) {
     $("if-hyp").value = fields.hypothesis;
@@ -425,7 +440,12 @@ export function openEditInterventionDialog(iv) {
   $("if-auto").value = iv.auto_detect_rule || "";
   if ($("if-lag")) $("if-lag").value = String(Number(iv.outcome_lag_days || 0) >= 1 ? 1 : 0);
   $("if-days").value = iv.planned_days || 14;
-  $("if-days-wrap").hidden = true;
+  $("if-days-wrap").hidden = false;
+  if ($("if-start-date")) $("if-start-date").value = String(iv.start_date || localIsoDate()).slice(0, 10);
+  if ($("if-baseline-days")) {
+    const bd = String(iv.baseline_days || 14);
+    $("if-baseline-days").value = $("if-baseline-days").querySelector(`option[value="${bd}"]`) ? bd : "14";
+  }
   $("if-hyp").value = iv.hypothesis || "";
   $("if-proven").value = iv.proven_effect_summary || "";
   $("if-outcome").value = iv.outcome_notes || "";
@@ -502,6 +522,8 @@ export function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "",
   $("if-auto").value = finalAuto;
   if ($("if-lag")) $("if-lag").value = String(finalLag);
   $("if-days").value = String(parsed?.duration_days || 14);
+  if ($("if-start-date")) $("if-start-date").value = localIsoDate();
+  if ($("if-baseline-days")) $("if-baseline-days").value = "14";
   $("if-hyp").value = hypothesis || "";
   const prefilled = Boolean(rawText || title);
   entryAutofillControllers.intervention?.reset({
@@ -520,6 +542,7 @@ export function openEditMedDialog(med) {
   $("med-dialog-title").textContent = "Edit Medication / Supplement";
   setButtonText($("mf-submit-btn"), "Save Changes");
   $("mf-id").value = med.id;
+  state.editingMedOrigDose = String(med.dose || "").trim();
   $("mf-name").value = med.name || "";
   $("mf-kind").value = med.kind || "medication";
   $("mf-dose").value = med.dose || "";
@@ -529,6 +552,10 @@ export function openEditMedDialog(med) {
   $("mf-started").value = med.started_on || localIsoDate();
   $("mf-ended").value = med.ended_on || "";
   $("mf-ended-wrap").hidden = false;
+  if ($("mf-dose-effective")) $("mf-dose-effective").value = localIsoDate();
+  if ($("mf-dose-effective-wrap")) $("mf-dose-effective-wrap").hidden = true;
+  if ($("mf-intended")) $("mf-intended").value = med.intended_effect || "";
+  if ($("mf-change-note")) $("mf-change-note").value = med.change_note || "";
   $("mf-notes").value = med.notes || "";
   entryAutofillControllers.med?.reset({ mode: "manual" });
   openDialog($("med-dialog"));

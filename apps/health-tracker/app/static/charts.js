@@ -4,6 +4,20 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // Single module-level active-chart tracker so chart re-renders never leak document listeners
 // and focusing/hovering Chart B always dismisses a pinned tooltip on Chart A cleanly.
 let _activeChart = null;
+/** @type {Map<Element, { stage: Element, syncGuide: (dateStr: string) => void }>} */
+const _mountedStages = new Map();
+
+export function syncChartsScrubDate(dateStr) {
+  const target = String(dateStr || "").slice(0, 10);
+  for (const [container, entry] of _mountedStages.entries()) {
+    if (!container.isConnected || !entry.stage.isConnected) {
+      _mountedStages.delete(container);
+      continue;
+    }
+    entry.syncGuide(target);
+  }
+}
+
 if (typeof document !== "undefined") {
   document.addEventListener("pointerdown", (ev) => {
     if (_activeChart && !_activeChart.stage.contains(ev.target)) {
@@ -127,6 +141,41 @@ function drawMarkers(svg, dates, markersByDate, xForIdx, padT, plotH) {
   }
 }
 
+function drawPhaseHighlight(svg, dates, highlightRange, xForIdx, padT, plotH) {
+  if (!Array.isArray(highlightRange) || highlightRange.length < 2 || !dates.length) return;
+  const [rawStart, rawEnd] = highlightRange;
+  const startStr = String(rawStart || "").slice(0, 10);
+  const endStr = String(rawEnd || "").slice(0, 10);
+  if (!startStr || !endStr || startStr > endStr) return;
+
+  let startIdx = -1;
+  let endIdx = -1;
+  for (let i = 0; i < dates.length; i += 1) {
+    if (dates[i] >= startStr && dates[i] <= endStr) {
+      if (startIdx === -1) startIdx = i;
+      endIdx = i;
+    }
+  }
+  if (startIdx === -1 || endIdx === -1) return;
+  const x1 = xForIdx(startIdx);
+  const x2 = xForIdx(endIdx);
+  const step = dates.length > 1 ? Math.abs(xForIdx(1) - xForIdx(0)) : 18;
+  const rectX = startIdx === endIdx ? Math.max(0, x1 - step / 2) : x1;
+  const rectW = Math.max(4, startIdx === endIdx ? step : x2 - x1);
+  svg.append(
+    svgEl("rect", {
+      x: rectX.toFixed(1),
+      y: padT.toFixed(1),
+      width: rectW.toFixed(1),
+      height: plotH.toFixed(1),
+      rx: 2,
+      fill: "var(--accent)",
+      opacity: "0.11",
+      class: "chart-phase-shade",
+    }),
+  );
+}
+
 function attachInteractiveStage({
   container,
   svg,
@@ -142,6 +191,8 @@ function attachInteractiveStage({
   targetLine,
   unit,
   buildRowsForIdx,
+  scrubDate = "",
+  onScrub = null,
 }) {
   const stage = document.createElement("div");
   stage.className = "chart-stage";
@@ -163,12 +214,39 @@ function attachInteractiveStage({
 
   let pinnedIdx = -1;
 
-  const hideTooltip = () => {
+  const syncGuide = (ds) => {
+    if (!ds) {
+      if (pinnedIdx === -1 && tooltip.hidden) {
+        guideLine.setAttribute("visibility", "hidden");
+      }
+      return;
+    }
+    const idx = dates.indexOf(ds);
+    if (idx === -1) {
+      if (pinnedIdx === -1 && tooltip.hidden) {
+        guideLine.setAttribute("visibility", "hidden");
+      }
+      return;
+    }
+    const x = xForIdx(idx);
+    guideLine.setAttribute("x1", x.toFixed(1));
+    guideLine.setAttribute("x2", x.toFixed(1));
+    guideLine.setAttribute("visibility", "visible");
+  };
+
+  if (scrubDate) {
+    syncGuide(String(scrubDate).slice(0, 10));
+  }
+
+  const hideTooltip = ({ clearScrub = true } = {}) => {
     pinnedIdx = -1;
     tooltip.hidden = true;
     guideLine.setAttribute("visibility", "hidden");
     if (_activeChart?.stage === stage) {
       _activeChart = null;
+    }
+    if (clearScrub && typeof onScrub === "function") {
+      onScrub("", { pinned: false });
     }
   };
 
@@ -176,7 +254,7 @@ function attachInteractiveStage({
     const ds = dates[idx];
     if (!ds) return;
     if (_activeChart && _activeChart.stage !== stage) {
-      _activeChart.hide();
+      _activeChart.hide({ clearScrub: false });
     }
     if (pin) pinnedIdx = idx;
 
@@ -184,6 +262,9 @@ function attachInteractiveStage({
     guideLine.setAttribute("x1", x.toFixed(1));
     guideLine.setAttribute("x2", x.toFixed(1));
     guideLine.setAttribute("visibility", "visible");
+    if (typeof onScrub === "function") {
+      onScrub(ds, { pinned: pin });
+    }
 
     const rows = buildRowsForIdx(idx);
     const dayMarkers = markersByDate.get(ds) || [];
@@ -348,16 +429,20 @@ function attachInteractiveStage({
   });
 
   if (_activeChart && container.contains(_activeChart.stage)) {
-    _activeChart.hide();
+    _activeChart.hide({ clearScrub: false });
   }
   stage.append(svg, tooltip);
   container.replaceChildren(stage);
+  _mountedStages.set(container, { stage, syncGuide });
 }
 
 export function renderLineChart(container, series, config) {
   const {
     lines = [],
     markers = [],
+    highlightRange = null,
+    scrubDate = "",
+    onScrub = null,
     targetLine = null,
     unit = "",
     emptyText = "Not enough data yet.",
@@ -433,6 +518,8 @@ export function renderLineChart(container, series, config) {
     role: "img",
     "aria-label": config.ariaLabel || "Trend chart",
   });
+
+  drawPhaseHighlight(svg, dates, highlightRange, xForIdx, padT, plotH);
 
   // Grid lines (use exact 5 integer ticks for 1-5 rating scales, else 4 ticks)
   const leftUnit = hasLeft ? unit : (lines.find((l) => l.axis === "right")?.unit || unit);
@@ -577,6 +664,8 @@ export function renderLineChart(container, series, config) {
     markersByDate,
     targetLine: hasLeft ? targetLine : null,
     unit,
+    scrubDate,
+    onScrub,
     buildRowsForIdx: (idx) => {
       const pt = series[idx];
       const rows = [];
@@ -600,6 +689,9 @@ export function renderBarChart(container, series, config) {
     label = "",
     color = "var(--accent)",
     markers = [],
+    highlightRange = null,
+    scrubDate = "",
+    onScrub = null,
     targetLine = null,
     unit = "",
     emptyText = "Not enough data yet.",
@@ -633,6 +725,8 @@ export function renderBarChart(container, series, config) {
     role: "img",
     "aria-label": config.ariaLabel || "Bar chart",
   });
+
+  drawPhaseHighlight(svg, dates, highlightRange, xForIdx, padT, plotH);
 
   for (let t = 0; t <= 3; t += 1) {
     const frac = t / 3;
@@ -721,6 +815,8 @@ export function renderBarChart(container, series, config) {
     markersByDate,
     targetLine,
     unit,
+    scrubDate,
+    onScrub,
     buildRowsForIdx: (idx) => {
       const v = Number(series[idx]?.[key] || 0);
       if (v <= 0) return [];

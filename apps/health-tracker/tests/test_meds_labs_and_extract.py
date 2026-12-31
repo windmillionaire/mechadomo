@@ -710,3 +710,106 @@ def test_phase6_pii_gating_digital_pdf_scrub_and_ext_rejection(tmp_path: Path) -
         # Usage was recorded (180 tokens >= 150 app_monthly_token_limit) -> next call blocked with 429 even for admin!
         second = q_client.post("/api/meds/extract", data={"text": "Magnesium 200mg bedtime"})
         assert second.status_code == 429
+
+
+def test_health1_supplement_trial_ledger_dose_history_and_bridge_compat(tmp_path: Path) -> None:
+    """HEALTH-1: intended_effect, append-only dose-change ledger, GET /api/meds merge, and /internal/context compatibility."""
+    from dataclasses import replace
+
+    cfg = replace(make_settings(tmp_path), internal_context_token="test-bridge-token")
+    app = create_health_app(cfg, runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    # 1. Create supplement with intended_effect -> initial dose_history row auto-seeded
+    r_create = client.post(
+        "/api/meds",
+        json={
+            "name": "Magnesium Glycinate",
+            "kind": "supplement",
+            "dose": "200 mg",
+            "schedule_slot": "bedtime",
+            "started_on": "2026-02-01",
+            "intended_effect": "Reduce middle-of-night awakenings and lengthen sleep",
+            "notes": "30 min before bed",
+        },
+    )
+    assert r_create.status_code == 200, r_create.text
+    med = r_create.json()
+    assert med["intended_effect"] == "Reduce middle-of-night awakenings and lengthen sleep"
+    assert len(med["dose_history"]) == 1
+    assert med["dose_history"][0]["dose"] == "200 mg"
+    assert med["dose_history"][0]["effective_on"] == "2026-02-01"
+
+    # 2. Record titration step via POST /api/meds/{med_id}/dose-change
+    r_step = client.post(
+        f"/api/meds/{med['id']}/dose-change",
+        json={
+            "dose": "400 mg",
+            "effective_on": "2026-02-20",
+            "change_reason": "Increased after 3 weeks for deeper sleep",
+        },
+    )
+    assert r_step.status_code == 200, r_step.text
+    step_body = r_step.json()
+    assert step_body["ok"] is True
+    assert step_body["step"]["dose"] == "400 mg"
+    updated = step_body["med"]
+    assert updated["dose"] == "400 mg"
+    assert updated["change_note"] == "Increased after 3 weeks for deeper sleep"
+    assert [s["dose"] for s in updated["dose_history"]] == ["200 mg", "400 mg"]
+    assert [s["effective_on"] for s in updated["dose_history"]] == ["2026-02-01", "2026-02-20"]
+
+    # 3. PATCH /api/meds/{med_id} with dose change + dose_effective_on appends another titration step
+    r_patch = client.patch(
+        f"/api/meds/{med['id']}",
+        json={
+            "dose": "300 mg",
+            "dose_effective_on": "2026-03-01",
+            "change_note": "Stepped down slightly",
+        },
+    )
+    assert r_patch.status_code == 200, r_patch.text
+    patched = r_patch.json()
+    assert [s["dose"] for s in patched["dose_history"]] == ["200 mg", "400 mg", "300 mg"]
+
+    # 4. GET /api/meds merges dose_history onto each med row without needing a separate endpoint
+    meds_list = client.get("/api/meds").json()["meds"]
+    assert len(meds_list) == 1
+    assert len(meds_list[0]["dose_history"]) == 3
+
+    # 5. Missing med returns 404 cleanly
+    assert (
+        client.post(
+            "/api/meds/med_missing/dose-change",
+            json={"dose": "10 mg", "effective_on": "2026-03-01"},
+        ).status_code
+        == 404
+    )
+
+    # 6. CRITICAL BRIDGE INVARIANT: GET /internal/context stays 100% backward-compatible (intended_effect strictly additive)
+    ctx_res = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert ctx_res.status_code == 200
+    ctx_meds = ctx_res.json()["data"]["med_regimen"]
+    assert len(ctx_meds) == 1
+    assert ctx_meds[0] == {
+        "name": "Magnesium Glycinate",
+        "kind": "supplement",
+        "dose": "300 mg",
+        "schedule_slot": "bedtime",
+        "notes": "30 min before bed",
+        "intended_effect": "Reduce middle-of-night awakenings and lengthen sleep",
+    }
+
+    # 7. Workspace snapshot exports dose_history in meds_and_labs.json
+    from app.routes.deps import export_user_workspace
+
+    uid = app.state.db.get_user_by_email("admin@example.com")["id"]
+    ws_dir, _ = export_user_workspace(app.state.db, cfg, uid, tz_name="UTC")
+    meds_json = json.loads((ws_dir / "meds_and_labs.json").read_text(encoding="utf-8"))
+    assert len(meds_json["regimen"][0]["dose_history"]) == 3
+    assert len(meds_json["dose_history"]) == 3

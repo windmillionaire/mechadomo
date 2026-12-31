@@ -112,6 +112,7 @@ class MedCreateRequest(BaseModel):
     active: bool = True
     started_on: str = ""
     ended_on: str = ""
+    intended_effect: str = ""
     change_note: str = ""
     notes: str = ""
 
@@ -125,8 +126,16 @@ class MedUpdateRequest(BaseModel):
     active: bool | None = None
     started_on: str | None = None
     ended_on: str | None = None
+    intended_effect: str | None = None
     change_note: str | None = None
     notes: str | None = None
+    dose_effective_on: str | None = None
+
+
+class MedDoseChangeRequest(BaseModel):
+    dose: str = Field(..., min_length=1, max_length=80)
+    effective_on: str = ""
+    change_reason: str = Field(default="", max_length=300)
 
 
 class MedStackLogRequest(BaseModel):
@@ -188,6 +197,8 @@ class InterventionCreateRequest(BaseModel):
     baseline_days: int = Field(default=14, ge=5, le=60)
     proven_effect_summary: str = ""
     outcome_notes: str = ""
+    regimen_id: str | None = None
+    target_biomarker: str = ""
 
 
 class InterventionUpdateRequest(BaseModel):
@@ -201,8 +212,12 @@ class InterventionUpdateRequest(BaseModel):
     outcome_lag_days: int | None = Field(default=None, ge=0, le=3)
     start_date: str | None = None
     planned_end_date: str | None = None
+    duration_days: int | None = Field(default=None, ge=3, le=180)
+    baseline_days: int | None = Field(default=None, ge=5, le=60)
     proven_effect_summary: str | None = None
     outcome_notes: str | None = None
+    regimen_id: str | None = None
+    target_biomarker: str | None = None
 
 
 class ProtocolCreateRequest(BaseModel):

@@ -39,6 +39,9 @@ VALID_TARGET_METRICS: frozenset[str] = frozenset(
     {
         "sleep_hours",
         "sleep_quality",
+        "awakenings",
+        "hrv_ms",
+        "resting_hr",
         "bp_systolic",
         "bp_diastolic",
         "weight_lb",
@@ -46,11 +49,21 @@ VALID_TARGET_METRICS: frozenset[str] = frozenset(
         "mood",
         "stress",
         "active_min",
+        "symptom_count",
         "glucose_mg_dl",
     }
 )
 LOWER_IS_BETTER_METRICS: frozenset[str] = frozenset(
-    {"bp_systolic", "bp_diastolic", "weight_lb", "stress", "glucose_mg_dl"}
+    {
+        "awakenings",
+        "resting_hr",
+        "bp_systolic",
+        "bp_diastolic",
+        "weight_lb",
+        "stress",
+        "symptom_count",
+        "glucose_mg_dl",
+    }
 )
 VALID_AUTO_DETECT_RULES: frozenset[str] = frozenset(
     {
@@ -193,6 +206,9 @@ INTERVENTION_RESPONSE_SCHEMA: dict[str, Any] = {
             "enum": [
                 "sleep_hours",
                 "sleep_quality",
+                "awakenings",
+                "hrv_ms",
+                "resting_hr",
                 "bp_systolic",
                 "bp_diastolic",
                 "weight_lb",
@@ -200,6 +216,7 @@ INTERVENTION_RESPONSE_SCHEMA: dict[str, Any] = {
                 "mood",
                 "stress",
                 "active_min",
+                "symptom_count",
                 "glucose_mg_dl",
             ],
             "description": "Primary health metric this intervention targets.",

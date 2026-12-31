@@ -1,10 +1,10 @@
 /* Health Tracker — Medications, Labs Table & Health Profile View */
 
-import { makeUiIcon, showToast, tbIcon } from "toolbox-ui";
+import { disableAutofill, makeUiIcon, showToast, tbIcon } from "toolbox-ui";
 import { renderMiniSparkline } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
-import { $, localIsoDate, setText } from "../dom.js";
+import { $, addIsoDays, localIsoDate, setText } from "../dom.js";
 import {
   currentProfile,
   formatLabFlagLabel,
@@ -12,9 +12,10 @@ import {
   formatWeight,
   formatWeightDelta,
   getLabFlagToneClass,
+  inferOutcomeLagDaysClient,
 } from "../format.js";
 import { openEditLabDialog, openEditMedDialog } from "../modals/editors.js";
-import { CM_PER_IN, LB_PER_KG, pendingDeletes, state } from "../state.js";
+import { CM_PER_IN, LB_PER_KG, LOWER_IS_BETTER_METRICS, METRIC_LABELS, pendingDeletes, state } from "../state.js";
 
 export function buildLabRangeBar(lb) {
   const rawVal = lb?.value_num;
@@ -121,6 +122,72 @@ export function askAdvisorAboutLab(biomarker, draws) {
   openAdvisorWithPrompt(
     `Analyze my "${biomarker}" lab history (${summaryLines}). How does it trend relative to optimal/reference ranges, what lifestyle levers in my logs relate to it, and what should I ask my doctor?`,
   );
+}
+
+function fmtShortMonthDay(iso) {
+  const s = String(iso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function diffIsoDays(startIso, endIso) {
+  const a = String(startIso || "").slice(0, 10);
+  const b = String(endIso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a) || !/^\d{4}-\d{2}-\d{2}$/.test(b)) return null;
+  const [ay, am, ad] = a.split("-").map(Number);
+  const [by, bm, bd] = b.split("-").map(Number);
+  const diff = Math.round((new Date(by, bm - 1, bd).getTime() - new Date(ay, am - 1, ad).getTime()) / 86400000);
+  return Number.isFinite(diff) ? Math.max(0, diff) : null;
+}
+
+export function computeLabIntervalChanges(olderDate, newerDate, meds = [], interventions = []) {
+  const start = String(olderDate || "").slice(0, 10);
+  const end = String(newerDate || "").slice(0, 10);
+  if (!start || !end || start >= end) return [];
+  /** @type {string[]} */
+  const events = [];
+
+  for (const m of meds || []) {
+    const mName = String(m.name || "").trim();
+    if (!mName) continue;
+    const mStart = String(m.started_on || "").slice(0, 10);
+    const mEnd = String(m.ended_on || "").slice(0, 10);
+    const steps = [...(m.dose_history || [])].sort((a, b) =>
+      String(a.effective_on || "").localeCompare(String(b.effective_on || "")),
+    );
+    const parts = [];
+    if (mStart && mStart > start && mStart <= end) {
+      const initDose = steps[0]?.dose || m.dose || "";
+      parts.push(`started ${fmtShortMonthDay(mStart)}${initDose ? ` (${initDose})` : ""}`);
+    }
+    for (let idx = 1; idx < steps.length; idx += 1) {
+      const st = steps[idx];
+      const eff = String(st.effective_on || "").slice(0, 10);
+      if (eff && eff > start && eff <= end) {
+        parts.push(`adjusted ${fmtShortMonthDay(eff)} (${st.dose || "new dose"})`);
+      }
+    }
+    if (!m.active && mEnd && mEnd > start && mEnd <= end) {
+      parts.push(`stopped ${fmtShortMonthDay(mEnd)}`);
+    }
+    if (parts.length) {
+      events.push(`${mName} ${parts.join(" → ")}`);
+    }
+  }
+
+  for (const iv of interventions || []) {
+    const st = String(iv.status || "");
+    if (!["testing", "playbook", "archived"].includes(st)) continue;
+    const ivStart = String(iv.start_date || "").slice(0, 10);
+    const gradDt = String(iv.graduated_at || "").slice(0, 10);
+    if (ivStart && ivStart > start && ivStart <= end) {
+      events.push(`${iv.title} started ${fmtShortMonthDay(ivStart)}`);
+    } else if (st === "playbook" && gradDt && gradDt > start && gradDt <= end) {
+      events.push(`${iv.title} graduated ${fmtShortMonthDay(gradDt)}`);
+    }
+  }
+  return events;
 }
 
 export function renderLabsTable() {
@@ -468,6 +535,28 @@ export function renderLabsTable() {
 
         itemRow.append(left, makeLabActionWrap(d, draws));
         histBox.append(itemRow);
+
+        if (prev && d.test_date && prev.test_date && prev.test_date < d.test_date) {
+          const intervalEvents = computeLabIntervalChanges(
+            prev.test_date,
+            d.test_date,
+            state.meds,
+            state.dashboard?.interventions || [],
+          );
+          const spanDays = diffIsoDays(prev.test_date, d.test_date);
+          const chip = document.createElement("div");
+          chip.className = "lab-interval-chip";
+          const spanBadge = document.createElement("span");
+          spanBadge.className = `pill num${intervalEvents.length ? " pill-accent" : ""}`;
+          spanBadge.textContent = `${fmtShortMonthDay(prev.test_date)} → ${fmtShortMonthDay(d.test_date)}${spanDays != null ? ` (${spanDays}d)` : ""}`;
+          const desc = document.createElement("span");
+          desc.className = intervalEvents.length ? "lab-interval-text" : "muted lab-interval-text";
+          desc.textContent = intervalEvents.length
+            ? intervalEvents.slice(0, 4).join(" · ")
+            : "No regimen or habit changes logged during this interval";
+          chip.append(spanBadge, desc);
+          histBox.append(chip);
+        }
       }
 
       hCell.append(histBox);
@@ -573,49 +662,236 @@ export function computeMedAdherence30d(med, medEvents) {
   };
 }
 
+function buildPrePostLabBar(labOutcome) {
+  if (!labOutcome) return null;
+  const preVal = labOutcome.pre_draw?.value_num;
+  const postVal = labOutcome.post_draw?.value_num;
+  const hasLow = labOutcome.ref_low !== null && labOutcome.ref_low !== undefined && !Number.isNaN(Number(labOutcome.ref_low));
+  const hasHigh = labOutcome.ref_high !== null && labOutcome.ref_high !== undefined && !Number.isNaN(Number(labOutcome.ref_high));
+  if (preVal == null && postVal == null) return null;
+  const nums = [preVal, postVal, hasLow ? Number(labOutcome.ref_low) : null, hasHigh ? Number(labOutcome.ref_high) : null].filter(
+    (x) => x !== null && x !== undefined && !Number.isNaN(Number(x)),
+  );
+  if (!nums.length) return null;
+  let minV = Math.min(...nums);
+  let maxV = Math.max(...nums);
+  const pad = maxV > minV ? (maxV - minV) * 0.2 : 10;
+  minV -= pad;
+  maxV += pad;
+  const span = Math.max(0.001, maxV - minV);
+  const pct = (v) => Math.max(4, Math.min(96, ((Number(v) - minV) / span) * 100));
+
+  const track = document.createElement("div");
+  track.className = "ledger-lab-track";
+  track.setAttribute("role", "img");
+  track.setAttribute("aria-label", `${labOutcome.biomarker} pre and post draw position relative to reference range`);
+
+  if (hasLow || hasHigh) {
+    const zStart = hasLow ? pct(labOutcome.ref_low) : 0;
+    const zEnd = hasHigh ? pct(labOutcome.ref_high) : 100;
+    const zone = document.createElement("span");
+    zone.className = "ledger-lab-zone";
+    zone.style.left = `${zStart.toFixed(1)}%`;
+    zone.style.width = `${Math.max(4, zEnd - zStart).toFixed(1)}%`;
+    track.append(zone);
+  }
+  if (preVal != null) {
+    const prevDot = document.createElement("span");
+    prevDot.className = "ledger-lab-dot-prev";
+    prevDot.style.left = `${pct(preVal).toFixed(1)}%`;
+    prevDot.title = `Pre-start draw: ${labOutcome.pre_draw.value_text}${labOutcome.unit ? ` ${labOutcome.unit}` : ""} (${labOutcome.pre_draw.test_date})`;
+    track.append(prevDot);
+  }
+  if (postVal != null) {
+    const nowDot = document.createElement("span");
+    nowDot.className = `ledger-lab-dot-now${labOutcome.improving === false ? " is-warn" : ""}`;
+    nowDot.style.left = `${pct(postVal).toFixed(1)}%`;
+    nowDot.title = `Latest draw: ${labOutcome.post_draw.value_text}${labOutcome.unit ? ` ${labOutcome.unit}` : ""} (${labOutcome.post_draw.test_date})`;
+    track.append(nowDot);
+  }
+  return track;
+}
+
+function verdictMetaForTrial(trial) {
+  if (!trial) return null;
+  if (trial.lab_outcome) {
+    const lo = trial.lab_outcome;
+    if (lo.status === "target_reached") return { label: "Target Reached", cls: "pill-ok" };
+    if (lo.status === "improving") return { label: "Improving", cls: "pill-ok" };
+    if (lo.status === "no_clear_change") return { label: "No clear change", cls: "pill-warn" };
+    return { label: "Pending draw", cls: "pill-accent" };
+  }
+  if (trial.status === "archived") {
+    return { label: "No clear change · Stopped", cls: "pill-warn" };
+  }
+  if (trial.status === "playbook") {
+    return { label: "Proven", cls: "pill-ok" };
+  }
+  if (trial.trial_verdict === "helping") return { label: "Helping", cls: "pill-ok" };
+  if (trial.trial_verdict === "no_clear_change") return { label: "No clear change", cls: "pill-warn" };
+  return {
+    label: `Too early · Day ${trial.days_active || 1}/${trial.planned_days || 14}`,
+    cls: "pill-warn",
+  };
+}
+
+function formatTrialMetricVal(val, unit = "") {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+  const u = String(unit || "");
+  if (!u) return String(val);
+  return u.startsWith("/") ? `${val}${u}` : `${val} ${u}`;
+}
+
 export function renderMedsLabsProfile(prof) {
   const medsEl = $("meds-list");
   medsEl.replaceChildren();
   const visibleMeds = state.meds.filter((m) => !pendingDeletes.has(`med:${m.id}`));
-  if (!visibleMeds.length) {
+
+  // Map linked trials by regimen_id (prefer testing/playbook over archived)
+  const trialsByRegimen = new Map();
+  const statusRank = { testing: 0, playbook: 1, idea: 2, paused: 3, archived: 4 };
+  for (const iv of state.dashboard?.interventions || []) {
+    const rid = String(iv.regimen_id || "").trim();
+    if (!rid) continue;
+    const prev = trialsByRegimen.get(rid);
+    if (!prev || (statusRank[iv.status] ?? 9) < (statusRank[prev.status] ?? 9)) {
+      trialsByRegimen.set(rid, iv);
+    }
+  }
+
+  // Update filter chip counts
+  const activeMedsAll = visibleMeds.filter((m) => m.active);
+  const counts = {
+    all: activeMedsAll.length,
+    supplement: activeMedsAll.filter((m) => m.kind === "supplement").length,
+    medication: activeMedsAll.filter((m) => m.kind !== "supplement").length,
+    trials: activeMedsAll.filter((m) => trialsByRegimen.has(m.id)).length,
+    stopped: visibleMeds.filter((m) => !m.active).length,
+  };
+  const filterLabels = {
+    all: "Active",
+    supplement: "Supplements",
+    medication: "Medications",
+    trials: "Linked Trials",
+    stopped: "Stopped",
+  };
+  const filterBar = $("meds-kind-filters");
+  if (filterBar) {
+    for (const btn of filterBar.querySelectorAll("button[data-med-filter]")) {
+      const k = btn.dataset.medFilter || "all";
+      btn.setAttribute("aria-pressed", String(state.medsFilter === k));
+      const span = btn.querySelector("span") || btn;
+      span.textContent = `${filterLabels[k] || k} (${counts[k] ?? 0})`;
+    }
+  }
+
+  const filteredMeds = visibleMeds.filter((m) => {
+    if (state.medsFilter === "stopped") return !m.active;
+    if (!m.active) return false;
+    if (state.medsFilter === "supplement") return m.kind === "supplement";
+    if (state.medsFilter === "medication") return m.kind !== "supplement";
+    if (state.medsFilter === "trials") return trialsByRegimen.has(m.id);
+    return true;
+  });
+
+  if (!filteredMeds.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No medications or supplements recorded.";
+    p.textContent = visibleMeds.length
+      ? "No medications or supplements match this filter."
+      : "No medications or supplements recorded.";
     medsEl.append(p);
   }
-  for (const m of visibleMeds) {
-    const row = document.createElement("div");
-    row.className = "med-row";
+
+  // Unique existing lab biomarkers for Track as Trial selector
+  const labBiomarkers = [...new Set(state.labs.map((lb) => String(lb.biomarker || "").trim()).filter(Boolean))].sort(
+    (a, b) => a.localeCompare(b),
+  );
+
+  for (const m of filteredMeds) {
+    const linkedTrial = trialsByRegimen.get(m.id) || null;
+    const isFormDose = state.medInlineForm.id === m.id && state.medInlineForm.kind === "dose";
+    const isFormTrial = state.medInlineForm.id === m.id && state.medInlineForm.kind === "trial";
+
+    const card = document.createElement("article");
+    card.className = `med-row ledger-item${linkedTrial && m.active ? " is-trial" : ""}${!m.active ? " is-stopped" : ""}`;
+
     const top = document.createElement("div");
     top.className = "row-between";
+
     const left = document.createElement("div");
-    const nameRow = document.createElement("div");
-    nameRow.className = "row-inline";
+    left.className = "row-inline";
     const name = document.createElement("strong");
-    name.textContent = `${m.name} ${m.dose}`.trim();
-    nameRow.append(name);
+    name.className = "ledger-med-name";
+    name.textContent = m.name;
+    left.append(name);
+
+    if (m.dose) {
+      const doseTag = document.createElement("span");
+      doseTag.className = "med-dose-tag num";
+      doseTag.textContent = m.dose;
+      left.append(doseTag);
+    }
+
+    const kindLabel = m.kind === "supplement" ? "Supplement" : "Medication";
+    const schedLabel = formatMedScheduleLabel(m.schedule_slot, m.schedule_day);
+    const slotBadge = document.createElement("span");
+    slotBadge.className = "pill";
+    slotBadge.textContent = `${kindLabel} · ${schedLabel}`;
+    left.append(slotBadge);
+
     if (m.active) {
       const adh = computeMedAdherence30d(m, state.medEvents);
       const adhPill = document.createElement("span");
       adhPill.className = `pill med-adherence-badge num${adh.cls ? ` ${adh.cls}` : ""}`;
       adhPill.textContent = adh.text;
-      nameRow.append(adhPill);
+      left.append(adhPill);
     } else {
       const stoppedPill = document.createElement("span");
       stoppedPill.className = "pill";
-      stoppedPill.textContent = "Stopped";
-      nameRow.append(stoppedPill);
+      stoppedPill.textContent = m.ended_on ? `Stopped ${m.ended_on}` : "Stopped";
+      left.append(stoppedPill);
     }
-    const meta = document.createElement("div");
-    meta.className = "muted";
-    meta.style.fontSize = "0.8rem";
-    const kindLabel = m.kind === "supplement" ? "Supplement" : "Medication";
-    const schedLabel = formatMedScheduleLabel(m.schedule_slot, m.schedule_day);
-    meta.textContent = `${kindLabel} · ${schedLabel} · Started ${m.started_on}${m.ended_on ? ` · Ended ${m.ended_on}` : ""}`;
-    left.append(nameRow, meta);
+
+    const vMeta = verdictMetaForTrial(linkedTrial);
+    if (vMeta) {
+      const vPill = document.createElement("span");
+      vPill.className = `pill ${vMeta.cls}`;
+      const vDot = document.createElement("span");
+      vDot.className = "badge-dot";
+      vDot.setAttribute("aria-hidden", "true");
+      const vLbl = document.createElement("span");
+      vLbl.textContent = vMeta.label;
+      vPill.append(vDot, vLbl);
+      left.append(vPill);
+    }
 
     const actions = document.createElement("div");
     actions.className = "row-inline";
+    if (m.active) {
+      const doseBtn = document.createElement("button");
+      doseBtn.type = "button";
+      doseBtn.className = "btn btn-sm";
+      doseBtn.textContent = isFormDose ? "Close" : "Log Dose Change";
+      doseBtn.addEventListener("click", () => {
+        state.medInlineForm = isFormDose ? { id: null, kind: null } : { id: m.id, kind: "dose" };
+        renderMedsLabsProfile(currentProfile());
+      });
+      actions.append(doseBtn);
+
+      if (!linkedTrial || linkedTrial.status === "archived") {
+        const trialBtn = document.createElement("button");
+        trialBtn.type = "button";
+        trialBtn.className = "btn btn-ghost btn-sm";
+        trialBtn.textContent = isFormTrial ? "Cancel" : "Track as Trial";
+        trialBtn.addEventListener("click", () => {
+          state.medInlineForm = isFormTrial ? { id: null, kind: null } : { id: m.id, kind: "trial" };
+          renderMedsLabsProfile(currentProfile());
+        });
+        actions.append(trialBtn);
+      }
+    }
+
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "btn btn-ghost btn-sm";
@@ -624,7 +900,7 @@ export function renderMedsLabsProfile(prof) {
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = "btn btn-sm";
+    toggleBtn.className = "btn btn-ghost btn-sm";
     toggleBtn.textContent = m.active ? "Stop" : "Reactivate";
     toggleBtn.addEventListener("click", async () => {
       try {
@@ -638,6 +914,7 @@ export function renderMedsLabsProfile(prof) {
         showToast(`Could not update medication: ${err.message}`, { tone: "danger" });
       }
     });
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn btn-ghost btn-sm text-danger";
@@ -663,8 +940,441 @@ export function renderMedsLabsProfile(prof) {
     });
     actions.append(editBtn, toggleBtn, delBtn);
     top.append(left, actions);
-    row.append(top);
-    medsEl.append(row);
+    card.append(top);
+
+    // Intended effect & dosing notes
+    if ((m.intended_effect || "").trim()) {
+      const intentEl = document.createElement("div");
+      intentEl.className = "intent-strip";
+      const lbl = document.createElement("span");
+      lbl.className = "intent-label";
+      lbl.textContent = "Intended effect";
+      const txt = document.createElement("span");
+      txt.textContent = m.intended_effect.trim();
+      intentEl.append(lbl, txt);
+      card.append(intentEl);
+    }
+    if ((m.notes || "").trim()) {
+      const notesEl = document.createElement("div");
+      notesEl.className = "muted tiny ledger-notes-line";
+      notesEl.textContent = m.notes.trim();
+      card.append(notesEl);
+    }
+
+    // Append-only Dose History strip
+    const steps =
+      Array.isArray(m.dose_history) && m.dose_history.length
+        ? m.dose_history
+        : m.started_on
+          ? [{ effective_on: m.started_on, dose: m.dose || "Active", change_reason: m.change_note || "" }]
+          : [];
+    if (steps.length) {
+      const hist = document.createElement("div");
+      hist.className = "dose-history num";
+      steps.forEach((step, idx) => {
+        if (idx > 0) {
+          const arr = document.createElement("span");
+          arr.className = "dose-arrow";
+          arr.setAttribute("aria-hidden", "true");
+          arr.append(tbIcon("arrow-right", "sm"));
+          hist.append(arr);
+        }
+        const stEl = document.createElement("span");
+        stEl.className = `dose-step${idx === steps.length - 1 ? " is-current" : ""}`;
+        stEl.textContent = `${fmtShortMonthDay(step.effective_on)}: ${step.dose || "Started"}`;
+        hist.append(stEl);
+      });
+      if (!m.active && m.ended_on) {
+        const arr = document.createElement("span");
+        arr.className = "dose-arrow";
+        arr.setAttribute("aria-hidden", "true");
+        arr.append(tbIcon("arrow-right", "sm"));
+        const stopStep = document.createElement("span");
+        stopStep.className = "dose-step";
+        stopStep.textContent = `${fmtShortMonthDay(m.ended_on)}: Stopped`;
+        hist.append(arr, stopStep);
+      }
+      const latestNote = (steps[steps.length - 1]?.change_reason || m.change_note || "").trim();
+      if (latestNote) {
+        const nl = document.createElement("div");
+        nl.className = "dose-note-line";
+        nl.textContent = `Change note: ${latestNote}`;
+        hist.append(nl);
+      }
+      card.append(hist);
+    }
+
+    // Inline Log Dose Change drawer
+    if (isFormDose) {
+      const form = document.createElement("form");
+      form.className = "inline-drawer-form";
+      form.setAttribute("autocomplete", "off");
+
+      const makeField = (labelText, id, inputEl) => {
+        const wrap = document.createElement("div");
+        wrap.className = "field";
+        const lbl = document.createElement("label");
+        lbl.htmlFor = id;
+        lbl.textContent = labelText;
+        inputEl.id = id;
+        wrap.append(lbl, inputEl);
+        return wrap;
+      };
+
+      const doseIn = document.createElement("input");
+      doseIn.type = "text";
+      doseIn.name = "dose";
+      doseIn.required = true;
+      doseIn.placeholder = "e.g. 400 mg";
+      doseIn.value = m.dose || "";
+      disableAutofill(doseIn);
+
+      const dateIn = document.createElement("input");
+      dateIn.type = "date";
+      dateIn.name = "effective_on";
+      dateIn.required = true;
+      dateIn.value = localIsoDate();
+      disableAutofill(dateIn);
+
+      const noteIn = document.createElement("input");
+      noteIn.type = "text";
+      noteIn.name = "change_reason";
+      noteIn.placeholder = "Reason for dose step";
+      disableAutofill(noteIn);
+
+      const foot = document.createElement("div");
+      foot.className = "form-actions";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        state.medInlineForm = { id: null, kind: null };
+        renderMedsLabsProfile(currentProfile());
+      });
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "btn btn-primary btn-sm";
+      saveBtn.textContent = "Record Titration Step";
+      foot.append(cancelBtn, saveBtn);
+
+      form.append(
+        makeField("New Dose", `nd-${m.id}`, doseIn),
+        makeField("Effective Date", `dt-${m.id}`, dateIn),
+        makeField("Change Note", `nt-${m.id}`, noteIn),
+        foot,
+      );
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nextDose = doseIn.value.trim();
+        if (!nextDose) return;
+        saveBtn.disabled = true;
+        try {
+          await apiJson(`/api/meds/${m.id}/dose-change`, {
+            method: "POST",
+            body: JSON.stringify({
+              dose: nextDose,
+              effective_on: dateIn.value.trim() || localIsoDate(),
+              change_reason: noteIn.value.trim(),
+            }),
+          });
+          state.medInlineForm = { id: null, kind: null };
+          showToast(`Logged dose change for ${m.name} (${nextDose})`, { tone: "ok" });
+          await loadAllData();
+        } catch (err) {
+          saveBtn.disabled = false;
+          showToast(`Could not record dose change: ${err.message}`, { tone: "danger" });
+        }
+      });
+      card.append(form);
+    }
+
+    // Inline Track as Trial drawer
+    if (isFormTrial) {
+      const form = document.createElement("form");
+      form.className = "inline-drawer-form";
+      form.setAttribute("autocomplete", "off");
+
+      const makeField = (labelText, id, inputEl) => {
+        const wrap = document.createElement("div");
+        wrap.className = "field";
+        const lbl = document.createElement("label");
+        lbl.htmlFor = id;
+        lbl.textContent = labelText;
+        inputEl.id = id;
+        wrap.append(lbl, inputEl);
+        return wrap;
+      };
+
+      const targetSel = document.createElement("select");
+      targetSel.name = "target";
+      targetSel.setAttribute("autocomplete", "off");
+      targetSel.setAttribute("data-1p-ignore", "true");
+      const dailyGroup = document.createElement("optgroup");
+      dailyGroup.label = "Daily Vitals & Recovery";
+      for (const [k, label] of Object.entries(METRIC_LABELS)) {
+        if (k === "glucose_mg_dl") continue;
+        const opt = document.createElement("option");
+        opt.value = `metric:${k}`;
+        opt.textContent = `${label} (${LOWER_IS_BETTER_METRICS.has(k) ? "lower" : "higher"})`;
+        dailyGroup.append(opt);
+      }
+      targetSel.append(dailyGroup);
+      if (labBiomarkers.length) {
+        const labGroup = document.createElement("optgroup");
+        labGroup.label = "Lab Biomarkers";
+        for (const bio of labBiomarkers) {
+          const opt = document.createElement("option");
+          opt.value = `lab:${bio}`;
+          opt.textContent = `Lab: ${bio}`;
+          labGroup.append(opt);
+        }
+        targetSel.append(labGroup);
+      }
+
+      const daysSel = document.createElement("select");
+      daysSel.name = "duration_days";
+      daysSel.setAttribute("autocomplete", "off");
+      daysSel.setAttribute("data-1p-ignore", "true");
+      for (const dOpt of [14, 21, 30, 90]) {
+        const opt = document.createElement("option");
+        opt.value = String(dOpt);
+        opt.textContent = `${dOpt} days`;
+        daysSel.append(opt);
+      }
+
+      const intentIn = document.createElement("input");
+      intentIn.type = "text";
+      intentIn.name = "intended_effect";
+      intentIn.placeholder = "What should improve?";
+      intentIn.value = m.intended_effect || "";
+      disableAutofill(intentIn);
+
+      const foot = document.createElement("div");
+      foot.className = "form-actions";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        state.medInlineForm = { id: null, kind: null };
+        renderMedsLabsProfile(currentProfile());
+      });
+      const startBtn = document.createElement("button");
+      startBtn.type = "submit";
+      startBtn.className = "btn btn-primary btn-sm";
+      startBtn.textContent = "Link & Start Trial";
+      foot.append(cancelBtn, startBtn);
+
+      form.append(
+        makeField("Target Outcome", `tm-${m.id}`, targetSel),
+        makeField("Trial Window", `td-${m.id}`, daysSel),
+        makeField("Intended Effect", `th-${m.id}`, intentIn),
+        foot,
+      );
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        startBtn.disabled = true;
+        const rawTarget = targetSel.value;
+        const isLab = rawTarget.startsWith("lab:");
+        const metricKey = isLab ? "sleep_hours" : rawTarget.replace(/^metric:/, "");
+        const bioName = isLab ? rawTarget.replace(/^lab:/, "") : "";
+        const durationDays = Number(daysSel.value) || 14;
+        const intentTxt = intentIn.value.trim();
+        const isLowerBio = /\b(ldl|a1c|hba1c|glucose|triglyceride|apob|crp|hs-crp|cortisol|insulin)\b/i.test(bioName);
+        const dir = isLab ? (isLowerBio ? "lower" : "higher") : LOWER_IS_BETTER_METRICS.has(metricKey) ? "lower" : "higher";
+        const startDt = m.started_on || localIsoDate();
+        const lag = isLab
+          ? 0
+          : inferOutcomeLagDaysClient({
+              target_metric: metricKey,
+              title: `${m.name} ${m.schedule_slot}`,
+              rule_text: `Take ${m.name} ${m.dose} (${m.schedule_slot})`,
+              hypothesis: intentTxt,
+            });
+        try {
+          if (intentTxt && intentTxt !== (m.intended_effect || "").trim()) {
+            await apiJson(`/api/meds/${m.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ intended_effect: intentTxt }),
+            });
+          }
+          await apiJson("/api/interventions", {
+            method: "POST",
+            body: JSON.stringify({
+              title: `${m.name} ${m.dose || ""}`.trim(),
+              rule_text: `Take ${m.name}${m.dose ? ` ${m.dose}` : ""} (${schedLabel})`,
+              hypothesis: intentTxt || `Track effect of ${m.name} on ${isLab ? bioName : METRIC_LABELS[metricKey] || metricKey}`,
+              status: "testing",
+              target_metric: metricKey,
+              target_direction: dir,
+              outcome_lag_days: lag,
+              start_date: startDt,
+              planned_end_date: addIsoDays(startDt, durationDays),
+              duration_days: durationDays,
+              regimen_id: m.id,
+              target_biomarker: bioName,
+            }),
+          });
+          state.medInlineForm = { id: null, kind: null };
+          showToast(`Linked "${m.name}" to trial`, { tone: "ok" });
+          await loadAllData();
+        } catch (err) {
+          startBtn.disabled = false;
+          showToast(`Could not link trial: ${err.message}`, { tone: "danger" });
+        }
+      });
+      card.append(form);
+    }
+
+    // 3-Cell Effect Readout Well for linked trials
+    if (linkedTrial) {
+      const grid = document.createElement("div");
+      grid.className = "effect-grid";
+      const lo = linkedTrial.lab_outcome;
+
+      if (lo) {
+        const c1 = document.createElement("div");
+        c1.className = "effect-cell";
+        const k1 = document.createElement("span");
+        k1.className = "effect-k";
+        k1.textContent = `Pre → Post · ${lo.biomarker}`;
+        const v1 = document.createElement("span");
+        v1.className = "effect-v num";
+        const preTxt = lo.pre_draw
+          ? `${lo.pre_draw.value_text}${lo.unit ? ` ${lo.unit}` : ""} (${fmtShortMonthDay(lo.pre_draw.test_date)})`
+          : "No pre-start draw";
+        const postTxt = lo.post_draw
+          ? `${lo.post_draw.value_text}${lo.unit ? ` ${lo.unit}` : ""} (${fmtShortMonthDay(lo.post_draw.test_date)})`
+          : "Awaiting follow-up";
+        v1.textContent = `${preTxt} → ${postTxt}`;
+        const s1 = document.createElement("span");
+        s1.className = "effect-sub";
+        s1.textContent = `Linked to Lab Results · ${lo.biomarker}`;
+        c1.append(k1, v1, s1);
+
+        const c2 = document.createElement("div");
+        c2.className = "effect-cell";
+        const k2 = document.createElement("span");
+        k2.className = "effect-k";
+        k2.textContent = "Observed Effect";
+        const v2 = document.createElement("span");
+        if (lo.delta !== null && lo.delta !== undefined) {
+          v2.className = `tb-delta num ${lo.improving === true ? "tb-delta-pos" : lo.improving === false ? "tb-delta-neg" : "tb-delta-flat"}`;
+          v2.textContent = `${lo.delta > 0 ? "+" : ""}${lo.delta}${lo.unit ? ` ${lo.unit}` : ""}`;
+        } else {
+          v2.className = "effect-v";
+          v2.textContent = "Pending draw";
+        }
+        const s2 = document.createElement("span");
+        s2.className = "effect-sub";
+        s2.textContent = "Latest pre-start vs. post-start draw";
+        c2.append(k2, v2, s2);
+
+        const c3 = document.createElement("div");
+        c3.className = "effect-cell";
+        const k3 = document.createElement("span");
+        k3.className = "effect-k";
+        k3.textContent = "Reference Range";
+        const v3 = document.createElement("span");
+        v3.className = "effect-v num";
+        const hasLow = lo.ref_low !== null && lo.ref_low !== undefined;
+        const hasHigh = lo.ref_high !== null && lo.ref_high !== undefined;
+        v3.textContent =
+          hasLow && hasHigh
+            ? `${lo.ref_low}–${lo.ref_high}${lo.unit ? ` ${lo.unit}` : ""}`
+            : hasHigh
+              ? `<${lo.ref_high}${lo.unit ? ` ${lo.unit}` : ""}`
+              : hasLow
+                ? `>${lo.ref_low}${lo.unit ? ` ${lo.unit}` : ""}`
+                : "Not specified";
+        c3.append(k3, v3);
+        const bar = buildPrePostLabBar(lo);
+        if (bar) c3.append(bar);
+        grid.append(c1, c2, c3);
+      } else {
+        const lagTxt = Number(linkedTrial.outcome_lag_days || 0) >= 1 ? ` (+${linkedTrial.outcome_lag_days}d lag)` : "";
+        const c1 = document.createElement("div");
+        c1.className = "effect-cell";
+        const k1 = document.createElement("span");
+        k1.className = "effect-k";
+        k1.textContent = `${linkedTrial.metric_label}${lagTxt}`;
+        const v1 = document.createElement("span");
+        v1.className = "effect-v num";
+        const bTxt =
+          linkedTrial.baseline_avg != null
+            ? `${formatTrialMetricVal(linkedTrial.baseline_avg, linkedTrial.metric_unit)} (n=${linkedTrial.baseline_n})`
+            : "Gathering baseline";
+        const dTxt =
+          linkedTrial.during_avg != null
+            ? `${formatTrialMetricVal(linkedTrial.during_avg, linkedTrial.metric_unit)} (n=${linkedTrial.during_n})`
+            : "Gathering data";
+        v1.textContent = `${bTxt} → ${dTxt}`;
+        const s1 = document.createElement("span");
+        s1.className = "effect-sub";
+        s1.textContent = `Auto-detected from Today's ${schedLabel} med log`;
+        c1.append(k1, v1, s1);
+
+        const c2 = document.createElement("div");
+        c2.className = "effect-cell";
+        const k2 = document.createElement("span");
+        k2.className = "effect-k";
+        k2.textContent = "Observed Effect";
+        const effDelta = linkedTrial.adherent_delta ?? linkedTrial.delta;
+        const v2 = document.createElement("span");
+        if (effDelta !== null && effDelta !== undefined) {
+          const isPos = linkedTrial.improving === true;
+          const isNeg = linkedTrial.improving === false;
+          v2.className = `tb-delta num ${isPos ? "tb-delta-pos" : isNeg ? "tb-delta-neg" : "tb-delta-flat"}`;
+          v2.textContent = `${effDelta > 0 ? "+" : ""}${formatTrialMetricVal(effDelta, linkedTrial.metric_unit)}`;
+        } else {
+          v2.className = "effect-v";
+          v2.textContent = `Day ${linkedTrial.days_active || 1}/${linkedTrial.planned_days || 14}`;
+        }
+        const s2 = document.createElement("span");
+        s2.className = "effect-sub";
+        s2.textContent =
+          linkedTrial.during_n < 5 ? "Need n≥5 trial days for verdict" : "Pre-start baseline vs. active phase";
+        c2.append(k2, v2, s2);
+
+        const c3 = document.createElement("div");
+        c3.className = "effect-cell";
+        const k3 = document.createElement("span");
+        k3.className = "effect-k";
+        k3.textContent = linkedTrial.untaken_avg != null ? "Taken vs. untaken" : "7d Auto-Linked Adherence";
+        const v3 = document.createElement("span");
+        v3.className = "effect-v num";
+        if (linkedTrial.adherent_avg != null && linkedTrial.untaken_avg != null) {
+          v3.textContent = `${formatTrialMetricVal(linkedTrial.adherent_avg, linkedTrial.metric_unit)} vs ${formatTrialMetricVal(linkedTrial.untaken_avg, linkedTrial.metric_unit)}`;
+        } else {
+          v3.textContent = `${linkedTrial.adherence_7d_done}/${linkedTrial.adherence_7d_total} days`;
+        }
+        const s3 = document.createElement("span");
+        s3.className = "effect-sub num";
+        s3.textContent =
+          linkedTrial.adherent_n && linkedTrial.untaken_n
+            ? `n=${linkedTrial.adherent_n} taken · n=${linkedTrial.untaken_n} missed`
+            : "Synced automatically from Today";
+        c3.append(k3, v3, s3);
+
+        if (Array.isArray(linkedTrial.recent_dots) && linkedTrial.recent_dots.length) {
+          const dotsRow = document.createElement("div");
+          dotsRow.className = "ledger-dots-row";
+          dotsRow.title = "Last 7 days auto-filled from med log";
+          for (const dot of linkedTrial.recent_dots) {
+            const sq = document.createElement("span");
+            sq.className = `ledger-dot-sq is-${dot.status || "none"}`;
+            sq.title = `${dot.date}: ${dot.status || "not logged"}`;
+            dotsRow.append(sq);
+          }
+          c3.append(dotsRow);
+        }
+        grid.append(c1, c2, c3);
+      }
+      card.append(grid);
+    }
+
+    medsEl.append(card);
   }
 
   renderLabsTable();
@@ -727,7 +1437,7 @@ export function renderDoctorSummary(doc) {
 
   // 1. Header strip (window + profile metadata)
   const head = document.createElement("div");
-  head.className = "doctor-brief-head";
+  head.className = "doctor-brief-head tb-print-header";
   const hTitle = document.createElement("div");
   hTitle.className = "doctor-brief-title";
   const hStrong = document.createElement("strong");
@@ -772,7 +1482,7 @@ export function renderDoctorSummary(doc) {
 
   const makeKpi = ({ label, value, badge, lines }) => {
     const card = document.createElement("div");
-    card.className = "doctor-kpi-card";
+    card.className = "doctor-kpi-card tb-print-keep";
     const lbl = document.createElement("div");
     lbl.className = "kpi-label";
     lbl.textContent = label;
@@ -891,7 +1601,7 @@ export function renderDoctorSummary(doc) {
   // Helper for clean section blocks
   const makeSection = (titleText) => {
     const sec = document.createElement("section");
-    sec.className = "doctor-section";
+    sec.className = "doctor-section tb-print-keep";
     const h = document.createElement("h4");
     h.className = "doctor-section-title";
     h.textContent = titleText;
@@ -943,10 +1653,12 @@ export function renderDoctorSummary(doc) {
       const strong = document.createElement("strong");
       strong.textContent = m.name;
       tdName.append(strong);
-      if (m.started_on) {
+      if (m.started_on || m.intended_effect) {
         const st = document.createElement("div");
         st.className = "muted tiny";
-        st.textContent = `Since ${m.started_on}`;
+        st.textContent = [m.started_on ? `Since ${m.started_on}` : "", m.intended_effect || ""]
+          .filter(Boolean)
+          .join(" · ");
         tdName.append(st);
       }
       const tdDose = document.createElement("td");
@@ -974,6 +1686,29 @@ export function renderDoctorSummary(doc) {
     medSec.append(p);
   }
   host.append(medSec);
+
+  // 4b. Recent Regimen & Trial Changes (within selected window)
+  const changes = doc.recent_changes || [];
+  if (changes.length) {
+    const chgSec = makeSection("Recent Regimen & Trial Changes");
+    const ul = document.createElement("ul");
+    ul.className = "doctor-changes-list num";
+    for (const ch of changes.slice(0, 12)) {
+      const li = document.createElement("li");
+      li.className = "doctor-change-row";
+      const dtSpan = document.createElement("span");
+      dtSpan.className = "doctor-change-date";
+      dtSpan.textContent = ch.date || "";
+      const txtWrap = document.createElement("span");
+      const titleStrong = document.createElement("strong");
+      titleStrong.textContent = ch.title || "";
+      txtWrap.append(titleStrong, document.createTextNode(ch.detail ? ` — ${ch.detail}` : ""));
+      li.append(dtSpan, txtWrap);
+      ul.append(li);
+    }
+    chgSec.append(ul);
+    host.append(chgSec);
+  }
 
   // 5. Symptoms (only if logged in window)
   const syms = doc.symptoms || [];

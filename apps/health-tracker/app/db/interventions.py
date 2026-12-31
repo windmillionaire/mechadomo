@@ -51,6 +51,9 @@ class InterventionsMixin(BaseDatabase):
             )
         else:
             outcome_lag_days = max(0, min(3, int(raw_lag)))
+        regimen_id_raw = str(data.get("regimen_id") or "").strip()
+        regimen_id = regimen_id_raw if regimen_id_raw else None
+        target_biomarker = str(data.get("target_biomarker") or "").strip()[:120]
         with self.connect() as conn:
             conn.execute(
                 """
@@ -58,8 +61,9 @@ class InterventionsMixin(BaseDatabase):
                     id, user_id, title, rule_text, hypothesis, status,
                     target_metric, target_direction, auto_detect_rule, outcome_lag_days,
                     start_date, planned_end_date, graduated_at, archived_at,
-                    baseline_days, proven_effect_summary, outcome_notes, is_sample, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    baseline_days, proven_effect_summary, outcome_notes,
+                    regimen_id, target_biomarker, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     iid,
@@ -76,9 +80,11 @@ class InterventionsMixin(BaseDatabase):
                     planned_end,
                     graduated_at,
                     archived_at,
-                    int(data.get("baseline_days") or 14),
+                    max(5, min(60, int(data.get("baseline_days") or 14))),
                     str(data.get("proven_effect_summary") or "")[:300],
                     str(data.get("outcome_notes") or "")[:1200],
+                    regimen_id,
+                    target_biomarker,
                     1 if data.get("is_sample") else 0,
                     now,
                     now,
@@ -139,6 +145,8 @@ class InterventionsMixin(BaseDatabase):
             "baseline_days",
             "proven_effect_summary",
             "outcome_notes",
+            "regimen_id",
+            "target_biomarker",
         }
         now = utc_now()
         data = dict(updates)
@@ -150,6 +158,13 @@ class InterventionsMixin(BaseDatabase):
                 data.pop("status", None)
         if "outcome_lag_days" in data and data["outcome_lag_days"] is not None:
             data["outcome_lag_days"] = max(0, min(3, int(data["outcome_lag_days"])))
+        if "baseline_days" in data and data["baseline_days"] is not None:
+            data["baseline_days"] = max(5, min(60, int(data["baseline_days"])))
+        if "regimen_id" in data:
+            raw_rid = str(data["regimen_id"] or "").strip()
+            data["regimen_id"] = raw_rid if raw_rid else None
+        if "target_biomarker" in data:
+            data["target_biomarker"] = str(data["target_biomarker"] or "").strip()[:120]
         if data.get("status") == "playbook" and "graduated_at" not in data:
             data["graduated_at"] = now
         if data.get("status") == "archived" and "archived_at" not in data:

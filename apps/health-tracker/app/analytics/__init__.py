@@ -6,6 +6,7 @@ from app.analytics.dashboard import build_doctor_summary, compute_dashboard
 from app.analytics.interventions import (
     compute_correlations,
     compute_timeline_markers,
+    compute_timeline_spans,
     evaluate_interventions,
 )
 from app.analytics.nudges import build_evening_push_rundown, compute_routine_and_nudges
@@ -30,6 +31,7 @@ __all__ = [
     "compute_dashboard",
     "compute_routine_and_nudges",
     "compute_timeline_markers",
+    "compute_timeline_spans",
     "evaluate_interventions",
     "find_urgent_bp_alert",
 ]

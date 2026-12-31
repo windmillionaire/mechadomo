@@ -298,7 +298,13 @@ export function inferOutcomeLagDaysClient({
 } = {}) {
   const m = String(target_metric || "").trim().toLowerCase();
   const r = String(auto_detect_rule || "").trim().toLowerCase();
-  if (m === "sleep_hours" || m === "sleep_quality") {
+  if (
+    m === "sleep_hours" ||
+    m === "sleep_quality" ||
+    m === "awakenings" ||
+    m === "hrv_ms" ||
+    m === "resting_hr"
+  ) {
     if (SLEEP_LAG_AUTO_RULES.has(r)) return 1;
     if (
       /\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|caffeine|coffee|dinner|wind[- ]?down|brain\s*dump)\b/i.test(
@@ -316,21 +322,41 @@ export function inferOutcomeLagDaysClient({
 
 export function formatHabitTimingLine(iv) {
   const rule = String(iv?.auto_detect_rule || "").trim();
-  const autoPart =
-    rule && Object.hasOwn(AUTO_RULE_LABELS, rule)
+  const hasLinkedMed = Boolean(iv?.regimen_id);
+  const slotLabel = iv?.linked_med_slot ? formatMedScheduleLabel(iv.linked_med_slot) : "";
+  const autoPart = hasLinkedMed
+    ? `Auto: Today's ${slotLabel ? `${slotLabel} ` : ""}med log`
+    : rule && Object.hasOwn(AUTO_RULE_LABELS, rule)
       ? `Auto: ${AUTO_RULE_LABELS[rule]}`
       : "Manual check-off";
+  if (iv?.target_biomarker) {
+    return `${autoPart} · Linked to Lab Results (${iv.target_biomarker})`;
+  }
   const lag = Number(iv?.outcome_lag_days || 0);
   const metric = String(iv?.target_metric || "").toLowerCase();
   let timingPart = "Same-day metric";
   if (lag >= 1) {
-    if (metric === "sleep_hours" || metric === "sleep_quality") {
+    if (
+      metric === "sleep_hours" ||
+      metric === "sleep_quality" ||
+      metric === "awakenings" ||
+      metric === "hrv_ms" ||
+      metric === "resting_hr"
+    ) {
       const textBlob = `${iv?.title || ""} ${iv?.rule_text || ""} ${rule}`;
       const isEvening =
         /\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|dinner|wind[- ]?down|brain\s*dump|no_alcohol|dinner_before_1930)\b/i.test(
           textBlob,
         );
-      timingPart = `${isEvening ? "Tonight" : "Today"} → tomorrow's sleep (+${lag}d lag)`;
+      const metricWord =
+        metric === "awakenings"
+          ? "awakenings"
+          : metric === "hrv_ms"
+            ? "HRV"
+            : metric === "resting_hr"
+              ? "resting HR"
+              : "sleep";
+      timingPart = `${isEvening ? "Tonight" : "Today"} → tomorrow's ${metricWord} (+${lag}d lag)`;
     } else if (metric === "bp_systolic" || metric === "bp_diastolic") {
       timingPart = `Today → next-morning BP (+${lag}d lag)`;
     } else {
@@ -535,6 +561,10 @@ export function parseInterventionQuickFill(rawText) {
   const pickMetric = (txt) => {
     const t = txt.toLowerCase();
     if (/\b(glucose|blood\s+sugar|glycemic|a1c|cgm)\b/.test(t)) return "glucose_mg_dl";
+    if (/\b(awakenings?|wake\s*ups?|3\s*am|middle\s+of\s+(?:the\s+)?night)\b/.test(t)) return "awakenings";
+    if (/\bhrv\b/.test(t)) return "hrv_ms";
+    if (/\b(resting\s+hr|resting\s+heart|rhr)\b/.test(t)) return "resting_hr";
+    if (/\b(symptoms?|headaches?|reflux|migraine)\b/.test(t)) return "symptom_count";
     if (/\b(sleep\s+quality|deep\s+sleep|restful)\b/.test(t)) return "sleep_quality";
     if (/\b(sleep|insomnia|rem)\b/.test(t)) return "sleep_hours";
     if (/\bdiastolic\b/.test(t)) return "bp_diastolic";

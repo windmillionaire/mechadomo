@@ -56,6 +56,7 @@ def internal_health_context(
             "dose": str(m.get("dose") or "").strip(),
             "schedule_slot": str(m.get("schedule_slot") or "morning").strip(),
             "notes": str(m.get("notes") or "").strip(),
+            "intended_effect": str(m.get("intended_effect") or "").strip(),
         }
         for m in db.list_meds(user["id"])
         if m.get("active") and str(m.get("name") or "").strip()

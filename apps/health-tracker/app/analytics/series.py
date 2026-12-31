@@ -9,6 +9,9 @@ from typing import Any
 METRIC_META: dict[str, dict[str, Any]] = {
     "sleep_hours": {"label": "Sleep Duration", "unit": "hrs", "good_dir": "higher", "digits": 2},
     "sleep_quality": {"label": "Sleep Quality", "unit": "/5", "good_dir": "higher", "digits": 2},
+    "awakenings": {"label": "Night Awakenings", "unit": "/night", "good_dir": "lower", "digits": 1},
+    "hrv_ms": {"label": "Overnight HRV", "unit": "ms", "good_dir": "higher", "digits": 1},
+    "resting_hr": {"label": "Resting HR", "unit": "bpm", "good_dir": "lower", "digits": 1},
     "bp_systolic": {"label": "Systolic BP", "unit": "mmHg", "good_dir": "lower", "digits": 1},
     "bp_diastolic": {"label": "Diastolic BP", "unit": "mmHg", "good_dir": "lower", "digits": 1},
     "weight_lb": {"label": "Weight", "unit": "lb", "good_dir": "lower", "digits": 1},
@@ -16,7 +19,8 @@ METRIC_META: dict[str, dict[str, Any]] = {
     "mood": {"label": "Mood", "unit": "/5", "good_dir": "higher", "digits": 2},
     "stress": {"label": "Stress", "unit": "/5", "good_dir": "lower", "digits": 2},
     "active_min": {"label": "Active Minutes", "unit": "min", "good_dir": "higher", "digits": 0},
-    "glucose_mg_dl": {"label": "Blood Glucose", "unit": "mg/dL", "good_dir": "lower", "digits": 0},
+    "symptom_count": {"label": "Daily Symptoms", "unit": "/day", "good_dir": "lower", "digits": 1},
+    "glucose_mg_dl": {"label": "Blood Glucose", "unit": "mg/dL", "good_dir": "lower", "digits": 0, "unpopulated": True},
 }
 
 def _avg(vals: list[float]) -> float | None:

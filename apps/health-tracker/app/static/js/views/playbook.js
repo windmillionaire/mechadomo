@@ -1,12 +1,32 @@
 /* Health Tracker — Playbook Tab (Proven Habits, Experiments, Ideas & Protocols) */
 
-import { renderMarkdown, showToast, tbIcon } from "toolbox-ui";
+import { disableAutofill, renderMarkdown, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
 import { $, addIsoDays, localIsoDate } from "../dom.js";
 import { formatHabitTimingLine, formatStatusLabel } from "../format.js";
 import { openEditInterventionDialog, openEditProtocolDialog } from "../modals/editors.js";
 import { METRIC_LABELS, pendingDeletes, state } from "../state.js";
 import { buildDots7d, buildTodayStatusBadge, renderDailyPlaybook, toggleInterventionToday } from "./today.js";
+
+function fmtValWithUnit(val, unit = "") {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+  const u = String(unit || "");
+  if (!u) return String(val);
+  return u.startsWith("/") ? `${val}${u}` : `${val} ${u}`;
+}
+
+function deltaToneClass(delta, direction) {
+  if (delta === null || delta === undefined || Number(delta) === 0) return "tb-delta-flat";
+  const favorable = direction === "lower" ? Number(delta) < 0 : Number(delta) > 0;
+  return favorable ? "tb-delta-pos" : "tb-delta-neg";
+}
+
+function signalBadgeMeta(conf) {
+  if (conf === "strong") return { text: "Strong Signal", cls: "pill-ok" };
+  if (conf === "moderate") return { text: "Moderate Signal", cls: "pill-accent" };
+  if (conf === "emerging") return { text: "Emerging Signal", cls: "pill-warn" };
+  return null;
+}
 
 export function renderPlaybookTab(interventions, protocols = state.protocols || []) {
   const activeEl = $("playbook-active-list");
@@ -128,8 +148,10 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
     testEl.append(p);
   }
   for (const iv of testing) {
-    const card = document.createElement("div");
-    card.className = "exp-card";
+    const windowComplete = Number(iv.days_active || 0) >= Number(iv.planned_days || 14);
+    const isArchiving = state.playbookArchiveOpenId === iv.id;
+    const card = document.createElement("article");
+    card.className = `exp-card exp-verdict-card${windowComplete ? " is-window-complete" : ""}`;
 
     const top = document.createElement("div");
     top.className = "row-between";
@@ -139,28 +161,77 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
     const h = document.createElement("strong");
     h.textContent = iv.title;
     titleRow.append(h);
+
+    const dayPill = document.createElement("span");
+    dayPill.className = `pill num ${windowComplete ? "pill-ok" : ""}`;
+    dayPill.textContent = windowComplete
+      ? `Window Complete · Day ${iv.days_active}/${iv.planned_days}`
+      : `Day ${iv.days_active}/${iv.planned_days}`;
+    titleRow.append(dayPill);
+
+    const sigMeta = signalBadgeMeta(iv.signal_confidence);
+    if (sigMeta) {
+      const sigPill = document.createElement("span");
+      sigPill.className = `pill ${sigMeta.cls}`;
+      sigPill.textContent = sigMeta.text;
+      titleRow.append(sigPill);
+    }
+
     const stBadge = buildTodayStatusBadge(iv);
     if (stBadge) titleRow.append(stBadge);
+
     const sub = document.createElement("div");
     sub.className = "muted";
     sub.style.fontSize = "0.84rem";
-    sub.textContent = `${iv.rule_text} · Day ${iv.days_active}/${iv.planned_days} (started ${iv.start_date})`;
+    sub.textContent = `${iv.rule_text} · Started ${iv.start_date}`;
     const timing = document.createElement("div");
     timing.className = "habit-timing-line";
     timing.textContent = formatHabitTimingLine(iv);
     left.append(titleRow, sub, timing);
 
     const actions = document.createElement("div");
-    actions.className = "row-inline";
-    const gradBtn = document.createElement("button");
-    gradBtn.type = "button";
-    gradBtn.className = "btn btn-ok btn-sm";
-    gradBtn.textContent = "Keep as Habit";
-    gradBtn.addEventListener("click", async () => {
+    actions.className = "row-inline exp-head-controls";
+
+    // Inline baseline window switcher (7d | 14d | 30d) for non-lab trials
+    if (!iv.lab_outcome) {
+      const baseSeg = document.createElement("div");
+      baseSeg.className = "tb-segmented exp-baseline-seg";
+      baseSeg.setAttribute("role", "group");
+      baseSeg.setAttribute("aria-label", `Baseline window for ${iv.title}`);
+      const curBase = Number(iv.baseline_days || 14);
+      for (const bd of [7, 14, 30]) {
+        const bBtn = document.createElement("button");
+        bBtn.type = "button";
+        bBtn.setAttribute("aria-pressed", String(curBase === bd));
+        const bSpan = document.createElement("span");
+        bSpan.textContent = `${bd}d`;
+        bBtn.append(bSpan);
+        bBtn.title = `Compare against ${bd}-day pre-start baseline`;
+        bBtn.addEventListener("click", async () => {
+          if (curBase === bd) return;
+          try {
+            await apiJson(`/api/interventions/${iv.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ baseline_days: bd }),
+            });
+            await loadAllData();
+          } catch (err) {
+            showToast(`Could not update baseline window: ${err.message}`, { tone: "danger" });
+          }
+        });
+        baseSeg.append(bBtn);
+      }
+      actions.append(baseSeg);
+    }
+
+    const graduateTrial = async () => {
       try {
-        const deltaStr =
-          iv.delta !== null && iv.delta !== undefined
-            ? `${iv.delta > 0 ? "+" : ""}${iv.delta} ${iv.metric_unit} ${iv.metric_label} vs. baseline`
+        const effDelta = iv.adherent_delta ?? iv.delta;
+        const nSuffix = iv.adherent_n ? ` on compliant days (n=${iv.adherent_n})` : "";
+        const deltaStr = iv.lab_outcome?.delta != null
+          ? `${iv.lab_outcome.delta > 0 ? "+" : ""}${iv.lab_outcome.delta}${iv.lab_outcome.unit ? ` ${iv.lab_outcome.unit}` : ""} ${iv.lab_outcome.biomarker}`
+          : effDelta !== null && effDelta !== undefined
+            ? `${effDelta > 0 ? "+" : ""}${fmtValWithUnit(effDelta, iv.metric_unit)} ${iv.metric_label}${nSuffix}`
             : "Graduated from trial";
         await apiJson(`/api/interventions/${iv.id}/graduate`, {
           method: "POST",
@@ -171,7 +242,22 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
       } catch (err) {
         showToast(`Could not graduate experiment: ${err.message}`, { tone: "danger" });
       }
-    });
+    };
+
+    const extendTrial = async () => {
+      try {
+        const baseEnd = iv.planned_end_date && iv.planned_end_date >= localIsoDate() ? iv.planned_end_date : localIsoDate();
+        const nextEnd = addIsoDays(baseEnd, 14);
+        await apiJson(`/api/interventions/${iv.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ planned_end_date: nextEnd }),
+        });
+        showToast(`Extended "${iv.title}" +14 days (through ${nextEnd})`, { tone: "ok" });
+        await loadAllData();
+      } catch (err) {
+        showToast(`Could not extend experiment: ${err.message}`, { tone: "danger" });
+      }
+    };
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
@@ -179,45 +265,253 @@ export function renderPlaybookTab(interventions, protocols = state.protocols || 
     editBtn.textContent = "Edit";
     editBtn.addEventListener("click", () => openEditInterventionDialog(iv));
 
-    const archBtn = document.createElement("button");
-    archBtn.type = "button";
-    archBtn.className = "btn btn-ghost btn-sm text-danger";
-    archBtn.textContent = "Archive (Didn't Help)";
-    archBtn.addEventListener("click", async () => {
-      try {
-        await apiJson(`/api/interventions/${iv.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ status: "archived", outcome_notes: "Archived after trial — did not show enough benefit." }),
-        });
-        showToast(`Archived "${iv.title}"`, { tone: "info" });
-        await loadAllData();
-      } catch (err) {
-        showToast(`Could not archive experiment: ${err.message}`, { tone: "danger" });
-      }
-    });
-    actions.append(gradBtn, editBtn, archBtn);
-    top.append(left, actions);
+    if (!windowComplete) {
+      const gradBtn = document.createElement("button");
+      gradBtn.type = "button";
+      gradBtn.className = "btn btn-ok btn-sm";
+      gradBtn.textContent = "Keep as Habit";
+      gradBtn.addEventListener("click", graduateTrial);
 
+      const archBtn = document.createElement("button");
+      archBtn.type = "button";
+      archBtn.className = "btn btn-ghost btn-sm text-danger";
+      archBtn.textContent = isArchiving ? "Cancel" : "Archive";
+      archBtn.addEventListener("click", () => {
+        state.playbookArchiveOpenId = isArchiving ? "" : iv.id;
+        renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
+      });
+      actions.append(gradBtn, editBtn, archBtn);
+    } else {
+      actions.append(editBtn);
+    }
+    top.append(left, actions);
+    card.append(top);
+
+    // Hypothesis callout
+    if ((iv.hypothesis || "").trim()) {
+      const hypBox = document.createElement("div");
+      hypBox.className = "exp-hyp-box";
+      const hypLbl = document.createElement("strong");
+      hypLbl.textContent = "Hypothesis";
+      const hypTxt = document.createElement("span");
+      hypTxt.textContent = iv.hypothesis.trim();
+      hypBox.append(hypLbl, hypTxt);
+      card.append(hypBox);
+    }
+
+    // 3-Cell Adherence-Stratified Split Grid (or Pre/Post Lab Bloodwork comparison)
+    const splitGrid = document.createElement("div");
+    splitGrid.className = "exp-split-grid num";
+    const lo = iv.lab_outcome;
+    if (lo) {
+      const makeCell = (kText, vText, deltaInfo, subText, highlight = false) => {
+        const cell = document.createElement("div");
+        cell.className = `exp-split-cell${highlight ? " is-highlight" : ""}`;
+        const k = document.createElement("span");
+        k.className = "exp-split-k";
+        k.textContent = kText;
+        const v = document.createElement("span");
+        v.className = "exp-split-val";
+        v.textContent = vText;
+        cell.append(k, v);
+        if (deltaInfo) {
+          const dEl = document.createElement("span");
+          dEl.className = `tb-delta ${deltaInfo.cls}`;
+          dEl.textContent = deltaInfo.text;
+          cell.append(dEl);
+        }
+        const s = document.createElement("span");
+        s.className = "exp-split-sub";
+        s.textContent = subText;
+        cell.append(s);
+        return cell;
+      };
+      splitGrid.append(
+        makeCell(
+          `Pre-Start · ${lo.biomarker}`,
+          lo.pre_draw ? `${lo.pre_draw.value_text}${lo.unit ? ` ${lo.unit}` : ""}` : "—",
+          null,
+          lo.pre_draw ? `Draw ${lo.pre_draw.test_date}` : "No pre-start draw logged",
+        ),
+        makeCell(
+          "Latest Post-Start",
+          lo.post_draw ? `${lo.post_draw.value_text}${lo.unit ? ` ${lo.unit}` : ""}` : "Pending",
+          lo.delta != null
+            ? {
+                text: `${lo.delta > 0 ? "+" : ""}${lo.delta}${lo.unit ? ` ${lo.unit}` : ""}`,
+                cls: lo.improving === true ? "tb-delta-pos" : lo.improving === false ? "tb-delta-neg" : "tb-delta-flat",
+              }
+            : null,
+          lo.post_draw ? `Draw ${lo.post_draw.test_date}` : "Add follow-up lab in Medical",
+          lo.improving === true,
+        ),
+        makeCell(
+          "Adherence",
+          `${iv.adherence_30d_done}/${iv.adherence_30d_total}d`,
+          null,
+          `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total} · Streak ${iv.streak_days}d`,
+        ),
+      );
+    } else {
+      const targetDir = iv.target_direction || "higher";
+      const makeCell = (kText, val, delta, subText, highlight = false) => {
+        const cell = document.createElement("div");
+        cell.className = `exp-split-cell${highlight ? " is-highlight" : ""}`;
+        const k = document.createElement("span");
+        k.className = "exp-split-k";
+        k.textContent = kText;
+        const v = document.createElement("span");
+        v.className = "exp-split-val";
+        v.textContent = fmtValWithUnit(val, iv.metric_unit);
+        cell.append(k, v);
+        if (delta !== null && delta !== undefined) {
+          const dEl = document.createElement("span");
+          dEl.className = `tb-delta ${deltaToneClass(delta, targetDir)}`;
+          dEl.textContent = `${delta > 0 ? "+" : ""}${fmtValWithUnit(delta, iv.metric_unit)} vs. baseline`;
+          cell.append(dEl);
+        }
+        const s = document.createElement("span");
+        s.className = "exp-split-sub";
+        s.textContent = subText;
+        cell.append(s);
+        return cell;
+      };
+
+      const missedN = Math.max(0, Number(iv.during_n || 0) - Number(iv.adherent_n || 0));
+      const allSub = iv.during_n
+        ? `n=${iv.during_n} days${missedN > 0 ? ` (incl. ${missedN} missed)` : ""}`
+        : "Gathering trial days";
+      const compSubParts = [];
+      if (iv.adherent_n) compSubParts.push(`n=${iv.adherent_n} compliant days`);
+      else compSubParts.push("Check off days to split");
+      if (iv.welch_t != null) compSubParts.push(`Welch t = ${iv.welch_t}`);
+
+      const compHighlight =
+        iv.adherent_delta != null &&
+        ((targetDir === "lower" && iv.adherent_delta < 0) || (targetDir === "higher" && iv.adherent_delta > 0));
+
+      splitGrid.append(
+        makeCell(
+          `Pre-Start Baseline (${iv.baseline_days || 14}d)`,
+          iv.baseline_avg,
+          null,
+          iv.baseline_n ? `n=${iv.baseline_n} readings` : "No baseline readings yet",
+        ),
+        makeCell("All Trial Days", iv.during_avg, iv.delta, allSub),
+        makeCell("Compliant Days Only", iv.adherent_avg, iv.adherent_delta, compSubParts.join(" · "), compHighlight),
+      );
+    }
+    card.append(splitGrid);
+
+    // Window-complete Verdict Bar OR Inline Archive-with-Note Form
+    if (windowComplete || isArchiving) {
+      const verdictBar = document.createElement("div");
+      verdictBar.className = "exp-verdict-bar";
+
+      if (isArchiving) {
+        const form = document.createElement("form");
+        form.className = "exp-archive-form";
+        form.setAttribute("autocomplete", "off");
+        const noteIn = document.createElement("input");
+        noteIn.type = "text";
+        noteIn.name = "outcome_notes";
+        noteIn.required = true;
+        noteIn.maxLength = 400;
+        noteIn.placeholder = "Why archive? (saved for AI)";
+        noteIn.setAttribute("aria-label", `Outcome note for archiving ${iv.title}`);
+        disableAutofill(noteIn);
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-ghost btn-sm";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          state.playbookArchiveOpenId = "";
+          renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
+        });
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.className = "btn btn-danger-ghost btn-sm";
+        saveBtn.textContent = "Save & Archive";
+
+        form.append(noteIn, cancelBtn, saveBtn);
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const noteTxt = noteIn.value.trim();
+          if (!noteTxt) return;
+          saveBtn.disabled = true;
+          try {
+            await apiJson(`/api/interventions/${iv.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ status: "archived", outcome_notes: noteTxt }),
+            });
+            state.playbookArchiveOpenId = "";
+            showToast(`Archived "${iv.title}"`, { tone: "info" });
+            await loadAllData();
+          } catch (err) {
+            saveBtn.disabled = false;
+            showToast(`Could not archive experiment: ${err.message}`, { tone: "danger" });
+          }
+        });
+        verdictBar.append(form);
+      } else {
+        const barRow = document.createElement("div");
+        barRow.className = "row-between";
+        const barCopy = document.createElement("div");
+        const barTitle = document.createElement("strong");
+        barTitle.style.fontSize = "0.84rem";
+        barTitle.textContent = `${iv.planned_days}-day window complete — record verdict`;
+        const barSub = document.createElement("div");
+        barSub.className = "muted tiny num";
+        const effD = iv.adherent_delta ?? iv.delta;
+        const adhPct = iv.adherence_30d_total
+          ? Math.round((iv.adherence_30d_done / iv.adherence_30d_total) * 100)
+          : null;
+        const bits = [];
+        if (effD != null) bits.push(`${effD > 0 ? "+" : ""}${fmtValWithUnit(effD, iv.metric_unit)} ${iv.metric_label}`);
+        if (adhPct != null) bits.push(`${adhPct}% adherence`);
+        barSub.textContent = bits.length ? bits.join(" · ") : "Choose whether to keep, extend, or archive.";
+        barCopy.append(barTitle, barSub);
+
+        const barActs = document.createElement("div");
+        barActs.className = "row-inline";
+        const keepBtn = document.createElement("button");
+        keepBtn.type = "button";
+        keepBtn.className = "btn btn-ok btn-sm";
+        keepBtn.textContent = "Keep as Habit";
+        keepBtn.addEventListener("click", graduateTrial);
+
+        const extBtn = document.createElement("button");
+        extBtn.type = "button";
+        extBtn.className = "btn btn-sm";
+        extBtn.textContent = "Extend +14d";
+        extBtn.addEventListener("click", extendTrial);
+
+        const archNoteBtn = document.createElement("button");
+        archNoteBtn.type = "button";
+        archNoteBtn.className = "btn btn-danger-ghost btn-sm";
+        archNoteBtn.textContent = "Archive w/ Note";
+        archNoteBtn.addEventListener("click", () => {
+          state.playbookArchiveOpenId = iv.id;
+          renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
+        });
+        barActs.append(keepBtn, extBtn, archNoteBtn);
+        barRow.append(barCopy, barActs);
+        verdictBar.append(barRow);
+      }
+      card.append(verdictBar);
+    }
+
+    // 7d dots + adherence footer
     const deltaLine = document.createElement("div");
     deltaLine.className = "habit-meta-row";
-    const deltaLeft = document.createElement("div");
-    deltaLeft.className = "row-inline";
-    const deltaPill = document.createElement("span");
-    deltaPill.className = `pill pill-wrap num ${iv.improving === true ? "pill-ok" : iv.improving === false ? "pill-warn" : ""}`;
-    const lagNote = Number(iv.outcome_lag_days || 0) >= 1 ? ` · +${iv.outcome_lag_days}d lag` : "";
-    if (iv.baseline_avg !== null && iv.during_avg !== null) {
-      const sign = iv.delta > 0 ? "+" : "";
-      deltaPill.textContent = `${iv.metric_label}: Baseline ${iv.baseline_avg} → During ${iv.during_avg} ${iv.metric_unit} (${sign}${iv.delta}${lagNote})`;
-    } else {
-      deltaPill.textContent = `${iv.metric_label}: Gathering baseline & trial data${lagNote}`;
-    }
     const adhTxt = document.createElement("span");
     adhTxt.className = "muted num";
     adhTxt.style.fontSize = "0.78rem";
-    adhTxt.textContent = `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total}`;
-    deltaLeft.append(deltaPill, adhTxt);
-    deltaLine.append(deltaLeft, buildDots7d(iv.recent_dots, iv.id));
-    card.append(top, deltaLine);
+    adhTxt.textContent = `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total} · 30d: ${iv.adherence_30d_done}/${iv.adherence_30d_total} · Streak: ${iv.streak_days}d`;
+    deltaLine.append(adhTxt, buildDots7d(iv.recent_dots, iv.id));
+    card.append(deltaLine);
     testEl.append(card);
   }
 

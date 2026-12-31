@@ -931,6 +931,7 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
         "dose": "400 mg",
         "schedule_slot": "bedtime",
         "notes": "Sleep support",
+        "intended_effect": "",
     }
 
     ctx_missing = client.get(
@@ -941,3 +942,128 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
     assert ctx_missing.status_code == 200
     assert ctx_missing.json()["found"] is False
     assert ctx_missing.json()["data"]["med_regimen"] == []
+
+
+def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Path) -> None:
+    """CORE-5 + HEALTH-3 (fb_8f29176a9f1a2524): update_intervention parity across DB, registry, prompt, apply, and 10s Undo."""
+    from app.db import Database
+    from app.prompts import build_advisor_prompt
+    from app.proposals import UPDATE_INTERVENTION_ALLOWED_FIELDS, build_proposal_registry
+    from toolbox_core.testing import assert_proposal_field_contract
+
+    # 1. CORE-5 zero-drift contract check across ProposalRegistry, Database.update_intervention, and build_advisor_prompt
+    registry = build_proposal_registry()
+    prompt_text = build_advisor_prompt(
+        profile={},
+        dashboard={"today": "2026-03-15", "kpis": {}, "interventions": [], "correlations": [], "regression_alerts": []},
+        user_message="Refine my evening walk experiment.",
+    )
+    assert_proposal_field_contract(
+        registry,
+        "update_intervention",
+        db_updater=Database.update_intervention,
+        executor_fields=UPDATE_INTERVENTION_ALLOWED_FIELDS,
+        prompt_text=prompt_text,
+        ignored_db_fields=("graduated_at", "archived_at"),
+        extra_proposal_fields=("intervention_id", "duration_days"),
+    )
+
+    # 2. End-to-end advisor update_intervention apply + 10s compensating Undo covering all editable fields
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    orig = client.post(
+        "/api/interventions",
+        json={
+            "title": "Walk 20 min",
+            "rule_text": "Walk 20 min after lunch",
+            "hypothesis": "Initial hypothesis",
+            "status": "testing",
+            "target_metric": "sleep_hours",
+            "target_direction": "higher",
+            "auto_detect_rule": "walk_30m",
+            "outcome_lag_days": 0,
+            "start_date": "2026-03-01",
+            "duration_days": 14,
+            "baseline_days": 14,
+        },
+    ).json()
+    iv_id = orig["id"]
+
+    update_reply = (
+        "I refined the experiment target, duration, and rule.\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "update_intervention",
+                "title": "Refine evening walk experiment",
+                "summary": "Switch to brisk post-dinner walk targeting awakenings for 21 days",
+                "payload": {
+                    "intervention_id": iv_id,
+                    "title": "Post-dinner 30m walk",
+                    "rule_text": "Walk 30 min within 45 min after dinner",
+                    "hypothesis": "Lowers post-prandial glucose and cuts awakenings",
+                    "status": "testing",
+                    "target_metric": "awakenings",
+                    "target_direction": "lower",
+                    "auto_detect_rule": "activity_30m",
+                    "outcome_lag_days": 1,
+                    "start_date": "2026-03-05",
+                    "duration_days": 21,
+                    "baseline_days": 30,
+                    "target_biomarker": "HbA1c",
+                    "proven_effect_summary": "Preliminary -1.1 awakenings",
+                    "outcome_notes": "Refined during week 1 check-in",
+                    "unknown_ignored_field": "should_not_break",
+                },
+            }
+        )
+        + "\n```"
+    )
+    app.state.runner = FakeRunner(advisor_text=update_reply)
+    th = client.post("/api/advisor/threads", json={"title": "Refine trial"}).json()
+    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Refine my walk trial"})
+    assert chat_res.status_code == 200
+    detail = client.get(f"/api/advisor/threads/{th['id']}").json()
+    assert len(detail["proposals"]) == 1
+    prop_id = detail["proposals"][0]["id"]
+
+    ap = client.post(f"/api/advisor/proposals/{prop_id}/apply")
+    assert ap.status_code == 200, ap.text
+    after = next(i for i in client.get("/api/interventions").json()["interventions"] if i["id"] == iv_id)
+    assert after["title"] == "Post-dinner 30m walk"
+    assert after["rule_text"] == "Walk 30 min within 45 min after dinner"
+    assert after["hypothesis"] == "Lowers post-prandial glucose and cuts awakenings"
+    assert after["target_metric"] == "awakenings"
+    assert after["target_direction"] == "lower"
+    assert after["auto_detect_rule"] == "activity_30m"
+    assert after["outcome_lag_days"] == 1
+    assert after["start_date"] == "2026-03-05"
+    assert after["planned_end_date"] == "2026-03-26"
+    assert after["baseline_days"] == 30
+    assert after["target_biomarker"] == "HbA1c"
+    assert after["proven_effect_summary"] == "Preliminary -1.1 awakenings"
+    assert after["outcome_notes"] == "Refined during week 1 check-in"
+
+    # 10s compensating Undo restores every single field cleanly!
+    un = client.post(f"/api/advisor/proposals/{prop_id}/undo")
+    assert un.status_code == 200, un.text
+    reverted = next(i for i in client.get("/api/interventions").json()["interventions"] if i["id"] == iv_id)
+    for k in (
+        "title",
+        "rule_text",
+        "hypothesis",
+        "status",
+        "target_metric",
+        "target_direction",
+        "auto_detect_rule",
+        "outcome_lag_days",
+        "start_date",
+        "planned_end_date",
+        "baseline_days",
+        "target_biomarker",
+        "proven_effect_summary",
+        "outcome_notes",
+    ):
+        assert reverted[k] == orig[k], f"Field {k!r} did not revert on undo: {reverted[k]!r} != {orig[k]!r}"

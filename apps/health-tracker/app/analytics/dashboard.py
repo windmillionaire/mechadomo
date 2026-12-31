@@ -10,6 +10,7 @@ from typing import Any
 from app.analytics.interventions import (
     compute_correlations,
     compute_timeline_markers,
+    compute_timeline_spans,
     evaluate_interventions,
 )
 from app.analytics.nudges import compute_routine_and_nudges
@@ -108,9 +109,17 @@ def compute_dashboard(
 
     correlations = compute_correlations(full_series)
     eval_interventions, regression_alerts = evaluate_interventions(
-        interventions, checkins, full_series, today=ref
+        interventions,
+        checkins,
+        full_series,
+        today=ref,
+        med_events=med_events,
+        labs=labs,
+        meds=meds,
     )
-    markers = compute_timeline_markers(meds, interventions, chart_series[0]["date"] if chart_series else today_str)
+    win_start = chart_series[0]["date"] if chart_series else today_str
+    markers = compute_timeline_markers(meds, interventions, win_start)
+    timeline_spans = compute_timeline_spans(meds, eval_interventions, win_start, today_str)
     urgent_bp = find_urgent_bp_alert(vitals, today=ref)
 
     # Today's med stack status (supports daily stacks, weekly weekday schedules & PRN quick-log)
@@ -298,6 +307,7 @@ def compute_dashboard(
         "evening_checkin": checkin_ctx["evening_checkin"],
         "series": chart_series,
         "markers": markers,
+        "timeline_spans": timeline_spans,
         "correlations": correlations,
         "interventions": eval_interventions,
         "regression_alerts": regression_alerts,
@@ -326,7 +336,15 @@ def build_doctor_summary(
     eff_labs_mode = labs_mode if labs_mode in {"none", "abnormal", "all"} else "none"
 
     series = build_daily_series(entries, vitals, med_events, days=days, end_date=ref)
-    eval_ints, _ = evaluate_interventions(interventions, checkins, series, today=ref)
+    eval_ints, _ = evaluate_interventions(
+        interventions,
+        checkins,
+        series,
+        today=ref,
+        med_events=med_events,
+        labs=labs,
+        meds=meds,
+    )
 
     bp_rows = [
         v for v in vitals
@@ -395,9 +413,65 @@ def build_doctor_summary(
                 "schedule_day": m.get("schedule_day", ""),
                 "started_on": m["started_on"],
                 "adherence_30d_days": taken_days,
+                "intended_effect": m.get("intended_effect", ""),
+                "change_note": m.get("change_note", ""),
                 "notes": m.get("notes", ""),
             }
         )
+
+    # Recent regimen & trial changes inside the summary window (newest first)
+    recent_changes: list[dict[str, str]] = []
+    for m in meds:
+        m_name = str(m.get("name") or "").strip()
+        m_start = str(m.get("started_on") or "")[:10]
+        m_end = str(m.get("ended_on") or "")[:10]
+        steps = sorted(
+            (m.get("dose_history") or []),
+            key=lambda s: (str(s.get("effective_on") or ""), str(s.get("created_at") or "")),
+        )
+        if m_start and start_s <= m_start <= end_s:
+            init_dose = str(steps[0].get("dose") or m.get("dose") or "").strip() if steps else str(m.get("dose") or "").strip()
+            reason = str(m.get("intended_effect") or m.get("change_note") or m.get("notes") or "").strip()
+            detail = f"Started {init_dose}".strip() if init_dose else "Started"
+            if reason:
+                detail = f"{detail} — {reason}"
+            recent_changes.append({"date": m_start, "kind": "med_start", "title": m_name, "detail": detail})
+        for idx in range(1, len(steps)):
+            st_cur = steps[idx]
+            st_prev = steps[idx - 1]
+            eff = str(st_cur.get("effective_on") or "")[:10]
+            if not eff or not (start_s <= eff <= end_s):
+                continue
+            prev_d = str(st_prev.get("dose") or "").strip()
+            cur_d = str(st_cur.get("dose") or "").strip()
+            step_txt = f"{prev_d} → {cur_d}" if (prev_d and cur_d and prev_d != cur_d) else f"Dose updated to {cur_d}"
+            reason = str(st_cur.get("change_reason") or "").strip()
+            detail = f"{step_txt} ({reason})" if reason else step_txt
+            recent_changes.append({"date": eff, "kind": "med_dose", "title": m_name, "detail": detail})
+        if not steps and m.get("change_note") and m_start and not (start_s <= m_start <= end_s):
+            upd_dt = str(m.get("updated_at") or "")[:10]
+            if upd_dt and start_s <= upd_dt <= end_s:
+                recent_changes.append(
+                    {"date": upd_dt, "kind": "med_dose", "title": m_name, "detail": str(m["change_note"]).strip()}
+                )
+        if not m.get("active") and m_end and start_s <= m_end <= end_s:
+            reason = str(m.get("change_note") or m.get("notes") or "").strip()
+            detail = f"Stopped {m.get('dose', '')}".strip()
+            if reason:
+                detail = f"{detail} — {reason}"
+            recent_changes.append({"date": m_end, "kind": "med_stop", "title": m_name, "detail": detail})
+
+    for iv in eval_ints:
+        grad_dt = str(iv.get("graduated_at") or "")[:10]
+        arch_dt = str(iv.get("archived_at") or "")[:10]
+        if iv.get("status") == "playbook" and grad_dt and start_s <= grad_dt <= end_s:
+            eff_txt = str(iv.get("proven_effect_summary") or iv.get("outcome_notes") or "Graduated to proven habits").strip()
+            recent_changes.append({"date": grad_dt, "kind": "trial_graduated", "title": iv["title"], "detail": f"Kept as habit: {eff_txt}"})
+        elif iv.get("status") == "archived" and arch_dt and start_s <= arch_dt <= end_s:
+            note_txt = str(iv.get("outcome_notes") or iv.get("proven_effect_summary") or "Stopped after trial").strip()
+            recent_changes.append({"date": arch_dt, "kind": "trial_archived", "title": iv["title"], "detail": f"Archived trial: {note_txt}"})
+
+    recent_changes.sort(key=lambda c: c["date"], reverse=True)
 
     # Filter labs according to labs_mode (doctors usually already have labs they ordered)
     abnormal_labs = [lb for lb in labs if str(lb.get("flag") or "normal").lower() != "normal"]
@@ -473,6 +547,7 @@ def build_doctor_summary(
             "avg_weekly_drinks": round(total_drinks / weeks_in_window, 1) if logged_series else None,
         },
         "active_medications": active_meds,
+        "recent_changes": recent_changes,
         "recent_labs": selected_labs,
         "symptoms": top_symptoms,
         "playbook_interventions": [
@@ -572,6 +647,11 @@ def build_doctor_summary(
             lines.append(f"- **{m['name']}** {m['dose']} ({sched_txt}, started {m['started_on']}{adh})")
     else:
         lines.append("- None recorded.")
+
+    if recent_changes:
+        lines.extend(["", "## Recent Regimen & Trial Changes"])
+        for ch in recent_changes[:12]:
+            lines.append(f"- **{ch['date']}** · **{ch['title']}**: {ch['detail']}")
 
     if selected_labs:
         lab_heading = "## Flagged Lab Results" if eff_labs_mode == "abnormal" else "## Recent Lab Results"

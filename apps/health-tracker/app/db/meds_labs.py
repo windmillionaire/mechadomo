@@ -11,41 +11,110 @@ from app.db.schema import BaseDatabase, new_id, utc_now
 class MedsLabsMixin(BaseDatabase):
     # ── Medications & Supplements ─────────────────────────────────────────────
 
+    @staticmethod
+    def _format_dose_step(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
     def create_med(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
         now = utc_now()
         mid = data.get("id") or new_id("med")
         slot = str(data.get("schedule_slot") or "morning").strip().lower()
         sched_day = str(data.get("schedule_day") or "").strip().lower() if slot == "weekly" else ""
+        dose = str(data.get("dose") or "").strip()[:80]
+        started_on = str(data.get("started_on") or date.today().isoformat())[:10]
+        intended_effect = str(data.get("intended_effect") or "").strip()[:300]
+        change_note = str(data.get("change_note") or "").strip()[:300]
+        notes = str(data.get("notes") or "").strip()[:1000]
+        is_sample = 1 if data.get("is_sample") else 0
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO med_regimen (
                     id, user_id, name, kind, dose, schedule_slot, schedule_day, active,
-                    started_on, ended_on, change_note, notes, is_sample, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    started_on, ended_on, intended_effect, change_note, notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mid,
                     user_id,
                     str(data.get("name") or "").strip()[:120],
                     str(data.get("kind") or "medication"),
-                    str(data.get("dose") or "").strip()[:80],
+                    dose,
                     slot,
                     sched_day[:16],
                     1 if data.get("active", True) else 0,
-                    str(data.get("started_on") or date.today().isoformat())[:10],
+                    started_on,
                     str(data.get("ended_on") or "")[:10],
-                    str(data.get("change_note") or "")[:300],
-                    str(data.get("notes") or "")[:1000],
-                    1 if data.get("is_sample") else 0,
+                    intended_effect,
+                    change_note,
+                    notes,
+                    is_sample,
                     now,
                     now,
                 ),
             )
+            steps: list[dict[str, Any]] = []
+            if dose or started_on:
+                step_id = new_id("mdh")
+                init_reason = change_note or (f"Started {dose}".strip() if dose else "Started")
+                conn.execute(
+                    """
+                    INSERT INTO med_dose_history (
+                        id, user_id, regimen_id, dose, effective_on, change_reason, is_sample, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (step_id, user_id, mid, dose, started_on, init_reason[:300], is_sample, now),
+                )
+                step_row = conn.execute("SELECT * FROM med_dose_history WHERE id = ?", (step_id,)).fetchone()
+                if step_row:
+                    steps.append(self._format_dose_step(step_row))
             row = conn.execute("SELECT * FROM med_regimen WHERE id = ? AND user_id = ?", (mid, user_id)).fetchone()
             d = dict(row)
             d["active"] = bool(d["active"])
+            d["dose_history"] = steps
             return d
+
+    def get_med(self, user_id: str, med_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM med_regimen WHERE id = ? AND user_id = ?", (med_id, user_id)).fetchone()
+            if not row:
+                return None
+            step_rows = conn.execute(
+                """
+                SELECT * FROM med_dose_history
+                WHERE user_id = ? AND regimen_id = ?
+                ORDER BY effective_on ASC, created_at ASC
+                """,
+                (user_id, med_id),
+            ).fetchall()
+            d = dict(row)
+            d["active"] = bool(d["active"])
+            d["dose_history"] = [self._format_dose_step(s) for s in step_rows]
+            return d
+
+    def list_med_dose_history(self, user_id: str, regimen_id: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if regimen_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM med_dose_history
+                    WHERE user_id = ? AND regimen_id = ?
+                    ORDER BY effective_on ASC, created_at ASC
+                    """,
+                    (user_id, regimen_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM med_dose_history
+                    WHERE user_id = ?
+                    ORDER BY effective_on ASC, created_at ASC
+                    """,
+                    (user_id,),
+                ).fetchall()
+            return [self._format_dose_step(r) for r in rows]
 
     def list_meds(self, user_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -53,10 +122,23 @@ class MedsLabsMixin(BaseDatabase):
                 "SELECT * FROM med_regimen WHERE user_id = ? ORDER BY active DESC, schedule_slot ASC, name ASC",
                 (user_id,),
             ).fetchall()
+            step_rows = conn.execute(
+                """
+                SELECT * FROM med_dose_history
+                WHERE user_id = ?
+                ORDER BY effective_on ASC, created_at ASC
+                """,
+                (user_id,),
+            ).fetchall()
+            steps_by_regimen: dict[str, list[dict[str, Any]]] = {}
+            for sr in step_rows:
+                sd = self._format_dose_step(sr)
+                steps_by_regimen.setdefault(sd["regimen_id"], []).append(sd)
             out = []
             for r in rows:
                 d = dict(r)
                 d["active"] = bool(d["active"])
+                d["dose_history"] = steps_by_regimen.get(d["id"], [])
                 out.append(d)
             return out
 
@@ -70,6 +152,7 @@ class MedsLabsMixin(BaseDatabase):
             "active",
             "started_on",
             "ended_on",
+            "intended_effect",
             "change_note",
             "notes",
         }
@@ -81,11 +164,17 @@ class MedsLabsMixin(BaseDatabase):
             if k == "active":
                 cols.append("active = ?")
                 vals.append(1 if v else 0)
+            elif k == "intended_effect":
+                cols.append("intended_effect = ?")
+                vals.append(str(v or "").strip()[:300])
+            elif k == "change_note":
+                cols.append("change_note = ?")
+                vals.append(str(v or "").strip()[:300])
             else:
                 cols.append(f"{k} = ?")
                 vals.append(v)
         if not cols:
-            return None
+            return self.get_med(user_id, med_id)
         cols.append("updated_at = ?")
         vals.append(utc_now())
         vals.extend([med_id, user_id])
@@ -94,9 +183,109 @@ class MedsLabsMixin(BaseDatabase):
             if cur.rowcount == 0:
                 return None
             row = conn.execute("SELECT * FROM med_regimen WHERE id = ? AND user_id = ?", (med_id, user_id)).fetchone()
+            step_rows = conn.execute(
+                """
+                SELECT * FROM med_dose_history
+                WHERE user_id = ? AND regimen_id = ?
+                ORDER BY effective_on ASC, created_at ASC
+                """,
+                (user_id, med_id),
+            ).fetchall()
             d = dict(row)
             d["active"] = bool(d["active"])
+            d["dose_history"] = [self._format_dose_step(s) for s in step_rows]
             return d
+
+    def record_med_dose_change(
+        self,
+        user_id: str,
+        med_id: str,
+        *,
+        dose: str,
+        effective_on: str,
+        change_reason: str = "",
+        is_sample: bool = False,
+    ) -> dict[str, Any] | None:
+        """Append a dated dose-titration step to med_dose_history and update current med_regimen dose/change_note."""
+        now = utc_now()
+        clean_dose = str(dose or "").strip()[:80]
+        eff_date = str(effective_on or date.today().isoformat())[:10]
+        reason = str(change_reason or "").strip()[:300]
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM med_regimen WHERE id = ? AND user_id = ?",
+                (med_id, user_id),
+            ).fetchone()
+            if not existing:
+                return None
+            prior_steps = conn.execute(
+                "SELECT COUNT(*) FROM med_dose_history WHERE user_id = ? AND regimen_id = ?",
+                (user_id, med_id),
+            ).fetchone()[0]
+            # Preserve pre-migration baseline dose before appending the new step
+            if prior_steps == 0:
+                old_dose = str(existing["dose"] or "").strip()
+                old_start = str(existing["started_on"] or eff_date)[:10]
+                if old_dose and (old_start < eff_date or old_dose != clean_dose):
+                    base_reason = str(existing["change_note"] or "").strip() or f"Initial dose ({old_dose})"
+                    conn.execute(
+                        """
+                        INSERT INTO med_dose_history (
+                            id, user_id, regimen_id, dose, effective_on, change_reason, is_sample, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            new_id("mdh"),
+                            user_id,
+                            med_id,
+                            old_dose,
+                            old_start,
+                            base_reason[:300],
+                            1 if existing["is_sample"] else 0,
+                            existing["created_at"] or now,
+                        ),
+                    )
+            step_id = new_id("mdh")
+            effective_reason = reason or f"Adjusted dose to {clean_dose}"
+            conn.execute(
+                """
+                INSERT INTO med_dose_history (
+                    id, user_id, regimen_id, dose, effective_on, change_reason, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    step_id,
+                    user_id,
+                    med_id,
+                    clean_dose,
+                    eff_date,
+                    effective_reason[:300],
+                    1 if (is_sample or existing["is_sample"]) else 0,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE med_regimen
+                SET dose = ?, change_note = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (clean_dose, effective_reason[:300], now, med_id, user_id),
+            )
+            row = conn.execute("SELECT * FROM med_regimen WHERE id = ? AND user_id = ?", (med_id, user_id)).fetchone()
+            step_rows = conn.execute(
+                """
+                SELECT * FROM med_dose_history
+                WHERE user_id = ? AND regimen_id = ?
+                ORDER BY effective_on ASC, created_at ASC
+                """,
+                (user_id, med_id),
+            ).fetchall()
+            med_dict = dict(row)
+            med_dict["active"] = bool(med_dict["active"])
+            med_dict["dose_history"] = [self._format_dose_step(s) for s in step_rows]
+            new_step = next((s for s in med_dict["dose_history"] if s["id"] == step_id), None)
+            return {"med": med_dict, "step": new_step}
 
     def delete_med(self, user_id: str, med_id: str) -> bool:
         with self.connect() as conn:
