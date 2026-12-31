@@ -738,9 +738,9 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
       if (guided && !c.description && !state.criterionClarify.has(c.id)) {
         const clarBtn = document.createElement("button");
         clarBtn.type = "button";
-        clarBtn.className = "btn btn-ghost btn-sm";
-        clarBtn.textContent = "Clarify";
-        clarBtn.title = "Have the guide ask 1–2 quick questions to pin down what this means";
+        clarBtn.className = "btn btn-ai btn-sm";
+        setLabelWithRobotIcon(clarBtn, "Clarify");
+        clarBtn.title = "Ask AI for 1–2 quick questions to pin down what this means";
         clarBtn.addEventListener("click", () => clarifyCriterionForDecision(dec, c.id));
         right.append(clarBtn);
       }
@@ -839,9 +839,6 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
       });
       setCurrentBundle(data.decision, data.analysis);
       appHooks.renderWorkbench();
-      if (guided && data.criterion?.id) {
-        clarifyCriterionForDecision(data.decision, data.criterion.id);
-      }
     } catch (err) {
       addBtn.disabled = false;
       showToast(err.message || "Could not add priority.");

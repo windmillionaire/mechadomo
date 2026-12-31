@@ -30,7 +30,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
   optHead.className = "card-head";
   const optTitleWrap = document.createElement("div");
   const oh3 = document.createElement("h3");
-  oh3.textContent = "Step 2 · Options (Keep to 2–4)";
+  oh3.textContent = "Step 2 · Options";
   optTitleWrap.append(oh3);
 
   const optHeadActs = document.createElement("div");
@@ -292,7 +292,7 @@ export function renderQuickCompareStep(container, dec, analysis) {
   critHead.className = "card-head";
   const critTitleWrap = document.createElement("div");
   const ch3 = document.createElement("h3");
-  ch3.textContent = "What Actually Matters? (1–3 Key Factors)";
+  ch3.textContent = "Key Factors";
   critTitleWrap.append(ch3);
   const genCritBtn = document.createElement("button");
   genCritBtn.type = "button";

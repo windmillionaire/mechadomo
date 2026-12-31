@@ -121,10 +121,6 @@ export async function onAuthenticated(payload) {
   state.today = payload?.today || raw.today || new Date().toISOString().slice(0, 10);
   state.startMode = state.profile.default_mode || "guided";
 
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]")).forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
-  });
-
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
 
@@ -136,9 +132,7 @@ export async function onAuthenticated(payload) {
     );
   }
 
-  const [tplData] = await Promise.all([api("/api/templates"), refreshDecisions()]);
-  state.templates = tplData.templates || [];
-  appHooks.renderTemplatesGrid();
+  await refreshDecisions();
   appHooks.renderAdvisorQuickChips();
 
   state.advisorOpen = Boolean(runtime.advisorDrawer?.isOpen());
@@ -146,8 +140,10 @@ export async function onAuthenticated(payload) {
     appHooks.ensureAdvisorThreadsLoaded();
   }
 
-  await appHooks.applyUrlHash({ resetDefaults: false });
-  appHooks.renderWorkbench();
+  await appHooks.applyUrlHash({ resetDefaults: true });
+  if (state.activeTab === "list") appHooks.renderDecisionsList();
+  else if (state.activeTab === "journal") appHooks.renderCalibrationTab();
+  else appHooks.renderWorkbench();
   if (state.capabilities?.push_configured && !state.user?.is_sample_workspace) {
     syncPushSubscriptionOnLoad().catch(() => {});
   }

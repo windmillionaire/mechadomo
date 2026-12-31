@@ -219,8 +219,8 @@
       "agent_image_env": "HEALTH_AGENT_IMAGE",
       "sandbox_network_env": "HEALTH_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
-      "optional_secrets": ["PUSH_API_TOKEN", "SHARE_API_TOKEN"],
-      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY", "SHARE_WORKER_URL", "SHARE_PUBLIC_ORIGIN"],
+      "optional_secrets": ["PUSH_API_TOKEN"],
+      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
       "provides_bridge": {
         "name": "health_context",
         "token_env": "INTERNAL_CONTEXT_TOKEN",

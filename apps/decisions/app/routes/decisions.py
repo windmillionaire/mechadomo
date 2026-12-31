@@ -28,7 +28,6 @@ from app.routes.schemas import (
     GenerateCommitDraftRequest,
 )
 from app.templates_catalog import TEMPLATES_BY_KEY
-from toolbox_core.shares import revoke_item_share_best_effort
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
@@ -260,11 +259,4 @@ def delete_decision(
     db = get_db(request)
     if not db.delete_decision(user["id"], decision_id):
         raise HTTPException(status_code=404, detail="Decision not found.")
-    revoke_item_share_best_effort(
-        request.app,
-        getattr(request.app.state, "share_client", None),
-        str(user["email"]).strip().lower(),
-        "decision",
-        decision_id,
-    )
     return {"ok": True}

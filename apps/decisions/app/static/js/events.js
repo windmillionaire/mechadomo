@@ -1,6 +1,6 @@
 /* Decisions — Global Event Wiring, Shell Controls & Keyboard Shortcuts */
 
-import { closeDialog, initShortcutsDialog, openShareModal, showToast } from "toolbox-ui";
+import { closeDialog, initShortcutsDialog, showToast } from "toolbox-ui";
 import { initAdvisorControllers, renderAdvisorQuickChips } from "./advisor.js";
 import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
@@ -13,11 +13,10 @@ import {
 } from "./modals/dialogs.js";
 import { state } from "./state.js";
 import { renderCalibrationTab, renderDecisionsList } from "./views/list_calibration.js";
-import { printDecisionRecord } from "./views/print_record.js";
 import {
+  advanceToNextStep,
   applyUrlHash,
   goToStep,
-  renderTemplatesGrid,
   renderWorkbench,
   setActiveTab,
   syncUrlHash,
@@ -26,6 +25,15 @@ import { renderWorriesJarTray } from "./views/worries_jar.js";
 
 let _shortcutsCtrl = null;
 
+function handlePrimaryNav(tab) {
+  if (tab === "list") {
+    setActiveTab("list", { closeDecision: true });
+    renderAdvisorQuickChips();
+  } else if (tab === "journal") {
+    setActiveTab("journal");
+  }
+}
+
 export function bindEvents() {
   initNewDecisionDialog();
 
@@ -33,8 +41,8 @@ export function bindEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { description: "Toggle AI Adviser", keys: ["Ctrl/Cmd", ".", "or", "a"] },
-      { description: "Switch tabs (New / Decisions / Calibration)", keys: ["1", "2", "3"] },
-      { description: "New Decision (Autofill / Manual)", keys: ["n"] },
+      { description: "Switch sections (Decisions / Calibration)", keys: ["1", "2"] },
+      { description: "New Decision", keys: ["n"] },
       { description: "Open Settings", keys: [","] },
       { description: "Show keyboard shortcuts", keys: ["?"] },
       { description: "Close dialog / drawer", keys: ["Esc"] },
@@ -61,87 +69,26 @@ export function bindEvents() {
     }
   });
 
-  // Topbar & quick-start actions
-  $("topbar-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
-  $("list-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
-  $("start-autofill-btn")?.addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
+  // Topbar & list New Decision actions (unified Manual-first modal)
+  $("topbar-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "manual" }));
+  $("list-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "manual" }));
 
-  // Tabs
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
-    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
-  }
-  $("resume-see-all-btn").addEventListener("click", () => setActiveTab("list"));
-
-  // Start form mode selector
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
-    btn.addEventListener("click", () => {
-      state.startMode = btn.dataset.startMode || "guided";
-      for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
-        b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
-      }
-      renderTemplatesGrid();
-    });
+  // Primary navigation: Desktop topbar segmented switch & Mobile bottom nav
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll(".nav-switch-btn, .mobile-nav-btn")
+  )) {
+    btn.addEventListener("click", () => handlePrimaryNav(btn.dataset.tab || "list"));
   }
 
-  // Start manual guided flow
-  $("new-decision-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const dump = $("start-dump").value.trim();
-    if (!dump) {
-      $("start-dump").focus();
-      showToast("Write a short question or thought to begin.");
-      return;
-    }
-    try {
-      const data = await api("/api/decisions", {
-        method: "POST",
-        body: {
-          brain_dump: dump,
-          mode: state.startMode,
-          reversibility: state.startMode === "deep" ? "costly" : "two_way",
-          ...(state.startMode === "guided" && dump.length <= 160 && !dump.includes("\n")
-            ? { title: dump, brain_dump: "" }
-            : {}),
-        },
-      });
-      $("start-dump").value = "";
-      setCurrentBundle(data.decision, data.analysis);
-      await refreshDecisions();
-      renderWorkbench();
-      renderAdvisorQuickChips();
-      syncUrlHash();
-    } catch (err) {
-      showToast(err.message || "Could not create decision.");
-    }
-  });
-
-  // Active decision header buttons
+  // Active decision context bar buttons
   $("dec-worries-jar-btn")?.addEventListener("click", () => {
     if (!state.currentDecision) return;
     state.worriesJarOpen = !state.worriesJarOpen;
     renderWorriesJarTray($("worries-jar-slot"), state.currentDecision);
   });
-  $("dec-share-btn")?.addEventListener("click", () => {
-    const dec = state.currentDecision;
-    if (!dec) return;
-    void openShareModal({
-      itemType: "decision",
-      itemId: dec.id,
-      itemTitle: dec.title,
-      itemSubtitle: dec.core_question && dec.core_question !== dec.title ? dec.core_question : "",
-      apiFetch: api,
-    });
-  });
-  $("dec-print-btn")?.addEventListener("click", () => {
-    if (!state.currentDecision) return;
-    printDecisionRecord(state.currentDecision, state.currentAnalysis);
-  });
   $("dec-close-btn").addEventListener("click", () => {
-    state.currentDecision = null;
-    state.currentAnalysis = null;
-    renderWorkbench();
+    setActiveTab("list", { closeDecision: true });
     renderAdvisorQuickChips();
-    syncUrlHash();
   });
   $("dec-promote-btn").addEventListener("click", async () => {
     if (!state.currentDecision) return;
@@ -154,17 +101,13 @@ export function bindEvents() {
     syncUrlHash();
     showToast("Upgraded to Deep Mode (5 steps).");
   });
-  $("dec-export-md-btn").addEventListener("click", () => {
-    if (!state.currentDecision) return;
-    window.location.href = `/api/export?format=md&decision_id=${encodeURIComponent(state.currentDecision.id)}`;
-  });
 
-  // Step Prev / Next
+  // Step Prev / Next (Back never fires AI; Next is the explicit AI-kicker-offer when needed)
   $("step-prev-btn").addEventListener("click", () => {
-    if (state.currentDecision) goToStep(Number(state.currentDecision.current_step) - 1);
+    if (state.currentDecision) goToStep(Number(state.currentDecision.current_step) - 1, { triggerAi: false });
   });
   $("step-next-btn").addEventListener("click", () => {
-    if (state.currentDecision) goToStep(Number(state.currentDecision.current_step) + 1);
+    void advanceToNextStep();
   });
 
   // Decisions list filters & search
@@ -207,7 +150,7 @@ export function bindEvents() {
       const nextStep = pw.advanceToStep;
       closeDialog($("pairwise-dialog"), "ok");
       if (nextStep) {
-        await goToStep(nextStep, { bypassPairwiseGuard: true });
+        await goToStep(nextStep, { bypassPairwiseGuard: true, triggerAi: false });
         showToast("Priorities ranked — now compare options one factor at a time.");
       } else {
         renderWorkbench();
@@ -280,14 +223,12 @@ export function bindEvents() {
     if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (e.key === "1") {
-      setActiveTab("work");
+      handlePrimaryNav("list");
     } else if (e.key === "2") {
-      setActiveTab("list");
-    } else if (e.key === "3") {
-      setActiveTab("journal");
+      handlePrimaryNav("journal");
     } else if (e.key === "n") {
       e.preventDefault();
-      openNewDecisionDialog({ mode: "autofill" });
+      openNewDecisionDialog({ mode: "manual" });
     }
   });
 

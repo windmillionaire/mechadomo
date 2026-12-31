@@ -66,9 +66,9 @@ class DecisionsMixin(BaseDecisionsDB):
                 INSERT INTO decisions (
                     id, user_id, title, mode, status, current_step, template_key,
                     brain_dump, core_question, reversibility, deadline, good_enough_bar,
-                    out_of_scope, stress_test_json, created_at, updated_at
+                    out_of_scope, stress_test_json, guided_json, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dec_id,
@@ -83,6 +83,7 @@ class DecisionsMixin(BaseDecisionsDB):
                     (good_enough_bar or "").strip()[:400],
                     (out_of_scope or "").strip()[:1000],
                     json.dumps(DEFAULT_STRESS_TEST),
+                    json.dumps({"max_step_reached": 1}),
                     now,
                     now,
                 ),
@@ -395,6 +396,13 @@ class DecisionsMixin(BaseDecisionsDB):
         elif status == "active":
             decided_at = ""
 
+        guided = dict(existing.get("guided") or {})
+        prev_max = _clamp_int(guided.get("max_step_reached"), 1, max_step, existing["current_step"])
+        next_max = max(prev_max, current_step)
+        if status in ("decided", "archived"):
+            next_max = max_step
+        guided["max_step_reached"] = next_max
+
         now = utc_now_iso()
         with self._connect() as conn:
             conn.execute(
@@ -403,7 +411,7 @@ class DecisionsMixin(BaseDecisionsDB):
                    SET title = ?, mode = ?, status = ?, current_step = ?,
                        brain_dump = ?, core_question = ?, reversibility = ?,
                        deadline = ?, good_enough_bar = ?, out_of_scope = ?,
-                       stress_test_json = ?, chosen_option_id = ?, decision_reason = ?,
+                       stress_test_json = ?, guided_json = ?, chosen_option_id = ?, decision_reason = ?,
                        first_step = ?, first_step_done = ?, pivot_trigger = ?,
                        confidence = ?, revisit_date = ?, decided_at = ?, updated_at = ?
                  WHERE id = ? AND user_id = ?
@@ -420,6 +428,7 @@ class DecisionsMixin(BaseDecisionsDB):
                     good_enough_bar,
                     out_of_scope,
                     json.dumps(stress),
+                    json.dumps(guided, ensure_ascii=False),
                     chosen_option_id,
                     decision_reason,
                     first_step,

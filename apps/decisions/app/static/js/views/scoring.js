@@ -11,7 +11,6 @@ import {
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { appHooks, runtime, state } from "../state.js";
-import { renderDecisionPrintSheet } from "./print_record.js";
 import {
   clampWeight,
   evaluateWhatIf,
@@ -809,10 +808,10 @@ export function renderGutCheckCard(container, dec) {
   head.className = "card-head";
   const text = document.createElement("div");
   const h3 = document.createElement("h3");
-  h3.textContent = "Gut-Check Flip";
+  h3.textContent = "Gut Check";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "If a coin chose each option, what is your immediate reaction?";
+  sub.textContent = "Immediate reaction to each option.";
   text.append(h3, sub);
   head.append(text);
   card.append(head);
@@ -870,7 +869,6 @@ export function renderGutCheckCard(container, dec) {
         if (liveInput && document.activeElement !== liveInput && liveInput.value.trim() !== clean) {
           liveInput.value = clean;
         }
-        renderDecisionPrintSheet($("decision-print-sheet"), state.currentDecision, state.currentAnalysis);
       } catch (err) {
         if (state.currentDecision?.id === dec.id && runtime.gutOptEpochs.get(opt.id) === myEpoch) {
           showToast(err.message || "Could not save gut note.");
@@ -983,14 +981,14 @@ export function renderDeepScoreStep(container, dec, analysis) {
     renderGutCheckCard(container, dec);
   }
 
-  // Optional Stress-Test Card (collapsible disclosures to keep cognitive load low!)
+  // Optional Stress-Test Card (collapsible disclosures)
   const stressCard = document.createElement("div");
   stressCard.className = "card";
   const sh3 = document.createElement("h3");
-  sh3.textContent = "Optional Stress-Tests (Open Only What Helps)";
+  sh3.textContent = "Stress-Tests";
   const ssub = document.createElement("p");
   ssub.className = "muted tiny";
-  ssub.textContent = "Optional checks for hard-to-reverse decisions.";
+  ssub.textContent = "Optional checks before committing.";
   stressCard.append(sh3, ssub);
 
   const st = { ...dec.stress_test };
@@ -1014,7 +1012,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
   pmDet.className = "disclosure-card";
   pmDet.open = Boolean(st.premortem || st.mitigation);
   const pmSum = document.createElement("summary");
-  pmSum.textContent = "Premortem · Suppose 6 months from now this went poorly — why?";
+  pmSum.textContent = "Premortem · What could go wrong in 6 months?";
   const pmBody = document.createElement("div");
   pmBody.className = "disclosure-body";
   const pmTa = makeTextarea("Most likely way the top option could fail...", 2);
@@ -1065,7 +1063,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
   infoDet.className = "disclosure-card";
   infoDet.open = Boolean(st.info_check);
   const infoSum = document.createElement("summary");
-  infoSum.textContent = "Bounded 15-Minute Info Check (Stop Research Spirals)";
+  infoSum.textContent = "15-Minute Info Check";
   const infoBody = document.createElement("div");
   infoBody.className = "disclosure-body";
   const infoIn = makeInput("text", "One fact to verify in 15 min...");
@@ -1084,7 +1082,7 @@ export function renderDeepScoreStep(container, dec, analysis) {
     saveStress();
   });
   const doneTxt = document.createElement("span");
-  doneTxt.textContent = "Info check complete — no more research needed";
+  doneTxt.textContent = "Info check complete";
   doneLbl.append(doneChk, doneTxt);
   infoBody.append(infoIn, doneLbl);
   infoDet.append(infoSum, infoBody);

@@ -22,13 +22,13 @@ export const REVERSIBILITY_META = {
 };
 
 export const QUICK_STEPS = [
-  { num: 1, title: "Unload" },
+  { num: 1, title: "Frame" },
   { num: 2, title: "Compare" },
   { num: 3, title: "Commit" },
 ];
 
 export const DEEP_STEPS = [
-  { num: 1, title: "Unload" },
+  { num: 1, title: "Frame" },
   { num: 2, title: "Options" },
   { num: 3, title: "Priorities" },
   { num: 4, title: "Compare" },
@@ -64,6 +64,19 @@ export function currentGuidedStepKey(dec) {
   return GUIDED_STEPS[idx]?.key || "";
 }
 
+export function maxStepReached(dec) {
+  if (!dec) return 1;
+  const steps = stepsForMode(dec.mode);
+  if (dec.status === "decided" || dec.status === "archived") return steps.length;
+  let reached = Math.max(1, Number(dec.current_step) || 1, Number(dec.guided?.max_step_reached) || 1);
+  if (dec.mode === "guided" && dec.guided?.notes && typeof dec.guided.notes === "object") {
+    for (const s of GUIDED_STEPS) {
+      if (dec.guided.notes[s.key]) reached = Math.max(reached, s.num);
+    }
+  }
+  return Math.max(1, Math.min(steps.length, reached));
+}
+
 export const state = {
   user: null,
   profile: null,
@@ -73,8 +86,7 @@ export const state = {
   googleClientId: "",
   devBypass: false,
   today: "",
-  activeTab: "work",
-  templates: [],
+  activeTab: "list",
   decisions: [],
   calibration: null,
   currentDecision: null,
@@ -155,8 +167,6 @@ export const appHooks = {
   syncUrlHash: () => {},
   applyUrlHash: async () => {},
   updateTabBadges: () => {},
-  renderStartResumeStrip: () => {},
-  renderTemplatesGrid: () => {},
   renderDecisionsList: () => {},
   renderCalibrationTab: () => {},
   renderAdvisorQuickChips: () => {},

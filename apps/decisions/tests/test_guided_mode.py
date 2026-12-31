@@ -25,16 +25,37 @@ from app.main import create_decisions_app
 
 
 def test_guided_is_default_mode_with_six_steps(tmp_path: Path) -> None:
+    from app.main import STATIC_DIR
+
     client = client_authed(tmp_path)
     me = client.get("/api/auth/me").json()
     assert me["profile"]["default_mode"] == "guided"
     dec = client.post("/api/decisions", json={"brain_dump": "Move cities?"}).json()["decision"]
     assert dec["mode"] == "guided"
-    assert dec["guided"] == {}
+    assert dec["guided"] == {"max_step_reached": 1}
     moved = client.patch(f"/api/decisions/{dec['id']}", json={"current_step": 9}).json()["decision"]
     assert moved["current_step"] == 6
+    assert moved["guided"]["max_step_reached"] == 6
+    # Stepping back preserves max_step_reached so previously seen steps remain accessible
+    back = client.patch(f"/api/decisions/{dec['id']}", json={"current_step": 2}).json()["decision"]
+    assert back["current_step"] == 2
+    assert back["guided"]["max_step_reached"] == 6
     # Guided decisions are never "promoted" into Deep
     assert client.post(f"/api/decisions/{dec['id']}/promote").json()["decision"]["mode"] == "guided"
+
+    # Frontend step gating & explicit robot-icon AI triggers
+    guided_steps_js = (STATIC_DIR / "js" / "views" / "guided_steps.js").read_text(encoding="utf-8")
+    guided_core_js = (STATIC_DIR / "js" / "views" / "guided_core.js").read_text(encoding="utf-8")
+    workbench_js = (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
+    options_js = (STATIC_DIR / "js" / "views" / "options_criteria.js").read_text(encoding="utf-8")
+    commit_js = (STATIC_DIR / "js" / "views" / "commit.js").read_text(encoding="utf-8")
+    assert "ensureGuide(" not in guided_steps_js
+    assert "ensureGuide(" not in guided_core_js
+    assert "willNextStepTriggerAi" in workbench_js
+    assert 'tbIcon("robot")' in workbench_js
+    assert "btn.disabled = true" in workbench_js
+    assert 'setLabelWithRobotIcon(clarBtn, "Clarify")' in options_js
+    assert "autoGenCommitTried" not in commit_js
 
 
 def test_guided_frame_guide_and_answers_feed_context(tmp_path: Path) -> None:

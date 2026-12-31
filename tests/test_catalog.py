@@ -154,7 +154,7 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
         assert "VAPID_PUBLIC_KEY" in spec.optional_envs
         assert "PUSH_WORKER_URL" in spec.optional_envs
 
-    for share_key in ("decisions", "picks", "radar"):
+    for share_key in ("picks", "radar"):
         spec = cat.get(share_key)
         assert "SHARE_API_TOKEN" in spec.optional_secrets
         assert "SHARE_WORKER_URL" in spec.optional_envs

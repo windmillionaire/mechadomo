@@ -220,22 +220,39 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     app = create_decisions_app(cfg, coach_runner=runner)
     client = TestClient(app, base_url="http://127.0.0.1:8170")
 
-    # 1. Tab 4 Settings retired from static HTML; unified <tb-settings-modal> wired; Export removed from setUtilities
+    # 1. Tab 4 Settings retired; primary nav is Option B desktop topbar switch + mobile bottom nav (Decisions / Calibration)
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert 'data-tab="settings"' not in html
     assert 'id="tab-settings"' not in html
+    assert 'id="templates-grid"' not in html
+    assert 'id="dec-share-btn"' not in html
+    assert 'id="dec-print-btn"' not in html
+    assert 'id="dec-export-md-btn"' not in html
     assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in html
-    tabs_nav = re.search(r'<nav class="tabs-bar"[^>]*>(.*?)</nav>', html, re.S)
-    assert tabs_nav is not None
-    tab_labels = [
+    nav_switch = re.search(r'<div id="nav-switch"[^>]*>(.*?)</div>', html, re.S)
+    assert nav_switch is not None
+    desktop_nav_labels = [
         re.sub(
             r"\s+",
             " ",
             re.sub(r"<[^>]+>", "", re.sub(r'<span[^>]*class="[^"]*tb-count[^"]*"[^>]*>.*?</span>\s*</span>', "", m, flags=re.S)),
         ).strip()
-        for m in re.findall(r'<button[^>]+role="tab"[^>]*>(.*?)</button>', tabs_nav.group(1), re.S)
+        for m in re.findall(r'<button[^>]+class="nav-switch-btn"[^>]*>(.*?)</button>', nav_switch.group(1), re.S)
     ]
-    assert tab_labels == ["New", "Decisions", "Calibration"]
+    assert desktop_nav_labels == ["Decisions", "Calibration"]
+    mobile_nav = re.search(r'<nav id="mobile-bottom-nav"[^>]*>(.*?)</nav>', html, re.S)
+    assert mobile_nav is not None
+    mobile_nav_labels = [
+        re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"<[^>]+>", "", re.sub(r'<span[^>]*class="[^"]*tb-count[^"]*"[^>]*>.*?</span>\s*</span>', "", m, flags=re.S)),
+        ).strip()
+        for m in re.findall(r'<button[^>]+class="[^"]*mobile-nav-btn[^"]*"[^>]*>(.*?)</button>', mobile_nav.group(1), re.S)
+    ]
+    assert mobile_nav_labels == ["Decisions", "Calibration"]
+    assert 'id="step-bar-wrap"' in html
+    assert 'id="step-rail"' in html
     events_js = (STATIC_DIR / "js" / "events.js").read_text(encoding="utf-8")
     assert "setUtilities(" not in events_js
     workbench_js = (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
@@ -255,8 +272,8 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     assert st_body["push"]["supported"] is True
     assert [s["id"] for s in st_body["push"]["slots"]] == ["revisit"]
     assert st_body["push"]["slots"][0]["enabled"] is False
-    assert st_body["shares"]["supported"] is True
-    assert st_body["shares"]["item_types"] == ["decision"]
+    assert not st_body.get("shares", {}).get("supported")
+    assert st_body["data_actions"]["print"] is False
     assert st_body["data_actions"]["exports"] == [
         {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"}
     ]

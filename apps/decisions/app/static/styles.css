@@ -94,7 +94,21 @@
     color: var(--warm);
   }
 
-  /* ===== Tabs Alignment, Main Panels & Form Layout ===== */
+  /* ===== Topbar Primary Switch, Sticky Step Rail & Main Panels ===== */
+  .nav-switch {
+    flex-shrink: 0;
+  }
+
+  .topbar-switch > button {
+    min-block-size: max(30px, calc(var(--target-size) - 6px));
+    padding: 0.22rem 0.72rem;
+    gap: 0.35rem;
+  }
+
+  .step-bar-wrap[hidden] {
+    display: none;
+  }
+
   .tabs-bar {
     inline-size: 100%;
     max-inline-size: calc(860px + 2.5rem);
@@ -102,13 +116,13 @@
     padding-inline: 1.25rem;
   }
 
-  .tabs-bar [role="tab"]:first-child {
-    padding-inline-start: 0;
+  .tabs-bar .step-tab:first-child {
+    padding-inline-start: 0.1rem;
   }
 
   .tab-panel {
     flex: 1 0 auto;
-    padding: 1.25rem;
+    padding: 1.15rem 1.25rem;
   }
 
   .work-container {
@@ -116,7 +130,7 @@
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.9rem;
   }
 
   .card-subtle {
@@ -253,69 +267,7 @@
     }
   }
 
-  /* ===== Start View & Templates (Pure Flat 1px Hairline Cards) ===== */
-  .resume-strip {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .resume-strip-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  .resume-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
-    gap: 0.6rem;
-  }
-
-  .resume-chip {
-    text-align: start;
-    padding: 0.7rem 0.85rem;
-    border-radius: var(--radius-sm);
-    corner-shape: squircle;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    cursor: pointer;
-    box-shadow: none;
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    font-family: inherit;
-    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, scale 100ms ease;
-  }
-
-  @media (hover: hover) {
-    .resume-chip:hover {
-      border-color: var(--accent-border);
-      background: var(--accent-tint);
-    }
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .resume-chip:active {
-      scale: 0.985;
-    }
-  }
-
-  .resume-chip-title {
-    font-weight: 600;
-    font-size: 0.9rem;
-  }
-
-  .start-actions-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-
+  /* ===== Helpers, Nudges & Generating States ===== */
   .prompt-helpers {
     display: flex;
     flex-wrap: wrap;
@@ -351,154 +303,86 @@
     gap: 0.5rem;
   }
 
-  .section-head {
-    margin-top: 0.35rem;
+  #new-dec-pace-hint {
+    margin: 0.15rem 0 0;
+  }
+
+  /* ===== Slim Active Decision Context Header & Sticky Top Step Rail ===== */
+  .decision-header {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.6rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border);
   }
 
-  .templates-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
-    gap: 0.75rem;
-  }
-
-  .template-card {
-    text-align: start;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    corner-shape: squircle;
-    padding: 0.95rem 1rem;
-    box-shadow: none;
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-    cursor: pointer;
-    color: var(--text);
-    font-family: inherit;
-    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, scale 100ms ease;
-  }
-
-  @media (hover: hover) {
-    .template-card:hover {
-      border-color: var(--accent-border);
-      background: color-mix(in oklab, var(--accent) 6%, var(--surface));
-    }
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .template-card:active {
-      scale: 0.985;
-    }
-  }
-
-  .template-card-head {
+  .decision-context-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-  }
-
-  .template-card-title {
-    font-weight: 700;
-    font-size: 0.93rem;
-  }
-
-  /* ===== Active Decision Header & Step Rail ===== */
-  .decision-header {
-    gap: 0.9rem;
-  }
-
-  .decision-header-top {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.85rem;
     flex-wrap: wrap;
   }
 
   .decision-title-wrap {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    gap: 0.3rem;
+    inline-size: 100%;
     min-inline-size: 0;
-    flex: 1 1 300px;
   }
 
   .decision-meta-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 0.35rem;
   }
 
   .decision-title {
-    font-size: 1.32rem;
+    font-size: 1.25rem;
     line-height: 1.25;
+    margin: 0;
   }
 
   .pinned-question {
-    font-size: 0.9rem;
+    font-size: 0.88rem;
+    margin: 0;
   }
 
   .decision-header-actions {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: 0.4rem;
   }
 
   .step-rail {
-    display: flex;
-    gap: 0.35rem;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding-top: 0.45rem;
-    border-top: 1px solid var(--border);
+    gap: 0.15rem;
   }
 
-  .step-rail::-webkit-scrollbar {
-    display: none;
+  .step-tab {
+    padding: 0.6rem 0.7rem;
+    font-size: 0.84rem;
+    gap: 0.38rem;
   }
 
-  .step-pill {
-    flex: 1 0 auto;
-    min-inline-size: max-content;
-    min-block-size: max(34px, var(--target-size));
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.42rem 0.58rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--bg);
+  .step-tab.done {
+    color: var(--text);
+  }
+
+  .step-tab.future,
+  .step-tab:disabled {
+    opacity: 0.42;
     color: var(--muted);
-    font-family: inherit;
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    cursor: not-allowed;
   }
 
   @media (hover: hover) {
-    .step-pill:hover {
-      background: var(--surface-2);
-      color: var(--text);
+    .step-tab.future:hover,
+    .step-tab:disabled:hover {
+      color: var(--muted);
     }
-  }
-
-  .step-pill.current {
-    background: var(--accent-tint);
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  .step-pill.done {
-    color: var(--text);
-    border-color: var(--ok-border);
   }
 
   .step-num {
@@ -507,7 +391,7 @@
     border-radius: 50%;
     display: inline-grid;
     place-items: center;
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     background: var(--surface-2);
@@ -515,12 +399,12 @@
     flex-shrink: 0;
   }
 
-  .step-pill.current .step-num {
+  .step-tab.active .step-num {
     background: var(--accent);
     color: var(--accent-fg);
   }
 
-  .step-pill.done .step-num {
+  .step-tab.done .step-num {
     background: var(--ok);
     color: var(--ok-fg);
   }
@@ -1235,6 +1119,11 @@
     gap: 0.65rem 0.85rem;
   }
 
+  .record-meta-grid:has(> :only-child),
+  .capsule-grid:has(> :only-child) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .capsule-field {
     display: flex;
     flex-direction: column;
@@ -1310,48 +1199,6 @@
   .cal-bucket-count {
     text-align: end;
     white-space: nowrap;
-  }
-
-  /* 1-Page Printable Decision Record (CORE-1 print-only dossier) */
-  .decision-print-sheet {
-    gap: 0.75rem;
-  }
-
-  .print-record-title {
-    font-size: 1.25rem;
-    margin-top: 0.2rem;
-  }
-
-  .print-record-meta {
-    text-align: end;
-  }
-
-  .print-box {
-    border: 1px solid #d0cbc0;
-    border-radius: 6px;
-    padding: 0.6rem 0.75rem;
-    background: #faf9f6;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .print-box p {
-    margin: 0;
-  }
-
-  .print-primary-value {
-    font-weight: 700;
-    font-size: 0.96rem;
-  }
-
-  .print-list {
-    margin: 0.15rem 0 0;
-    padding-inline-start: 1.15rem;
-    font-size: 0.82rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.18rem;
   }
 
   /* Matrix table minor tweaks over shared .table-wrapper.stackable */
@@ -1482,7 +1329,13 @@
     gap: 0.65rem;
   }
 
+  .empty-decisions-card {
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+
   .decision-row-card {
+    position: relative;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -1494,6 +1347,59 @@
     justify-content: space-between;
     gap: 0.85rem;
     flex-wrap: wrap;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  .score-row-clickable {
+    position: relative;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  .decision-title-btn.card-link {
+    display: inline;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .decision-title-btn.card-link::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .decision-title-btn.card-link:focus-visible {
+    outline: none;
+  }
+
+  .decision-row-card:has(.card-link:focus-visible),
+  .score-row-clickable:has(.card-link:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) {
+    .decision-row-card:has(.card-link:hover),
+    .score-row-clickable:has(.card-link:hover) {
+      border-color: var(--accent-border);
+      background: color-mix(in oklab, var(--accent) 5%, var(--surface));
+    }
+
+    .decision-row-card:has(.card-link:hover) .decision-title-btn.card-link,
+    .score-row-clickable:has(.card-link:hover) .decision-title-btn.card-link {
+      color: var(--accent);
+    }
+  }
+
+  .decision-row-card .decision-row-actions button {
+    position: relative;
+    z-index: 1;
   }
 
   .decision-row-main {
@@ -1502,6 +1408,10 @@
     gap: 0.32rem;
     min-inline-size: 0;
     flex: 1 1 280px;
+  }
+
+  .decision-row-main h3 {
+    margin: 0;
   }
 
   .decision-row-actions {
@@ -1835,52 +1745,81 @@
     }
   }
 
+  /* ===== Mobile Bottom Nav & Responsive Layout (<= 960px matches Picks & Radar) ===== */
   @media (max-width: 960px) {
+    .topbar-switch {
+      display: none;
+    }
+
     .tabs-bar {
       max-inline-size: calc(860px + 1.8rem);
-      padding-inline: 0.9rem;
+      padding-inline: 0.85rem;
     }
 
     .tab-panel {
-      padding: 0.9rem;
+      padding: 0.85rem 0.85rem calc(var(--bottom-nav-height) + 1.5rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .decision-title {
+      font-size: 1.12rem;
+    }
+
+    .mobile-bottom-nav.tb-mobile-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      padding-block: 0 env(safe-area-inset-bottom, 0px);
+      padding-inline: 0.25rem;
+      block-size: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+    }
+
+    .mobile-nav-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      min-block-size: 46px;
+      cursor: pointer;
+    }
+
+    .mobile-nav-btn.active {
+      color: var(--accent);
+    }
+
+    .mobile-nav-btn.active::before {
+      content: "";
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline: 24%;
+      border-block-start: 2.5px solid var(--accent);
     }
   }
 
   @media (max-width: 680px) {
     .decision-row-actions {
       inline-size: 100%;
-      justify-content: flex-end;
+      justify-content: flex-start;
       flex-wrap: wrap;
+    }
+
+    .step-nav-footer {
+      gap: 0.45rem;
+    }
+
+    #step-progress-label {
+      display: none;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .tb-stacked-seg {
       transition: none;
-    }
-  }
-
-  @media print {
-    .no-print {
-      display: none !important;
-    }
-
-    .app-shell,
-    .workspace-layout,
-    .workspace-main {
-      block-size: auto !important;
-      overflow: visible !important;
-      display: block !important;
-    }
-
-    .card {
-      box-shadow: none;
-      break-inside: avoid;
-    }
-
-    .print-box {
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
     }
   }
 }

@@ -323,11 +323,8 @@ export function initAdvisorControllers() {
       const resData = resp?.result || resp?.data || resp || {};
       if (resData.deleted_decision_id) {
         if (state.currentDecision?.id === resData.deleted_decision_id) {
-          state.currentDecision = null;
-          state.currentAnalysis = null;
-          appHooks.renderWorkbench();
+          appHooks.setActiveTab("list", { closeDecision: true });
           renderAdvisorQuickChips();
-          appHooks.syncUrlHash();
         }
       } else {
         const bundle = extractDecisionBundle(resp);

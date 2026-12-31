@@ -43,7 +43,6 @@ from app.routes.schemas import (
     DECISION_EXTRACT_SYSTEM_PROMPT,
     postprocess_extracted_decision,
 )
-from app.shares import build_decisions_share_handlers
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
@@ -60,7 +59,6 @@ from toolbox_core.push import (
     bind_push_dispatcher,
     register_push_routes,
 )
-from toolbox_core.shares import WorkerShareClient, register_share_routes
 
 logger = logging.getLogger("decisions.main")
 
@@ -74,7 +72,6 @@ def create_decisions_app(
     guided_advisor: Any | None = None,
     proposal_undo_window_seconds: float = 10.0,
     push_client: Any | None = None,
-    share_client: Any | None = None,
     revisit_check_interval_seconds: float = 900.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
@@ -97,7 +94,6 @@ def create_decisions_app(
     )
     push_dispatcher = PushBackgroundDispatcher(max_workers=2, thread_name_prefix="decisions-push")
     bind_push_dispatcher(eff_push_client, push_dispatcher)
-    eff_share_client = share_client or WorkerShareClient(cfg, app_key="decisions")
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
@@ -142,7 +138,6 @@ def create_decisions_app(
     app.state.guide = guide
     app.state.push_client = eff_push_client
     app.state.push_dispatcher = push_dispatcher
-    app.state.share_client = eff_share_client
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.app_origin,))
 
@@ -152,7 +147,7 @@ def create_decisions_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        sw_cacheable_api_paths=["/api/decisions", "/api/templates", "/api/calibration"],
+        sw_cacheable_api_paths=["/api/decisions", "/api/calibration"],
         auto_precache_static=True,
         enable_push=True,
         push_default_title="Decisions",
@@ -206,7 +201,6 @@ def create_decisions_app(
             cfg,
             user,
             push_configured=bool(getattr(eff_push_client, "configured", False)),
-            share_enabled=bool(getattr(eff_share_client, "configured", False)),
         ),
         extra_builder=lambda user, request: extra_bootstrap_for_user(cfg, db, user, request),
         suite_builder=lambda user: suite_for_user(cfg, user),
@@ -238,18 +232,6 @@ def create_decisions_app(
         ),
         build_test_payload=lambda user, tz, _req: build_decisions_test_payload(db, user, tz),
         user_key_fn=lambda u: str(u["email"]).strip().lower(),
-        suite_prefs_db=suite_prefs_db,
-    )
-
-    decisions_card_builders, decisions_preview_builders = build_decisions_share_handlers(db)
-    share_status_builder = register_share_routes(
-        app,
-        settings=cfg,
-        get_current_user=_current_user,
-        share_client=eff_share_client,
-        store=db,
-        card_builders=decisions_card_builders,
-        preview_builders=decisions_preview_builders,
         suite_prefs_db=suite_prefs_db,
     )
 
@@ -330,7 +312,6 @@ def create_decisions_app(
         get_current_user=_current_user,
         suite_prefs_db=suite_prefs_db,
         push_status_builder=push_status_builder,
-        share_status_builder=share_status_builder,
         app_schema=[
             {
                 "key": "default_mode",
@@ -358,7 +339,7 @@ def create_decisions_app(
             "exports": [
                 {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"},
             ],
-            "print": True,
+            "print": False,
             "sample": None,
             "reset": None,
         },

@@ -1,6 +1,6 @@
 /* Decisions — Final Step: Commit, Sealed Decision Record & Guided Premortem */
 
-import { openShareModal, showToast, tbIcon } from "toolbox-ui";
+import { showToast } from "toolbox-ui";
 import { api, draftCommitForDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   addDaysIso,
@@ -13,7 +13,6 @@ import {
 } from "../dom.js";
 import { openOutcomeDialog } from "../modals/dialogs.js";
 import { appHooks, REVERSIBILITY_META, state, stepsForMode } from "../state.js";
-import { printDecisionRecord } from "./print_record.js";
 
 let _guidedStressTimer = null;
 
@@ -45,8 +44,8 @@ export function renderCommitStep(container, dec, analysis) {
     bannerHead.className = "card-head";
     const bh = document.createElement("h3");
     const chosenTitle =
-      (dec.options || []).find((o) => o.id === dec.chosen_option_id)?.title || "Decision Committed";
-    bh.textContent = `Loop Closed · ${chosenTitle}`;
+      (dec.options || []).find((o) => o.id === dec.chosen_option_id)?.title || "Decision Recorded";
+    bh.textContent = `Decided · ${chosenTitle}`;
 
     const bannerBadges = document.createElement("div");
     bannerBadges.className = "inline-row";
@@ -97,7 +96,7 @@ export function renderCommitStep(container, dec, analysis) {
         appHooks.renderWorkbench();
       });
       const stTxt = document.createElement("span");
-      stTxt.textContent = `First tiny step: ${dec.first_step}`;
+      stTxt.textContent = `Next step: ${dec.first_step}`;
       stepLbl.append(chk, stTxt);
       lockedCard.append(stepLbl);
     }
@@ -115,7 +114,7 @@ export function renderCommitStep(container, dec, analysis) {
         if (dec.decision_reason) {
           const rl = document.createElement("span");
           rl.className = "eyebrow";
-          rl.textContent = "Future-Me Memo";
+          rl.textContent = "Rationale";
           const rp = document.createElement("p");
           rp.className = "tiny";
           rp.textContent = dec.decision_reason;
@@ -208,38 +207,11 @@ export function renderCommitStep(container, dec, analysis) {
     checkInBtn.type = "button";
     checkInBtn.className = "btn btn-primary";
     const ciSpan = document.createElement("span");
-    ciSpan.textContent = "Log 30-Second Outcome Check-In";
+    ciSpan.textContent = "Log Outcome Check-In";
     checkInBtn.append(ciSpan);
     checkInBtn.addEventListener("click", () => openOutcomeDialog(dec));
 
-    const printBtn = document.createElement("button");
-    printBtn.type = "button";
-    printBtn.className = "btn btn-secondary";
-    const prSpan = document.createElement("span");
-    prSpan.textContent = "Print Record";
-    printBtn.append(prSpan);
-    printBtn.addEventListener("click", () => printDecisionRecord(dec, analysis));
-
-    actions.append(checkInBtn, printBtn);
-
-    if (state.capabilities?.share_enabled) {
-      const shareBtn = document.createElement("button");
-      shareBtn.type = "button";
-      shareBtn.className = "btn btn-secondary";
-      const shSpan = document.createElement("span");
-      shSpan.textContent = "Share Brief";
-      shareBtn.append(tbIcon("share", "sm"), shSpan);
-      shareBtn.addEventListener("click", () => {
-        void openShareModal({
-          itemType: "decision",
-          itemId: dec.id,
-          itemTitle: dec.title,
-          itemSubtitle: dec.core_question && dec.core_question !== dec.title ? dec.core_question : "",
-          apiFetch: api,
-        });
-      });
-      actions.append(shareBtn);
-    }
+    actions.append(checkInBtn);
 
     const archiveBtn = document.createElement("button");
     archiveBtn.type = "button";
@@ -269,7 +241,7 @@ export function renderCommitStep(container, dec, analysis) {
     reopenBtn.type = "button";
     reopenBtn.className = "btn btn-ghost";
     const reSpan = document.createElement("span");
-    reSpan.textContent = "Reopen & Adjust";
+    reSpan.textContent = "Reopen";
     reopenBtn.append(reSpan);
     reopenBtn.addEventListener("click", async () => {
       state.commitChosenManually = false;
@@ -286,33 +258,20 @@ export function renderCommitStep(container, dec, analysis) {
   }
 
   const isDraftingCommit = state.draftingCommitFor === dec.id;
-  if (
-    dec.mode === "guided" &&
-    activeOpts.length > 0 &&
-    !state.commitDraft.decision_reason &&
-    !state.commitDraft.first_step &&
-    !isDraftingCommit &&
-    !state.autoGenCommitTried.has(dec.id)
-  ) {
-    window.queueMicrotask(() => draftCommitForDecision(dec, { silent: true }));
-  }
 
   const card = document.createElement("div");
   card.className = "card";
   const h3 = document.createElement("h3");
-  h3.textContent = `Step ${stepsForMode(dec.mode).length} · Commit & Close the Loop`;
+  h3.textContent = `Step ${stepsForMode(dec.mode).length} · Commit`;
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent =
-    dec.mode === "guided"
-      ? "Review the summary and first step, then commit."
-      : "Record your rationale and first step, then commit.";
+  sub.textContent = "Record your rationale and next step, then commit.";
   card.append(h3, sub);
 
   if (isDraftingCommit && !state.commitDraft.decision_reason) {
     card.append(
       makeGeneratingCard(
-        "Drafting your closing memo & tiny first step…",
+        "Drafting rationale and next step…",
         "",
       ),
     );
@@ -380,23 +339,23 @@ export function renderCommitStep(container, dec, analysis) {
     form.append(optField);
   }
 
-  // 1-sentence reason
+  // Rationale
   const reasonField = document.createElement("div");
   reasonField.className = "field";
   const rLbl = document.createElement("label");
-  rLbl.textContent = "Future-Me Memo (1–2 sentences: why this choice makes sense right now)";
-  const rTa = makeTextarea("I'm choosing this because...", 2);
+  rLbl.textContent = "Rationale";
+  const rTa = makeTextarea("Why this option makes sense...", 2);
   rTa.value = state.commitDraft.decision_reason || "";
   rTa.addEventListener("input", () => {
     state.commitDraft.decision_reason = rTa.value;
   });
   reasonField.append(rLbl, rTa);
 
-  // First tiny step
+  // Next step
   const stepField = document.createElement("div");
   stepField.className = "field";
   const sLbl = document.createElement("label");
-  sLbl.textContent = "One tiny first step (under 10 minutes)";
+  sLbl.textContent = "Next step";
   const sIn = makeInput("text", "e.g. Email advisor or book visit");
   sIn.value = state.commitDraft.first_step || "";
   sIn.addEventListener("input", () => {
@@ -404,12 +363,12 @@ export function renderCommitStep(container, dec, analysis) {
   });
   stepField.append(sLbl, sIn);
 
-  // Quick 1-tap Revisit Check-In chips
+  // Revisit Check-In cadence
   const revField = document.createElement("div");
   revField.className = "field";
   const rvLbl = document.createElement("span");
   rvLbl.className = "field-label";
-  rvLbl.textContent = "Check back in (stop overthinking until then)";
+  rvLbl.textContent = "Revisit check-in";
   const rvSeg = document.createElement("div");
   rvSeg.className = "tb-segmented tb-segmented-full";
   rvSeg.setAttribute("role", "group");
@@ -452,14 +411,14 @@ export function renderCommitStep(container, dec, analysis) {
   const optDetails = document.createElement("details");
   optDetails.className = "tb-disclosure";
   const optSum = document.createElement("summary");
-  optSum.textContent = "Optional · reconsider trigger, confidence & exact date";
+  optSum.textContent = "Optional · reconsider trigger, confidence, exact date";
   const optBody = document.createElement("div");
   optBody.className = "disclosure-body";
 
   const pivField = document.createElement("div");
   pivField.className = "field";
   const pLbl = document.createElement("label");
-  pLbl.textContent = "I'll reconsider if…";
+  pLbl.textContent = "Reconsider trigger";
   const pIn = makeInput("text", "e.g. Costs exceed budget");
   pIn.value = state.commitDraft.pivot_trigger || "";
   pIn.addEventListener("input", () => {
@@ -549,7 +508,7 @@ export function renderCommitStep(container, dec, analysis) {
     const pmField = document.createElement("div");
     pmField.className = "field";
     const pmLbl = document.createElement("label");
-    pmLbl.textContent = "Premortem · if this goes poorly in 6 months, why?";
+    pmLbl.textContent = "Premortem · what could go wrong in 6 months?";
     const pmTa = makeTextarea("Most likely way this could fail...", 2);
     pmTa.value = guidedStress.premortem || "";
     pmTa.addEventListener("input", () => {
@@ -573,7 +532,7 @@ export function renderCommitStep(container, dec, analysis) {
     const infoField = document.createElement("div");
     infoField.className = "field";
     const infoLbl = document.createElement("label");
-    infoLbl.textContent = "Bounded 15-minute info check";
+    infoLbl.textContent = "15-minute info check";
     const infoIn = makeInput("text", "One fact to verify in 15 min");
     infoIn.value = guidedStress.info_check || "";
     infoIn.addEventListener("input", () => {
@@ -604,7 +563,7 @@ export function renderCommitStep(container, dec, analysis) {
   commitBtn.type = "submit";
   commitBtn.className = "btn btn-primary";
   const commitSpan = document.createElement("span");
-  commitSpan.textContent = "Commit & Close Loop";
+  commitSpan.textContent = "Commit Decision";
   commitBtn.append(commitSpan);
   const draftAiBtn = document.createElement("button");
   draftAiBtn.type = "button";
@@ -644,7 +603,7 @@ export function renderCommitStep(container, dec, analysis) {
       setCurrentBundle(data.decision, data.analysis);
       await refreshDecisions();
       appHooks.renderWorkbench();
-      showToast("Decision committed. Loop closed.");
+      showToast("Decision recorded.");
     } catch (err) {
       showToast(err.message || "Could not commit decision.");
     }

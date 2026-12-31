@@ -2,7 +2,7 @@
 
 import { getTimezoneHeaders, showToast } from "toolbox-ui";
 import { $ } from "./dom.js";
-import { appHooks, currentGuidedStepKey, runtime, state, stepsForMode } from "./state.js";
+import { appHooks, currentGuidedStepKey, maxStepReached, runtime, state, stepsForMode } from "./state.js";
 
 export async function api(path, opts = {}) {
   const headers = {
@@ -124,7 +124,6 @@ export async function refreshDecisions() {
   state.decisions = data.decisions || [];
   state.calibration = data.calibration || null;
   appHooks.updateTabBadges();
-  appHooks.renderStartResumeStrip();
   if (state.activeTab === "list") appHooks.renderDecisionsList();
   if (state.activeTab === "journal") appHooks.renderCalibrationTab();
 }
@@ -135,7 +134,8 @@ export async function openDecision(decisionId, { skipHash = false, overrideStep 
     setCurrentBundle(data.decision, data.analysis);
     if (overrideStep !== null) {
       const maxStep = stepsForMode(state.currentDecision.mode).length;
-      state.currentDecision.current_step = Math.max(1, Math.min(maxStep, overrideStep));
+      const reached = maxStepReached(state.currentDecision);
+      state.currentDecision.current_step = Math.max(1, Math.min(maxStep, reached, overrideStep));
     }
     appHooks.setActiveTab("work", { skipHash: true });
     appHooks.renderWorkbench();

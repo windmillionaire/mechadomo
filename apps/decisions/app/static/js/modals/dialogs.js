@@ -184,7 +184,7 @@ export function renderOutcomeCapsule(dec) {
       const det = document.createElement("details");
       det.className = "tb-disclosure capsule-memo-disclosure";
       const sum = document.createElement("summary");
-      sum.textContent = "Future-Me Memo";
+      sum.textContent = "Rationale";
       const p = document.createElement("p");
       p.className = "tiny capsule-memo-body";
       p.textContent = reason;
@@ -195,7 +195,7 @@ export function renderOutcomeCapsule(dec) {
       f.className = "capsule-field";
       const lbl = document.createElement("span");
       lbl.className = "tiny muted";
-      lbl.textContent = "Future-Me Memo";
+      lbl.textContent = "Rationale";
       const val = document.createElement("span");
       val.className = "tiny";
       val.textContent = reason;
@@ -261,7 +261,13 @@ export function invalidateOutcomeCapsule() {
   _outcomeCapsuleEpoch.next();
 }
 
-// ── New Decision Dialog (Shared 🤖 Autofill | Manual) ────────────────────────
+// ── New Decision Dialog (Manual Start First + 🤖 Autofill) ───────────────────
+
+const MODAL_PACE_HINTS = {
+  guided: "6 steps — use Next to draft options, trade-offs, and checks with AI.",
+  quick: "3 steps — fast manual compare and commit.",
+  deep: "5 steps — full criteria, pairwise weights, and stress test.",
+};
 
 export function syncModalPace(mode) {
   const target = ["guided", "quick", "deep"].includes(mode) ? mode : "guided";
@@ -269,6 +275,8 @@ export function syncModalPace(mode) {
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-mode]"))) {
     btn.setAttribute("aria-pressed", String(btn.dataset.modalMode === target));
   }
+  const hintEl = $("new-dec-pace-hint");
+  if (hintEl) hintEl.textContent = MODAL_PACE_HINTS[target] || "";
 }
 
 export function syncModalRev(rev) {
@@ -279,11 +287,13 @@ export function syncModalRev(rev) {
   }
 }
 
-export function openNewDecisionDialog({ mode = "autofill" } = {}) {
+export function openNewDecisionDialog({ mode = "manual" } = {}) {
   $("new-decision-modal-form").reset();
   _extractedGoodEnoughBar = "";
   syncModalPace(state.startMode || "guided");
   syncModalRev("two_way");
+  const extraDet = $("new-dec-extra");
+  if (extraDet) extraDet.open = false;
   _newDecisionAutofill?.reset();
   _newDecisionAutofill?.open({ mode });
 }
@@ -301,28 +311,35 @@ export function initNewDecisionDialog() {
 
   _newDecisionAutofill = attachAutofillPane(dlg, {
     endpoint: "/api/decisions/extract",
-    mode: "autofill",
+    mode: "manual",
     onExtracted: (data) => {
       const f = data?.fields || data || {};
       const filled = [];
+      let hasExtra = false;
       if (f.title) {
         $("new-dec-title").value = f.title;
         filled.push($("new-dec-title"));
       }
       if (f.mode) syncModalPace(f.mode);
-      if (f.reversibility) syncModalRev(f.reversibility);
+      if (f.reversibility) {
+        syncModalRev(f.reversibility);
+        if (f.reversibility !== "two_way") hasExtra = true;
+      }
       if (f.core_question) {
         $("new-dec-question").value = f.core_question;
         filled.push($("new-dec-question"));
+        hasExtra = true;
       }
       if (f.deadline) {
         $("new-dec-deadline").value = f.deadline;
         filled.push($("new-dec-deadline"));
+        hasExtra = true;
       }
       _extractedGoodEnoughBar = String(f.good_enough_bar || "").trim();
       if (f.brain_dump) {
         $("new-dec-dump").value = f.brain_dump;
         filled.push($("new-dec-dump"));
+        hasExtra = true;
       }
       if (Array.isArray(f.options) && f.options.length > 0) {
         $("new-dec-options").value = f.options
@@ -330,6 +347,7 @@ export function initNewDecisionDialog() {
           .filter(Boolean)
           .join("\n");
         filled.push($("new-dec-options"));
+        hasExtra = true;
       }
       if (Array.isArray(f.criteria) && f.criteria.length > 0) {
         $("new-dec-criteria").value = f.criteria
@@ -337,6 +355,7 @@ export function initNewDecisionDialog() {
           .filter(Boolean)
           .join("\n");
         filled.push($("new-dec-criteria"));
+        hasExtra = true;
       }
       if (Array.isArray(f.parked) && f.parked.length > 0) {
         $("new-dec-parked").value = f.parked
@@ -344,7 +363,10 @@ export function initNewDecisionDialog() {
           .filter(Boolean)
           .join("\n");
         filled.push($("new-dec-parked"));
+        hasExtra = true;
       }
+      const extraDet = $("new-dec-extra");
+      if (extraDet && hasExtra) extraDet.open = true;
       if (filled.length > 0) flashAutofilled(filled);
       return filled;
     },
@@ -352,13 +374,16 @@ export function initNewDecisionDialog() {
 
   $("new-decision-modal-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const title = $("new-dec-title").value.trim();
-    const dump = $("new-dec-dump").value.trim();
-    if (!title && !dump) {
+    const rawTitle = $("new-dec-title").value.trim();
+    const extraDump = $("new-dec-dump").value.trim();
+    if (!rawTitle && !extraDump) {
       $("new-dec-title").focus();
-      showToast("Add a decision title or context to continue.");
+      showToast("Write a short question or context to begin.");
       return;
     }
+    const isLongOrMultiLine = rawTitle.length > 160 || rawTitle.includes("\n");
+    const title = isLongOrMultiLine ? "" : rawTitle;
+    const dump = isLongOrMultiLine ? [rawTitle, extraDump].filter(Boolean).join("\n\n") : extraDump;
     const splitLines = (raw) =>
       String(raw || "")
         .split(/\r?\n/)
@@ -371,12 +396,14 @@ export function initNewDecisionDialog() {
     const createBtn = $("new-decision-create-btn");
     setBtnLoading(createBtn, true);
     try {
+      const modeVal = $("new-dec-mode-input").value || state.startMode || "guided";
+      const revVal = $("new-dec-rev-input").value || (modeVal === "deep" ? "costly" : "two_way");
       const data = await api("/api/decisions", {
         method: "POST",
         body: {
           title,
-          mode: $("new-dec-mode-input").value || state.startMode || "guided",
-          reversibility: $("new-dec-rev-input").value || "two_way",
+          mode: modeVal,
+          reversibility: revVal,
           core_question: $("new-dec-question").value.trim(),
           deadline: $("new-dec-deadline").value.trim(),
           good_enough_bar: _extractedGoodEnoughBar,
@@ -389,7 +416,7 @@ export function initNewDecisionDialog() {
       closeDialog(dlg, "ok");
       setCurrentBundle(data.decision, data.analysis);
       await refreshDecisions();
-      appHooks.setActiveTab("work");
+      appHooks.setActiveTab("work", { skipHash: true });
       appHooks.renderWorkbench();
       appHooks.renderAdvisorQuickChips();
       appHooks.syncUrlHash();

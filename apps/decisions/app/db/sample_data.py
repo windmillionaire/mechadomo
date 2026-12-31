@@ -30,7 +30,7 @@ DECISIONS_SAMPLE_SCENARIOS: tuple[SampleScenario, ...] = (
     SampleScenario(
         key="empty",
         label="Empty state",
-        description="Blank workspace for reviewing templates and first-decision onboarding",
+        description="Blank workspace for reviewing first-decision onboarding",
         default_role="member",
     ),
 )

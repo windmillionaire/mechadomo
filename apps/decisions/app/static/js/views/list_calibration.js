@@ -1,9 +1,9 @@
 /* Decisions — Decisions List, Calibration Journal & Confidence Ledger Views */
 
-import { flushPendingUndoCommits, showToast, showUndoToast } from "toolbox-ui";
+import { flushPendingUndoCommits, showToast, showUndoToast, tbIcon } from "toolbox-ui";
 import { api, openDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import { $, formatShortDate } from "../dom.js";
-import { openOutcomeDialog } from "../modals/dialogs.js";
+import { openNewDecisionDialog, openOutcomeDialog } from "../modals/dialogs.js";
 import { appHooks, modeLabel, state, stepsForMode } from "../state.js";
 
 const OUTCOME_BADGE_META = {
@@ -35,11 +35,25 @@ export function renderDecisionsList() {
 
   if (filtered.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "card";
+    empty.className = "card empty-decisions-card";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = q ? "No decisions match that search." : "No decisions in this view yet.";
+    p.textContent = q
+      ? "No decisions match that search."
+      : state.listFilter === "all"
+        ? "No decisions yet. Start one to weigh options and trade-offs."
+        : "No decisions in this view.";
     empty.append(p);
+    if (!q && state.listFilter === "all") {
+      const startBtn = document.createElement("button");
+      startBtn.type = "button";
+      startBtn.className = "btn btn-primary";
+      const sp = document.createElement("span");
+      sp.textContent = "New Decision";
+      startBtn.append(tbIcon("plus", "sm"), sp);
+      startBtn.addEventListener("click", () => openNewDecisionDialog({ mode: "manual" }));
+      empty.append(startBtn);
+    }
     listEl.append(empty);
     return;
   }
@@ -85,7 +99,12 @@ export function renderDecisionsList() {
     }
 
     const title = document.createElement("h3");
-    title.textContent = d.title;
+    const titleBtn = document.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "card-link decision-title-btn";
+    titleBtn.textContent = d.title;
+    titleBtn.addEventListener("click", () => openDecision(d.id));
+    title.append(titleBtn);
 
     const sub = document.createElement("p");
     sub.className = "muted tiny";
@@ -107,14 +126,6 @@ export function renderDecisionsList() {
 
     const acts = document.createElement("div");
     acts.className = "decision-row-actions";
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "btn btn-secondary btn-sm";
-    const openSpan = document.createElement("span");
-    openSpan.textContent = "Open";
-    openBtn.append(openSpan);
-    openBtn.addEventListener("click", () => openDecision(d.id));
-    acts.append(openBtn);
 
     if (d.status === "decided") {
       const revBtn = document.createElement("button");
@@ -211,8 +222,8 @@ export function renderCalibrationTab() {
   const statsEl = $("calibration-stats");
   statsEl.replaceChildren();
   const cards = [
-    ["Active Loops", String(cal.counts.active)],
-    ["Closed Decisions", String(cal.counts.decided)],
+    ["Active", String(cal.counts.active)],
+    ["Decided", String(cal.counts.decided)],
     [
       "Avg Confidence",
       cal.metrics.avg_confidence !== null && cal.metrics.avg_confidence !== undefined
@@ -325,23 +336,19 @@ export function renderCalibrationTab() {
   } else {
     for (const d of cal.revisit_upcoming) {
       const row = document.createElement("div");
-      row.className = "score-row";
+      row.className = "score-row score-row-clickable";
       const info = document.createElement("div");
       info.className = "score-row-label";
-      const t = document.createElement("strong");
-      t.textContent = d.title;
+      const titleBtn = document.createElement("button");
+      titleBtn.type = "button";
+      titleBtn.className = "card-link decision-title-btn";
+      titleBtn.textContent = d.title;
+      titleBtn.addEventListener("click", () => openDecision(d.id));
       const m = document.createElement("span");
       m.className = "muted tiny";
       m.textContent = `Scheduled for ${d.revisit_date}`;
-      info.append(t, m);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-ghost btn-sm";
-      const sp = document.createElement("span");
-      sp.textContent = "Open";
-      btn.append(sp);
-      btn.addEventListener("click", () => openDecision(d.id));
-      row.append(info, btn);
+      info.append(titleBtn, m);
+      row.append(info);
       upEl.append(row);
     }
   }

@@ -7,6 +7,7 @@ import {
   makeChoiceChip,
   makeInput,
   makeTextarea,
+  setLabelWithRobotIcon,
   splitFrameAnswer,
   stepCardHead,
 } from "../dom.js";
@@ -17,7 +18,6 @@ import {
   applyGuidedRank,
   buildGuideCard,
   buildSuggestionRow,
-  ensureGuide,
   loadGuide,
   rankAnswersFor,
   rankPairKey,
@@ -34,8 +34,6 @@ let _guidedQuestionInput = null;
 
 // Step 1 · Frame
 export function renderGuidedFrameStep(container, dec) {
-  ensureGuide(dec, "frame");
-
   const card = document.createElement("div");
   card.className = "card";
   card.append(stepCardHead("Step 1 · What decision needs to be made?", "Enter the core decision in one line."));
@@ -129,7 +127,7 @@ export function renderGuidedFrameStep(container, dec) {
   const barId = `guided-good-enough-${dec.id}`;
   const barLbl = document.createElement("label");
   barLbl.htmlFor = barId;
-  barLbl.textContent = 'What would feel "good enough"?';
+  barLbl.textContent = "Minimum bar";
   const barIn = makeInput("text", "e.g. Workable for one year");
   barIn.id = barId;
   barIn.name = "good_enough_bar";
@@ -263,14 +261,17 @@ export function renderGuidedFrameStep(container, dec) {
         wrap.append(lbl, chips);
         slot.append(wrap);
       }
+    },
+    {
+      promptLabel: "Help frame this",
+      promptHint: "Get a sharper phrasing and 2–3 quick clarifying questions.",
     }),
   );
 }
 
-// Step 2 · Options (single unified AI call: drafts initial options + note, or spots missing angles on demand)
+// Step 2 · Options (single unified AI call: triggered via bottom Next or explicit Guide button)
 export function renderGuidedOptionsStep(container, dec) {
   const opts = dec.options || [];
-  ensureGuide(dec, "options");
   const initialDrafting = opts.length === 0 && state.guideLoading.has(guideKey(dec.id, "options"));
 
   container.append(
@@ -282,7 +283,14 @@ export function renderGuidedOptionsStep(container, dec) {
         const fresh = (data.suggestions || []).filter((s) => !have.has(s.title.trim().toLowerCase()));
         for (const s of fresh) slot.append(buildSuggestionRow(cur, s.why, s.title, s.summary, "option"));
       },
-      { refreshLabel: opts.length > 0 ? "Spot what's missing" : "Try again" },
+      {
+        refreshLabel: opts.length > 0 ? "Spot what's missing" : "Draft starter options",
+        promptLabel: opts.length > 0 ? "Spot what's missing" : "Draft starter options",
+        promptHint:
+          opts.length > 0
+            ? "Check your options for blind spots or middle-ground paths."
+            : "Draft starter options from your question and notes.",
+      },
     ),
   );
   if (!initialDrafting) {
@@ -290,10 +298,9 @@ export function renderGuidedOptionsStep(container, dec) {
   }
 }
 
-// Step 3 · Priorities (single unified AI call: drafts initial priorities + note, or spots missing angles on demand)
+// Step 3 · Priorities (single unified AI call: triggered via bottom Next or explicit Guide button)
 export function renderGuidedPrioritiesStep(container, dec) {
   const crits = dec.criteria || [];
-  ensureGuide(dec, "priorities");
   const initialDrafting = crits.length === 0 && state.guideLoading.has(guideKey(dec.id, "priorities"));
 
   container.append(
@@ -305,12 +312,74 @@ export function renderGuidedPrioritiesStep(container, dec) {
         const fresh = (data.suggestions || []).filter((s) => !have.has(s.name.trim().toLowerCase()));
         for (const s of fresh) slot.append(buildSuggestionRow(cur, s.why, s.name, s.description, "criterion"));
       },
-      { refreshLabel: crits.length > 0 ? "Spot what's missing" : "Try again" },
+      {
+        refreshLabel: crits.length > 0 ? "Spot what's missing" : "Draft priorities",
+        promptLabel: crits.length > 0 ? "Spot what's missing" : "Draft priorities",
+        promptHint:
+          crits.length > 0
+            ? "Check your priorities for missing angles."
+            : "Draft priorities that separate your options.",
+      },
     ),
   );
   if (!initialDrafting) {
     renderDeepCriteriaStep(container, dec, { guided: true });
   }
+}
+
+function appendPrioritySlidersSection(slot, cur, { hasQuestions = false } = {}) {
+  const res = document.createElement("div");
+  res.className = "rank-result";
+  const h = document.createElement("p");
+  h.className = "eyebrow";
+  h.textContent = "Your priority order right now";
+  const hint = document.createElement("p");
+  hint.className = "muted tiny";
+  hint.textContent = hasQuestions
+    ? "Adjust sliders to fine-tune weights."
+    : "Drag any slider to adjust importance (1–5).";
+  res.append(h, hint);
+  const sorted = (cur.criteria || []).toSorted((a, b) => Number(b.weight) - Number(a.weight));
+  for (const c of sorted) {
+    const row = document.createElement("label");
+    row.className = "rank-row";
+    const name = document.createElement("span");
+    name.className = "rank-row-name";
+    name.textContent = c.name;
+    const slider = makeInput("range");
+    slider.className = "rank-slider";
+    slider.min = "1";
+    slider.max = "5";
+    slider.step = "1";
+    slider.value = String(c.weight);
+    slider.setAttribute("aria-label", `Importance of ${c.name}`);
+    const valEl = document.createElement("span");
+    valEl.className = "rank-val num tiny muted";
+    valEl.textContent = `${c.weight} / 5`;
+    slider.addEventListener("input", () => {
+      const v = Number(slider.value);
+      valEl.textContent = `${v} / 5`;
+      c.weight = v;
+    });
+    slider.addEventListener("change", async () => {
+      const v = Number(slider.value);
+      try {
+        const resp = await api(
+          `/api/decisions/${encodeURIComponent(cur.id)}/criteria/${encodeURIComponent(c.id)}`,
+          { method: "PATCH", body: { weight: v } },
+        );
+        if (state.currentDecision?.id === cur.id) {
+          const keepStep = state.currentDecision.current_step;
+          setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
+        }
+      } catch (err) {
+        showToast(err.message || "Could not update weight.");
+      }
+    });
+    row.append(name, slider, valEl);
+    res.append(row);
+  }
+  slot.append(res);
 }
 
 // Step 4 · Rank (forced choices only where priorities conflict)
@@ -326,7 +395,6 @@ export function renderGuidedRankStep(container, dec) {
     container.append(warn);
     return;
   }
-  ensureGuide(dec, "rank");
 
   container.append(
     buildGuideCard(
@@ -448,62 +516,26 @@ export function renderGuidedRankStep(container, dec) {
 
         // Resulting order with interactive 1-5 sliders to fine-tune weights directly
         if (qs.length === 0 || rankQuestionsComplete(cur)) {
-          const res = document.createElement("div");
-          res.className = "rank-result";
-          const h = document.createElement("p");
-          h.className = "eyebrow";
-          h.textContent = "Your priority order right now";
-          const hint = document.createElement("p");
-          hint.className = "muted tiny";
-          hint.textContent =
-            qs.length > 0
-              ? "Adjust sliders to fine-tune weights."
-              : "Drag any slider to adjust importance (1–5).";
-          res.append(h, hint);
-          const sorted = (cur.criteria || []).toSorted((a, b) => Number(b.weight) - Number(a.weight));
-          for (const c of sorted) {
-            const row = document.createElement("label");
-            row.className = "rank-row";
-            const name = document.createElement("span");
-            name.className = "rank-row-name";
-            name.textContent = c.name;
-            const slider = makeInput("range");
-            slider.className = "rank-slider";
-            slider.min = "1";
-            slider.max = "5";
-            slider.step = "1";
-            slider.value = String(c.weight);
-            slider.setAttribute("aria-label", `Importance of ${c.name}`);
-            const valEl = document.createElement("span");
-            valEl.className = "rank-val num tiny muted";
-            valEl.textContent = `${c.weight} / 5`;
-            slider.addEventListener("input", () => {
-              const v = Number(slider.value);
-              valEl.textContent = `${v} / 5`;
-              c.weight = v;
-            });
-            slider.addEventListener("change", async () => {
-              const v = Number(slider.value);
-              try {
-                const resp = await api(
-                  `/api/decisions/${encodeURIComponent(cur.id)}/criteria/${encodeURIComponent(c.id)}`,
-                  { method: "PATCH", body: { weight: v } },
-                );
-                if (state.currentDecision?.id === cur.id) {
-                  const keepStep = state.currentDecision.current_step;
-                  setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
-                }
-              } catch (err) {
-                showToast(err.message || "Could not update weight.");
-              }
-            });
-            row.append(name, slider, valEl);
-            res.append(row);
-          }
-          slot.append(res);
+          appendPrioritySlidersSection(slot, cur, { hasQuestions: qs.length > 0 });
         }
       },
-      { title: "What matters more?" },
+      {
+        title: "What matters more?",
+        promptLabel: "Find priority trade-offs",
+        promptHint: "Rate options with AI and surface only the priority pairs that conflict.",
+        renderFallback: (slot, cur) => {
+          const alt = document.createElement("div");
+          alt.className = "action-row";
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn-secondary btn-sm";
+          b.textContent = "Compare every pair manually";
+          b.addEventListener("click", () => openPairwiseDialog(cur));
+          alt.append(b);
+          slot.append(alt);
+          appendPrioritySlidersSection(slot, cur, { hasQuestions: false });
+        },
+      },
     ),
   );
 }
@@ -520,7 +552,6 @@ export function renderGuidedCheckStep(container, dec, analysis) {
     container.append(warn);
     return;
   }
-  ensureGuide(dec, "check");
 
   renderStandingsCard(container, dec, analysis);
 
@@ -619,14 +650,18 @@ export function renderGuidedCheckStep(container, dec, analysis) {
           t.textContent = "Standings updated. Check more pairs or continue.";
           const b = document.createElement("button");
           b.type = "button";
-          b.className = "btn btn-secondary btn-sm";
-          b.textContent = "Check the next calls";
+          b.className = "btn btn-ai btn-sm";
+          setLabelWithRobotIcon(b, "Check the next calls");
           b.addEventListener("click", () => loadGuide(cur, "check", { refresh: true }));
           more.append(t, b);
           slot.append(more);
         }
       },
-      { title: "A few calls decide this" },
+      {
+        title: "A few calls decide this",
+        promptLabel: "Find decisive calls",
+        promptHint: "Surface the head-to-head option comparisons that actually decide the lead.",
+      },
     ),
   );
 
@@ -658,7 +693,6 @@ export function renderGuidedCheckStep(container, dec, analysis) {
 // Step 6 · Decide
 export function renderGuidedDecideStep(container, dec, analysis) {
   if (dec.status !== "decided" && dec.status !== "archived") {
-    ensureGuide(dec, "decide");
     container.append(
       buildGuideCard(
         dec,
@@ -717,7 +751,11 @@ export function renderGuidedDecideStep(container, dec, analysis) {
             slot.append(list);
           }
         },
-        { title: "Before you commit" },
+        {
+          title: "Before you commit",
+          promptLabel: "Check blind spots",
+          promptHint: "Review where this landed and surface any blind spots before committing.",
+        },
       ),
     );
   }

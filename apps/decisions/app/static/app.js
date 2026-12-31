@@ -10,8 +10,6 @@ import { appHooks, state } from "./js/state.js";
 import { renderCalibrationTab, renderDecisionsList } from "./js/views/list_calibration.js";
 import {
   applyUrlHash,
-  renderStartResumeStrip,
-  renderTemplatesGrid,
   renderWorkbench,
   setActiveTab,
   syncUrlHash,
@@ -27,8 +25,6 @@ Object.assign(appHooks, {
   syncUrlHash,
   applyUrlHash,
   updateTabBadges,
-  renderStartResumeStrip,
-  renderTemplatesGrid,
   renderDecisionsList,
   renderCalibrationTab,
   renderAdvisorQuickChips,
@@ -53,10 +49,6 @@ async function bootstrap() {
       if (nextMode) {
         nextProfile.default_mode = nextMode;
         state.startMode = nextMode;
-        for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
-          b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
-        }
-        renderTemplatesGrid();
       }
       if (typeof resp?.ai_notes === "string") {
         nextProfile.notes = resp.ai_notes;

@@ -1,17 +1,16 @@
-/* Decisions — Workbench, Hash Routing, Tabs, Start/Templates & Step 1 Frame */
+/* Decisions — Workbench, Hash Routing, Navigation, Step Gating & Step 1 Frame */
 
 import {
   commitTransition,
   openSettingsModal,
   prefersReducedMotion,
   preserveViewportState,
-  scrollIntoViewSafe,
   showToast,
   swapPanel,
   tbIcon,
 } from "toolbox-ui";
-import { openAdvisorWithPrompt, renderAdvisorQuickChips } from "../advisor.js";
-import { api, openDecision, refreshDecisions, setCurrentBundle } from "../api.js";
+import { openAdvisorWithPrompt } from "../advisor.js";
+import { api, draftCommitForDecision, openDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   $,
   makeInput,
@@ -21,9 +20,18 @@ import {
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { openOutcomeDialog, openPairwiseDialog } from "../modals/dialogs.js";
-import { guideKey, modeLabel, REVERSIBILITY_META, runtime, state, stepsForMode } from "../state.js";
+import {
+  GUIDED_STEPS,
+  guideKey,
+  maxStepReached,
+  modeLabel,
+  REVERSIBILITY_META,
+  runtime,
+  state,
+  stepsForMode,
+} from "../state.js";
 import { renderCommitStep } from "./commit.js";
-import { flushGuidedStep1Saves, rankQuestionsComplete } from "./guided_core.js";
+import { flushGuidedStep1Saves, hasGuideData, loadGuide, rankQuestionsComplete } from "./guided_core.js";
 import {
   renderGuidedCheckStep,
   renderGuidedDecideStep,
@@ -34,7 +42,6 @@ import {
 } from "./guided_steps.js";
 import { renderCalibrationTab, renderDecisionsList } from "./list_calibration.js";
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
-import { renderDecisionPrintSheet } from "./print_record.js";
 import { renderQuickCompareStep } from "./quick_compare.js";
 import { renderDeepScoreStep } from "./scoring.js";
 import { renderWorriesJarTray, syncWorriesJarHeader } from "./worries_jar.js";
@@ -46,8 +53,9 @@ let _saveFrameTimer = null;
 
 export function syncUrlHash({ push = true } = {}) {
   const params = new URLSearchParams();
-  if (state.activeTab && state.activeTab !== "work") params.set("tab", state.activeTab);
-  if (state.currentDecision) {
+  if (state.activeTab === "journal") {
+    params.set("tab", "journal");
+  } else if (state.activeTab === "work" && state.currentDecision) {
     params.set("id", state.currentDecision.id);
     if (state.currentDecision.current_step) {
       params.set("step", String(state.currentDecision.current_step));
@@ -66,31 +74,31 @@ export function syncUrlHash({ push = true } = {}) {
 export async function applyUrlHash({ resetDefaults = false } = {}) {
   const raw = window.location.hash.replace(/^#/, "");
   const params = new URLSearchParams(raw);
-  const tab = params.get("tab") || (resetDefaults ? "work" : state.activeTab);
+  const tab = params.get("tab") || "";
   const decId = params.get("id") || "";
   const checkinId = params.get("checkin") || "";
   const stepParam = parseInt(params.get("step") || "", 10);
 
   if (tab === "settings") {
-    if (!["work", "list", "journal"].includes(state.activeTab)) {
-      setActiveTab("work", { skipHash: true });
+    if (!["list", "work", "journal"].includes(state.activeTab)) {
+      setActiveTab("list", { skipHash: true });
     }
     openSettingsModal();
     return;
   }
-  if (["work", "list", "journal"].includes(tab)) {
-    setActiveTab(tab, { skipHash: true });
-  }
-  if (tab === "journal" && checkinId) {
-    const match = (state.decisions || []).find((d) => d.id === checkinId);
-    if (match) {
-      openOutcomeDialog(match);
-    } else {
-      try {
-        const res = await api(`/api/decisions/${encodeURIComponent(checkinId)}`);
-        if (res?.decision) openOutcomeDialog(res.decision);
-      } catch {
-        // Ignore stale or unknown checkin deep-link cleanly
+  if (tab === "journal") {
+    setActiveTab("journal", { skipHash: true });
+    if (checkinId) {
+      const match = (state.decisions || []).find((d) => d.id === checkinId);
+      if (match) {
+        openOutcomeDialog(match);
+      } else {
+        try {
+          const res = await api(`/api/decisions/${encodeURIComponent(checkinId)}`);
+          if (res?.decision) openOutcomeDialog(res.decision);
+        } catch {
+          // Ignore stale or unknown checkin deep-link cleanly
+        }
       }
     }
     return;
@@ -99,36 +107,59 @@ export async function applyUrlHash({ resetDefaults = false } = {}) {
     if (!state.currentDecision || state.currentDecision.id !== decId) {
       await openDecision(decId, { skipHash: true, overrideStep: Number.isFinite(stepParam) ? stepParam : null });
     } else if (Number.isFinite(stepParam) && stepParam !== state.currentDecision.current_step) {
-      await goToStep(stepParam, { skipHash: true });
+      const reached = maxStepReached(state.currentDecision);
+      await goToStep(Math.min(stepParam, reached), { skipHash: true, triggerAi: false });
     }
-  } else if (resetDefaults && state.currentDecision) {
+    return;
+  }
+  if (resetDefaults || tab === "list" || tab === "work" || !state.currentDecision) {
     state.currentDecision = null;
     state.currentAnalysis = null;
-    renderWorkbench();
+    setActiveTab("list", { skipHash: true });
   }
 }
 
-// ── Tab Switching ────────────────────────────────────────────────────────────
+// ── Navigation Switching (Desktop Topbar Switch + Mobile Bottom Nav) ─────────
 
-export function setActiveTab(tabKey, { skipHash = false } = {}) {
+export function setActiveTab(tabKey, { skipHash = false, closeDecision = false } = {}) {
   if (tabKey === "settings") {
     openSettingsModal();
     return;
   }
-  const safeKey = ["work", "list", "journal"].includes(tabKey) ? tabKey : "work";
-  state.activeTab = safeKey;
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
-    const isActive = btn.dataset.tab === safeKey;
-    btn.classList.toggle("active", isActive);
-    btn.setAttribute("aria-selected", String(isActive));
-    if (isActive) {
-      scrollIntoViewSafe(btn, { inline: "center", block: "nearest", behavior: "smooth" });
-    }
+  if (closeDecision) {
+    state.currentDecision = null;
+    state.currentAnalysis = null;
+    syncWorriesJarHeader(null);
   }
+  let safeKey = ["work", "list", "journal"].includes(tabKey) ? tabKey : "list";
+  if (safeKey === "work" && !state.currentDecision) {
+    safeKey = "list";
+  }
+  state.activeTab = safeKey;
+
+  // Primary section highlight: active decision belongs under Decisions ("list")
+  const primarySection = safeKey === "journal" ? "journal" : "list";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".nav-switch-btn"))) {
+    const isPressed = btn.dataset.tab === primarySection;
+    btn.setAttribute("aria-pressed", String(isPressed));
+  }
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-nav-btn"))) {
+    const isCurrent = btn.dataset.tab === primarySection;
+    btn.classList.toggle("active", isCurrent);
+    if (isCurrent) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  }
+
+  const stepBarWrap = $("step-bar-wrap");
+  if (stepBarWrap) {
+    stepBarWrap.hidden = !(safeKey === "work" && Boolean(state.currentDecision));
+  }
+
   const mainPane = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   swapPanel(mainPane, () => {
-    ["work", "list", "journal"].forEach((k) => {
-      $(`tab-${k}`).hidden = k !== safeKey;
+    ["list", "work", "journal"].forEach((k) => {
+      const panel = $(`tab-${k}`);
+      if (panel) panel.hidden = k !== safeKey;
     });
   });
   if (safeKey === "list") renderDecisionsList();
@@ -139,15 +170,21 @@ export function setActiveTab(tabKey, { skipHash = false } = {}) {
 export function updateTabBadges() {
   const activeCount = state.decisions.filter((d) => d.status === "active").length;
   const dueCount = state.calibration?.counts?.revisit_due || 0;
-  const activeBadge = $("tab-badge-active");
-  setCountBadge(activeBadge, activeCount);
-  activeBadge.hidden = activeCount === 0;
-  const dueBadge = $("tab-badge-due");
-  setCountBadge(dueBadge, dueCount);
-  dueBadge.hidden = dueCount === 0;
+  for (const id of ["nav-badge-active", "mobile-badge-active"]) {
+    const el = $(id);
+    if (!el) continue;
+    setCountBadge(el, activeCount);
+    el.hidden = activeCount === 0;
+  }
+  for (const id of ["nav-badge-due", "mobile-badge-due"]) {
+    const el = $(id);
+    if (!el) continue;
+    setCountBadge(el, dueCount);
+    el.hidden = dueCount === 0;
+  }
 }
 
-// ── Step Navigation ──────────────────────────────────────────────────────────
+// ── Step Navigation & AI Trigger Prediction ──────────────────────────────────
 
 export function needsPairwiseCheck(dec) {
   return Boolean(
@@ -159,11 +196,41 @@ export function needsPairwiseCheck(dec) {
   );
 }
 
-export async function goToStep(stepNum, { skipHash = false, bypassPairwiseGuard = false } = {}) {
+export function willNextStepTriggerAi(dec, curStep) {
+  if (!dec || dec.mode !== "guided" || dec.status !== "active") return false;
+  const nextStep = Number(curStep) + 1;
+  if (nextStep < 2 || nextStep > GUIDED_STEPS.length) return false;
+  const nextKey = GUIDED_STEPS[nextStep - 1]?.key || "";
+  if (!nextKey) return false;
+  const activeOpts = (dec.options || []).filter((o) => o.status === "active");
+  const crits = dec.criteria || [];
+  if (nextKey === "rank" && (activeOpts.length < 2 || crits.length < 2)) return false;
+  if (nextKey === "check" && (activeOpts.length < 2 || crits.length === 0)) return false;
+  const reached = maxStepReached(dec);
+  return nextStep > reached || !hasGuideData(dec, nextKey);
+}
+
+export async function advanceToNextStep() {
   const dec = state.currentDecision;
   if (!dec) return;
-  const maxStep = stepsForMode(dec.mode).length;
+  const curStep = Number(dec.current_step) || 1;
+  const triggerAi = willNextStepTriggerAi(dec, curStep);
+  await goToStep(curStep + 1, { triggerAi });
+}
+
+export async function goToStep(
+  stepNum,
+  { skipHash = false, bypassPairwiseGuard = false, triggerAi = false } = {},
+) {
+  const dec = state.currentDecision;
+  if (!dec) return;
+  const steps = stepsForMode(dec.mode);
+  const maxStep = steps.length;
+  const reached = maxStepReached(dec);
   const target = Math.max(1, Math.min(maxStep, stepNum));
+
+  // Step rail navigation cannot jump past steps that have not yet been reached
+  if (!triggerAi && target > reached + 1) return;
 
   // Flush any pending debounced Step 1 edits before moving on so Step 2 sees the latest context
   if (dec.mode === "guided" && Number(dec.current_step) === 1 && target !== 1) {
@@ -197,89 +264,40 @@ export async function goToStep(stepNum, { skipHash = false, bypassPairwiseGuard 
   }
 
   dec.current_step = target;
+  if (!dec.guided || typeof dec.guided !== "object") dec.guided = {};
+  dec.guided.max_step_reached = Math.max(reached, target);
   renderWorkbench();
   if (!skipHash) syncUrlHash();
+
   try {
     const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
       method: "PATCH",
       body: { current_step: target },
     });
-    setCurrentBundle(data.decision, data.analysis);
+    if (state.currentDecision?.id === dec.id) {
+      setCurrentBundle(data.decision, data.analysis);
+    }
   } catch {
     // non-fatal step persistence error
   }
-}
 
-// ── Start View & Templates ───────────────────────────────────────────────────
-
-export function renderStartResumeStrip() {
-  const strip = $("resume-strip");
-  const list = $("resume-list");
-  list.replaceChildren();
-  const active = state.decisions.filter((d) => d.status === "active").slice(0, 3);
-  strip.hidden = active.length === 0;
-  for (const d of active) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "resume-chip";
-    const title = document.createElement("span");
-    title.className = "resume-chip-title";
-    title.textContent = d.title;
-    const meta = document.createElement("span");
-    meta.className = "muted tiny";
-    const totalSteps = stepsForMode(d.mode).length;
-    meta.textContent = `${modeLabel(d.mode)} · Step ${d.current_step}/${totalSteps} · ${d.option_count} options`;
-    btn.append(title, meta);
-    btn.addEventListener("click", () => openDecision(d.id));
-    list.append(btn);
-  }
-}
-
-export function renderTemplatesGrid() {
-  const grid = $("templates-grid");
-  grid.replaceChildren();
-  for (const tpl of state.templates) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "template-card";
-    const head = document.createElement("div");
-    head.className = "template-card-head";
-    const title = document.createElement("span");
-    title.className = "template-card-title";
-    title.textContent = tpl.name;
-    const badge = document.createElement("span");
-    const tplMode = state.startMode === "guided" ? "guided" : tpl.mode;
-    badge.className = `badge ${tplMode === "quick" ? "" : "badge-accent"}`;
-    badge.textContent = modeLabel(tplMode);
-    head.append(title, badge);
-    const desc = document.createElement("p");
-    desc.className = "muted tiny";
-    desc.textContent = tpl.tagline;
-    btn.append(head, desc);
-    btn.addEventListener("click", async () => {
-      try {
-        const dump = $("start-dump").value.trim();
-        const data = await api("/api/decisions", {
-          method: "POST",
-          body: {
-            title: dump && dump.length <= 120 && !dump.includes("\n") ? dump : tpl.name,
-            mode: state.startMode === "guided" ? "guided" : tpl.mode,
-            template_key: tpl.key,
-            reversibility: tpl.reversibility,
-            brain_dump: dump && (dump.length > 120 || dump.includes("\n")) ? dump : "",
-          },
-        });
-        $("start-dump").value = "";
-        setCurrentBundle(data.decision, data.analysis);
-        await refreshDecisions();
-        renderWorkbench();
-        renderAdvisorQuickChips();
-        syncUrlHash();
-      } catch (err) {
-        showToast(err.message || "Could not start template.");
+  // Bottom Next button explicitly triggers Guided AI for newly reached / uncached steps
+  const latest = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
+  if (triggerAi && latest.mode === "guided" && latest.status === "active") {
+    const nextKey = steps[target - 1]?.key || "";
+    if (nextKey) {
+      void loadGuide(latest, nextKey);
+      if (
+        nextKey === "decide" &&
+        (latest.options || []).some((o) => o.status === "active") &&
+        !state.commitDraft.decision_reason &&
+        !state.commitDraft.first_step &&
+        state.draftingCommitFor !== latest.id &&
+        !state.autoGenCommitTried.has(latest.id)
+      ) {
+        void draftCommitForDecision(latest, { silent: true });
       }
-    });
-    grid.append(btn);
+    }
   }
 }
 
@@ -297,33 +315,29 @@ export function scrollStepRailToPill(rail, pill, { animate = true } = {}) {
 }
 
 export function renderWorkbench() {
-  const startView = $("work-start-view");
-  const activeView = $("work-active-view");
   const tabWork = $("tab-work");
+  const stepBarWrap = $("step-bar-wrap");
   const mainPane = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const dec = state.currentDecision;
 
   if (!dec) {
     _lastWorkbenchStepKey = "";
     syncWorriesJarHeader(null);
+    if (stepBarWrap) stepBarWrap.hidden = true;
     const jarSlot = $("worries-jar-slot");
     if (jarSlot) {
       jarSlot.hidden = true;
       jarSlot.replaceChildren();
     }
-    const printSlot = $("decision-print-sheet");
-    if (printSlot) printSlot.replaceChildren();
-    swapPanel(tabWork, () => {
-      startView.hidden = false;
-      activeView.hidden = true;
-    });
-    renderStartResumeStrip();
+    if (state.activeTab === "work") {
+      setActiveTab("list", { skipHash: true });
+    }
     return;
   }
 
-  const wasStartVisible = !startView.hidden;
   const steps = stepsForMode(dec.mode);
   const curStep = Math.max(1, Math.min(steps.length, Number(dec.current_step) || 1));
+  const reached = maxStepReached(dec);
   const nextStepKey = `${dec.id}:${dec.mode}:${curStep}`;
   const stepChanged = nextStepKey !== _lastWorkbenchStepKey;
   _lastWorkbenchStepKey = nextStepKey;
@@ -332,14 +346,8 @@ export function renderWorkbench() {
     preserveViewportState(
       mainPane,
       () => {
-        if (wasStartVisible) {
-          swapPanel(tabWork, () => {
-            startView.hidden = true;
-            activeView.hidden = false;
-          });
-        } else {
-          startView.hidden = true;
-          activeView.hidden = false;
+        if (stepBarWrap) {
+          stepBarWrap.hidden = state.activeTab !== "work";
         }
 
         const revMeta = REVERSIBILITY_META[dec.reversibility] || REVERSIBILITY_META.two_way;
@@ -357,7 +365,7 @@ export function renderWorkbench() {
 
         const deadlineEl = $("dec-deadline-meta");
         if (dec.deadline) {
-          deadlineEl.textContent = `Deadline: ${dec.deadline}`;
+          deadlineEl.textContent = `Due ${dec.deadline}`;
           deadlineEl.hidden = false;
         } else {
           deadlineEl.hidden = true;
@@ -369,25 +377,31 @@ export function renderWorkbench() {
         pinnedEl.hidden = !pinnedEl.textContent;
 
         $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
-        const shareBtn = $("dec-share-btn");
-        if (shareBtn) shareBtn.hidden = !state.capabilities?.share_enabled;
 
-        // Step rail (preserve horizontal scroll; only scroll horizontally when the active step changed)
+        // Sticky Top Step Bar (completed/seen steps navigate freely without firing AI; unseen steps are dimmed placeholders)
         const rail = $("step-rail");
         const prevRailScrollLeft = rail.scrollLeft;
         rail.replaceChildren();
         let currentStepBtn = null;
         for (const s of steps) {
+          const isCurrent = s.num === curStep;
+          const isDone = s.num < curStep;
+          const isFuture = s.num > reached;
+
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = `step-pill${s.num === curStep ? " current" : s.num < curStep ? " done" : ""}`;
-          if (s.num === curStep) {
+          btn.className = `tab-btn step-tab${isCurrent ? " active" : ""}${isDone ? " done" : ""}${isFuture ? " future" : ""}`;
+          if (isCurrent) {
             btn.setAttribute("aria-current", "step");
             currentStepBtn = btn;
           }
+          if (isFuture) {
+            btn.disabled = true;
+            btn.title = "Use Next at the bottom to advance to this step";
+          }
           const numSpan = document.createElement("span");
           numSpan.className = "step-num";
-          if (s.num < curStep) {
+          if (isDone) {
             numSpan.replaceChildren(tbIcon("check", "sm"));
           } else {
             numSpan.textContent = String(s.num);
@@ -395,22 +409,23 @@ export function renderWorkbench() {
           const lblSpan = document.createElement("span");
           lblSpan.textContent = s.title;
           btn.append(numSpan, lblSpan);
-          btn.addEventListener("click", () => goToStep(s.num));
+          if (!isFuture) {
+            btn.addEventListener("click", () => goToStep(s.num, { triggerAi: false }));
+          }
           rail.append(btn);
         }
         if (stepChanged && currentStepBtn) {
           window.requestAnimationFrame(() => {
-            scrollStepRailToPill(rail, currentStepBtn, { animate: !wasStartVisible });
+            scrollStepRailToPill(rail, currentStepBtn, { animate: true });
           });
         } else {
           rail.scrollLeft = prevRailScrollLeft;
         }
 
-        // Inline Worries Jar Parking Lot Tray & 1-Page Print Sheet
+        // Inline Worries Jar Parking Lot Tray
         renderWorriesJarTray($("worries-jar-slot"), dec);
-        renderDecisionPrintSheet($("decision-print-sheet"), dec, state.currentAnalysis);
 
-        // Render active step content (ONE step at a time!)
+        // Render active step content (ONE step at a time)
         const surface = $("step-surface");
         surface.replaceChildren();
         runtime.guideSlotRefresh = null;
@@ -438,17 +453,26 @@ export function renderWorkbench() {
           renderCommitStep(surface, dec, state.currentAnalysis);
         }
 
-        // Step footer navigation
+        // Step footer navigation (Robot icon whenever Next will invoke AI)
         $("step-prev-btn").hidden = curStep <= 1;
         const nextBtn = $("step-next-btn");
         nextBtn.hidden = curStep >= steps.length;
-        const nextLabel =
-          dec.mode === "guided" && curStep < steps.length
-            ? `Next: ${steps[curStep].title}`
-            : dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
+        if (curStep < steps.length) {
+          const nextTriggersAi = willNextStepTriggerAi(dec, curStep);
+          const nextLabel =
+            dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
               ? "Rank Priorities (2 at a Time)"
-              : "Next Step";
-        setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
+              : `Next: ${steps[curStep].title}`;
+          if (nextTriggersAi) {
+            const lbl = document.createElement("span");
+            lbl.textContent = nextLabel;
+            nextBtn.replaceChildren(tbIcon("robot"), lbl, tbIcon("arrow-right"));
+            nextBtn.dataset.aiTrigger = "true";
+          } else {
+            setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
+            delete nextBtn.dataset.aiTrigger;
+          }
+        }
         $("step-progress-label").textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
       },
       { focusContainer: tabWork },
@@ -458,7 +482,7 @@ export function renderWorkbench() {
   commitTransition(commitWorkbenchDom, { label: "decisions:workbench" });
 }
 
-// ── Step 1: Unload & Frame (Calm, Minimal, Anti-Paralysis) ───────────────────
+// ── Step 1: Frame & Context ──────────────────────────────────────────────────
 
 export function renderStepFrame(container, dec) {
   const card = document.createElement("div");
@@ -468,11 +492,8 @@ export function renderStepFrame(container, dec) {
   head.className = "card-head";
   const headText = document.createElement("div");
   const h3 = document.createElement("h3");
-  h3.textContent = "Step 1 · Unload Your Head";
-  const sub = document.createElement("p");
-  sub.className = "muted tiny";
-  sub.textContent = "Optional notes or context before listing options.";
-  headText.append(h3, sub);
+  h3.textContent = "Step 1 · Frame";
+  headText.append(h3);
   head.append(headText);
   card.append(head);
 
@@ -499,13 +520,13 @@ export function renderStepFrame(container, dec) {
     }, 450);
   };
 
-  // 1. Calm single brain dump box (avoid echoing the title back into the box!)
+  // 1. Notes & context box (avoid echoing the title back into the box)
   const dumpField = document.createElement("div");
   dumpField.className = "field";
   const dumpLbl = document.createElement("label");
-  dumpLbl.textContent = "What's swirling in your head about this?";
+  dumpLbl.textContent = "Notes & context";
   const dumpTa = makeTextarea(
-    "Constraints, context, or initial thoughts...",
+    "Constraints, facts, or initial thoughts...",
     4,
   );
   const initialDump = (dec.brain_dump || "").trim();
@@ -515,13 +536,12 @@ export function renderStepFrame(container, dec) {
     queueSave({ brain_dump: dumpTa.value });
   });
 
-  // Gentle clickable thought-starter chips so a blank box isn't intimidating
   const helpers = document.createElement("div");
   helpers.className = "prompt-helpers";
   for (const [chipLabel, starterText] of [
-    ["+ What pulls me toward it", "What pulls me toward this: "],
-    ["+ What holds me back", "What holds me back or scares me: "],
-    ["+ What happens if I wait", "If I wait / do nothing for now: "],
+    ["Appeal", "Appeal: "],
+    ["Concerns", "Concerns: "],
+    ["If I wait", "If I wait: "],
   ]) {
     const chip = document.createElement("button");
     chip.type = "button";
@@ -598,7 +618,7 @@ export function renderStepFrame(container, dec) {
   const barField = document.createElement("div");
   barField.className = "field";
   const barLbl = document.createElement("label");
-  barLbl.textContent = "What would feel 'good enough'?";
+  barLbl.textContent = "Minimum bar";
   const barIn = makeInput("text", "e.g. Workable for one year");
   barIn.value = dec.good_enough_bar || "";
   barIn.addEventListener("input", () => {

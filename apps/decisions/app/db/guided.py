@@ -50,6 +50,10 @@ class GuidedMixin(BaseDecisionsDB):
             notes_dict = dict(notes) if isinstance(notes, dict) else {}
             notes_dict[step] = note
             cur["notes"] = notes_dict
+            step_idx = {"frame": 1, "options": 2, "priorities": 3, "rank": 4, "check": 5, "decide": 6}.get(step, 1)
+            prev_max = int(cur.get("max_step_reached") or 1)
+            if step_idx > prev_max:
+                cur["max_step_reached"] = step_idx
             conn.execute(
                 "UPDATE decisions SET guided_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (json.dumps(cur, ensure_ascii=False), utc_now_iso(), decision_id, user_id),

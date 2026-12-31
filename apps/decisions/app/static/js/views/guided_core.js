@@ -2,7 +2,7 @@
 
 import { ariaNotify, showToast } from "toolbox-ui";
 import { api, setCurrentBundle } from "../api.js";
-import { setLabelWithIcon } from "../dom.js";
+import { setLabelWithRobotIcon } from "../dom.js";
 import { appHooks, currentGuidedStepKey, guideKey, runtime, state } from "../state.js";
 
 // Upstream-input signature per step so returning after editing an earlier step auto-refreshes,
@@ -48,9 +48,27 @@ export function clientGuideSig(dec, step) {
   return `${framePart}|${optsPart}|${critsPart}|${weightsPart}|${scoresPart}|${gutPart}`;
 }
 
-export function getGuideData(decId, step) {
+function extractPersistedGuideData(dec, step) {
+  const note = dec?.guided?.notes?.[step];
+  if (!note || typeof note !== "object") return undefined;
+  if (note.data && typeof note.data === "object") return note.data;
+  if (typeof note.summary === "string" && note.summary.trim()) {
+    return { observation: note.summary.trim() };
+  }
+  return undefined;
+}
+
+export function getGuideData(decOrId, step) {
+  const decId = typeof decOrId === "string" ? decOrId : decOrId?.id || "";
+  if (!decId) return undefined;
   const entry = state.guideCache.get(guideKey(decId, step));
-  return entry ? entry.data : undefined;
+  if (entry?.data) return entry.data;
+  const dec = typeof decOrId === "object" && decOrId ? decOrId : state.currentDecision?.id === decId ? state.currentDecision : null;
+  return extractPersistedGuideData(dec, step);
+}
+
+export function hasGuideData(dec, step) {
+  return Boolean(getGuideData(dec, step));
 }
 
 export function trackStep1Save(promise) {
@@ -148,7 +166,8 @@ export async function loadGuide(dec, step, { refresh = false } = {}) {
     // Only apply the returned bundle if the user is still viewing this exact decision & step
     // (never yank the user back to an earlier step if they already navigated forward).
     if (state.currentDecision?.id === dec.id && currentGuidedStepKey(state.currentDecision) === step) {
-      setCurrentBundle(data.decision, data.analysis);
+      const keepStep = state.currentDecision.current_step;
+      setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
     }
   } catch (err) {
     state.guideErrors.set(key, err.message || "The guide could not load.");
@@ -157,16 +176,6 @@ export async function loadGuide(dec, step, { refresh = false } = {}) {
     if (state.currentDecision?.id === dec.id && currentGuidedStepKey(state.currentDecision) === step) {
       refreshGuideOrWorkbench(dec.id, step, { forceFull: boardGrew });
     }
-  }
-}
-
-export function ensureGuide(dec, step) {
-  const key = guideKey(dec.id, step);
-  const sig = clientGuideSig(dec, step);
-  const cached = state.guideCache.get(key);
-  const stale = !cached || cached.sig !== sig;
-  if (stale && !state.guideLoading.has(key) && !state.guideErrors.has(key)) {
-    window.queueMicrotask(() => loadGuide(dec, step));
   }
 }
 
@@ -191,7 +200,18 @@ export function guideLoadingText(step, dec) {
   );
 }
 
-export function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel = "" } = {}) {
+export function buildGuideCard(
+  dec,
+  step,
+  renderBody,
+  {
+    title = "",
+    refreshLabel = "",
+    promptLabel = "",
+    promptHint = "",
+    renderFallback = null,
+  } = {},
+) {
   const card = document.createElement("div");
   card.className = "card guide-card";
   card.setAttribute("aria-live", "polite");
@@ -202,25 +222,29 @@ export function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel
     const key = guideKey(dec.id, step);
     const loading = state.guideLoading.has(key);
     const err = state.guideErrors.get(key);
-    const data = getGuideData(dec.id, step);
     const cur = state.currentDecision && state.currentDecision.id === dec.id ? state.currentDecision : dec;
+    const data = getGuideData(cur, step);
 
     const head = document.createElement("div");
     head.className = "guide-head";
     const eyebrow = document.createElement("span");
     eyebrow.className = "eyebrow";
     eyebrow.textContent = title || "Guide";
-    const again = document.createElement("button");
-    again.type = "button";
-    again.className = "btn btn-ghost btn-sm";
-    if (loading) {
-      again.textContent = "Looking…";
-    } else {
-      setLabelWithIcon(again, refreshLabel || "Look again", "retry", "start");
+    head.append(eyebrow);
+
+    if (data || loading) {
+      const again = document.createElement("button");
+      again.type = "button";
+      again.className = "btn btn-ai btn-sm";
+      if (loading) {
+        setLabelWithRobotIcon(again, "Looking…");
+      } else {
+        setLabelWithRobotIcon(again, refreshLabel || "Look again");
+      }
+      again.disabled = loading;
+      again.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+      head.append(again);
     }
-    again.disabled = loading;
-    again.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
-    head.append(eyebrow, again);
     card.append(head);
 
     if (loading && !data) {
@@ -242,13 +266,29 @@ export function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel
       p.textContent = err;
       const retry = document.createElement("button");
       retry.type = "button";
-      retry.className = "btn btn-secondary btn-sm";
-      retry.textContent = "Try again";
+      retry.className = "btn btn-ai btn-sm";
+      setLabelWithRobotIcon(retry, "Try again");
       retry.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
       card.append(p, retry);
+      if (typeof renderFallback === "function") renderFallback(card, cur);
       return;
     }
-    if (!data) return;
+    if (!data) {
+      const optIn = document.createElement("div");
+      optIn.className = "calm-nudge";
+      const hint = document.createElement("span");
+      hint.className = "tiny";
+      hint.textContent = promptHint || "Run the AI guide on this step when you want suggestions.";
+      const runBtn = document.createElement("button");
+      runBtn.type = "button";
+      runBtn.className = "btn btn-ai btn-sm";
+      setLabelWithRobotIcon(runBtn, promptLabel || "Run Guide");
+      runBtn.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+      optIn.append(hint, runBtn);
+      card.append(optIn);
+      if (typeof renderFallback === "function") renderFallback(card, cur);
+      return;
+    }
     if (data.observation) {
       const note = document.createElement("p");
       note.className = "guide-note";
@@ -338,7 +378,7 @@ export function rankAnswersFor(dec) {
 
 export function rankQuestionsComplete(dec) {
   if (state.guideLoading.has(guideKey(dec.id, "rank"))) return false;
-  const data = getGuideData(dec.id, "rank");
+  const data = getGuideData(dec, "rank");
   if (!data) return true;
   const qs = data.questions || [];
   const applied = new Set((dec.guided?.rank_answers || []).map((a) => rankPairKey(a.a, a.b)));

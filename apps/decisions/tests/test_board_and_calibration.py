@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -637,19 +638,31 @@ console.log("OK");
     assert "OK" in proc.stdout
 
 
-def test_decisions_wave_d_ui_surfaces_and_print_contract(tmp_path: Path) -> None:
-    """Verify DECISIONS-1..3 shell hooks, CORE-1/CORE-4 adoption, and settings print=True."""
+def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) -> None:
+    """Verify DECISIONS-1..3 shell hooks, cleaned navigation, no share/print/templates, and clickable list cards."""
     client = client_authed(tmp_path)
     st = client.get("/api/suite/settings").json()
-    assert st["data_actions"]["print"] is True
+    assert st["data_actions"]["print"] is False
 
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert 'id="dec-worries-jar-btn"' in html
     assert 'id="worries-jar-slot"' in html
-    assert 'id="decision-print-sheet"' in html
-    assert "tb-print-sheet" in html and "tb-print-only" in html
     assert 'id="outcome-capsule"' in html
     assert 'id="calibration-confidence-card"' in html
+    assert 'id="decision-print-sheet"' not in html
+    assert 'id="dec-share-btn"' not in html
+    assert 'id="dec-print-btn"' not in html
+    assert 'id="dec-export-md-btn"' not in html
+    assert 'id="templates-grid"' not in html
+    assert 'id="nav-switch"' in html
+    assert 'id="mobile-bottom-nav"' in html
+    assert 'id="step-bar-wrap"' in html
+    # Both Worries Jar and All Decisions render as clear bordered secondary buttons
+    assert 'id="dec-close-btn" class="btn btn-secondary btn-sm"' in html
+    assert 'id="dec-worries-jar-btn"\n                    class="btn btn-secondary btn-sm"' in html
+    # New Decision modal defaults to Manual with Pace visible and optional details collapsed
+    assert 'id="new-dec-mode-manual" data-autofill-mode="manual" aria-pressed="true"' in html
+    assert 'id="new-dec-extra" class="tb-disclosure"' in html
 
     scoring_js = (STATIC_DIR / "js" / "views" / "scoring.js").read_text(encoding="utf-8")
     assert "tb-stacked-bar" in scoring_js
@@ -657,9 +670,21 @@ def test_decisions_wave_d_ui_surfaces_and_print_contract(tmp_path: Path) -> None
     assert "tb-delta" in scoring_js
     assert "tb-series-" in scoring_js
 
-    print_js = (STATIC_DIR / "js" / "views" / "print_record.js").read_text(encoding="utf-8")
-    assert "printSection" in print_js
+    list_js = (STATIC_DIR / "js" / "views" / "list_calibration.js").read_text(encoding="utf-8")
+    assert "decision-title-btn" in list_js
+    assert 'openSpan.textContent = "Open"' not in list_js
+
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    mobile_actions_rule = re.search(
+        r"@media\s*\(max-width:\s*680px\)\s*\{.*?\.decision-row-actions\s*\{([^}]*)\}",
+        css,
+        re.S,
+    )
+    assert mobile_actions_rule is not None
+    assert "justify-content: flex-start;" in mobile_actions_rule.group(1)
+    assert "justify-content: flex-end;" not in mobile_actions_rule.group(1)
 
     dialogs_js = (STATIC_DIR / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
     assert "createQueryEpoch" in dialogs_js
     assert "token.isCurrent()" in dialogs_js
+    assert 'mode = "manual"' in dialogs_js

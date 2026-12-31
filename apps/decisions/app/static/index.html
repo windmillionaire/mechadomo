@@ -50,6 +50,17 @@
         <span class="brand-name">Decisions</span>
       </div>
 
+      <div id="nav-switch" class="tb-segmented nav-switch topbar-switch" role="group" aria-label="Sections">
+        <button type="button" class="nav-switch-btn" data-tab="list" aria-pressed="true">
+          <span>Decisions</span>
+          <span id="nav-badge-active" class="tb-count" hidden><span>0</span></span>
+        </button>
+        <button type="button" class="nav-switch-btn" data-tab="journal" aria-pressed="false">
+          <span>Calibration</span>
+          <span id="nav-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
+        </button>
+      </div>
+
       <div class="topbar-right">
         <button
           type="button"
@@ -128,166 +139,13 @@
 
       <!-- Main Workspace -->
       <main id="workspace-main" class="workspace-main" tabindex="-1">
-        <div class="tabs-bar-wrap no-print">
-          <nav class="tabs-bar" role="tablist" aria-label="Sections">
-            <button type="button" class="tab-btn active" role="tab" data-tab="work" aria-selected="true">
-              <span>New</span>
-            </button>
-            <button type="button" class="tab-btn" role="tab" data-tab="list" aria-selected="false">
-              <span>Decisions</span>
-              <span id="tab-badge-active" class="tb-count" hidden><span>0</span></span>
-            </button>
-            <button type="button" class="tab-btn" role="tab" data-tab="journal" aria-selected="false">
-              <span>Calibration</span>
-              <span id="tab-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
-            </button>
-          </nav>
+        <!-- Contextual Active-Decision Step Rail (Shown ONLY when a decision is open) -->
+        <div id="step-bar-wrap" class="tabs-bar-wrap step-bar-wrap no-print" hidden>
+          <nav id="step-rail" class="tabs-bar step-rail" aria-label="Decision steps"></nav>
         </div>
 
-        <!-- Tab 1: New (Start / Active Guided Flow) -->
-        <section id="tab-work" class="tab-panel tb-panel-swap" aria-label="New Decision">
-          <div id="work-start-view" class="work-container tb-panel-swap">
-            <div id="resume-strip" class="resume-strip" hidden>
-              <div class="resume-strip-head">
-                <span class="eyebrow">Continue Where You Left Off</span>
-                <button type="button" id="resume-see-all-btn" class="btn btn-ghost btn-sm">
-                  <span>All decisions</span>
-                  <tb-icon name="arrow-right"></tb-icon>
-                </button>
-              </div>
-              <div id="resume-list" class="resume-list"></div>
-            </div>
-
-            <div class="card hero-card">
-              <div class="card-head">
-                <div>
-                  <h2>What decision needs to be made?</h2>
-                  <p class="muted">
-                    Enter a short question or context to begin.
-                  </p>
-                </div>
-              </div>
-
-              <form id="new-decision-form" class="stack-md" autocomplete="off">
-                <div class="field">
-                  <label for="start-dump" class="visually-hidden">What are you trying to decide?</label>
-                  <textarea
-                    id="start-dump"
-                    class="auto-textarea"
-                    rows="2"
-                    placeholder="e.g. Should I transfer to art school this fall?"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  ></textarea>
-                </div>
-
-                <div class="start-actions-bar">
-                  <div class="tb-segmented" role="group" aria-label="Decision pace">
-                    <button type="button" data-start-mode="guided" aria-pressed="true">
-                      <span>Guided</span>
-                    </button>
-                    <button type="button" data-start-mode="quick" aria-pressed="false">
-                      <span>Quick · 3 steps</span>
-                    </button>
-                    <button type="button" data-start-mode="deep" aria-pressed="false">
-                      <span>Deep · 5 steps</span>
-                    </button>
-                  </div>
-                  <div class="action-row">
-                    <button type="button" id="start-autofill-btn" class="btn btn-ai">
-                      <tb-icon name="robot"></tb-icon>
-                      <span>Autofill</span>
-                    </button>
-                    <button type="submit" id="start-manual-btn" class="btn btn-primary"><span>Start</span></button>
-                  </div>
-                </div>
-              </form>
-            </div>
-
-            <div class="section-head">
-              <h3>Or Start From a Calibrated Template</h3>
-            </div>
-            <div id="templates-grid" class="templates-grid"></div>
-          </div>
-
-          <div id="work-active-view" class="work-container" hidden>
-            <!-- Pinned Decision Context Header -->
-            <header class="decision-header card tb-no-print">
-              <div class="decision-header-top">
-                <div class="decision-title-wrap">
-                  <div class="decision-meta-row">
-                    <span id="dec-mode-badge" class="badge">Quick</span>
-                    <span id="dec-rev-badge" class="badge">Two-Way Door</span>
-                    <span id="dec-status-badge" class="badge">Active</span>
-                    <span id="dec-deadline-meta" class="muted tiny" hidden></span>
-                  </div>
-                  <h2 id="dec-title-heading" class="decision-title"></h2>
-                  <p id="dec-pinned-question" class="pinned-question muted"></p>
-                </div>
-                <div class="decision-header-actions no-print">
-                  <button
-                    type="button"
-                    id="dec-worries-jar-btn"
-                    class="btn btn-ghost btn-sm"
-                    aria-expanded="false"
-                    aria-controls="worries-jar-slot"
-                  >
-                    <tb-icon name="bookmark" size="sm"></tb-icon>
-                    <span>Worries Jar</span>
-                    <span id="dec-worries-count" class="tb-count tb-count-warm" hidden><span>0</span></span>
-                  </button>
-                  <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden><span>Upgrade to Deep</span></button>
-                  <button type="button" id="dec-share-btn" class="btn btn-ghost btn-sm" title="Share read-only decision brief" hidden>
-                    <tb-icon name="share" size="sm"></tb-icon>
-                    <span>Share</span>
-                  </button>
-                  <button type="button" id="dec-print-btn" class="btn btn-ghost btn-sm" title="Print 1-page decision record">
-                    <span>Print</span>
-                  </button>
-                  <button type="button" id="dec-export-md-btn" class="btn btn-ghost btn-sm" title="Download Markdown summary">
-                    <tb-icon name="download" size="sm"></tb-icon>
-                    <span>Export .md</span>
-                  </button>
-                  <button type="button" id="dec-close-btn" class="btn btn-ghost btn-sm">
-                    <tb-icon name="arrow-left"></tb-icon>
-                    <span>All Decisions</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Step Rail -->
-              <nav id="step-rail" class="step-rail no-print" aria-label="Decision steps"></nav>
-            </header>
-
-            <!-- Inline Worries Jar Parking Lot Tray (Toggleable from any step) -->
-            <section id="worries-jar-slot" class="worries-jar-slot no-print tb-no-print" aria-label="Worries Jar parking lot" hidden></section>
-
-            <!-- Active Step Surface (One Step at a Time!) -->
-            <div id="step-surface" class="step-surface tb-no-print"></div>
-
-            <!-- 1-Page Printable Decision Record (CORE-1 print-only dossier) -->
-            <article id="decision-print-sheet" class="tb-print-sheet tb-print-only decision-print-sheet" aria-label="Printable decision record"></article>
-
-            <!-- Step Footer Navigation -->
-            <div id="step-nav-footer" class="step-nav-footer no-print tb-no-print">
-              <button type="button" id="step-prev-btn" class="btn btn-secondary">
-                <tb-icon name="arrow-left"></tb-icon>
-                <span>Back</span>
-              </button>
-              <span id="step-progress-label" class="muted tiny"></span>
-              <button type="button" id="step-next-btn" class="btn btn-primary">
-                <span>Next Step</span>
-                <tb-icon name="arrow-right"></tb-icon>
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <!-- Tab 2: Decisions List -->
-        <section id="tab-list" class="tab-panel tb-panel-swap" aria-label="All Decisions" hidden>
+        <!-- Primary View 1: Decisions List (Default landing screen) -->
+        <section id="tab-list" class="tab-panel tb-panel-swap" aria-label="Decisions">
           <div class="work-container">
             <div class="list-toolbar">
               <div class="tb-chip-bar" role="group" aria-label="Filter decisions">
@@ -319,7 +177,66 @@
           </div>
         </section>
 
-        <!-- Tab 3: Calibration Journal -->
+        <!-- Active Decision Workbench (Master -> Detail from Decisions List) -->
+        <section id="tab-work" class="tab-panel tb-panel-swap" aria-label="Active Decision" hidden>
+          <div id="work-active-view" class="work-container">
+            <!-- Slim Decision Context Bar -->
+            <header class="decision-header">
+              <div class="decision-context-bar no-print">
+                <button type="button" id="dec-close-btn" class="btn btn-secondary btn-sm">
+                  <tb-icon name="arrow-left" size="sm"></tb-icon>
+                  <span>All Decisions</span>
+                </button>
+                <div class="decision-header-actions">
+                  <button
+                    type="button"
+                    id="dec-worries-jar-btn"
+                    class="btn btn-secondary btn-sm"
+                    aria-expanded="false"
+                    aria-controls="worries-jar-slot"
+                  >
+                    <tb-icon name="bookmark" size="sm"></tb-icon>
+                    <span>Worries Jar</span>
+                    <span id="dec-worries-count" class="tb-count tb-count-warm" hidden><span>0</span></span>
+                  </button>
+                  <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden><span>Upgrade to Deep</span></button>
+                </div>
+              </div>
+
+              <div class="decision-title-wrap">
+                <h2 id="dec-title-heading" class="decision-title"></h2>
+                <p id="dec-pinned-question" class="pinned-question muted" hidden></p>
+                <div class="decision-meta-row">
+                  <span id="dec-mode-badge" class="badge">Quick</span>
+                  <span id="dec-rev-badge" class="badge">Easy to undo</span>
+                  <span id="dec-status-badge" class="badge">Active</span>
+                  <span id="dec-deadline-meta" class="muted tiny" hidden></span>
+                </div>
+              </div>
+            </header>
+
+            <!-- Inline Worries Jar Parking Lot Tray (Toggleable from any step) -->
+            <section id="worries-jar-slot" class="worries-jar-slot no-print" aria-label="Worries Jar parking lot" hidden></section>
+
+            <!-- Active Step Surface (One Step at a Time) -->
+            <div id="step-surface" class="step-surface"></div>
+
+            <!-- Step Footer Navigation -->
+            <div id="step-nav-footer" class="step-nav-footer no-print">
+              <button type="button" id="step-prev-btn" class="btn btn-secondary">
+                <tb-icon name="arrow-left"></tb-icon>
+                <span>Back</span>
+              </button>
+              <span id="step-progress-label" class="muted tiny"></span>
+              <button type="button" id="step-next-btn" class="btn btn-primary">
+                <span>Next Step</span>
+                <tb-icon name="arrow-right"></tb-icon>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Primary View 2: Calibration Journal -->
         <section id="tab-journal" class="tab-panel tb-panel-swap" aria-label="Outcome Calibration" hidden>
           <div class="work-container">
             <div id="calibration-banner" class="card calibration-banner">
@@ -367,11 +284,23 @@
             </div>
           </div>
         </section>
+
+        <!-- Mobile Bottom Nav (<= 960px, matches Picks & Radar) -->
+        <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
+          <button type="button" class="mobile-nav-btn active" data-tab="list" aria-current="page">
+            <span>Decisions</span>
+            <span id="mobile-badge-active" class="tb-count" hidden><span>0</span></span>
+          </button>
+          <button type="button" class="mobile-nav-btn" data-tab="journal">
+            <span>Calibration</span>
+            <span id="mobile-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
+          </button>
+        </nav>
       </main>
     </div>
   </div>
 
-  <!-- New Decision Dialog (Shared 🤖 Autofill | Manual via attachAutofillPane) -->
+  <!-- New Decision Dialog (Manual Start First + 🤖 Autofill via attachAutofillPane) -->
   <dialog id="new-decision-dialog" class="tb-dialog" closedby="any" aria-labelledby="new-decision-dialog-title">
     <form id="new-decision-modal-form" class="tb-dialog-shell" autocomplete="off">
       <div class="tb-dialog-head">
@@ -384,19 +313,156 @@
       </div>
       <div class="tb-dialog-body">
         <div id="new-decision-mode-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Entry mode">
-          <button type="button" id="new-dec-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+          <button type="button" id="new-dec-mode-manual" data-autofill-mode="manual" aria-pressed="true">
+            <span>Manual</span>
+          </button>
+          <button type="button" id="new-dec-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="false">
             <tb-icon name="robot"></tb-icon>
             <span>Autofill</span>
-          </button>
-          <button type="button" id="new-dec-mode-manual" data-autofill-mode="manual" aria-pressed="false">
-            <span>Manual</span>
           </button>
         </div>
 
         <p id="new-decision-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
 
+        <!-- Manual Pane (Default: lightweight question + pace + collapsible details) -->
+        <div id="new-decision-manual-pane" class="tb-modal-pane" data-pane="manual">
+          <input type="hidden" id="new-dec-mode-input" value="guided">
+          <input type="hidden" id="new-dec-rev-input" value="two_way">
+
+          <label class="tb-field" for="new-dec-title">
+            <span>What decision needs to be made?</span>
+            <textarea
+              id="new-dec-title"
+              class="tb-textarea auto-textarea"
+              rows="2"
+              placeholder="e.g. Transfer to art school this fall?"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </label>
+
+          <div class="field">
+            <span class="field-label">Pace</span>
+            <div id="new-dec-pace-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Decision pace">
+              <button type="button" data-modal-mode="guided" aria-pressed="true"><span>Guided</span></button>
+              <button type="button" data-modal-mode="quick" aria-pressed="false"><span>Quick · 3</span></button>
+              <button type="button" data-modal-mode="deep" aria-pressed="false"><span>Deep · 5</span></button>
+            </div>
+            <p id="new-dec-pace-hint" class="muted tiny"></p>
+          </div>
+
+          <details id="new-dec-extra" class="tb-disclosure">
+            <summary>Optional details · reversibility, deadline, starter items</summary>
+            <div class="disclosure-body">
+              <div class="field">
+                <span class="field-label">Reversibility</span>
+                <div id="new-dec-rev-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Reversibility">
+                  <button type="button" data-modal-rev="two_way" aria-pressed="true"><span>Easy to undo</span></button>
+                  <button type="button" data-modal-rev="costly" aria-pressed="false"><span>Costly</span></button>
+                  <button type="button" data-modal-rev="one_way" aria-pressed="false"><span>Hard to undo</span></button>
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <label class="tb-field" for="new-dec-question">
+                  <span>Core question</span>
+                  <input
+                    id="new-dec-question"
+                    class="tb-input"
+                    type="text"
+                    placeholder="What actually decides this?"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </label>
+                <label class="tb-field" for="new-dec-deadline">
+                  <span>Deadline</span>
+                  <input
+                    id="new-dec-deadline"
+                    class="tb-input"
+                    type="text"
+                    placeholder="e.g. 2027-06-01"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </label>
+              </div>
+
+              <label class="tb-field" for="new-dec-dump">
+                <span>Context or notes</span>
+                <textarea
+                  id="new-dec-dump"
+                  class="tb-textarea"
+                  rows="3"
+                  placeholder="Key numbers, constraints, or thoughts..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                ></textarea>
+              </label>
+
+              <div class="form-grid-2">
+                <label class="tb-field" for="new-dec-options">
+                  <span>Starter options <span class="muted tiny">(one per line)</span></span>
+                  <textarea
+                    id="new-dec-options"
+                    class="tb-textarea"
+                    rows="3"
+                    placeholder="Option A&#10;Option B"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  ></textarea>
+                </label>
+                <label class="tb-field" for="new-dec-criteria">
+                  <span>Starter priorities <span class="muted tiny">(one per line)</span></span>
+                  <textarea
+                    id="new-dec-criteria"
+                    class="tb-textarea"
+                    rows="3"
+                    placeholder="Daily Energy&#10;Budget Comfort"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  ></textarea>
+                </label>
+              </div>
+
+              <label class="tb-field" for="new-dec-parked">
+                <span>Worries or unknowns to park <span class="muted tiny">(one per line)</span></span>
+                <textarea
+                  id="new-dec-parked"
+                  class="tb-textarea"
+                  rows="2"
+                  placeholder="Worries or open unknowns..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                ></textarea>
+              </label>
+            </div>
+          </details>
+        </div>
+
         <!-- Autofill Pane -->
-        <div id="new-decision-autofill-pane" class="tb-modal-pane" data-pane="autofill">
+        <div id="new-decision-autofill-pane" class="tb-modal-pane" data-pane="autofill" hidden>
           <label class="tb-field" for="decision-autofill-text">
             <span>Paste email, quote, message thread, or dilemma</span>
             <textarea
@@ -416,7 +482,7 @@
           <div id="decision-autofill-dropzone" class="autofill-dropzone">
             <div class="autofill-dropzone-copy">
               <span class="autofill-dropzone-title">Attach screenshot, photo, or PDF</span>
-              <span class="muted tiny">Drop, paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), or choose a file.</span>
+              <span class="muted tiny">Drop, paste, or choose a file.</span>
             </div>
             <button type="button" id="decision-autofill-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
               <tb-icon name="upload" size="sm"></tb-icon>
@@ -442,148 +508,17 @@
             Extracts fields into Manual for review before saving.
           </p>
         </div>
-
-        <!-- Manual Pane -->
-        <div id="new-decision-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
-          <input type="hidden" id="new-dec-mode-input" value="guided">
-          <input type="hidden" id="new-dec-rev-input" value="two_way">
-
-          <label class="tb-field" for="new-dec-title">
-            <span>Decision title or question</span>
-            <input
-              id="new-dec-title"
-              class="tb-input"
-              type="text"
-              placeholder="e.g. Accept Offer A or stay?"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </label>
-
-          <div class="field">
-            <span class="field-label">Pace</span>
-            <div id="new-dec-pace-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Decision pace">
-              <button type="button" data-modal-mode="guided" aria-pressed="true"><span>Guided</span></button>
-              <button type="button" data-modal-mode="quick" aria-pressed="false"><span>Quick</span></button>
-              <button type="button" data-modal-mode="deep" aria-pressed="false"><span>Deep</span></button>
-            </div>
-          </div>
-
-          <div class="field">
-            <span class="field-label">Reversibility</span>
-            <div id="new-dec-rev-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Reversibility">
-              <button type="button" data-modal-rev="two_way" aria-pressed="true"><span>Easy to undo</span></button>
-              <button type="button" data-modal-rev="costly" aria-pressed="false"><span>Costly</span></button>
-              <button type="button" data-modal-rev="one_way" aria-pressed="false"><span>Hard to undo</span></button>
-            </div>
-          </div>
-
-          <div class="form-grid-2">
-            <label class="tb-field" for="new-dec-question">
-              <span>Core question <span class="muted tiny">(optional)</span></span>
-              <input
-                id="new-dec-question"
-                class="tb-input"
-                type="text"
-                placeholder="What actually decides this?"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              >
-            </label>
-            <label class="tb-field" for="new-dec-deadline">
-              <span>Deadline <span class="muted tiny">(optional)</span></span>
-              <input
-                id="new-dec-deadline"
-                class="tb-input"
-                type="text"
-                placeholder="e.g. Friday or 2026-06-01"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              >
-            </label>
-          </div>
-
-          <label class="tb-field" for="new-dec-dump">
-            <span>Context / brain dump <span class="muted tiny">(optional)</span></span>
-            <textarea
-              id="new-dec-dump"
-              class="tb-textarea"
-              rows="3"
-              placeholder="Key numbers, constraints, or thoughts..."
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </label>
-
-          <div class="form-grid-2">
-            <label class="tb-field" for="new-dec-options">
-              <span>Starter options <span class="muted tiny">(one per line)</span></span>
-              <textarea
-                id="new-dec-options"
-                class="tb-textarea"
-                rows="3"
-                placeholder="Option A&#10;Option B"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              ></textarea>
-            </label>
-            <label class="tb-field" for="new-dec-criteria">
-              <span>Starter priorities <span class="muted tiny">(one per line)</span></span>
-              <textarea
-                id="new-dec-criteria"
-                class="tb-textarea"
-                rows="3"
-                placeholder="Daily Energy&#10;Budget Comfort"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              ></textarea>
-            </label>
-          </div>
-
-          <label class="tb-field" for="new-dec-parked">
-            <span>Worries or unknowns to park <span class="muted tiny">(optional, one per line)</span></span>
-            <textarea
-              id="new-dec-parked"
-              class="tb-textarea"
-              rows="2"
-              placeholder="Any circling what-ifs..."
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </label>
-        </div>
       </div>
       <div class="tb-dialog-foot">
         <button type="button" id="new-decision-cancel-btn" class="btn btn-ghost" commandfor="new-decision-dialog" command="close"><span>Cancel</span></button>
-        <button type="button" id="new-decision-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+        <button type="button" id="new-decision-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false" hidden>
           <span class="btn-content">
             <tb-icon name="robot"></tb-icon>
             <span>Extract &amp; Fill</span>
           </span>
           <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
         </button>
-        <button type="submit" id="new-decision-create-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
+        <button type="submit" id="new-decision-create-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false">
           <span class="btn-content"><span>Create Decision</span></span>
           <progress class="tb-spinner tb-spinner-sm" aria-label="Creating"></progress>
         </button>
@@ -622,7 +557,7 @@
     <form id="outcome-form" class="tb-dialog-shell" autocomplete="off">
       <div class="tb-dialog-head">
         <div>
-          <h2 id="outcome-dialog-title" class="tb-dialog-title">30-Second Check-In</h2>
+          <h2 id="outcome-dialog-title" class="tb-dialog-title">Outcome Check-In</h2>
           <p id="outcome-decision-subtitle" class="muted tiny"></p>
         </div>
         <button type="button" id="outcome-close-btn" class="btn-icon" commandfor="outcome-dialog" command="close" aria-label="Close">
@@ -649,7 +584,7 @@
           </div>
         </div>
         <div class="field">
-          <label for="outcome-takeaway">One takeaway for future you <span class="muted tiny">(optional)</span></label>
+          <label for="outcome-takeaway">Takeaway <span class="muted tiny">(optional)</span></label>
           <textarea
             id="outcome-takeaway"
             class="auto-textarea"

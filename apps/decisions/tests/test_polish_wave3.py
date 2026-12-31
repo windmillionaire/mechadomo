@@ -20,7 +20,6 @@ from app.push_reminders import (
     is_revisit_ready,
 )
 from toolbox_core.push import PushClientError
-from toolbox_core.shares import ShareClientError
 
 
 class _FakePushClient:
@@ -53,38 +52,16 @@ class _FakePushClient:
         return {"ok": True, "sent": 1, "total": 1, "results": results}
 
 
-class _FakeShareClient:
-    def __init__(self, *, configured: bool = True) -> None:
-        self.configured = configured
-        self.public_origin = "https://public.example.com"
-        self.published: dict[str, dict[str, Any]] = {}
-        self.deleted: list[str] = []
-
-    def publish_share(self, slug: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if not self.configured:
-            raise ShareClientError("Public sharing is not configured.", status_code=503)
-        self.published[slug] = dict(payload)
-        suffix = f"-{payload['title_slug']}" if payload.get("title_slug") else ""
-        return {"ok": True, "slug": slug, "public_url": f"{self.public_origin}/s/{slug}{suffix}"}
-
-    def delete_share(self, slug: str) -> bool:
-        self.deleted.append(slug)
-        self.published.pop(slug, None)
-        return True
-
-
 def _make_client_with_stubs(
     tmp_path: Path,
     *,
     email: str = "admin@example.com",
     push_client: Any = None,
-    share_client: Any = None,
 ) -> tuple[TestClient, Any]:
     cfg = make_settings(tmp_path, dev_email=email)
     app = create_decisions_app(
         cfg,
         push_client=push_client,
-        share_client=share_client,
         revisit_check_interval_seconds=0,
     )
     client = TestClient(app, base_url="http://127.0.0.1:8170")
@@ -609,181 +586,27 @@ def test_polish_decisions_3_concurrent_revisit_dispatch_is_serialized(tmp_path: 
     assert len(push_stub.sent) == 1
 
 
-# ── POLISH-DECISIONS-4: Read-only Shared Decision Brief ──────────────────────
+# ── Share & Print Removed from Decisions ─────────────────────────────────────
 
 
-def test_polish_decisions_4_share_unconfigured_degrades_cleanly(tmp_path: Path) -> None:
-    # Default real WorkerShareClient with empty share env vars degrades cleanly to 503
-    client, _app = _make_client_with_stubs(tmp_path, share_client=None)
+def test_decisions_share_and_print_removed_cleanly(tmp_path: Path) -> None:
+    client, _app = _make_client_with_stubs(tmp_path)
 
-    assert client.get("/api/bootstrap").json()["capabilities"]["share_enabled"] is False
-    st = client.get("/api/shares/settings").json()
-    assert st["supported"] is True and st["configured"] is False
+    boot = client.get("/api/bootstrap").json()
+    assert "share_enabled" not in boot["capabilities"]
+    assert client.get("/api/shares/settings").status_code == 404
+    assert client.post("/api/shares", json={"item_type": "decision", "item_id": "dec_x"}).status_code == 404
 
-    dec = client.post("/api/decisions", json={"title": "Unconfigured share test"}).json()["decision"]
-    pub = client.post("/api/shares", json={"item_type": "decision", "item_id": dec["id"]})
-    assert pub.status_code == 503
-
-
-def test_polish_decisions_4_share_brief_privacy_ownership_and_delete_cascade(tmp_path: Path) -> None:
-    share_stub = _FakeShareClient(configured=True)
-    client, app = _make_client_with_stubs(tmp_path, share_client=share_stub)
-
-    # Set suite share_name
-    assert client.patch("/api/suite/settings", json={"share_name": "Sam"}).status_code == 200
-    assert client.get("/api/bootstrap").json()["capabilities"]["share_enabled"] is True
-
-    # Create rich decision with options, pros/cons, criteria/scores, ruled-out option, worries, and commitment
-    dec = client.post(
-        "/api/decisions",
-        json={
-            "title": "Where to live next year?",
-            "mode": "deep",
-            "reversibility": "costly",
-            "core_question": "Does a closer commute outweigh the extra rent?",
-            "brain_dump": "SECRET_PRIVATE_BRAIN_DUMP_DO_NOT_LEAK",
-            "good_enough_bar": "Quiet apartment under 30 min commute",
-            "out_of_scope": "Buying property",
-            "options": [
-                {
-                    "title": "Downtown loft",
-                    "summary": "10 min walk to office",
-                    "pros": ["Walkable neighborhood"],
-                    "cons": ["Higher monthly rent"],
-                },
-                {
-                    "title": "Renew current lease",
-                    "summary": "Zero moving cost",
-                    "pros": ["Lower rent"],
-                    "cons": ["45 min commute"],
-                },
-                {"title": "Far suburb house", "summary": "Long highway drive"},
-            ],
-            "criteria": [
-                {"name": "Daily Commute", "weight": 5},
-                {"name": "Monthly Cost", "weight": 4, "is_dealbreaker": True},
-            ],
-            "parked": [{"kind": "worry", "text": "Moving weekend logistics"}],
-        },
-    ).json()["decision"]
-    dec_id = dec["id"]
-    opt_loft, opt_renew, opt_suburb = dec["options"]
-    c_commute, c_cost = dec["criteria"]
-
-    client.post(f"/api/decisions/{dec_id}/options/{opt_suburb['id']}/eliminate")
-    client.put(
-        f"/api/decisions/{dec_id}/scores",
-        json={"option_id": opt_loft["id"], "criterion_id": c_commute["id"], "score": 5},
-    )
-    client.put(
-        f"/api/decisions/{dec_id}/scores",
-        json={"option_id": opt_loft["id"], "criterion_id": c_cost["id"], "score": 3},
-    )
-    client.put(
-        f"/api/decisions/{dec_id}/scores",
-        json={"option_id": opt_renew["id"], "criterion_id": c_commute["id"], "score": 2},
-    )
-    client.put(
-        f"/api/decisions/{dec_id}/scores",
-        json={"option_id": opt_renew["id"], "criterion_id": c_cost["id"], "score": 5},
-    )
-    client.patch(
-        f"/api/decisions/{dec_id}/options/{opt_loft['id']}",
-        json={"gut_reaction": "relief", "gut_note": "Excited to walk to work"},
-    )
-    client.patch(
-        f"/api/decisions/{dec_id}",
-        json={"stress_test": {"premortem": "Street noise at night", "mitigation": "Tour unit after 9pm"}},
-    )
-    client.post(
-        f"/api/decisions/{dec_id}/commit",
-        json={
-            "chosen_option_id": opt_loft["id"],
-            "decision_reason": "Reclaims 7 hours of commute every week.",
-            "first_step": "Schedule evening noise tour.",
-            "pivot_trigger": "Reconsider if renewal jumps > 10%.",
-            "confidence": 4,
-            "revisit_date": "2026-10-01",
-        },
-    )
-
-    # Preview route returns curated defaults
-    prev = client.get(f"/api/shares/item/decision/{dec_id}")
-    assert prev.status_code == 200
-    prev_body = prev.json()
-    assert prev_body["configured"] is True
-    assert prev_body["share_name"] == "Sam"
-    assert prev_body["preview"]["title"] == "Where to live next year?"
-    assert prev_body["preview"]["rating"] == "Confidence 4/5"
-    assert prev_body["preview"]["notes"] == "Reclaims 7 hours of commute every week."
-
-    # Publish share brief
-    pub = client.post(
-        "/api/shares",
-        json={
-            "item_type": "decision",
-            "item_id": dec_id,
-            "include_rating": True,
-            "personal_note": "Let's walk through the pros/cons tonight.",
-            "include_byline": True,
-            "expires_in_days": 30,
-        },
-    )
-    assert pub.status_code == 200
-    slug = pub.json()["share"]["slug"]
-    card = share_stub.published[slug]
-
-    assert card["kind"] == "item"
-    assert card["badge"] == "Decided Brief"
-    assert card["title"] == "Where to live next year?"
-    assert card["subtitle"] == "Does a closer commute outweigh the extra rent?"
-    assert card["rating"] == "Confidence 4/5"
-    assert card["shared_by"] == "Sam"
-    assert card["personal_note"] == "Let's walk through the pros/cons tonight."
-    assert card["accent"]["light"] == "#0e6478"
-
-    facts_by_label = {f["label"]: f["value"] for f in card["facts"]}
-    assert "Decided" in facts_by_label["Status"]
-    assert "Downtown loft" in facts_by_label["Choice"]
-    assert "Daily Commute (5/5)" in facts_by_label["Priorities"]
-    assert "Monthly Cost (4/5 · Must-Have)" in facts_by_label["Priorities"]
-
-    desc = card["description"]
-    assert "Downtown loft [Chosen]" in desc
-    assert "Walkable neighborhood" in desc
-    assert "Higher monthly rent" in desc
-    assert "Ruled out: Far suburb house" in desc
-    assert "Street noise at night" in desc
-    assert "Moving weekend logistics" in desc
-    assert "Reclaims 7 hours of commute every week." in desc
-
-    # Strict PII / private field scrubbing
-    serialized = str(card)
-    assert "admin@example.com" not in serialized
-    assert dec_id not in serialized
-    assert "SECRET_PRIVATE_BRAIN_DUMP_DO_NOT_LEAK" not in serialized
-
-    # Settings -> This App lists active share
     st = client.get("/api/suite/settings").json()
-    assert st["shares"]["shares_count"] == 1
+    assert not st.get("shares", {}).get("supported")
+    assert st["data_actions"]["print"] is False
 
-    # Per-user ownership: member cannot view or share admin's decision
-    member_cfg = make_settings(tmp_path, dev_email="member@example.com")
-    member_app = create_decisions_app(member_cfg, share_client=share_stub, revisit_check_interval_seconds=0)
-    member_client = TestClient(member_app, base_url="http://127.0.0.1:8170")
-    assert member_client.post("/api/auth/dev").status_code == 200
-    assert member_client.get(f"/api/shares/item/decision/{dec_id}").status_code == 404
-    assert member_client.post("/api/shares", json={"item_type": "decision", "item_id": dec_id}).status_code == 404
-
-    # Deleting the decision cascades revocation to Worker KV + clears local public_shares
-    assert client.delete(f"/api/decisions/{dec_id}").status_code == 200
-    assert slug in share_stub.deleted
-    assert client.get("/api/suite/settings").json()["shares"]["shares_count"] == 0
-
-    # Frontend surfaces wire #dec-share-btn and openShareModal
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     events_js = (STATIC_DIR / "js" / "events.js").read_text(encoding="utf-8")
     commit_js = (STATIC_DIR / "js" / "views" / "commit.js").read_text(encoding="utf-8")
-    assert 'id="dec-share-btn"' in html
-    assert "openShareModal" in events_js
-    assert "openShareModal" in commit_js
+    assert 'id="dec-share-btn"' not in html
+    assert 'id="dec-print-btn"' not in html
+    assert 'id="dec-export-md-btn"' not in html
+    assert "openShareModal" not in events_js
+    assert "openShareModal" not in commit_js
+    assert not (STATIC_DIR / "js" / "views" / "print_record.js").exists()

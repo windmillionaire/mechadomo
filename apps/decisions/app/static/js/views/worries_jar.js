@@ -48,7 +48,7 @@ export function syncWorriesJarHeader(dec) {
   if (!dec) {
     btn.setAttribute("aria-expanded", "false");
     btn.classList.remove("btn-jar-active");
-    btn.classList.add("btn-ghost");
+    btn.classList.add("btn-secondary");
     setCountBadge(countEl, 0);
     countEl.hidden = true;
     return;
@@ -58,7 +58,7 @@ export function syncWorriesJarHeader(dec) {
   countEl.hidden = openCount === 0;
   btn.setAttribute("aria-expanded", String(Boolean(state.worriesJarOpen)));
   btn.classList.toggle("btn-jar-active", Boolean(state.worriesJarOpen));
-  btn.classList.toggle("btn-ghost", !state.worriesJarOpen);
+  btn.classList.toggle("btn-secondary", !state.worriesJarOpen);
 }
 
 /**
@@ -118,7 +118,7 @@ export function renderWorriesJarTray(slot, dec) {
   const headCopy = document.createElement("div");
   const eyebrow = document.createElement("span");
   eyebrow.className = "eyebrow";
-  eyebrow.textContent = "Worries Jar · Parking Lot";
+  eyebrow.textContent = "Worries Jar";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
   sub.textContent = "Park worries, unknowns, or constraints without leaving this step.";
@@ -235,8 +235,8 @@ export function renderWorriesJarTray(slot, dec) {
     empty.className = "muted tiny jar-empty";
     empty.textContent =
       state.worriesJarFilter === "settled"
-        ? "No settled slips yet."
-        : "No parked thoughts in this view.";
+        ? "No settled items yet."
+        : "No parked items in this view.";
     tray.append(empty);
   } else {
     const grid = document.createElement("div");
