@@ -26,9 +26,9 @@ def test_focus_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"push_preferences", "push_subscriptions"} <= tables
+        assert {"push_preferences", "push_subscriptions", "medication_changes"} <= tables
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -136,14 +136,50 @@ def test_focus_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) 
     assert "est_usd" in _table_cols(db, "usage_events")
 
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"push_preferences", "push_subscriptions"} <= tables
+        assert {"push_preferences", "push_subscriptions", "medication_changes"} <= tables
 
     # Re-instantiating hits fast-path and preserves legacy data intact.
     db2 = FocusDB(db_path)
     pulse = db2.get_pulse("u1", "pls_old")
     assert pulse is not None and pulse["note"] == "legacy"
+
+
+def test_focus_v2_to_v3_medication_changes_migration_idempotent(tmp_path: Path) -> None:
+    """Upgrading a pre-existing v2 DB adds medication_changes without touching existing rows."""
+    db_path = tmp_path / "v2_focus.db"
+    db_init = FocusDB(db_path)
+    uid = db_init.upsert_user(email="u2@example.com", name="U2", picture="", role="admin")["id"]
+    med = db_init.create_medication(
+        uid, {"name": "Vyvanse", "dose": "20mg", "med_type": "stimulant"}, record_change=False
+    )
+
+    # Simulate a pre-FOCUS-2 v2 database by dropping medication_changes and rolling user_version back to 2
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE medication_changes;")
+        conn.execute("PRAGMA user_version = 2;")
+        conn.commit()
+
+    upgraded = FocusDB(db_path)
+    with upgraded._connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert "medication_changes" in tables
+
+    # Existing medication row preserved intact, and re-opening is idempotent
+    meds = upgraded.list_medications(uid)
+    assert len(meds) == 1 and meds[0]["id"] == med["id"] and meds[0]["dose"] == "20mg"
+    upgraded_again = FocusDB(db_path)
+    assert upgraded_again.list_medication_changes(uid) == []
+
+    # Updating medication dose inside a rolled-back transaction rolls back both tables atomically
+    with pytest.raises(RuntimeError, match="abort"):
+        with upgraded_again.transaction():
+            upgraded_again.update_medication(uid, med["id"], {"dose": "30mg", "effective_date": "2026-10-01"})
+            raise RuntimeError("abort")
+    assert upgraded_again.list_medications(uid)[0]["dose"] == "20mg"
+    assert upgraded_again.list_medication_changes(uid) == []
 
 
 def test_focus_rmw_methods_participate_in_atomic_transactions(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-import { flashAutofilled, makeUiIcon, openDialog } from "toolbox-ui";
+import { flashAutofilled, makeUiIcon, openDialog, scrollIntoViewSafe } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, setBtnLabel, showToast } from "../dom.js";
 import {
@@ -117,6 +117,7 @@ export function renderLogTab() {
     $("coverage-sub").textContent = "";
   }
   renderActiveExperiments();
+  actions.renderDayArc();
   actions.renderTodayMoments();
   renderPulseMedControls();
 }
@@ -262,10 +263,35 @@ export function setPulseCustomTimeOpen(open) {
     if (!$("pulse-custom-time").value) $("pulse-custom-time").value = localTimeHHMM();
     if (btn) btn.textContent = `${$("pulse-custom-date").value} ${formatClock($("pulse-custom-time").value) || ""}`.trim();
   } else {
+    state.selectedArcBackfillHour = null;
     if ($("pulse-custom-date")) $("pulse-custom-date").value = "";
     if ($("pulse-custom-time")) $("pulse-custom-time").value = "";
     if (btn) btn.textContent = "Different time?";
   }
+}
+
+export function openBackfillForHour(dateIso, hourInt) {
+  const safeHour = Math.max(0, Math.min(23, Number(hourInt) || 0));
+  const hhmm = `${String(safeHour).padStart(2, "0")}:00`;
+  state.selectedArcBackfillHour = safeHour;
+  state.selectedArcPulseId = "";
+  setPulseCustomTimeOpen(true);
+  if ($("pulse-custom-date")) $("pulse-custom-date").value = dateIso || state.selectedDate || localDateIso();
+  if ($("pulse-custom-time")) $("pulse-custom-time").value = hhmm;
+  syncPulseFormUi();
+  const fields = $("pulse-time-fields");
+  if (fields) flashAutofilled([fields]);
+  actions.renderDayArc();
+  actions.renderTodayMoments();
+  const form = $("pulse-form");
+  if (form) scrollIntoViewSafe(form, { behavior: "smooth", block: "nearest" });
+}
+
+export function cancelArcBackfill() {
+  state.selectedArcBackfillHour = null;
+  setPulseCustomTimeOpen(false);
+  syncPulseFormUi();
+  actions.renderDayArc();
 }
 
 function hasPulseContentInput() {
@@ -521,6 +547,7 @@ async function runQuickPreset(preset) {
 }
 
 export function resetPulseForm() {
+  state.selectedArcBackfillHour = null;
   state.pulseDraft = {
     focus: null,
     mood: null,
@@ -679,6 +706,7 @@ export function wireLogCaptureEvents() {
   $("pulse-time-toggle-btn").addEventListener("click", () => {
     setPulseCustomTimeOpen(!state.pulseDraft.customTimeOpen);
     syncPulseFormUi();
+    actions.renderDayArc();
   });
   $("pulse-custom-date").addEventListener("input", syncPulseFormUi);
   $("pulse-custom-time").addEventListener("input", syncPulseFormUi);

@@ -364,6 +364,7 @@ export function startDoseRefreshTimer() {
       state.selectedDate === localDateIso()
     ) {
       renderPulseMedControls();
+      actions.renderDayArc();
     }
   }, 60_000);
 }

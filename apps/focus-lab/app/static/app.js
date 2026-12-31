@@ -58,6 +58,8 @@ import {
   wireExperimentsEvents,
 } from "./js/views/experiments.js";
 import {
+  cancelArcBackfill,
+  openBackfillForHour,
   renderActiveExperiments,
   renderLogTab,
   renderPulseTagsRow,
@@ -73,6 +75,7 @@ import {
   hasActiveTimelineFilters,
   jumpToDateOnLog,
   populateTimelineFilterOptions,
+  renderDayArc,
   renderTodayMoments,
   wireLogTimelineEvents,
 } from "./js/views/log_timeline.js";
@@ -204,7 +207,7 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
   if (syncHash) {
     syncViewHash({ replace: !changed });
   }
-  const highlightedTab = next === "doctor" ? "setup" : next;
+  const highlightedTab = next === "doctor" ? (state.doctorReturnTab === "setup" ? "setup" : "patterns") : next;
   const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.tabs-bar [role="tab"]')]);
   for (const tab of tabs) {
     const selected = tab.dataset.tab === highlightedTab;
@@ -239,6 +242,15 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
   }
 }
 
+function openDoctorFrom(sourceTab = "patterns") {
+  state.doctorReturnTab = sourceTab === "setup" ? "setup" : "patterns";
+  const lbl = $("doctor-back-label");
+  if (lbl) {
+    lbl.textContent = state.doctorReturnTab === "setup" ? "Back to Customize" : "Back to Patterns";
+  }
+  switchTab("doctor");
+}
+
 async function loadDashboard() {
   const d = state.selectedDate;
   try {
@@ -253,6 +265,7 @@ async function loadDashboard() {
     state.recentActivities = Array.isArray(data.recent_activities) ? data.recent_activities : [];
     state.hasHiddenDefaults = Boolean(data.has_hidden_defaults);
     state.medications = Array.isArray(data.medications) ? data.medications : [];
+    state.medicationChanges = Array.isArray(data.medication_changes) ? data.medication_changes : [];
 
     const activeIds = new Set(activeMedications().map((m) => m.id));
     for (const key of Object.keys(state.pulseDraft.med_events || {})) {
@@ -332,6 +345,10 @@ function registerActions() {
     renderPatternsTab,
     renderSetupTab,
     renderTodayMoments,
+    renderDayArc,
+    openBackfillForHour,
+    cancelArcBackfill,
+    openDoctorFrom,
     clearTimelineFilters,
     drillDownTimelineFromPatterns,
     jumpToDateOnLog,

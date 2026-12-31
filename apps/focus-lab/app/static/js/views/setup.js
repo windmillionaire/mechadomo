@@ -5,6 +5,7 @@ import {
   FACET_SLOTS,
   MED_TYPE_TEXT,
   defaultFacetConfig,
+  localDateIso,
   medDisplayName,
 } from "../format.js";
 import { actions, facetSpec, state } from "../state.js";
@@ -205,6 +206,8 @@ export function renderSetupTab() {
     );
   }
 
+  renderHealthDoseDiffs();
+
   const box = $("meds-list");
   box.replaceChildren();
   const visibleMeds = (state.medications || []).filter((m) => !state.pendingDeletes.meds.has(m.id));
@@ -296,6 +299,88 @@ export function renderSetupTab() {
   }
 }
 
+function renderHealthDoseDiffs() {
+  const box = $("health-dose-diffs-box");
+  if (!box) return;
+  box.replaceChildren();
+  const diffs = Array.isArray(state.healthDoseDiffs) ? state.healthDoseDiffs : [];
+  box.hidden = diffs.length === 0;
+  if (!diffs.length) return;
+
+  const head = document.createElement("div");
+  head.className = "dose-diffs-head";
+  const title = document.createElement("strong");
+  title.className = "tiny";
+  title.textContent = "Dose updates detected in Health Tracker";
+  const badge = document.createElement("span");
+  badge.className = "badge badge-accent";
+  badge.textContent = "Titration prompt";
+  head.append(title, badge);
+  box.append(head);
+
+  for (const diff of diffs) {
+    const row = document.createElement("div");
+    row.className = "dose-diff-row";
+
+    const info = document.createElement("div");
+    info.className = "tiny";
+    const strong = document.createElement("strong");
+    strong.textContent = diff.med_name;
+    const fromTxt = diff.current_dose || "none";
+    info.append(
+      strong,
+      document.createTextNode(`: ${fromTxt} → ${diff.health_dose} in Health Tracker`),
+    );
+
+    const acts = document.createElement("div");
+    acts.className = "med-list-actions";
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "btn btn-primary btn-sm";
+    const applySpan = document.createElement("span");
+    applySpan.textContent = `Update to ${diff.health_dose}`;
+    applyBtn.append(applySpan);
+    applyBtn.addEventListener("click", async () => {
+      applyBtn.disabled = true;
+      try {
+        await apiJson(`/api/medications/${encodeURIComponent(diff.med_id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            dose: diff.health_dose,
+            effective_date: localDateIso(),
+            change_note: "Synced from Health Tracker",
+          }),
+        });
+        state.healthDoseDiffs = (state.healthDoseDiffs || []).filter((d) => d.med_id !== diff.med_id);
+        showToast(`Updated ${diff.med_name} to ${diff.health_dose} and logged titration milestone`, {
+          tone: "ok",
+        });
+        await actions.loadDashboard();
+      } catch (err) {
+        showToast(err.message || "Could not update medication dose", { tone: "danger" });
+      } finally {
+        applyBtn.disabled = false;
+      }
+    });
+
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "btn btn-ghost btn-sm";
+    const dismissSpan = document.createElement("span");
+    dismissSpan.textContent = "Keep current";
+    dismissBtn.append(dismissSpan);
+    dismissBtn.addEventListener("click", () => {
+      state.healthDoseDiffs = (state.healthDoseDiffs || []).filter((d) => d.med_id !== diff.med_id);
+      renderHealthDoseDiffs();
+    });
+
+    acts.append(applyBtn, dismissBtn);
+    row.append(info, acts);
+    box.append(row);
+  }
+}
+
 export function wireSetupEvents() {
   $("facets-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -347,8 +432,10 @@ export function wireSetupEvents() {
     }
   });
 
-  $("open-doctor-summary-btn").addEventListener("click", () => actions.switchTab("doctor"));
-  $("doctor-back-btn").addEventListener("click", () => actions.switchTab("setup"));
+  $("open-doctor-summary-btn").addEventListener("click", () => actions.openDoctorFrom("setup"));
+  $("doctor-back-btn").addEventListener("click", () =>
+    actions.switchTab(state.doctorReturnTab || "patterns"),
+  );
 
   $("add-tag-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -382,13 +469,25 @@ export function wireSetupEvents() {
       const res = await apiJson("/api/medications/import-health", { method: "POST" });
       const added = Number(res.imported_count || 0);
       const skipped = Number(res.skipped_count || 0);
-      if (added > 0) {
+      const diffs = Array.isArray(res.dose_diffs) ? res.dose_diffs : [];
+      state.healthDoseDiffs = diffs;
+      if (added > 0 && diffs.length > 0) {
+        showToast(
+          `Imported ${added} new · ${diffs.length} dose update${diffs.length === 1 ? "" : "s"} ready to review`,
+          { tone: "ok" },
+        );
+      } else if (diffs.length > 0) {
+        showToast(
+          `${diffs.length} medication dose change${diffs.length === 1 ? "" : "s"} found in Health — review below`,
+          { tone: "accent" },
+        );
+      } else if (added > 0) {
         showToast(
           `Imported ${added} medication${added === 1 ? "" : "s"} from Health`,
           { tone: "ok" },
         );
       } else if (skipped > 0) {
-        showToast("All Health medications are already in Focus Lab", { tone: "info" });
+        showToast("All Health medications match Focus Lab", { tone: "info" });
       } else {
         showToast("No active medications found in Health Tracker", { tone: "info" });
       }

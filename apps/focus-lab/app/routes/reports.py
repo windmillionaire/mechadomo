@@ -29,14 +29,16 @@ def get_prescriber_summary(
     profile = rt.db.get_profile(uid)
     tz = user_tz(rt, request, uid, profile, user=user)
     today_str = validate_date(today, fallback=today_iso_in_tz(tz))
-    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
-    daily_logs = rt.db.list_daily_logs(uid, since_date=since, limit=120)
-    pulses = rt.db.list_pulses(uid, since_date=since, limit=1000)
+    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days + 14))).isoformat()
+    since_win = (date.fromisoformat(today_str) - timedelta(days=max(6, window_days - 1))).isoformat()
+    daily_logs = rt.db.list_daily_logs(uid, since_date=since, limit=150)
+    pulses = rt.db.list_pulses(uid, since_date=since, limit=1200)
     experiments = rt.db.list_experiments(uid)
     checkins = rt.db.list_experiment_checkins(uid, since_date=since)
     facet_config = rt.db.get_facet_config(uid)
     user_tags = rt.db.list_user_tags(uid)
     medications = rt.db.list_medications(uid)
+    medication_changes = rt.db.list_medication_changes(uid)
     analytics = build_analytics_bundle(
         daily_logs=daily_logs,
         pulses=pulses,
@@ -46,6 +48,7 @@ def get_prescriber_summary(
         window_days=window_days,
         user_tags=user_tags,
         medications=medications,
+        medication_changes=medication_changes,
         facet_config=facet_config,
         tz_name=tz,
     )
@@ -55,13 +58,59 @@ def get_prescriber_summary(
         daily_logs=daily_logs,
         pulses=pulses,
         medications=medications,
+        medication_changes=medication_changes,
         facet_config=facet_config,
     )
+    recent_notes: list[dict[str, Any]] = []
+    for p in pulses:
+        if str(p.get("local_date") or "")[:10] < since_win:
+            continue
+        note_txt = str(p.get("note") or "").strip()
+        act_txt = str(p.get("activity") or "").strip()
+        if note_txt or act_txt:
+            recent_notes.append(
+                {
+                    "local_date": str(p.get("local_date") or "")[:10],
+                    "time_label": str(p.get("time_label") or ""),
+                    "activity": act_txt,
+                    "note": note_txt,
+                }
+            )
+            if len(recent_notes) >= 12:
+                break
+    if len(recent_notes) < 12:
+        for d in daily_logs:
+            if str(d.get("local_date") or "")[:10] < since_win:
+                continue
+            note_txt = str(d.get("note") or "").strip()
+            if note_txt:
+                recent_notes.append(
+                    {
+                        "local_date": str(d.get("local_date") or "")[:10],
+                        "time_label": "",
+                        "activity": "",
+                        "note": note_txt,
+                    }
+                )
+                if len(recent_notes) >= 12:
+                    break
     return {
         "today": today_str,
         "window_days": window_days,
         "markdown": markdown,
         "mood_watch": analytics["mood_watch"],
+        "analytics": analytics,
+        "medications": medications,
+        "medication_changes": medication_changes,
+        "facet_config": facet_config,
+        "profile": {
+            "timezone": profile.get("timezone", ""),
+            "effective_timezone": tz,
+            "med_name": profile.get("med_name", ""),
+            "med_typical_dose": profile.get("med_typical_dose", ""),
+            "notes": profile.get("notes", ""),
+        },
+        "recent_notes": recent_notes,
     }
 
 
@@ -154,6 +203,7 @@ def export_user_data(
             },
             "facet_config": rt.db.get_facet_config(uid),
             "medications": rt.db.list_medications(uid),
+            "medication_changes": rt.db.list_medication_changes(uid, limit=1000),
             "tags": rt.db.list_user_tags(uid, include_inactive=True),
             "dismissed_tag_suggestions": sorted(rt.db.list_dismissed_tag_suggestions(uid)),
             "pulses": pulses,

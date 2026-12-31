@@ -94,6 +94,10 @@ def build_advisor_prompt(
             for c in med["combinations"]
         ]
         summary_lines.append(f"Daily med combinations: {'; '.join(combo_parts)}")
+    titrations = analytics.get("titration_comparisons") or []
+    if titrations:
+        tit_parts = [f"{t['effective_date']} {t['title']}" for t in titrations[-5:]]
+        summary_lines.append(f"Recent regimen changes: {'; '.join(tit_parts)}")
     if mw.get("active"):
         summary_lines.append(f"{m_lbl} trend (14d): Low on {mw['heavy_days_14']}/{mw['logged_mood_days_14']} logged days.")
 

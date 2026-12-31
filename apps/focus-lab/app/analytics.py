@@ -11,10 +11,58 @@ from app.db import FACET_SLOTS, MED_TYPE_LABELS, default_facet_config, slugify_t
 from toolbox_core.tz import validate_tz
 
 _POSITIVE_MED_EVENTS = frozenset({"took_med", "kicking_in", "peaking", "wearing_off", "crash"})
+_DOSE_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
 
 
 def _med_display(med: dict[str, Any]) -> str:
     return f"{med.get('name', '')} {med.get('dose', '')}".strip()
+
+
+def _parse_dose_number(dose: str) -> float | None:
+    m = _DOSE_NUM_RE.search(str(dose or ""))
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+def _format_titration_labels(ch: dict[str, Any]) -> tuple[str, str, str]:
+    """Return (direction, short_tag, title) without leading/trailing arrow chrome glyphs."""
+    ctype = str(ch.get("change_type") or "dose_changed").strip().lower()
+    mname = str(ch.get("med_name") or "").strip() or "Medication"
+    prev_d = str(ch.get("prev_dose") or "").strip()
+    next_d = str(ch.get("next_dose") or "").strip()
+
+    if ctype == "started":
+        full = f"{mname} {next_d}".strip()
+        return "started", f"+ {full}", f"Started {full}"
+    if ctype == "paused":
+        full = f"{mname} {prev_d}".strip()
+        return "paused", f"Paused {mname}", f"Paused {full}"
+    if ctype == "resumed":
+        full = f"{mname} {next_d}".strip()
+        return "resumed", f"Resumed {full}", f"Resumed {full}"
+
+    # dose_changed
+    prev_num = _parse_dose_number(prev_d)
+    next_num = _parse_dose_number(next_d)
+    direction = "changed"
+    if prev_num is not None and next_num is not None:
+        if next_num > prev_num:
+            direction = "up"
+        elif next_num < prev_num:
+            direction = "down"
+
+    short_tag = f"{mname} {next_d}".strip() if next_d else f"{mname} adjusted"
+    if prev_d and next_d:
+        title = f"{mname} {prev_d} → {next_d}"
+    elif next_d:
+        title = f"{mname} adjusted to {next_d}"
+    else:
+        title = f"{mname} dose changed"
+    return direction, short_tag, title
 
 
 def _pulse_med_events(pulse: dict[str, Any]) -> list[dict[str, str]]:
@@ -452,6 +500,7 @@ def build_analytics_bundle(
     window_days: int = 30,
     user_tags: list[dict[str, Any]] | None = None,
     medications: list[dict[str, Any]] | None = None,
+    medication_changes: list[dict[str, Any]] | None = None,
     facet_config: dict[str, Any] | None = None,
     tz_name: str = "UTC",
 ) -> dict[str, Any]:
@@ -810,12 +859,237 @@ def build_analytics_bundle(
             )
         combinations.sort(key=lambda x: (x["key"] == "none", -x["days"], x["label"].lower()))
 
+    # Per-dose-era breakdown (preserves logged dose-specific med_name so prior titration
+    # eras such as "Vyvanse 20mg" stay separate from current "Vyvanse 30mg" days)
+    era_meta: dict[tuple[str, str], tuple[str, str, str, bool]] = {}
+    era_taken_days: dict[tuple[str, str], set[str]] = defaultdict(set)
+    era_wear_counts: Counter[tuple[str, str]] = Counter()
+    era_crash_counts: Counter[tuple[str, str]] = Counter()
+    era_lags: dict[tuple[str, str], list[float]] = defaultdict(list)
+
+    def _era_for_event(ev: dict[str, str]) -> tuple[tuple[str, str], str, str, str, bool] | None:
+        mkey, mid, cur_display, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+        raw_name = str(ev.get("med_name") or "").strip()
+        era_label = raw_name or cur_display
+        if not era_label:
+            return None
+        med_obj = meds_by_id.get(mid) if mid else None
+        base_name = str(med_obj.get("name") or "").strip() if med_obj else era_label
+        is_current = bool(
+            med_obj is not None
+            and int(med_obj.get("active", 1)) == 1
+            and cur_display
+            and era_label.lower() == cur_display.lower()
+        )
+        group_id = f"id:{mid}" if mid else (mkey or f"base:{base_name.lower()}")
+        ekey = (group_id, era_label.lower())
+        return ekey, mid, base_name, era_label, is_current
+
+    for day_str, day_ps in pulses_by_day.items():
+        era_tooks: dict[tuple[str, str], list[datetime]] = defaultdict(list)
+        era_drops: dict[tuple[str, str], list[datetime]] = defaultdict(list)
+        for p in day_ps:
+            dt = _parse_iso(str(p.get("occurred_at") or ""))
+            for ev in _pulse_med_events(p):
+                if ev["event"] not in _POSITIVE_MED_EVENTS:
+                    continue
+                resolved = _era_for_event(ev)
+                if resolved is None:
+                    continue
+                ekey, mid, base_name, era_label, is_current = resolved
+                if ekey not in era_meta:
+                    era_meta[ekey] = (mid, base_name, era_label, is_current)
+                era_taken_days[ekey].add(day_str)
+                if ev["event"] == "wearing_off":
+                    era_wear_counts[ekey] += 1
+                    if dt is not None:
+                        era_drops[ekey].append(dt)
+                elif ev["event"] == "crash":
+                    era_crash_counts[ekey] += 1
+                    if dt is not None:
+                        era_drops[ekey].append(dt)
+                elif ev["event"] == "took_med" and dt is not None:
+                    era_tooks[ekey].append(dt)
+        for ekey, drops in era_drops.items():
+            tooks = era_tooks.get(ekey)
+            if tooks and drops:
+                diff_h = (min(drops) - min(tooks)).total_seconds() / 3600.0
+                if 0.5 <= diff_h <= 18.0:
+                    era_lags[ekey].append(round(diff_h, 1))
+
+    dose_eras: list[dict[str, Any]] = []
+    for ekey, (mid, base_name, era_label, is_current) in era_meta.items():
+        taken_dates = sorted(era_taken_days[ekey])
+        if not taken_dates:
+            continue
+        rows = [day_map[d] for d in taken_dates if d in day_map]
+        metrics = _summary_metrics(rows)
+        wear_n = int(era_wear_counts[ekey])
+        crash_n = int(era_crash_counts[ekey])
+        dose_eras.append(
+            {
+                "med_id": mid,
+                "med_base_name": base_name,
+                "era_label": era_label,
+                "is_current": bool(is_current),
+                "first_date": taken_dates[0],
+                "last_date": taken_dates[-1],
+                "days_taken": len(taken_dates),
+                "wearing_off_count": wear_n,
+                "crash_count": crash_n,
+                "drop_count": wear_n + crash_n,
+                "avg_hours_to_drop": _avg(era_lags.get(ekey) or []),
+                "focus": metrics["focus"],
+                "mood": metrics["mood"],
+                "energy": metrics["energy"],
+            }
+        )
+    dose_eras.sort(
+        key=lambda x: (0 if x["is_current"] else 1, -int(x["last_date"].replace("-", "")), -x["days_taken"])
+    )
+
+    # Titration milestones & Before/After comparison windows (±7d and ±14d)
+    all_changes = sorted(
+        [c for c in (medication_changes or []) if isinstance(c, dict) and str(c.get("effective_date") or "").strip()],
+        key=lambda c: (str(c.get("effective_date") or "")[:10], str(c.get("created_at") or "")),
+    )
+    window_changes = [
+        c for c in all_changes if since_win <= str(c.get("effective_date") or "")[:10] <= today_str[:10]
+    ]
+
+    pulses_all_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for p in pulses:
+        pulses_all_by_day[str(p["local_date"])[:10]].append(p)
+
+    def _slice_stats(start_iso: str, end_iso: str, target_med_key: str) -> dict[str, Any]:
+        slice_days = [r for d, r in day_map.items() if start_iso <= d <= end_iso and r["has_signal"]]
+        drop_entries = 0
+        crash_entries = 0
+        target_lags: list[float] = []
+        overall_lags: list[float] = []
+        for d_iso, day_ps in pulses_all_by_day.items():
+            if not (start_iso <= d_iso <= end_iso):
+                continue
+            took_by_k: dict[str, list[datetime]] = defaultdict(list)
+            drop_by_k: dict[str, list[datetime]] = defaultdict(list)
+            all_t: list[datetime] = []
+            all_d: list[datetime] = []
+            for p in day_ps:
+                p_evs = _pulse_med_events(p)
+                p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
+                p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
+                if p_is_crash or p_is_wear:
+                    drop_entries += 1
+                    if p_is_crash:
+                        crash_entries += 1
+                dt = _parse_iso(str(p.get("occurred_at") or ""))
+                if not dt:
+                    continue
+                for ev in p_evs:
+                    mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+                    if ev["event"] == "took_med":
+                        all_t.append(dt)
+                        if mkey:
+                            took_by_k[mkey].append(dt)
+                    elif ev["event"] in {"wearing_off", "crash"}:
+                        all_d.append(dt)
+                        if mkey:
+                            drop_by_k[mkey].append(dt)
+            if target_med_key and took_by_k.get(target_med_key) and drop_by_k.get(target_med_key):
+                dh = (min(drop_by_k[target_med_key]) - min(took_by_k[target_med_key])).total_seconds() / 3600.0
+                if 0.5 <= dh <= 18.0:
+                    target_lags.append(round(dh, 1))
+            if all_t and all_d:
+                dh = (min(all_d) - min(all_t)).total_seconds() / 3600.0
+                if 0.5 <= dh <= 18.0:
+                    overall_lags.append(round(dh, 1))
+        cal_days = max(1, (date.fromisoformat(end_iso) - date.fromisoformat(start_iso)).days + 1)
+        return {
+            "start_date": start_iso,
+            "end_date": end_iso,
+            "calendar_days": cal_days,
+            "logged_days": len(slice_days),
+            "focus": _avg([r["focus"] for r in slice_days if r["focus"] is not None]),
+            "mood": _avg([r["mood"] for r in slice_days if r["mood"] is not None]),
+            "energy": _avg([r["energy"] for r in slice_days if r["energy"] is not None]),
+            "drop_entries": drop_entries,
+            "crash_entries": crash_entries,
+            "avg_hours_to_drop": _avg(target_lags if target_lags else overall_lags),
+        }
+
+    def _diff_opt(a: float | None, b: float | None, digits: int = 2) -> float | None:
+        if a is None or b is None:
+            return None
+        return round(a - b, digits)
+
+    titration_comparisons: list[dict[str, Any]] = []
+    for ch in window_changes:
+        eff_str = str(ch.get("effective_date") or "")[:10]
+        try:
+            eff_d = date.fromisoformat(eff_str)
+        except ValueError:
+            continue
+        direction, short_tag, title = _format_titration_labels(ch)
+        mid = str(ch.get("med_id") or "").strip()
+        target_mkey = f"id:{mid}" if mid else ""
+
+        windows_out: dict[str, dict[str, Any]] = {}
+        for span in (7, 14):
+            before_start = (eff_d - timedelta(days=span)).isoformat()
+            before_end = (eff_d - timedelta(days=1)).isoformat()
+            after_start = eff_d.isoformat()
+            after_end = min(today, eff_d + timedelta(days=span - 1)).isoformat()
+            before_st = _slice_stats(before_start, before_end, target_mkey)
+            after_st = _slice_stats(after_start, after_end, target_mkey)
+            b_drops = int(before_st["drop_entries"])
+            a_drops = int(after_st["drop_entries"])
+            drop_pct: int | None
+            if b_drops > 0:
+                drop_pct = round(100 * (a_drops - b_drops) / b_drops)
+            elif a_drops == 0:
+                drop_pct = 0
+            else:
+                drop_pct = None
+            windows_out[str(span)] = {
+                "span_days": span,
+                "before": before_st,
+                "after": after_st,
+                "deltas": {
+                    "focus": _diff_opt(after_st["focus"], before_st["focus"], 2),
+                    "mood": _diff_opt(after_st["mood"], before_st["mood"], 2),
+                    "energy": _diff_opt(after_st["energy"], before_st["energy"], 2),
+                    "drop_entries": a_drops - b_drops,
+                    "drop_pct_change": drop_pct,
+                    "avg_hours_to_drop": _diff_opt(
+                        after_st["avg_hours_to_drop"], before_st["avg_hours_to_drop"], 1
+                    ),
+                },
+            }
+
+        titration_comparisons.append(
+            {
+                "id": str(ch.get("id") or ""),
+                "med_id": mid,
+                "med_name": str(ch.get("med_name") or ""),
+                "change_type": str(ch.get("change_type") or "dose_changed"),
+                "prev_dose": str(ch.get("prev_dose") or ""),
+                "next_dose": str(ch.get("next_dose") or ""),
+                "effective_date": eff_str,
+                "note": str(ch.get("note") or ""),
+                "direction": direction,
+                "short_tag": short_tag,
+                "title": title,
+                "windows": windows_out,
+            }
+        )
+
     med_comparison = {
         "sufficient": len(med_days) >= 4 and len(nomed_days) >= 4,
         "multi_med": multi_med,
         "med": _summary_metrics(med_days),
         "no_med": _summary_metrics(nomed_days),
         "by_medication": by_medication,
+        "dose_eras": dose_eras,
         "combinations": combinations,
         "avg_hours_to_drop": _avg(med_lag_hours),
         "top_feel_tags": [
@@ -1195,6 +1469,8 @@ def build_analytics_bundle(
         "averages_window": _summary_metrics(logged_win),
         "series": series,
         "med_comparison": med_comparison,
+        "medication_changes": window_changes,
+        "titration_comparisons": titration_comparisons,
         "post_dose_curve": post_dose_curve,
         "crash_fingerprint": crash_fingerprint,
         "time_of_day": time_of_day,
@@ -1213,6 +1489,7 @@ def build_prescriber_summary_markdown(
     daily_logs: list[dict[str, Any]],
     pulses: list[dict[str, Any]],
     medications: list[dict[str, Any]] | None = None,
+    medication_changes: list[dict[str, Any]] | None = None,
     facet_config: dict[str, Any] | None = None,
 ) -> str:
     today = analytics["today"]
@@ -1338,6 +1615,38 @@ def build_prescriber_summary_markdown(
                     f"- **{combo['label']} ({combo['days']}d):** "
                     f"{f_lbl} `{combo['focus'] or '—'}/3`, {m_lbl} `{combo['mood'] or '—'}/3`, {e_lbl} `{combo['energy'] or '—'}/3`"
                 )
+        dose_eras = med.get("dose_eras") or []
+        era_counts_by_med: Counter[str] = Counter(
+            str(e.get("med_id") or e.get("med_base_name") or "").lower() for e in dose_eras
+        )
+        has_multi_era = any(cnt >= 2 for cnt in era_counts_by_med.values())
+        if has_multi_era:
+            lines.append("")
+            lines.append("### Dose-Era Breakdown")
+            for era in dose_eras:
+                tag_txt = "current" if era.get("is_current") else "prior"
+                dur_txt = f", ~{era['avg_hours_to_drop']}h duration" if era.get("avg_hours_to_drop") is not None else ""
+                lines.append(
+                    f"- **{era['era_label']}** ({tag_txt}, {era['first_date']} to {era['last_date']}, {era['days_taken']}d"
+                    f", {era['drop_count']} drops{dur_txt}): "
+                    f"{f_lbl} `{era['focus'] or '—'}/3`, {m_lbl} `{era['mood'] or '—'}/3`, {e_lbl} `{era['energy'] or '—'}/3`"
+                )
+        titrations = analytics.get("titration_comparisons") or []
+        if not titrations and medication_changes:
+            titrations = [
+                {
+                    "effective_date": str(c.get("effective_date") or "")[:10],
+                    "title": _format_titration_labels(c)[2],
+                    "note": str(c.get("note") or ""),
+                }
+                for c in medication_changes[:6]
+            ]
+        if titrations:
+            lines.append("")
+            lines.append("### Regimen & Titration Changes")
+            for tc in titrations:
+                note_s = f" — {tc['note']}" if tc.get("note") else ""
+                lines.append(f"- `{tc['effective_date']}` **{tc['title']}**{note_s}")
         if med.get("avg_hours_to_drop") is not None:
             lines.append(f"- **Average time from dose to wearing-off/crash entry:** `{med['avg_hours_to_drop']} hrs`")
         if med["top_feel_tags"]:

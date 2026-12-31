@@ -1,5 +1,10 @@
-import { copyText, makeUiIcon, renderMarkdown } from "toolbox-ui";
-import { renderPostDoseChart, renderTrendChart } from "../../charts.js";
+import { copyText, makeUiIcon, printSection, renderMarkdown } from "toolbox-ui";
+import {
+  renderClinicalSmallMultiples,
+  renderCompactPostDoseChart,
+  renderPostDoseChart,
+  renderTrendChart,
+} from "../../charts.js";
 import {
   buildMedComparePrompt,
   buildMoodWatchPrompt,
@@ -8,13 +13,15 @@ import {
   buildTagSignalsPrompt,
 } from "../advisor.js";
 import { apiJson, downloadExport } from "../api.js";
-import { $, setBtnLabel, showToast } from "../dom.js";
+import { $, confirmAction, setBtnLabel, showToast } from "../dom.js";
 import {
   FACET_SLOTS,
   MED_TYPE_TEXT,
   fmtDelta,
   fmtScore,
+  formatClock,
   localDateIso,
+  medDisplayName,
   prettyShortDate,
   titleCaseLabel,
 } from "../format.js";
@@ -446,6 +453,275 @@ function renderMedComparison(mc, series = []) {
   }
 }
 
+function shortSpanDate(iso) {
+  if (!iso || iso.length < 10) return iso || "";
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function populateRecordChangeForm() {
+  const medSel = $("rc-med-select");
+  if (!medSel) return;
+  const prevVal = medSel.value;
+  medSel.replaceChildren();
+  const meds = state.medications || [];
+  for (const m of meds) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = medDisplayName(m) + (Number(m.active) === 1 ? "" : " (paused)");
+    medSel.append(opt);
+  }
+  if (!meds.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Add a medication in Customize first";
+    medSel.append(opt);
+  } else if (prevVal && meds.some((m) => m.id === prevVal)) {
+    medSel.value = prevVal;
+  }
+  const dateEl = $("rc-date");
+  if (dateEl && !dateEl.value) {
+    dateEl.value = localDateIso();
+  }
+  if (dateEl) dateEl.max = localDateIso();
+  const typeEl = $("rc-change-type");
+  const doseField = $("rc-dose-field");
+  if (typeEl && doseField) {
+    doseField.hidden = typeEl.value === "paused";
+  }
+}
+
+function renderTitrationSection(analytics) {
+  const titrations = Array.isArray(analytics?.titration_comparisons)
+    ? analytics.titration_comparisons
+    : [];
+  const doseEras = Array.isArray(analytics?.med_comparison?.dose_eras)
+    ? analytics.med_comparison.dose_eras
+    : [];
+  const eraCountByMed = new Map();
+  for (const era of doseEras) {
+    const k = String(era.med_id || era.med_base_name || "").toLowerCase();
+    eraCountByMed.set(k, (eraCountByMed.get(k) || 0) + 1);
+  }
+  const hasMultiEra = [...eraCountByMed.values()].some((cnt) => cnt >= 2);
+  const hasDoseChangeMs = titrations.some((t) => t.change_type === "dose_changed");
+
+  // Milestone chip bar inside Trend card
+  const chipBar = $("titration-milestone-chips");
+  if (chipBar) {
+    chipBar.replaceChildren();
+    chipBar.hidden = titrations.length === 0;
+    if (titrations.length > 0) {
+      if (!state.activeMilestoneId || !titrations.some((t) => t.id === state.activeMilestoneId)) {
+        state.activeMilestoneId = titrations[titrations.length - 1].id;
+      }
+      for (const ms of titrations) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "tb-chip num";
+        b.setAttribute("aria-pressed", String(ms.id === state.activeMilestoneId));
+        const sp = document.createElement("span");
+        sp.textContent = `${shortSpanDate(ms.effective_date)} · ${ms.short_tag || ms.med_name}`;
+        b.append(sp);
+        b.addEventListener("click", () => {
+          state.activeMilestoneId = ms.id;
+          renderPatternsTab();
+        });
+        chipBar.append(b);
+      }
+    } else {
+      state.activeMilestoneId = "";
+    }
+  }
+
+  const card = $("titration-compare-card");
+  if (!card) return;
+
+  const showCard = titrations.length > 0 || hasMultiEra;
+  card.hidden = !showCard;
+  if (!showCard) return;
+
+  const activeMs = titrations.find((t) => t.id === state.activeMilestoneId) || titrations[0] || null;
+  const headingEl = $("titration-compare-heading");
+  const subEl = $("titration-compare-sub");
+  const baGrid = $("titration-ba-grid");
+  const spanSeg = $("titration-span-seg");
+  const delBtn = $("delete-milestone-btn");
+
+  if (spanSeg) {
+    spanSeg.hidden = !activeMs;
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (spanSeg.querySelectorAll("[data-titration-span]"))) {
+      btn.setAttribute("aria-pressed", String(Number(btn.dataset.titrationSpan) === state.titrationSpan));
+    }
+  }
+  if (delBtn) delBtn.hidden = !activeMs;
+
+  baGrid.replaceChildren();
+  if (activeMs) {
+    const winKey = String(state.titrationSpan === 7 ? 7 : 14);
+    const comp = activeMs.windows?.[winKey] || activeMs.windows?.["14"] || null;
+    if (headingEl) headingEl.textContent = `Before vs. After · ${activeMs.title}`;
+    if (subEl && comp) {
+      const b = comp.before;
+      const a = comp.after;
+      const noteSuffix = activeMs.note ? ` · ${activeMs.note}` : "";
+      subEl.textContent =
+        `${shortSpanDate(b.start_date)}–${shortSpanDate(b.end_date)} (${b.logged_days}d logged) vs. ` +
+        `${shortSpanDate(a.start_date)}–${shortSpanDate(a.end_date)} (${a.logged_days}d logged)${noteSuffix}`;
+    }
+
+    if (comp) {
+      const b = comp.before;
+      const a = comp.after;
+      const d = comp.deltas || {};
+
+      const activeFacetSlots = FACET_SLOTS.filter((s) => facetSpec(s).enabled !== false);
+      const metricSlots = (activeFacetSlots.length ? activeFacetSlots : ["focus", "mood"]).slice(0, 2);
+
+      const cells = [];
+      for (const slot of metricSlots) {
+        const sp = facetSpec(slot);
+        const dv = d[slot];
+        let deltaText = "—";
+        let tone = "flat";
+        if (dv != null && Number.isFinite(Number(dv))) {
+          deltaText = fmtDelta(dv);
+          if (dv >= 0.1) tone = "pos";
+          else if (dv <= -0.1) tone = "neg";
+        }
+        cells.push({
+          label: `${sp.label} avg (1–3)`,
+          before: fmtScore(b[slot]),
+          after: fmtScore(a[slot]),
+          delta: deltaText,
+          tone,
+        });
+      }
+
+      // Wear-off / crash entries (fewer drops = positive!)
+      const bDrops = Number(b.drop_entries || 0);
+      const aDrops = Number(a.drop_entries || 0);
+      let dropDeltaTxt = "0";
+      let dropTone = "flat";
+      if (d.drop_pct_change != null) {
+        const pct = Number(d.drop_pct_change);
+        dropDeltaTxt = pct === 0 ? "0%" : `${pct > 0 ? "+" : "−"}${Math.abs(pct)}%`;
+        dropTone = pct < 0 ? "pos" : pct > 0 ? "neg" : "flat";
+      } else if (aDrops !== bDrops) {
+        const diff = aDrops - bDrops;
+        dropDeltaTxt = `${diff > 0 ? "+" : "−"}${Math.abs(diff)}`;
+        dropTone = diff < 0 ? "pos" : "neg";
+      }
+      cells.push({
+        label: "Wear-off / crash entries",
+        before: String(bDrops),
+        after: String(aDrops),
+        delta: dropDeltaTxt,
+        tone: dropTone,
+      });
+
+      // Avg dose -> drop duration (longer duration = positive!)
+      const bDur = b.avg_hours_to_drop;
+      const aDur = a.avg_hours_to_drop;
+      let durDeltaTxt = "—";
+      let durTone = "flat";
+      if (d.avg_hours_to_drop != null && Number.isFinite(Number(d.avg_hours_to_drop))) {
+        const dd = Number(d.avg_hours_to_drop);
+        durDeltaTxt = `${dd > 0 ? "+" : dd < 0 ? "−" : ""}${Math.abs(dd).toFixed(1)}h`;
+        durTone = dd >= 0.3 ? "pos" : dd <= -0.3 ? "neg" : "flat";
+      }
+      cells.push({
+        label: "Avg dose → drop",
+        before: bDur != null ? `${Number(bDur).toFixed(1)}h` : "—",
+        after: aDur != null ? `${Number(aDur).toFixed(1)}h` : "—",
+        delta: durDeltaTxt,
+        tone: durTone,
+      });
+
+      for (const c of cells) {
+        const cell = document.createElement("div");
+        cell.className = "ba-cell";
+        const lbl = document.createElement("span");
+        lbl.className = "ba-label";
+        lbl.textContent = c.label;
+        const vals = document.createElement("div");
+        vals.className = "ba-vals num";
+        const prev = document.createElement("span");
+        prev.className = "ba-prev";
+        prev.textContent = c.before;
+        const arr = makeUiIcon("arrow-right", "ui-icon-sm");
+        arr.classList.add("muted");
+        const next = document.createElement("span");
+        next.textContent = c.after;
+        vals.append(prev, arr, next);
+        const deltaEl = document.createElement("span");
+        deltaEl.className = `tb-delta num ${c.tone === "pos" ? "tb-delta-pos" : c.tone === "neg" ? "tb-delta-neg" : "tb-delta-flat"}`;
+        deltaEl.textContent = c.delta;
+        cell.append(lbl, vals, deltaEl);
+        baGrid.append(cell);
+      }
+    }
+  } else {
+    if (headingEl) headingEl.textContent = "Dose-Era History";
+    if (subEl) subEl.textContent = "Historical entries preserve the medication dose logged at the time.";
+  }
+
+  // Dose-Era Breakdown list
+  const eraWrap = $("titration-era-wrap");
+  const eraList = $("titration-era-list");
+  if (eraWrap && eraList) {
+    eraList.replaceChildren();
+    const showEras = doseEras.length > 0 && (hasMultiEra || hasDoseChangeMs);
+    eraWrap.hidden = !showEras;
+    if (showEras) {
+      const enabledSlots = FACET_SLOTS.filter((s) => facetSpec(s).enabled !== false);
+      const slotsToShow = enabledSlots.length ? enabledSlots : FACET_SLOTS;
+      for (const era of doseEras) {
+        const row = document.createElement("div");
+        row.className = `era-row${era.is_current ? " is-current" : ""}`;
+
+        const left = document.createElement("div");
+        left.className = "era-row-main";
+        const titleLine = document.createElement("div");
+        titleLine.className = "era-row-title";
+        const st = document.createElement("strong");
+        st.textContent = era.era_label;
+        const badge = document.createElement("span");
+        badge.className = era.is_current ? "badge badge-accent num" : "badge num";
+        const spanTxt =
+          era.first_date === era.last_date
+            ? shortSpanDate(era.first_date)
+            : `${shortSpanDate(era.first_date)}–${shortSpanDate(era.last_date)}`;
+        badge.textContent = `${era.is_current ? "Current" : "Prior"} · ${spanTxt}`;
+        titleLine.append(st, badge);
+
+        const metaBits = [`Taken ${era.days_taken}d`];
+        if (era.drop_count > 0) {
+          metaBits.push(`${era.drop_count} wear-off/crash`);
+        }
+        if (era.avg_hours_to_drop != null) {
+          metaBits.push(`~${Number(era.avg_hours_to_drop).toFixed(1)}h duration`);
+        }
+        const meta = document.createElement("div");
+        meta.className = "muted tiny num";
+        meta.textContent = metaBits.join(" · ");
+        left.append(titleLine, meta);
+
+        const right = document.createElement("div");
+        right.className = era.is_current ? "era-row-metrics num" : "era-row-metrics num muted";
+        right.textContent = slotsToShow
+          .map((slot) => `${facetSpec(slot).label} ${fmtScore(era[slot])}`)
+          .join(" · ");
+
+        row.append(left, right);
+        eraList.append(row);
+      }
+    }
+  }
+}
+
 export function renderPatternsTab() {
   const analytics = state.dashboard?.analytics;
   if (!analytics) return;
@@ -480,6 +756,12 @@ export function renderPatternsTab() {
   if (medCard) medCard.hidden = !showMedsSection;
   if (postDoseCard) postDoseCard.hidden = !showMedsSection;
 
+  const toggleChangeBtn = $("toggle-med-change-btn");
+  if (toggleChangeBtn) {
+    toggleChangeBtn.hidden = !showMedsSection;
+  }
+  populateRecordChangeForm();
+
   if (showMedsSection) {
     renderMedComparison(analytics.med_comparison, analytics.series);
     renderCrashFingerprint(analytics.crash_fingerprint);
@@ -490,15 +772,27 @@ export function renderPatternsTab() {
     });
   }
 
+  renderTitrationSection(analytics);
+
   populateTrendOverlaySelect(analytics.experiments);
   const overlayExp = state.overlayExperimentId
     ? (analytics.experiments || []).find((e) => e.id === state.overlayExperimentId) || null
     : null;
+  const titrations = Array.isArray(analytics.titration_comparisons)
+    ? analytics.titration_comparisons
+    : [];
   renderTrendChart($("trend-chart-wrap"), analytics.series, state.windowDays, {
     showEnergy: state.showEnergySeries,
     onSelectDate: (iso) => actions.jumpToDateOnLog(iso),
     overlayExperiment: overlayExp,
     facetLabels: state.facetConfig?.facets,
+    milestones: titrations,
+    activeMilestoneId: state.activeMilestoneId,
+    compareSpan: state.titrationSpan,
+    onSelectMilestone: (msId) => {
+      state.activeMilestoneId = msId;
+      renderPatternsTab();
+    },
   });
 
   const todBox = $("tod-body");
@@ -649,17 +943,492 @@ export function renderPatternsTab() {
   }
 }
 
+function syncFlowsheetQuestionsPrint() {
+  const ta = $("flowsheet-visit-questions");
+  const printEl = $("flowsheet-visit-questions-print");
+  const box = $("fs-questions-box");
+  const text = (ta ? ta.value : state.flowsheetQuestions || "").trim();
+  state.flowsheetQuestions = ta ? ta.value : state.flowsheetQuestions;
+  if (printEl) {
+    printEl.replaceChildren();
+    if (text) {
+      const ul = document.createElement("ul");
+      ul.className = "fs-compact-list";
+      for (const rawLine of text.split(/\r?\n/)) {
+        const cleaned = rawLine.replace(/^\s*[-•*]\s*/, "").trim();
+        if (!cleaned) continue;
+        const li = document.createElement("li");
+        li.textContent = cleaned;
+        ul.append(li);
+      }
+      printEl.append(ul);
+    } else {
+      const p = document.createElement("p");
+      p.className = "muted tiny";
+      p.textContent = "No visit questions entered.";
+      printEl.append(p);
+    }
+  }
+  if (box) {
+    box.classList.toggle("is-empty-questions", !text);
+  }
+}
+
+function renderFlowsheetReadout(detail, facets) {
+  const readout = $("fs-sm-readout");
+  if (!readout) return;
+  readout.replaceChildren();
+  const left = document.createElement("span");
+  if (detail?.point) {
+    const pt = detail.point;
+    const st = document.createElement("strong");
+    const msTxt = detail.milestone ? ` (${detail.milestone.short_tag || detail.milestone.title})` : "";
+    st.textContent = `${shortSpanDate(pt.date)}${msTxt}: `;
+    const bits = [];
+    if (facets.focus?.enabled !== false && pt.focus != null) {
+      bits.push(`${facets.focus.label} ${fmtScore(pt.focus)}`);
+    }
+    if (facets.mood?.enabled !== false && pt.mood != null) {
+      bits.push(`${facets.mood.label} ${fmtScore(pt.mood)}`);
+    }
+    if (facets.energy?.enabled !== false && pt.energy != null && bits.length < 2) {
+      bits.push(`${facets.energy.label} ${fmtScore(pt.energy)}`);
+    }
+    for (const rs of (detail.railStatuses || []).slice(0, 3)) {
+      if (rs.status && rs.status !== "—") bits.push(`${rs.label}: ${rs.status}`);
+    }
+    if (pt.has_crash) bits.push("Crash");
+    else if (pt.has_wear_off) bits.push("Wearing off");
+    left.append(st, document.createTextNode(bits.join(" · ") || "No entries logged"));
+  } else {
+    left.textContent = "Select any day column to inspect.";
+  }
+
+  const legend = document.createElement("span");
+  legend.className = "fs-sm-key";
+  const keyBits = [];
+  if (facets.focus?.enabled !== false) keyBits.push(["swatch-focus", facets.focus.label]);
+  if (facets.mood?.enabled !== false) keyBits.push(["swatch-mood", facets.mood.label]);
+  keyBits.push(["swatch-crash", "Crash/wear-off"]);
+  for (const [cls, text] of keyBits) {
+    const item = document.createElement("span");
+    item.className = "legend-item";
+    const sw = document.createElement("span");
+    sw.className = `legend-swatch ${cls}`;
+    item.append(sw, document.createTextNode(text));
+    legend.append(item);
+  }
+  readout.append(left, legend);
+}
+
+function renderClinicalFlowsheet(data) {
+  const analytics = data?.analytics || {};
+  const facets = analytics.facets || state.facetConfig?.facets || {};
+  const fSpec = facets.focus || facetSpec("focus");
+  const mSpec = facets.mood || facetSpec("mood");
+  const eSpec = facets.energy || facetSpec("energy");
+  const fOn = fSpec.enabled !== false;
+  const mOn = mSpec.enabled !== false;
+  const eOn = eSpec.enabled !== false;
+
+  const series = Array.isArray(analytics.series) ? analytics.series : [];
+  const cov = analytics.coverage || {};
+  const avg = analytics.averages_window || {};
+  const mc = analytics.med_comparison || {};
+  const titrations = Array.isArray(analytics.titration_comparisons)
+    ? analytics.titration_comparisons
+    : [];
+  const meds = Array.isArray(data.medications) ? data.medications : [];
+  const activeMeds = meds.filter((m) => Number(m.active) === 1);
+  const hasMeds = Boolean(
+    activeMeds.length > 0 ||
+      (mc.by_medication?.length || 0) > 0 ||
+      (mc.med?.days || 0) > 0,
+  );
+
+  // Zone 1: Header Band
+  const titleEl = $("fs-title");
+  if (titleEl) {
+    const titleFacets = [fOn ? fSpec.label : "", mOn ? mSpec.label : "", !fOn && !mOn && eOn ? eSpec.label : ""].filter(Boolean);
+    titleEl.textContent = hasMeds
+      ? `${titleFacets.join(", ") || "Focus"} & Medication Flowsheet`
+      : `${titleFacets.join(" & ") || "Focus"} Flowsheet`;
+  }
+
+  const startIso = series[0]?.date || "";
+  const endIso = series[series.length - 1]?.date || data.today || "";
+  const spanLabel = startIso && endIso ? `${shortSpanDate(startIso)} – ${shortSpanDate(endIso)}` : `Last ${data.window_days || state.windowDays}d`;
+  const scaleParts = [];
+  for (const slot of FACET_SLOTS) {
+    const sp = facets[slot] || facetSpec(slot);
+    if (sp.enabled !== false) {
+      scaleParts.push(`${sp.label} 1=${sp.options?.["1"] || "Low"}/2=${sp.options?.["2"] || "Mid"}/3=${sp.options?.["3"] || "High"}`);
+    }
+  }
+  const covEl = $("fs-coverage");
+  if (covEl) {
+    covEl.textContent =
+      `${spanLabel} (${data.window_days || state.windowDays} days) · ` +
+      `${cov.logged_window || 0}/${data.window_days || state.windowDays} days logged · ` +
+      `${cov.total_pulses_window || 0} timestamped entries · Scale ${scaleParts.join("; ")}`;
+  }
+
+  const regimenRow = $("fs-regimen-row");
+  if (regimenRow) {
+    regimenRow.replaceChildren();
+    regimenRow.hidden = !hasMeds;
+    if (hasMeds) {
+      const latestChangeByMed = new Map();
+      for (const tc of titrations) {
+        const key = tc.med_id || String(tc.med_name || "").toLowerCase();
+        if (key) latestChangeByMed.set(key, tc);
+      }
+      for (const m of activeMeds) {
+        const chip = document.createElement("span");
+        chip.className = m.med_type === "stimulant" ? "badge badge-accent" : "badge";
+        const typeTxt = MED_TYPE_TEXT[m.med_type] || "";
+        const ch = latestChangeByMed.get(m.id) || latestChangeByMed.get(String(m.name || "").toLowerCase());
+        let chSuffix = "";
+        if (ch) {
+          if (ch.change_type === "dose_changed" && ch.prev_dose) {
+            chSuffix = ` (from ${ch.prev_dose} ${shortSpanDate(ch.effective_date)})`;
+          } else if (ch.change_type === "started") {
+            chSuffix = ` (started ${shortSpanDate(ch.effective_date)})`;
+          }
+        }
+        chip.textContent = [medDisplayName(m), typeTxt].filter(Boolean).join(" · ") + chSuffix;
+        regimenRow.append(chip);
+      }
+      if (!activeMeds.length && data.profile?.med_name) {
+        const chip = document.createElement("span");
+        chip.className = "badge badge-accent";
+        chip.textContent = `${data.profile.med_name} ${data.profile.med_typical_dose || ""}`.trim();
+        regimenRow.append(chip);
+      }
+    }
+  }
+
+  const avgPill = $("fs-avg-pill");
+  if (avgPill) {
+    const avgBits = [];
+    if (fOn) avgBits.push(`${fSpec.label} ${fmtScore(avg.focus)}`);
+    if (mOn) avgBits.push(`${mSpec.label} ${fmtScore(avg.mood)}`);
+    if (eOn) avgBits.push(`${eSpec.label} ${fmtScore(avg.energy)}`);
+    avgPill.textContent = `Avg: ${avgBits.join(" · ")}`;
+  }
+
+  const mwBox = $("fs-mood-watch");
+  if (mwBox) {
+    const mw = data.mood_watch || analytics.mood_watch;
+    mwBox.hidden = !mw?.active;
+    if (mw?.active) mwBox.textContent = mw.message || "";
+  }
+
+  // Zone 2: Synchronized Small-Multiples SVG
+  const smWrap = $("fs-sm-wrap");
+  if (smWrap) {
+    const defaultDay = renderClinicalSmallMultiples(smWrap, {
+      series,
+      byMedication: mc.by_medication || [],
+      experiments: analytics.experiments || [],
+      milestones: titrations,
+      facetLabels: facets,
+      onSelectDay: (detail) => renderFlowsheetReadout(detail, facets),
+    });
+    renderFlowsheetReadout(defaultDay, facets);
+  }
+
+  // Zone 3 Left: Compact Post-Dose Curve OR Within-Day Timing (unmedicated fallback)
+  const pdcHeading = $("fs-pdc-heading");
+  const pdcBadge = $("fs-pdc-badge");
+  const pdcWrap = $("fs-pdc-chart-wrap");
+  const pdcCap = $("fs-pdc-caption");
+  const pdc = analytics.post_dose_curve || {};
+  const cfp = analytics.crash_fingerprint || {};
+  const plottedPdc = hasMeds && pdcWrap ? renderCompactPostDoseChart(pdcWrap, pdc, { facetLabels: facets }) : false;
+
+  if (plottedPdc) {
+    if (pdcHeading) pdcHeading.textContent = "2 · Post-Dose Curve (0–10h+)";
+    if (pdcBadge) {
+      const badgeBits = [];
+      if (cfp.typical_post_dose_window) badgeBits.push(cfp.typical_post_dose_window);
+      if (cfp.typical_clock_window) badgeBits.push(`(${cfp.typical_clock_window})`);
+      pdcBadge.hidden = badgeBits.length === 0;
+      if (badgeBits.length) pdcBadge.textContent = `Drops: ${badgeBits.join(" ")}`;
+    }
+    if (pdcCap) {
+      const capParts = [];
+      if (pdc.peak_focus_window) capParts.push(`Peak ${fSpec.label.toLowerCase()} ${pdc.peak_focus_window}.`);
+      if (cfp.has_signal && cfp.summary) capParts.push(cfp.summary);
+      pdcCap.textContent = capParts.join(" ") || "Averaged across timestamped check-ins after dose.";
+    }
+  } else {
+    if (pdcHeading) pdcHeading.textContent = "2 · Within-Day Timing";
+    if (pdcBadge) pdcBadge.hidden = true;
+    if (pdcWrap) {
+      pdcWrap.replaceChildren();
+      const tod = analytics.time_of_day || {};
+      const list = document.createElement("div");
+      list.className = "stack-xs";
+      let anyTod = false;
+      for (const [key, label] of [
+        ["morning", "Morning"],
+        ["afternoon", "Afternoon"],
+        ["evening", "Evening"],
+      ]) {
+        const b = tod[key];
+        if (!b || !b.count) continue;
+        anyTod = true;
+        const r = document.createElement("div");
+        r.className = "signal-row";
+        const l = document.createElement("span");
+        l.textContent = `${label} (${b.count})`;
+        const v = document.createElement("span");
+        v.className = "muted num";
+        const bits = [];
+        if (fOn) bits.push(`${fSpec.label} ${fmtScore(b.focus)}`);
+        if (mOn) bits.push(`${mSpec.label} ${fmtScore(b.mood)}`);
+        if (eOn) bits.push(`${eSpec.label} ${fmtScore(b.energy)}`);
+        v.textContent = bits.join(" · ");
+        r.append(l, v);
+        list.append(r);
+      }
+      if (!anyTod) {
+        const p = document.createElement("p");
+        p.className = "muted tiny";
+        p.textContent = "No timestamped check-ins in this window.";
+        list.append(p);
+      }
+      pdcWrap.append(list);
+    }
+    if (pdcCap) {
+      pdcCap.textContent = hasMeds
+        ? "Log a dose plus follow-up check-ins to populate the post-dose curve."
+        : "Average ratings grouped by local time of day.";
+    }
+  }
+
+  // Zone 3 Right: Semantic Comparison Table (.tb-table-wrapper.stackable)
+  const headRow = $("fs-table-head-row");
+  const tbody = $("fs-table-body");
+  const captionEl = $("fs-table-caption");
+  const effectsLine = $("fs-effects-line");
+  if (captionEl) {
+    captionEl.textContent = hasMeds ? "3 · Regimen & Co-Factor Comparison" : "3 · Context Factor Comparison";
+  }
+
+  const col1Slot = fOn ? "focus" : eOn ? "energy" : "focus";
+  const col2Slot = mOn ? "mood" : eOn && col1Slot !== "energy" ? "energy" : "mood";
+  const col1Label = (facets[col1Slot] || facetSpec(col1Slot)).label;
+  const col2Label = (facets[col2Slot] || facetSpec(col2Slot)).label;
+
+  if (headRow) {
+    headRow.replaceChildren();
+    const cols = hasMeds
+      ? ["Condition", "Days", col1Label, col2Label, "Drops"]
+      : ["Condition", "Days", col1Label, col2Label];
+    cols.forEach((cLabel, i) => {
+      const th = document.createElement("th");
+      th.scope = "col";
+      if (i > 0) th.className = "num";
+      th.textContent = cLabel;
+      headRow.append(th);
+    });
+  }
+
+  if (tbody) {
+    tbody.replaceChildren();
+    const rows = [];
+    if (hasMeds) {
+      const doseEras = Array.isArray(mc.dose_eras) ? mc.dose_eras : [];
+      const eraCounts = new Map();
+      for (const er of doseEras) {
+        const k = String(er.med_id || er.med_base_name || "").toLowerCase();
+        eraCounts.set(k, (eraCounts.get(k) || 0) + 1);
+      }
+      const useEras = [...eraCounts.values()].some((n) => n >= 2);
+
+      if (useEras) {
+        for (const era of doseEras.slice(0, 4)) {
+          rows.push([
+            `${era.era_label} (${era.is_current ? "current" : "prior"})`,
+            `${era.days_taken}d`,
+            fmtScore(era[col1Slot]),
+            fmtScore(era[col2Slot]),
+            String(era.drop_count || 0),
+          ]);
+        }
+      } else {
+        for (const bm of (mc.by_medication || []).slice(0, 4)) {
+          rows.push([
+            bm.med_name,
+            `${bm.days_taken ?? bm.days}d`,
+            fmtScore(bm[col1Slot]),
+            fmtScore(bm[col2Slot]),
+            String((bm.wearing_off_count || 0) + (bm.crash_count || 0)),
+          ]);
+        }
+      }
+      if ((mc.no_med?.days || 0) > 0) {
+        rows.push([
+          "No-med days",
+          `${mc.no_med.days}d`,
+          fmtScore(mc.no_med[col1Slot]),
+          fmtScore(mc.no_med[col2Slot]),
+          "—",
+        ]);
+      }
+      if ((mc.med_protein_split?.with_protein?.days || 0) >= 2) {
+        const wp = mc.med_protein_split.with_protein;
+        rows.push(["Med + protein", `${wp.days}d`, fmtScore(wp[col1Slot]), fmtScore(wp[col2Slot]), "—"]);
+      }
+      if ((mc.med_caffeine_split?.with_caffeine?.days || 0) >= 2) {
+        const wc = mc.med_caffeine_split.with_caffeine;
+        rows.push(["Med + caffeine", `${wc.days}d`, fmtScore(wc[col1Slot]), fmtScore(wc[col2Slot]), "—"]);
+      }
+    } else {
+      for (const sig of (analytics.context_signals || []).slice(0, 5)) {
+        rows.push([
+          sig.label,
+          `${sig.days_with}d`,
+          fmtScore(sig[`${col1Slot}_with`]),
+          fmtScore(sig[`${col2Slot}_with`]),
+        ]);
+      }
+    }
+
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = hasMeds ? 5 : 4;
+      td.className = "muted";
+      td.textContent = "Not enough comparison days logged yet.";
+      tr.append(td);
+      tbody.append(tr);
+    } else {
+      const colLabels = hasMeds
+        ? ["Days", col1Label, col2Label, "Drops"]
+        : ["Days", col1Label, col2Label];
+      for (const rVals of rows) {
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.scope = "row";
+        th.textContent = rVals[0];
+        tr.append(th);
+        rVals.slice(1).forEach((val, idx) => {
+          const td = document.createElement("td");
+          td.className = "num";
+          td.dataset.label = colLabels[idx] || "";
+          td.textContent = val;
+          tr.append(td);
+        });
+        tbody.append(tr);
+      }
+    }
+  }
+
+  if (effectsLine) {
+    const tags = mc.top_feel_tags || [];
+    effectsLine.hidden = !hasMeds || tags.length === 0;
+    if (hasMeds && tags.length > 0) {
+      effectsLine.replaceChildren();
+      const st = document.createElement("strong");
+      st.textContent = "Reported med effects: ";
+      effectsLine.append(
+        st,
+        document.createTextNode(tags.map((t) => `${t.label} (${t.count}×)`).join(" · ")),
+      );
+    }
+  }
+
+  // Zone 4: Habits & Recent Context + Privacy Switch
+  const habitsList = $("fs-habits-list");
+  if (habitsList) {
+    habitsList.replaceChildren();
+    const exps = analytics.experiments || [];
+    const kept = exps.filter((e) => e.status === "playbook" || e.status === "shelved");
+    const active = exps.filter((e) => e.status === "active");
+    for (const e of kept.slice(0, 4)) {
+      const li = document.createElement("li");
+      const st = document.createElement("strong");
+      st.textContent = e.status === "playbook" ? "Kept habit: " : "Paused: ";
+      const extra = e.verdict_note ? ` — ${e.verdict_note}` : "";
+      li.append(st, document.createTextNode(`${e.title} (${e.total_done}d done)${extra}`));
+      habitsList.append(li);
+    }
+    for (const e of active.slice(0, 2)) {
+      const li = document.createElement("li");
+      const st = document.createElement("strong");
+      st.textContent = `Active trial (Day ${e.elapsed_days}/${e.target_days}): `;
+      li.append(st, document.createTextNode(`${e.title} (${e.cycle_done} done)`));
+      habitsList.append(li);
+    }
+    if (!habitsList.childElementCount) {
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.textContent = "No active experiments or kept habits yet.";
+      habitsList.append(li);
+    }
+  }
+
+  const notesToggle = $("flowsheet-include-notes-toggle");
+  if (notesToggle) notesToggle.checked = Boolean(state.flowsheetIncludeNotes);
+  const notesBlock = $("fs-notes-block");
+  const profNotesEl = $("fs-profile-notes");
+  const notesHeading = $("fs-notes-heading");
+  const notesList = $("fs-notes-list");
+  const profNotes = String(data.profile?.notes || "").trim();
+  const recentNotes = Array.isArray(data.recent_notes) ? data.recent_notes : [];
+
+  if (profNotesEl) {
+    profNotesEl.hidden = !profNotes;
+    if (profNotes) {
+      profNotesEl.replaceChildren();
+      const st = document.createElement("strong");
+      st.textContent = "Context: ";
+      profNotesEl.append(st, document.createTextNode(profNotes));
+    }
+  }
+  if (notesList) {
+    notesList.replaceChildren();
+    for (const rn of recentNotes.slice(0, 6)) {
+      const li = document.createElement("li");
+      li.className = "num";
+      const code = document.createElement("code");
+      const tm = rn.time_label ? ` ${formatClock(rn.time_label)}` : "";
+      code.textContent = `${shortSpanDate(rn.local_date)}${tm}`;
+      const bodyTxt = [rn.activity ? `[${rn.activity}]` : "", rn.note].filter(Boolean).join(" ");
+      li.append(code, document.createTextNode(` — ${bodyTxt}`));
+      notesList.append(li);
+    }
+  }
+  if (notesHeading) notesHeading.hidden = recentNotes.length === 0;
+  if (notesBlock) {
+    notesBlock.hidden = !state.flowsheetIncludeNotes || (!profNotes && recentNotes.length === 0);
+  }
+
+  // Zone 5: Editable Visit Questions (preserved in session state across window changes)
+  const qInput = $("flowsheet-visit-questions");
+  if (qInput && qInput.value !== state.flowsheetQuestions) {
+    qInput.value = state.flowsheetQuestions;
+  }
+  syncFlowsheetQuestionsPrint();
+}
+
 export async function loadDoctorSummary() {
   const target = $("summary-rendered");
-  target.textContent = "Building summary...";
+  const covEl = $("fs-coverage");
+  if (covEl) covEl.textContent = "Building clinical flowsheet…";
   try {
     const data = await apiJson(
       `/api/summary/prescriber?today=${encodeURIComponent(localDateIso())}&window_days=${state.windowDays}`,
     );
+    state.flowsheetData = data;
     state.summaryMarkdown = data.markdown || "";
-    renderMarkdown(target, state.summaryMarkdown);
+    if (target) renderMarkdown(target, state.summaryMarkdown);
+    renderClinicalFlowsheet(data);
   } catch (err) {
-    target.textContent = err.message;
+    if (covEl) covEl.textContent = err.message || "Could not load prescriber summary.";
   }
 }
 
@@ -672,20 +1441,130 @@ export function wirePatternsEvents() {
     state.overlayExperimentId = e.target.value;
     renderPatternsTab();
   });
+
+  // FOCUS-2: Titration Log inline form & ±7d / ±14d toggle
+  const toggleBtn = $("toggle-med-change-btn");
+  const rcForm = $("record-med-change-form");
+  toggleBtn?.addEventListener("click", () => {
+    if (!rcForm) return;
+    const nextOpen = rcForm.hidden;
+    rcForm.hidden = !nextOpen;
+    toggleBtn.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) populateRecordChangeForm();
+  });
+  $("rc-cancel-btn")?.addEventListener("click", () => {
+    if (rcForm) rcForm.hidden = true;
+    toggleBtn?.setAttribute("aria-expanded", "false");
+  });
+  $("rc-change-type")?.addEventListener("change", (e) => {
+    const doseField = $("rc-dose-field");
+    if (doseField) doseField.hidden = e.target.value === "paused";
+  });
+  rcForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const medId = $("rc-med-select")?.value || "";
+    const medObj = (state.medications || []).find((m) => m.id === medId);
+    if (!medObj) {
+      showToast("Add a medication in Customize first.", { tone: "warm" });
+      return;
+    }
+    const changeType = $("rc-change-type")?.value || "dose_changed";
+    const nextDose = $("rc-dose")?.value.trim() || "";
+    const effDate = $("rc-date")?.value || localDateIso();
+    const note = $("rc-note")?.value.trim() || "";
+    const applyToMed = Boolean($("rc-apply-med")?.checked);
+    const submitBtn = $("rc-submit-btn");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiJson("/api/medication-changes", {
+        method: "POST",
+        body: JSON.stringify({
+          med_id: medObj.id,
+          med_name: medObj.name,
+          change_type: changeType,
+          prev_dose: medObj.dose || "",
+          next_dose: changeType === "paused" ? "" : nextDose,
+          effective_date: effDate,
+          note,
+          apply_to_medication: applyToMed,
+        }),
+      });
+      if (res.medication_change?.id) {
+        state.activeMilestoneId = res.medication_change.id;
+      }
+      rcForm.reset();
+      rcForm.hidden = true;
+      toggleBtn?.setAttribute("aria-expanded", "false");
+      showToast("Saved regimen milestone", { tone: "ok" });
+      await actions.loadDashboard();
+    } catch (err) {
+      showToast(err.message || "Could not save milestone", { tone: "danger" });
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-titration-span]"))) {
+    btn.addEventListener("click", () => {
+      state.titrationSpan = Number(btn.dataset.titrationSpan) === 7 ? 7 : 14;
+      renderPatternsTab();
+    });
+  }
+
+  $("delete-milestone-btn")?.addEventListener("click", async () => {
+    const msId = state.activeMilestoneId;
+    if (!msId) return;
+    const ok = await confirmAction({
+      title: "Remove titration milestone?",
+      body: "This removes the timeline pin without altering your logged entries or current medication.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiJson(`/api/medication-changes/${encodeURIComponent(msId)}`, { method: "DELETE" });
+      state.activeMilestoneId = "";
+      showToast("Milestone removed", { tone: "warm" });
+      await actions.loadDashboard();
+    } catch (err) {
+      showToast(err.message || "Could not remove milestone", { tone: "danger" });
+    }
+  });
+
+  // FOCUS-3: Prescriber Sheet entry & Flowsheet controls
+  $("patterns-prescriber-btn")?.addEventListener("click", () => actions.openDoctorFrom("patterns"));
+  $("mood-watch-summary-btn").addEventListener("click", () => actions.openDoctorFrom("patterns"));
+
+  $("flowsheet-include-notes-toggle")?.addEventListener("change", (e) => {
+    state.flowsheetIncludeNotes = Boolean(e.target.checked);
+    const notesBlock = $("fs-notes-block");
+    if (notesBlock) {
+      const hasAnyNotes = Boolean(
+        String(state.flowsheetData?.profile?.notes || "").trim() ||
+          (state.flowsheetData?.recent_notes?.length || 0) > 0,
+      );
+      notesBlock.hidden = !state.flowsheetIncludeNotes || !hasAnyNotes;
+    }
+  });
+
+  $("flowsheet-visit-questions")?.addEventListener("input", syncFlowsheetQuestionsPrint);
+
   $("mood-watch-ask-btn").addEventListener("click", () => actions.openAdvisorWithPrompt(buildMoodWatchPrompt()));
   $("med-compare-ask-btn").addEventListener("click", () => actions.openAdvisorWithPrompt(buildMedComparePrompt()));
   $("post-dose-ask-btn").addEventListener("click", () => actions.openAdvisorWithPrompt(buildPostDosePrompt()));
   $("signals-ask-btn").addEventListener("click", () => actions.openAdvisorWithPrompt(buildTagSignalsPrompt()));
 
-  $("mood-watch-summary-btn").addEventListener("click", () => actions.switchTab("doctor"));
   $("doctor-draft-questions-btn").addEventListener("click", () =>
     actions.openAdvisorWithPrompt(buildPrescriberQuestionsPrompt()),
   );
   $("copy-summary-btn").addEventListener("click", async () => {
     const ok = await copyText(state.summaryMarkdown);
-    showToast(ok ? "Summary copied" : "Select and copy text manually", { tone: ok ? "ok" : "warm" });
+    showToast(ok ? "Markdown summary copied" : "Select and copy text manually", { tone: ok ? "ok" : "warm" });
   });
-  $("print-summary-btn").addEventListener("click", () => window.print());
+  $("print-summary-btn").addEventListener("click", () => {
+    syncFlowsheetQuestionsPrint();
+    printSection("#clinical-flowsheet", { title: "Focus Lab — Clinical Flowsheet" });
+  });
   $("summary-export-json-btn").addEventListener("click", () => downloadExport("json"));
   $("summary-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
 }

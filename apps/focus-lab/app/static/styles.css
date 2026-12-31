@@ -1148,6 +1148,249 @@
     border-color: var(--warm-border);
   }
 
+  .moment-item.is-highlighted {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+
+  /* ── FOCUS-1: Today's Day-Arc & Personal Dose Ribbon ────────────────────── */
+  .arc-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .arc-title-group {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .arc-stage {
+    position: relative;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    padding: 0.45rem 0.4rem 0.25rem;
+    overflow-x: auto;
+  }
+
+  .arc-svg {
+    display: block;
+    inline-size: 100%;
+    min-inline-size: 460px;
+    height: auto;
+  }
+
+  .arc-grid-line {
+    stroke: var(--border);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+  }
+
+  .arc-baseline {
+    stroke: var(--border);
+    stroke-width: 1;
+  }
+
+  .arc-axis-text {
+    fill: var(--muted);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .arc-y-text {
+    fill: var(--muted);
+    font-size: 9.5px;
+  }
+
+  .arc-peak-band {
+    fill: color-mix(in oklab, var(--accent) 12%, transparent);
+    pointer-events: none;
+  }
+
+  .arc-drop-band {
+    fill: color-mix(in oklab, var(--warm) 14%, transparent);
+    stroke: color-mix(in oklab, var(--warm) 42%, transparent);
+    stroke-width: 1;
+    stroke-dasharray: 3 2;
+    pointer-events: none;
+  }
+
+  .arc-band-lbl {
+    font-size: 9.5px;
+    font-weight: 600;
+    fill: var(--muted);
+    pointer-events: none;
+  }
+
+  .arc-band-lbl-accent {
+    fill: var(--accent);
+  }
+
+  .arc-band-lbl-warm {
+    fill: var(--warm);
+  }
+
+  .arc-now-line {
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 2;
+    pointer-events: none;
+  }
+
+  .arc-now-pill-bg {
+    fill: var(--accent);
+    pointer-events: none;
+  }
+
+  .arc-now-pill-text {
+    fill: var(--accent-fg);
+    font-size: 9px;
+    font-weight: 700;
+    pointer-events: none;
+  }
+
+  .arc-dose-line {
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+
+  .arc-dose-dot {
+    fill: var(--accent);
+    pointer-events: none;
+  }
+
+  .arc-path-focus {
+    fill: none;
+    stroke: var(--focus-line);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+
+  .arc-path-mood {
+    fill: none;
+    stroke: var(--mood-line);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 4 2.5;
+    pointer-events: none;
+  }
+
+  .arc-path-energy {
+    fill: none;
+    stroke: var(--ok);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+
+  .arc-dot-focus {
+    fill: var(--focus-line);
+    stroke: var(--surface);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+
+  .arc-dot-mood {
+    fill: var(--mood-line);
+    stroke: var(--surface);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+
+  .arc-dot-energy {
+    fill: var(--ok);
+    stroke: var(--surface);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+
+  .arc-slot-hit {
+    fill: transparent;
+    cursor: pointer;
+  }
+
+  .arc-slot-hit:hover {
+    fill: color-mix(in oklab, var(--accent) 9%, transparent);
+  }
+
+  .arc-slot-hit.is-selected {
+    fill: color-mix(in oklab, var(--accent) 14%, transparent);
+    stroke: var(--accent);
+    stroke-width: 1;
+    stroke-dasharray: 2 2;
+  }
+
+  .arc-pip-hit {
+    fill: transparent;
+    cursor: pointer;
+  }
+
+  .arc-pip-ring {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.75;
+    pointer-events: none;
+  }
+
+  .arc-inspector {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.48rem 0.7rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 0.82rem;
+  }
+
+  .arc-inspector.is-backfill {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .arc-inspector-left {
+    display: flex;
+    align-items: center;
+    gap: 0.42rem;
+    flex-wrap: wrap;
+    min-inline-size: 0;
+  }
+
+  .arc-legend {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+
+  .arc-legend-attr {
+    margin-inline-start: auto;
+  }
+
+  .swatch-arc-peak {
+    background: color-mix(in oklab, var(--accent) 32%, var(--surface));
+    border: 1px solid var(--accent);
+    border-radius: 2px;
+  }
+
+  .swatch-arc-drop {
+    background: color-mix(in oklab, var(--warm) 30%, var(--surface));
+    border: 1px dashed var(--warm);
+    border-radius: 2px;
+  }
+
   .moment-main {
     display: flex;
     flex-direction: column;
@@ -1405,6 +1648,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .patterns-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
   }
 
   .patterns-header-title {
@@ -1887,12 +2138,597 @@
   .swatch-med { background: var(--accent); }
   .swatch-crash { background: var(--danger); transform: rotate(45deg); border-radius: 2px; }
   .swatch-exp { background: var(--ok); border-radius: 3px; block-size: 6px; }
+  .swatch-pin { inline-size: 2px; block-size: 11px; border-radius: 1px; background: var(--accent); }
+
+  /* ── FOCUS-2: Titration Milestones, Before/After & Health Dose Diffs ────── */
+  .titration-chips {
+    margin-bottom: 0.6rem;
+  }
+
+  .milestone-line {
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 3;
+    pointer-events: none;
+  }
+
+  .milestone-line.is-secondary {
+    stroke: var(--muted);
+    opacity: 0.6;
+  }
+
+  .milestone-band-before {
+    fill: color-mix(in oklab, var(--muted) 7%, transparent);
+    pointer-events: none;
+  }
+
+  .milestone-band-after {
+    fill: color-mix(in oklab, var(--accent) 9%, transparent);
+    pointer-events: none;
+  }
+
+  .milestone-pill-btn {
+    cursor: pointer;
+  }
+
+  .milestone-pill-bg {
+    fill: var(--surface-2);
+    stroke: var(--border);
+    stroke-width: 1;
+  }
+
+  .milestone-pill-bg.is-selected {
+    fill: var(--accent);
+    stroke: var(--accent);
+  }
+
+  .milestone-pill-text {
+    fill: var(--muted);
+    font-size: 9.5px;
+    font-weight: 700;
+    pointer-events: none;
+  }
+
+  .milestone-pill-text.is-selected {
+    fill: var(--accent-fg);
+  }
+
+  .record-change-panel {
+    margin-top: 0.75rem;
+  }
+
+  .record-change-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .record-change-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 0.55rem;
+  }
+
+  .record-change-foot {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+  }
+
+  .record-change-foot input[type="text"] {
+    flex: 1 1 200px;
+  }
+
+  .titration-compare-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  .ba-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.55rem;
+  }
+
+  .ba-cell {
+    padding: 0.65rem 0.72rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    min-inline-size: 0;
+  }
+
+  .ba-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .ba-vals {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.96rem;
+    font-weight: 700;
+    flex-wrap: wrap;
+  }
+
+  .ba-prev {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+
+  .era-section {
+    margin-top: 0.35rem;
+  }
+
+  .era-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .era-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.55rem 0.72rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 0.83rem;
+  }
+
+  .era-row.is-current {
+    border-color: var(--accent-border);
+    background: var(--accent-tint);
+  }
+
+  .era-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    min-inline-size: 0;
+  }
+
+  .era-row-title {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .era-row-metrics {
+    font-weight: 600;
+  }
+
+  .med-change-fields {
+    margin-top: 0.25rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .dose-diffs-box {
+    padding: 0.72rem 0.82rem;
+    border-radius: var(--radius-sm);
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .dose-diffs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .dose-diff-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  /* ── FOCUS-3: One-Page Visual Clinical Flowsheet ────────────────────────── */
+  .flowsheet-panel-inner {
+    max-inline-size: 880px;
+  }
+
+  .flowsheet-toolbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .flowsheet-actions-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .fs-switch-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    min-block-size: var(--target-size);
+  }
+
+  .doctor-sheet {
+    padding: 1.05rem 1.15rem;
+  }
+
+  .fs-header {
+    align-items: flex-start;
+  }
+
+  .fs-header-main {
+    min-inline-size: 0;
+    flex: 1 1 320px;
+  }
+
+  .fs-title {
+    margin: 0;
+    font-size: 1.08rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .fs-meta-line {
+    font-size: 0.78rem;
+    color: var(--muted);
+    margin-top: 0.18rem;
+  }
+
+  .fs-regimen-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    margin-top: 0.45rem;
+  }
+
+  .fs-mood-watch {
+    padding: 0.5rem 0.7rem;
+    border-radius: var(--radius-sm);
+    background: var(--warm-tint);
+    border: 1px solid var(--warm-border);
+    font-size: 0.8rem;
+    color: var(--text);
+  }
+
+  .fs-zone {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .fs-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .fs-section-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin: 0;
+  }
+
+  .sm-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 0.72rem 0.5rem;
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .sm-svg-wrap {
+    overflow-x: auto;
+  }
+
+  .sm-svg {
+    display: block;
+    inline-size: 100%;
+    min-inline-size: 520px;
+    height: auto;
+  }
+
+  .sm-grid {
+    stroke: var(--border);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+  }
+
+  .sm-lbl {
+    fill: var(--muted);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .sm-axis {
+    fill: var(--muted);
+    font-size: 9.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sm-line-f {
+    fill: none;
+    stroke: var(--focus-line);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .sm-line-m {
+    fill: none;
+    stroke: var(--mood-line);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 3.5 2;
+  }
+
+  .sm-line-e {
+    fill: none;
+    stroke: var(--ok);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .sm-milestone-line {
+    stroke: var(--accent);
+    stroke-width: 1.25;
+    stroke-dasharray: 3 2;
+  }
+
+  .sm-milestone-lbl {
+    fill: var(--accent);
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+
+  .sm-bar-med {
+    fill: var(--accent);
+    stroke: var(--accent);
+    stroke-width: 1;
+  }
+
+  .sm-bar-med-alt {
+    fill: color-mix(in oklab, var(--accent) 55%, var(--surface));
+    stroke: var(--accent);
+    stroke-width: 1;
+  }
+
+  .sm-bar-skip {
+    fill: var(--warm-tint);
+    stroke: var(--warm);
+    stroke-width: 1;
+  }
+
+  .sm-bar-habit {
+    fill: var(--ok);
+    stroke: var(--ok);
+    stroke-width: 1;
+  }
+
+  .sm-bar-habit-partial {
+    fill: var(--warm-tint);
+    stroke: var(--ok);
+    stroke-width: 1;
+  }
+
+  .sm-bar-empty {
+    fill: var(--surface);
+    stroke: var(--border);
+    stroke-width: 1;
+  }
+
+  .sm-hover-col {
+    fill: transparent;
+    cursor: pointer;
+  }
+
+  .sm-hover-col:hover {
+    fill: color-mix(in oklab, var(--accent) 8%, transparent);
+  }
+
+  .sm-readout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem 0.75rem;
+    flex-wrap: wrap;
+    font-size: 0.76rem;
+    color: var(--muted);
+    padding-top: 0.28rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .fs-sm-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .fs-two-col {
+    gap: 0.8rem;
+  }
+
+  .fs-sub-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.7rem 0.78rem;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    min-inline-size: 0;
+  }
+
+  .mini-pdc-svg {
+    inline-size: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .mini-pdc-drop-zone {
+    fill: var(--warm-tint);
+  }
+
+  .fs-caption {
+    margin: 0;
+    line-height: 1.4;
+  }
+
+  .fs-sub-box > .tb-table-wrapper {
+    border: 0;
+    border-radius: 0;
+  }
+
+  .fs-sub-box > .tb-table-wrapper table.fs-table {
+    font-size: 0.79rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fs-sub-box > .tb-table-wrapper table.fs-table caption {
+    text-align: start;
+    margin-bottom: 0.35rem;
+  }
+
+  .fs-sub-box > .tb-table-wrapper table.fs-table :is(thead th, tbody th, tbody td) {
+    padding: 0.32rem 0.35rem;
+  }
+
+  .fs-sub-box > .tb-table-wrapper table.fs-table thead th {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: transparent;
+  }
+
+  .fs-sub-box > .tb-table-wrapper table.fs-table thead {
+    background: transparent;
+  }
+
+  /* Keep the compact 4–5 column flowsheet table tabular above 330px container width;
+     let .tb-table-wrapper.stackable stack into cards below 330px (narrow 360px phones). */
+  @container (width >= 330px) {
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table {
+      display: table;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table thead {
+      display: table-header-group;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody {
+      display: table-row-group;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tr {
+      display: table-row;
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table :is(thead th, tbody th, tbody td) {
+      display: table-cell;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody th {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-weight: 600;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody tr:last-child :is(th, td) {
+      border-bottom: 0;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table td::before {
+      content: none;
+    }
+  }
+
+  .fs-compact-list {
+    margin: 0;
+    padding-inline-start: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    font-size: 0.81rem;
+  }
+
+  .fs-notes-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .fs-sub-label {
+    font-weight: 700;
+  }
+
+  .fs-questions-textarea {
+    --tb-autogrow-min: 4.5lh;
+    --tb-autogrow-max: 12lh;
+    background: var(--surface-2);
+  }
+
+  .fs-questions-print {
+    font-size: 0.8rem;
+  }
 
   /* ── Container Query Reflow When Advisor Pane Is Dragged Wide ───────────── */
   @container main-pane (inline-size < 560px) {
     .two-col,
     .med-grid {
       grid-template-columns: 1fr;
+    }
+
+    .ba-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .chart-head-controls {
@@ -1947,6 +2783,11 @@
   @media (pointer: coarse) {
     .removable-chip {
       padding-block: 0;
+    }
+
+    .inline-link-btn {
+      min-block-size: var(--target-size);
+      padding-inline: 0.5rem;
     }
   }
 
@@ -2024,6 +2865,10 @@
       grid-template-columns: 1fr;
     }
 
+    .ba-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
     .facet-options-grid {
       grid-template-columns: 1fr;
     }
@@ -2031,15 +2876,83 @@
     .seg-row-4 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+
+    .doctor-sheet {
+      padding: 0.8rem;
+    }
   }
 
-  /* ── Print: Doctor / Prescriber Summary ─────────────────────────────────── */
+  /* ── Print: One-Page Clinical Flowsheet (CORE-1 Print Kit) ──────────────── */
   @media print {
-    .doctor-sheet,
+    .doctor-sheet {
+      gap: 0.55rem !important;
+      padding: 0 !important;
+      font-size: 11px !important;
+      line-height: 1.32 !important;
+    }
+
+    .fs-title {
+      font-size: 14px !important;
+    }
+
+    .fs-meta-line,
+    .fs-caption,
+    .fs-compact-list,
+    .sm-readout {
+      font-size: 9.5px !important;
+    }
+
+    .sm-box {
+      padding: 0.35rem 0.45rem !important;
+      background: #fafafa !important;
+    }
+
+    .sm-svg {
+      min-inline-size: 0 !important;
+    }
+
+    .fs-sub-box {
+      padding: 0.42rem 0.5rem !important;
+      gap: 0.3rem !important;
+      border-color: #d4d4d4 !important;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table {
+      display: table !important;
+      font-size: 9.5px !important;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table thead {
+      display: table-header-group !important;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody {
+      display: table-row-group !important;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tr {
+      display: table-row !important;
+      margin: 0 !important;
+      border: 0 !important;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table :is(thead th, tbody th, tbody td) {
+      display: table-cell !important;
+      padding: 0.18rem 0.25rem !important;
+      background: transparent !important;
+    }
+
+    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table td::before {
+      content: none !important;
+    }
+
+    #fs-questions-box.is-empty-questions {
+      display: none !important;
+    }
+
     .summary-prose {
       height: auto !important;
       overflow: visible !important;
-      display: block !important;
       background: #ffffff !important;
       color: #111111 !important;
       border: 0 !important;

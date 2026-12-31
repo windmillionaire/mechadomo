@@ -103,10 +103,10 @@ def get_dashboard(
     profile = rt.db.get_profile(uid)
     tz = user_tz(rt, request, uid, profile)
     today_str = validate_date(today, fallback=today_iso_in_tz(tz))
-    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
+    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days + 14))).isoformat()
 
-    daily_logs = rt.db.list_daily_logs(uid, since_date=since, limit=120)
-    pulses = rt.db.list_pulses(uid, since_date=since, limit=1000)
+    daily_logs = rt.db.list_daily_logs(uid, since_date=since, limit=150)
+    pulses = rt.db.list_pulses(uid, since_date=since, limit=1200)
     experiments = rt.db.list_experiments(uid)
     checkins = rt.db.list_experiment_checkins(uid, since_date=since)
 
@@ -118,6 +118,7 @@ def get_dashboard(
         t.get("source") == "default" and int(t.get("active") or 0) == 0 for t in all_user_tags
     )
     medications = rt.db.list_medications(uid)
+    medication_changes = rt.db.list_medication_changes(uid)
     facet_config = rt.db.get_facet_config(uid)
     dismissed_slugs = rt.db.list_dismissed_tag_suggestions(uid)
     tag_suggestions = suggest_tags_from_history(
@@ -134,6 +135,7 @@ def get_dashboard(
         window_days=window_days,
         user_tags=active_tags,
         medications=medications,
+        medication_changes=medication_changes,
         facet_config=facet_config,
         tz_name=tz,
     )
@@ -154,6 +156,7 @@ def get_dashboard(
         "tag_suggestions": tag_suggestions,
         "has_hidden_defaults": has_hidden_defaults,
         "medications": medications,
+        "medication_changes": medication_changes,
         "facet_config": facet_config,
         "analytics": analytics,
         "profile": {**profile, "effective_timezone": tz},

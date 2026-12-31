@@ -335,6 +335,11 @@ export function openAddMedDialog() {
   $("med-form").reset();
   $("med-dialog-title").textContent = "Add medication or supplement";
   setBtnLabel($("med-submit-btn"), "Add medication");
+  if ($("med-effective-date")) {
+    $("med-effective-date").value = localDateIso();
+    $("med-effective-date").max = localDateIso();
+  }
+  if ($("med-change-note")) $("med-change-note").value = "";
   refs.entryAutofillControllers.med?.reset();
   refs.entryAutofillControllers.med?.open({ mode: "autofill" });
   focusIfFinePointer($("med-autofill-text"));
@@ -348,6 +353,11 @@ export function openEditMedDialog(med) {
   $("med-dose").value = med.dose || "";
   $("med-type").value = normalizeMedTypeForSelect(med.med_type);
   $("med-notes").value = med.notes || "";
+  if ($("med-effective-date")) {
+    $("med-effective-date").value = localDateIso();
+    $("med-effective-date").max = localDateIso();
+  }
+  if ($("med-change-note")) $("med-change-note").value = "";
   refs.entryAutofillControllers.med?.reset();
   refs.entryAutofillControllers.med?.open({ mode: "manual" });
   focusIfFinePointer($("med-name"));
@@ -362,6 +372,8 @@ async function submitMedForm(e) {
     dose: $("med-dose").value.trim(),
     med_type: $("med-type").value,
     notes: $("med-notes").value.trim(),
+    effective_date: $("med-effective-date")?.value || "",
+    change_note: $("med-change-note")?.value.trim() || "",
   };
   try {
     if (state.editMedId) {

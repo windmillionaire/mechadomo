@@ -152,15 +152,16 @@ def export_user_workspace(
     tz_name: str = "UTC",
 ) -> tuple[Path, dict[str, Any]]:
     ws = rt.cfg.user_workspace_dir(user_id)
-    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
-    daily_logs = rt.db.list_daily_logs(user_id, since_date=since, limit=120)
-    pulses = rt.db.list_pulses(user_id, since_date=since, limit=1000)
+    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days + 14))).isoformat()
+    daily_logs = rt.db.list_daily_logs(user_id, since_date=since, limit=150)
+    pulses = rt.db.list_pulses(user_id, since_date=since, limit=1200)
     experiments = rt.db.list_experiments(user_id)
     checkins = rt.db.list_experiment_checkins(user_id, since_date=since)
     profile = rt.db.get_profile(user_id)
     facet_config = rt.db.get_facet_config(user_id)
     user_tags = rt.db.list_user_tags(user_id)
     medications = rt.db.list_medications(user_id)
+    medication_changes = rt.db.list_medication_changes(user_id)
     custom_ideas = rt.db.list_custom_ideas(user_id)
     analytics = build_analytics_bundle(
         daily_logs=daily_logs,
@@ -171,6 +172,7 @@ def export_user_workspace(
         window_days=window_days,
         user_tags=user_tags,
         medications=medications,
+        medication_changes=medication_changes,
         facet_config=facet_config,
         tz_name=tz_name,
     )
@@ -191,6 +193,7 @@ def export_user_workspace(
         },
         "facet_config": facet_config,
         "medications": medications,
+        "medication_changes": medication_changes,
         "user_tags": user_tags,
         "tag_suggestions": tag_suggestions,
         "custom_ideas": custom_ideas,

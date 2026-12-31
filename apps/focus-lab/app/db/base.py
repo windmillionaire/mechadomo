@@ -46,9 +46,31 @@ def _migrate_v2_push_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(PUSH_SCHEMA_SQL)
 
 
+def _migrate_v3_medication_changes(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS medication_changes (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            med_id TEXT NOT NULL DEFAULT '',
+            med_name TEXT NOT NULL,
+            change_type TEXT NOT NULL DEFAULT 'dose_changed',
+            prev_dose TEXT NOT NULL DEFAULT '',
+            next_dose TEXT NOT NULL DEFAULT '',
+            effective_date TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_med_changes_user_date
+            ON medication_changes(user_id, effective_date DESC, created_at DESC);
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "push_reminders_tables", _migrate_v2_push_tables),
+    Migration(3, "medication_changes_table", _migrate_v3_medication_changes),
 )
 
 

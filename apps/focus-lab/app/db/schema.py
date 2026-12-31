@@ -191,6 +191,21 @@ CREATE TABLE IF NOT EXISTS medications (
 );
 CREATE INDEX IF NOT EXISTS idx_medications_user ON medications(user_id, active DESC, created_at ASC);
 
+CREATE TABLE IF NOT EXISTS medication_changes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    med_id TEXT NOT NULL DEFAULT '',
+    med_name TEXT NOT NULL,
+    change_type TEXT NOT NULL DEFAULT 'dose_changed',
+    prev_dose TEXT NOT NULL DEFAULT '',
+    next_dose TEXT NOT NULL DEFAULT '',
+    effective_date TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_med_changes_user_date
+    ON medication_changes(user_id, effective_date DESC, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS catalog_ideas (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -287,6 +302,7 @@ VALID_SCALES = {1, 2, 3}
 VALID_MED_STATUS = {"", "none", "taken", "half"}
 VALID_MED_SLOTS = {"", "morning", "midday", "afternoon"}
 VALID_MED_EVENTS = {"", "no_med", "took_med", "kicking_in", "peaking", "wearing_off", "crash"}
+VALID_MED_CHANGE_TYPES = {"started", "dose_changed", "paused", "resumed"}
 VALID_GOALS = {"start", "focus", "mood", "meds", "sleep", "custom"}
 VALID_LIFTS = {"low", "medium", "high", "micro", "light"}
 VALID_EXP_STATUS = {"active", "playbook", "shelved", "archived"}

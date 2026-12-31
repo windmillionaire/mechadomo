@@ -284,6 +284,20 @@
               </form>
             </section>
 
+            <!-- Today's Day-Arc & Personal Dose Ribbon (FOCUS-1) -->
+            <section id="day-arc-card" class="card arc-card" aria-labelledby="day-arc-heading">
+              <div class="card-head compact-card-head">
+                <div class="arc-title-group">
+                  <h2 id="day-arc-heading">Today's Day-Arc</h2>
+                  <span id="day-arc-date-label" class="muted tiny num"></span>
+                </div>
+                <span id="day-arc-live-badge" class="badge num" hidden></span>
+              </div>
+              <div id="day-arc-chart-wrap" class="arc-stage" tabindex="0" role="region" aria-label="Waking-day focus, mood, and dose timeline"></div>
+              <div id="day-arc-inspector" class="arc-inspector" role="status" aria-live="polite"></div>
+              <div id="day-arc-legend" class="arc-legend"></div>
+            </section>
+
             <!-- Collapsible Today's Entries -->
             <details id="timeline-disclosure" class="card timeline-disclosure tb-disclosure">
               <summary class="timeline-disclosure-summary">
@@ -462,14 +476,20 @@
           <div class="panel-inner">
             <div class="patterns-header-bar">
               <span class="patterns-header-title">Patterns</span>
-              <div class="patterns-timeframe-wrap">
-                <label for="days-select" class="tiny muted">Timeframe</label>
-                <select id="days-select" class="select-sm" aria-label="Trend timeframe">
-                  <option value="14">14 Days</option>
-                  <option value="30" selected>30 Days</option>
-                  <option value="60">60 Days</option>
-                  <option value="90">90 Days</option>
-                </select>
+              <div class="patterns-header-actions">
+                <button type="button" id="patterns-prescriber-btn" class="btn btn-secondary btn-sm">
+                  <span>Prescriber Sheet</span>
+                  <tb-icon name="arrow-right" size="sm"></tb-icon>
+                </button>
+                <div class="patterns-timeframe-wrap">
+                  <label for="days-select" class="tiny muted">Timeframe</label>
+                  <select id="days-select" class="select-sm" aria-label="Trend timeframe">
+                    <option value="14">14 Days</option>
+                    <option value="30" selected>30 Days</option>
+                    <option value="60">60 Days</option>
+                    <option value="90">90 Days</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -526,9 +546,112 @@
                     <option value="">Overlay experiment…</option>
                   </select>
                   <button type="button" id="chart-energy-toggle" class="chip-btn" aria-pressed="false">+ Energy line</button>
+                  <button type="button" id="toggle-med-change-btn" class="btn btn-secondary btn-sm" aria-expanded="false" hidden>
+                    <tb-icon name="plus" size="sm"></tb-icon>
+                    <span>Log regimen change</span>
+                  </button>
                 </div>
               </div>
+              <div id="titration-milestone-chips" class="tb-chip-bar titration-chips" role="group" aria-label="Titration milestones" hidden></div>
               <div id="trend-chart-wrap" class="chart-wrap"></div>
+
+              <form id="record-med-change-form" class="sub-panel record-change-panel" autocomplete="off" hidden>
+                <div class="record-change-head">
+                  <strong class="tiny">Log medication or dose change</strong>
+                  <span class="badge badge-accent">Preserves prior dose history</span>
+                </div>
+                <div class="record-change-grid">
+                  <div class="field-row">
+                    <label for="rc-med-select" class="field-label">Medication</label>
+                    <select id="rc-med-select" name="med_id"></select>
+                  </div>
+                  <div class="field-row">
+                    <label for="rc-change-type" class="field-label">Change</label>
+                    <select id="rc-change-type" name="change_type">
+                      <option value="dose_changed" selected>Dose changed</option>
+                      <option value="started">Started</option>
+                      <option value="paused">Paused</option>
+                      <option value="resumed">Resumed</option>
+                    </select>
+                  </div>
+                  <div class="field-row" id="rc-dose-field">
+                    <label for="rc-dose" class="field-label">New dose</label>
+                    <input
+                      type="text"
+                      id="rc-dose"
+                      name="next_dose"
+                      maxlength="60"
+                      placeholder="e.g. 30mg"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <div class="field-row">
+                    <label for="rc-date" class="field-label">Effective date</label>
+                    <input
+                      type="date"
+                      id="rc-date"
+                      name="effective_date"
+                      required
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                </div>
+                <div class="record-change-foot">
+                  <label for="rc-note" class="visually-hidden">Optional note</label>
+                  <input
+                    type="text"
+                    id="rc-note"
+                    name="note"
+                    maxlength="200"
+                    placeholder="Optional note (e.g. follow-up)"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <label class="fs-switch-label" for="rc-apply-med">
+                    <input type="checkbox" id="rc-apply-med" name="apply_to_medication" role="switch" checked>
+                    <span>Update current med</span>
+                  </label>
+                  <div class="composer-btns">
+                    <button type="button" id="rc-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+                    <button type="submit" id="rc-submit-btn" class="btn btn-primary btn-sm"><span>Save milestone</span></button>
+                  </div>
+                </div>
+              </form>
+            </section>
+
+            <!-- Titration Before vs. After & Dose-Era Breakdown (FOCUS-2) -->
+            <section id="titration-compare-card" class="card" aria-labelledby="titration-compare-heading" hidden>
+              <div class="card-head">
+                <div>
+                  <h2 id="titration-compare-heading">Before vs. After</h2>
+                  <p id="titration-compare-sub" class="muted tiny num"></p>
+                </div>
+                <div class="titration-compare-controls">
+                  <div id="titration-span-seg" class="tb-segmented" role="group" aria-label="Comparison window">
+                    <button type="button" data-titration-span="14" aria-pressed="true"><span>±14d</span></button>
+                    <button type="button" data-titration-span="7" aria-pressed="false"><span>±7d</span></button>
+                  </div>
+                  <button type="button" id="delete-milestone-btn" class="btn-icon btn-icon-ghost btn-icon-danger" aria-label="Remove milestone" title="Remove milestone" hidden>
+                    <tb-icon name="trash" size="sm"></tb-icon>
+                  </button>
+                </div>
+              </div>
+              <div id="titration-ba-grid" class="ba-grid"></div>
+              <div id="titration-era-wrap" class="era-section" hidden>
+                <div class="med-subhead">Dose-Era Breakdown</div>
+                <div id="titration-era-list" class="era-list"></div>
+              </div>
             </section>
 
             <div class="two-col" id="tod-activity-grid">
@@ -661,6 +784,7 @@
               </div>
 
               <div class="stack-sm">
+                <div id="health-dose-diffs-box" class="dose-diffs-box" hidden></div>
                 <div id="meds-list" class="stack-xs"></div>
               </div>
             </section>
@@ -681,40 +805,131 @@
           </div>
         </section>
 
-        <!-- SUB-VIEW: DOCTOR SUMMARY -->
-        <section id="panel-doctor" role="tabpanel" aria-label="Doctor Summary" class="panel-body" hidden>
-          <div class="panel-inner">
-            <div class="subview-back-bar no-print">
+        <!-- SUB-VIEW: ONE-PAGE VISUAL CLINICAL FLOWSHEET (FOCUS-3) -->
+        <section id="panel-doctor" role="tabpanel" aria-label="Prescriber Clinical Flowsheet" class="panel-body" hidden>
+          <div class="panel-inner flowsheet-panel-inner">
+            <div class="subview-back-bar tb-no-print no-print">
               <button type="button" id="doctor-back-btn" class="btn btn-ghost btn-sm">
                 <tb-icon name="arrow-left" size="sm"></tb-icon>
-                <span>Back to Customize</span>
+                <span id="doctor-back-label">Back to Patterns</span>
               </button>
-              <select id="doctor-days-select" class="select-sm window-days-mirror" aria-label="Doctor summary timeframe">
-                <option value="14">14 Days</option>
-                <option value="30" selected>30 Days</option>
-                <option value="60">60 Days</option>
-                <option value="90">90 Days</option>
-              </select>
-            </div>
-            <section class="card doctor-sheet">
-              <div class="card-head no-print">
-                <div>
-                  <h2>Doctor / Prescriber Summary</h2>
-                  <p class="muted tiny">Private unless you copy, export, or print it.</p>
-                </div>
-                <div class="summary-btns">
-                  <button type="button" id="doctor-draft-questions-btn" class="btn btn-ai btn-sm advisor-only">
-                    <tb-icon name="robot"></tb-icon>
-                    <span>Draft visit questions</span>
-                  </button>
-                  <button type="button" id="summary-export-csv-btn" class="btn btn-secondary btn-sm"><span>CSV</span></button>
-                  <button type="button" id="summary-export-json-btn" class="btn btn-secondary btn-sm"><span>JSON</span></button>
-                  <button type="button" id="copy-summary-btn" class="btn btn-secondary btn-sm"><span>Copy text</span></button>
-                  <button type="button" id="print-summary-btn" class="btn btn-primary btn-sm"><span>Print</span></button>
-                </div>
+              <div class="flowsheet-toolbar-controls">
+                <select id="doctor-days-select" class="select-sm window-days-mirror" aria-label="Doctor summary timeframe">
+                  <option value="14">14 Days</option>
+                  <option value="30" selected>30 Days</option>
+                  <option value="60">60 Days</option>
+                  <option value="90">90 Days</option>
+                </select>
+                <label class="fs-switch-label" for="flowsheet-include-notes-toggle">
+                  <input type="checkbox" id="flowsheet-include-notes-toggle" role="switch" checked>
+                  <span>Include personal notes</span>
+                </label>
               </div>
-              <article id="summary-rendered" class="prose summary-prose"></article>
-            </section>
+            </div>
+
+            <div class="flowsheet-actions-bar tb-no-print no-print">
+              <span class="muted tiny">Private unless you copy, export, or print it.</span>
+              <div class="summary-btns">
+                <button type="button" id="doctor-draft-questions-btn" class="btn btn-ai btn-sm advisor-only">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Draft visit questions</span>
+                </button>
+                <button type="button" id="summary-export-csv-btn" class="btn btn-secondary btn-sm"><span>CSV</span></button>
+                <button type="button" id="summary-export-json-btn" class="btn btn-secondary btn-sm"><span>JSON</span></button>
+                <button type="button" id="copy-summary-btn" class="btn btn-secondary btn-sm"><span>Copy Markdown</span></button>
+                <button type="button" id="print-summary-btn" class="btn btn-primary btn-sm"><span>Print / PDF</span></button>
+              </div>
+            </div>
+
+            <article id="clinical-flowsheet" class="card doctor-sheet tb-print-sheet" aria-label="One-Page Prescriber Clinical Flowsheet">
+              <header id="fs-header" class="fs-header tb-print-header">
+                <div class="fs-header-main">
+                  <h2 id="fs-title" class="fs-title">Focus, Mood &amp; Medication Flowsheet</h2>
+                  <div id="fs-coverage" class="fs-meta-line num"></div>
+                  <div id="fs-regimen-row" class="fs-regimen-row"></div>
+                </div>
+                <div class="fs-header-aside">
+                  <span id="fs-avg-pill" class="badge badge-ok num"></span>
+                </div>
+              </header>
+
+              <div id="fs-mood-watch" class="fs-mood-watch" hidden></div>
+
+              <section id="fs-sm-section" class="fs-zone tb-print-keep" aria-labelledby="fs-sm-heading">
+                <div class="fs-section-head">
+                  <h3 id="fs-sm-heading" class="fs-section-label">1 · Synchronized Longitudinal Flowsheet</h3>
+                  <span class="tiny muted tb-no-print no-print">Select any day column to inspect</span>
+                </div>
+                <div class="sm-box">
+                  <div id="fs-sm-wrap" class="sm-svg-wrap" tabindex="0" role="region" aria-label="Synchronized daily ratings, medication adherence, and habits chart"></div>
+                  <div id="fs-sm-readout" class="sm-readout num" role="status" aria-live="polite"></div>
+                </div>
+              </section>
+
+              <div class="fs-two-col tb-print-cols-2 tb-print-keep">
+                <section id="fs-pdc-box" class="fs-sub-box" aria-labelledby="fs-pdc-heading">
+                  <div class="fs-section-head">
+                    <h3 id="fs-pdc-heading" class="fs-section-label">2 · Post-Dose Curve (0–10h+)</h3>
+                    <span id="fs-pdc-badge" class="badge badge-warn num" hidden></span>
+                  </div>
+                  <div id="fs-pdc-chart-wrap" class="fs-pdc-wrap"></div>
+                  <p id="fs-pdc-caption" class="tiny muted fs-caption"></p>
+                </section>
+
+                <section id="fs-table-box" class="fs-sub-box" aria-labelledby="fs-table-caption">
+                  <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-labelledby="fs-table-caption">
+                    <table class="fs-table">
+                      <caption id="fs-table-caption" class="fs-section-label">3 · Regimen &amp; Co-Factor Comparison</caption>
+                      <thead>
+                        <tr id="fs-table-head-row">
+                          <th scope="col">Condition</th>
+                          <th scope="col" class="num">Days</th>
+                          <th scope="col" class="num">Focus</th>
+                          <th scope="col" class="num">Mood</th>
+                          <th scope="col" class="num">Drops</th>
+                        </tr>
+                      </thead>
+                      <tbody id="fs-table-body"></tbody>
+                    </table>
+                  </div>
+                  <p id="fs-effects-line" class="tiny muted fs-caption" hidden></p>
+                </section>
+              </div>
+
+              <div class="fs-two-col tb-print-cols-2 tb-print-keep">
+                <section id="fs-habits-notes-box" class="fs-sub-box" aria-labelledby="fs-habits-heading">
+                  <h3 id="fs-habits-heading" class="fs-section-label">4 · Habits &amp; Recent Context</h3>
+                  <ul id="fs-habits-list" class="fs-compact-list"></ul>
+                  <div id="fs-notes-block" class="fs-notes-block">
+                    <div id="fs-profile-notes" class="fs-profile-notes tiny muted" hidden></div>
+                    <div id="fs-notes-heading" class="tiny muted fs-sub-label" hidden>Recent timestamped notes</div>
+                    <ul id="fs-notes-list" class="fs-compact-list muted"></ul>
+                  </div>
+                </section>
+
+                <section id="fs-questions-box" class="fs-sub-box" aria-labelledby="fs-questions-label">
+                  <label id="fs-questions-label" for="flowsheet-visit-questions" class="fs-section-label">5 · Questions for Visit</label>
+                  <form id="flowsheet-questions-form" class="tb-no-print no-print" autocomplete="off">
+                    <textarea
+                      id="flowsheet-visit-questions"
+                      name="visit_questions"
+                      class="tb-autogrow fs-questions-textarea"
+                      rows="3"
+                      maxlength="1200"
+                      placeholder="Notes or questions to bring to your visit..."
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    ></textarea>
+                  </form>
+                  <div id="flowsheet-visit-questions-print" class="tb-print-only fs-questions-print"></div>
+                </section>
+              </div>
+
+              <article id="summary-rendered" class="prose summary-prose tb-no-print no-print" hidden></article>
+            </article>
           </div>
         </section>
       </main>
@@ -1250,6 +1465,36 @@
                 name="notes"
                 maxlength="300"
                 placeholder="e.g. daily AM, with food"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+          </div>
+          <div id="med-change-fields" class="two-col compact-two-col med-change-fields">
+            <div class="field-row">
+              <label for="med-effective-date" class="field-label">Effective date <span class="muted normal-weight">(for titration log)</span></label>
+              <input
+                type="date"
+                id="med-effective-date"
+                name="effective_date"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+            <div class="field-row">
+              <label for="med-change-note" class="field-label">Change note <span class="muted normal-weight">(optional)</span></label>
+              <input
+                type="text"
+                id="med-change-note"
+                name="change_note"
+                maxlength="200"
+                placeholder="e.g. follow-up increase"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"

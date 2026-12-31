@@ -1,4 +1,5 @@
 import { makeUiIcon, scrollIntoViewSafe } from "toolbox-ui";
+import { renderDayArcRibbon } from "../../charts.js";
 import { apiJson } from "../api.js";
 import { $, setCountPill, showToast } from "../dom.js";
 import {
@@ -345,6 +346,241 @@ function filterTimelinePulses(pulses) {
   });
 }
 
+function pulsesForSelectedDate() {
+  const serverPulses = (state.dashboard?.today_pulses || []).filter(
+    (p) => !state.pendingDeletes.pulses.has(p.id),
+  );
+  const serverClientIds = new Set(serverPulses.map((p) => p.client_id).filter(Boolean));
+  const queuedPulses = (state.pendingOfflineActions || [])
+    .filter(
+      (a) =>
+        a.kind === "pulse" &&
+        a.payload?.local_date === state.selectedDate &&
+        !serverClientIds.has(a.client_id),
+    )
+    .map((a) => ({
+      ...a.payload,
+      id: a.client_id,
+      _offlineQueued: true,
+      _clientId: a.client_id,
+    }));
+  return [...serverPulses, ...queuedPulses];
+}
+
+function fmtArcHour12(hInt) {
+  const hh = ((hInt % 24) + 24) % 24;
+  const ampm = hh >= 12 ? "PM" : "AM";
+  const h12 = hh % 12 || 12;
+  return `${h12}:00 ${ampm}`;
+}
+
+export function renderDayArc() {
+  const card = $("day-arc-card");
+  const chartWrap = $("day-arc-chart-wrap");
+  const inspector = $("day-arc-inspector");
+  const legendEl = $("day-arc-legend");
+  if (!card || !chartWrap || !inspector || !legendEl) return;
+
+  const todayIso = localDateIso();
+  const isToday = state.selectedDate === todayIso;
+  const dayPulses = pulsesForSelectedDate();
+  const doseLookup = buildDoseLookupByDate(dayPulses);
+  const nowDt = new Date();
+  const nowHour = nowDt.getHours() + nowDt.getMinutes() / 60;
+
+  if (state.selectedArcPulseId && !dayPulses.some((p) => p.id === state.selectedArcPulseId)) {
+    state.selectedArcPulseId = "";
+  }
+  if (!state.selectedArcPulseId && state.selectedArcBackfillHour == null && dayPulses.length) {
+    const latest = [...dayPulses].sort((a, b) =>
+      String(b.occurred_at || b.time_label || "").localeCompare(String(a.occurred_at || a.time_label || "")),
+    )[0];
+    if (latest) state.selectedArcPulseId = latest.id;
+  }
+
+  const headEl = $("day-arc-heading");
+  if (headEl) headEl.textContent = isToday ? "Today's Day-Arc" : "Day-Arc";
+  const dateLbl = $("day-arc-date-label");
+  if (dateLbl) dateLbl.textContent = prettyShortDate(state.selectedDate);
+
+  const analytics = state.dashboard?.analytics || {};
+  const meta = renderDayArcRibbon(chartWrap, {
+    pulses: dayPulses,
+    isToday,
+    nowHour: isToday ? nowHour : null,
+    postDoseCurve: analytics.post_dose_curve || null,
+    crashFingerprint: analytics.crash_fingerprint || null,
+    avgHoursToDrop: analytics.med_comparison?.avg_hours_to_drop ?? null,
+    facetLabels: state.facetConfig?.facets,
+    medications: state.medications || [],
+    selectedPulseId: state.selectedArcPulseId,
+    selectedBackfillHour: state.selectedArcBackfillHour,
+    onSelectPulse: (pid) => {
+      state.selectedArcPulseId = pid;
+      if (state.selectedArcBackfillHour != null) {
+        actions.cancelArcBackfill();
+      } else {
+        renderDayArc();
+      }
+      renderTodayMoments();
+    },
+    onSelectBackfillHour: (hr) => {
+      actions.openBackfillForHour(state.selectedDate, hr);
+    },
+  });
+
+  // Live contextual status badge
+  const badge = $("day-arc-live-badge");
+  if (badge) {
+    badge.hidden = false;
+    if (isToday) {
+      const nowTxt = formatClock(localTimeHHMM(nowDt));
+      if (meta.dropBand && nowHour >= meta.dropBand.lo - 0.5 && nowHour <= meta.dropBand.hi) {
+        badge.className = "badge badge-warn num";
+        badge.textContent = `Now ${nowTxt} · In ${meta.dropBand.relLabel} drop zone`;
+      } else if (meta.peakBand && nowHour >= meta.peakBand.lo && nowHour <= meta.peakBand.hi) {
+        badge.className = "badge badge-accent num";
+        badge.textContent = `Now ${nowTxt} · Peak window (${meta.peakBand.relLabel})`;
+      } else if (dayPulses.length > 0) {
+        badge.className = "badge num";
+        badge.textContent = `Now ${nowTxt} · ${dayPulses.length} ${dayPulses.length === 1 ? "entry" : "entries"}`;
+      } else {
+        badge.className = "badge num";
+        badge.textContent = `Now ${nowTxt}`;
+      }
+    } else {
+      badge.className = "badge num";
+      badge.textContent = dayPulses.length
+        ? `${dayPulses.length} ${dayPulses.length === 1 ? "entry" : "entries"}`
+        : "No entries";
+    }
+  }
+
+  // 1-line Inspector Bar
+  inspector.replaceChildren();
+  if (state.selectedArcBackfillHour != null) {
+    inspector.className = "arc-inspector is-backfill";
+    const left = document.createElement("div");
+    left.className = "arc-inspector-left";
+    const tm = document.createElement("strong");
+    tm.className = "num";
+    tm.textContent = fmtArcHour12(state.selectedArcBackfillHour);
+    const msg = document.createElement("span");
+    msg.textContent = "Backfill slot selected — tap ratings above and press Log.";
+    left.append(tm, msg);
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "inline-link-btn";
+    cancelBtn.textContent = "Cancel backfill";
+    cancelBtn.addEventListener("click", () => actions.cancelArcBackfill());
+    inspector.append(left, cancelBtn);
+  } else {
+    inspector.className = "arc-inspector";
+    const selPulse = dayPulses.find((p) => p.id === state.selectedArcPulseId) || null;
+    const left = document.createElement("div");
+    left.className = "arc-inspector-left";
+
+    if (selPulse) {
+      const tm = document.createElement("strong");
+      tm.className = "num";
+      tm.textContent = formatClock(selPulse.time_label) || "Logged";
+      left.append(tm);
+
+      const postDose = postDoseStampForPulse(selPulse, doseLookup);
+      if (postDose) {
+        const pd = document.createElement("span");
+        pd.className = "badge post-dose-badge num";
+        pd.textContent = postDose.text;
+        left.append(pd);
+      }
+
+      for (const mev of pulseMedEventsList(selPulse).slice(0, 2)) {
+        const mb = document.createElement("span");
+        mb.className = medEventBadgeClass(mev.event);
+        mb.textContent = formatMedEventPill(mev);
+        left.append(mb);
+      }
+
+      const bits = [];
+      const occAt = selPulse.occurred_at || "";
+      if (selPulse.focus) {
+        const sp = facetSpecAt("focus", occAt);
+        bits.push(`${sp.label} ${sp.options?.[String(selPulse.focus)] || selPulse.focus}`);
+      }
+      if (selPulse.mood) {
+        const sp = facetSpecAt("mood", occAt);
+        bits.push(`${sp.label} ${sp.options?.[String(selPulse.mood)] || selPulse.mood}`);
+      }
+      if (selPulse.energy) {
+        const sp = facetSpecAt("energy", occAt);
+        bits.push(`${sp.label} ${sp.options?.[String(selPulse.energy)] || selPulse.energy}`);
+      }
+      if (bits.length) {
+        const spEl = document.createElement("span");
+        spEl.textContent = bits.join(" · ");
+        left.append(spEl);
+      }
+      if (selPulse.tags?.length) {
+        const tg = document.createElement("span");
+        tg.className = "muted tiny";
+        tg.textContent = selPulse.tags.slice(0, 3).map(tagLabelFor).join(", ");
+        left.append(tg);
+      }
+
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "inline-link-btn";
+      viewBtn.textContent = "Show in entries";
+      viewBtn.addEventListener("click", () => {
+        const disc = $("timeline-disclosure");
+        if (disc) disc.open = true;
+        renderTodayMoments();
+        const cardEl = document.querySelector(
+          `#today-moments-list [data-pulse-id="${CSS.escape(selPulse.id)}"]`,
+        );
+        if (cardEl) scrollIntoViewSafe(cardEl, { behavior: "smooth", block: "nearest" });
+      });
+      inspector.append(left, viewBtn);
+    } else {
+      const msg = document.createElement("span");
+      msg.className = "muted tiny";
+      msg.textContent = "Select any hour on the rail to backfill a missed check-in.";
+      left.append(msg);
+      inspector.append(left);
+    }
+  }
+
+  // Legend
+  legendEl.replaceChildren();
+  const fSpec = facetSpec("focus");
+  const mSpec = facetSpec("mood");
+  const eSpec = facetSpec("energy");
+  const items = [];
+  if (fSpec.enabled !== false) items.push(["swatch-focus", fSpec.label]);
+  if (mSpec.enabled !== false) items.push(["swatch-mood", mSpec.label]);
+  if (meta.plotEnergy) items.push(["swatch-energy", eSpec.label]);
+  if (meta.hasAnyDrops) items.push(["swatch-crash", "Crash / wear-off"]);
+  if (meta.peakBand) items.push(["swatch-arc-peak", `Observed peak (+${meta.peakBand.relLabel})`]);
+  if (meta.dropBand) items.push(["swatch-arc-drop", `Typical drop (${meta.dropBand.relLabel})`]);
+
+  for (const [cls, text] of items) {
+    const span = document.createElement("span");
+    span.className = "legend-item";
+    const sw = document.createElement("span");
+    sw.className = `legend-swatch ${cls}`;
+    span.append(sw, document.createTextNode(text));
+    legendEl.append(span);
+  }
+  const attr = document.createElement("span");
+  attr.className = "muted tiny arc-legend-attr";
+  attr.textContent =
+    meta.peakBand || meta.dropBand
+      ? `Derived from your ${state.windowDays}d logs`
+      : "Tap any hour to backfill";
+  legendEl.append(attr);
+}
+
 export function renderTodayMoments() {
   const list = $("today-moments-list");
   list.replaceChildren();
@@ -445,7 +681,15 @@ export function renderTodayMoments() {
 
   for (const item of pulses) {
     const row = document.createElement("div");
-    row.className = item._offlineQueued ? "moment-item is-offline-queued" : "moment-item";
+    const isHighlighted = Boolean(state.selectedArcPulseId && item.id === state.selectedArcPulseId);
+    row.className = [
+      "moment-item",
+      item._offlineQueued ? "is-offline-queued" : "",
+      isHighlighted ? "is-highlighted" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    row.dataset.pulseId = item.id;
 
     const main = document.createElement("div");
     main.className = "moment-main";
@@ -576,18 +820,21 @@ export function renderTodayMoments() {
       if (item._offlineQueued) {
         await removeOfflineActions([item._clientId]);
         await updateOfflineBadge();
+        renderDayArc();
         renderTodayMoments();
         renderPulseMedControls();
         showToast("Removed queued entry");
         return;
       }
       state.pendingDeletes.pulses.add(item.id);
+      renderDayArc();
       renderTodayMoments();
       renderPulseMedControls();
       showToast("Entry removed", {
         tone: "warm",
         onUndo: () => {
           state.pendingDeletes.pulses.delete(item.id);
+          renderDayArc();
           renderTodayMoments();
           renderPulseMedControls();
         },
@@ -603,6 +850,7 @@ export function renderTodayMoments() {
             await actions.loadDashboard();
           } catch (err) {
             state.pendingDeletes.pulses.delete(item.id);
+            renderDayArc();
             renderTodayMoments();
             showToast(err.message || "Failed to delete entry", { tone: "danger" });
           }
