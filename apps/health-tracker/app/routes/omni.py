@@ -38,6 +38,7 @@ from app.routes.deps import (
     parse_form_or_json_request,
 )
 from app.routes.schemas import BatchSyncRequest
+from toolbox_core.sample_workspace import is_sample_user
 from toolbox_core.tz import resolve_request_tz
 
 logger = logging.getLogger("health_tracker.omni")
@@ -252,17 +253,18 @@ async def process_omni_submission(
                 (cfg.user_labs_dir(uid) / saved_lab_file).unlink(missing_ok=True)
             raise
 
-        for v in committed.get("vitals") or []:
-            vt = v.get("vital_type")
-            vdate = str(v.get("local_date") or eff_date)[:10]
-            if vt == "checkin" and v.get("energy") is not None:
-                fire_push_mark_done(push, uid, "evening", vdate)
-            elif vt in {"bp", "weight"} and (
-                v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
-            ):
-                fire_push_mark_done(push, uid, "morning", vdate)
-        if total_saved > 0:
-            fire_push_daily_summary(db, push, uid, tz)
+        if not is_sample_user(user):
+            for v in committed.get("vitals") or []:
+                vt = v.get("vital_type")
+                vdate = str(v.get("local_date") or eff_date)[:10]
+                if vt == "checkin" and v.get("energy") is not None:
+                    fire_push_mark_done(push, uid, "evening", vdate)
+                elif vt in {"bp", "weight"} and (
+                    v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
+                ):
+                    fire_push_mark_done(push, uid, "morning", vdate)
+            if total_saved > 0:
+                fire_push_daily_summary(db, push, uid, tz)
         return result_obj
 
     return await asyncio.to_thread(_commit_and_notify)

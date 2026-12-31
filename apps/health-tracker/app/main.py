@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from app.agent_runner import DockerAgyRunner, HealthAgentRunner
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
+from app.db.sample_data import build_health_sample_provider
 from app.extractor import GeminiMedExtractor
 from app.proposals import build_proposal_registry
 from app.push_client import PushClientError, WorkerPushClient
@@ -33,6 +34,7 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.sample_workspace import is_sample_user
 
 logger = logging.getLogger("health_tracker.main")
 
@@ -189,6 +191,7 @@ def create_health_app(
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_health_sample_provider(db, cfg),
     )
 
     for router in ALL_ROUTERS:
@@ -222,7 +225,9 @@ def create_health_app(
                 {"label": "Export CSV", "url": "/api/export?format=csv", "format": "csv"},
             ],
             "print": False,
-            "sample": {
+            "sample": None
+            if is_sample_user(user)
+            else {
                 "active": bool(prof.get("sample_seeded")),
                 "seed_url": "/api/sample/seed",
                 "clear_url": "/api/sample/clear",

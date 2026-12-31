@@ -5,6 +5,7 @@ import {
   initToolboxTimezone,
   purgeOnSignOut,
   showToast,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson, loadPublicConfig } from "./api.js";
 import { cancelRecording, clearPhraseAudioCache, stopActiveAudio } from "./audio.js";
@@ -54,6 +55,8 @@ export function showAuthGate() {
   state.suite = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  syncSampleBanner(null);
+  $("suite-menu")?.setSuite?.({}, null);
   $("auth-error").hidden = true;
   $("dev-login-wrap").hidden = !state.config?.dev_bypass_enabled;
   ensureGoogleSignIn();
@@ -134,6 +137,8 @@ export async function bootAuthenticated() {
   }
 
   const raw = boot.raw || {};
+  const sampleWorkspace = boot.sample_workspace || raw.sample_workspace || null;
+  syncSampleBanner(boot);
   state.user = boot.user;
   if (state.user) {
     state.user.accent_mode = state.user.accent_mode === "fast" ? "fast" : "deep";
@@ -141,7 +146,10 @@ export async function bootAuthenticated() {
   state.suitePrefs = raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs ?? undefined);
   reviewQueue.setUserScope(state.user?.id);
-  await reviewQueue.claimUnowned(state.user.email);
+  const isSample = Boolean(state.user?.is_sample_workspace);
+  if (!isSample) {
+    await reviewQueue.claimUnowned(state.user.email);
+  }
   state.profile = raw.profile || null;
   state.profiles = raw.profiles || [];
   state.presets = raw.presets || [];
@@ -160,7 +168,10 @@ export async function bootAuthenticated() {
   $("app-shell").hidden = false;
 
   syncProfileChrome();
-  $("suite-menu")?.setSuite?.(state.suite || {}, state.user);
+  const suitePayload = state.suite
+    ? { ...state.suite, sample_workspace: sampleWorkspace }
+    : { sample_workspace: sampleWorkspace };
+  $("suite-menu")?.setSuite?.(suitePayload, state.user);
 
   if (refs.advisorDrawer?.isOpen()) {
     actions.loadTutorThreads?.();
@@ -168,7 +179,9 @@ export async function bootAuthenticated() {
 
   actions.applyHashState?.({ resetDefaults: false });
   await Promise.all([actions.loadReviewQueue?.(), refreshOfflineBadge()]);
-  syncPendingReviews();
+  if (!isSample) {
+    syncPendingReviews();
+  }
   return true;
 }
 

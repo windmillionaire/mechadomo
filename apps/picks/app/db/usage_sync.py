@@ -57,10 +57,48 @@ class UsageSyncMixin(AdvisorMixin):
         *,
         month_key: str | None = None,
     ) -> dict[str, Any]:
-        out = super().get_monthly_usage(owner, month_key=month_key)
-        out["est_usd"] = round(float(out["cost_usd"]), 4)
-        out["calls"] = int(out["events"])
-        return out
+        if owner is not None and str(owner).strip():
+            out = super().get_monthly_usage(owner, month_key=month_key)
+            out["est_usd"] = round(float(out["cost_usd"]), 4)
+            out["calls"] = int(out["events"])
+            return out
+        month = (month_key or utc_now()[:7]).strip()[:7]
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(input_tokens), 0) AS in_tok,
+                       COALESCE(SUM(output_tokens), 0) AS out_tok,
+                       COALESCE(SUM(cached_tokens), 0) AS cache_tok,
+                       COALESCE(SUM(total_tokens), 0) AS tot_tok,
+                       COALESCE(SUM(est_usd), 0.0) AS usd,
+                       COUNT(*) AS cnt
+                FROM usage_log
+                WHERE created_at LIKE ?
+                  AND LOWER(user_email) NOT LIKE '%+sample@%'
+                  AND LOWER(user_email) NOT LIKE '%-sample@%'
+                """,
+                (f"{month}%",),
+            ).fetchone()
+        in_tok = int(row["in_tok"] or 0) if row is not None else 0
+        out_tok = int(row["out_tok"] or 0) if row is not None else 0
+        cache_tok = int(row["cache_tok"] or 0) if row is not None else 0
+        tot_tok = int(row["tot_tok"] or 0) if row is not None else 0
+        usd = round(float(row["usd"] or 0.0), 6) if row is not None else 0.0
+        cnt = int(row["cnt"] or 0) if row is not None else 0
+        return {
+            "month": month,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cached_tokens": cache_tok,
+            "total_tokens": tot_tok,
+            "cost_usd": usd,
+            "total_usd": usd,
+            "estimated_usd": usd,
+            "total_cost_usd": usd,
+            "est_usd": round(usd, 4),
+            "events": cnt,
+            "calls": cnt,
+        }
 
     def monthly_usage(
         self,
@@ -85,6 +123,8 @@ class UsageSyncMixin(AdvisorMixin):
                        COUNT(*) AS calls
                 FROM usage_log
                 WHERE created_at LIKE ?
+                  AND LOWER(user_email) NOT LIKE '%+sample@%'
+                  AND LOWER(user_email) NOT LIKE '%-sample@%'
                 GROUP BY user_email
                 ORDER BY total_tokens DESC, user_email ASC
                 """,

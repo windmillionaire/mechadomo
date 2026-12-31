@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import date, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.db.entries import EntriesMixin
 from app.db.interventions import InterventionsMixin
@@ -19,6 +20,14 @@ from app.db.schema import (
     utc_now,
 )
 from app.db.users import UsersMixin
+from toolbox_core.sample_workspace import SampleScenario, SampleWorkspaceProvider
+from toolbox_core.tz import today_in_tz
+
+if TYPE_CHECKING:
+    from fastapi import Request
+
+    from app.config import Settings
+    from app.db import Database
 
 
 class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixin):
@@ -553,3 +562,174 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                 )
 
         return {"entries": entries_count, "vitals": vitals_count}
+
+
+HEALTH_SAMPLE_SCENARIOS: tuple[SampleScenario, ...] = (
+    SampleScenario(
+        key="rich",
+        label="35-day health & labs",
+        description="35 days of meals, vitals, sleep, medications, labs, habits, and a pending AI Health Advisor proposal",
+        default_role="member",
+    ),
+    SampleScenario(
+        key="near_cap",
+        label="Near budget cap",
+        description="35-day health & labs plus synthetic monthly AI usage near the member budget cap",
+        default_role="member",
+    ),
+    SampleScenario(
+        key="empty",
+        label="Empty state",
+        description="Blank workspace for reviewing first-log onboarding and empty states",
+        default_role="member",
+    ),
+)
+
+
+def _remove_user_dirs(cfg: Settings, uid: str) -> None:
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(uid))[:80] or "user"
+    for name in {uid, safe}:
+        target = cfg.users_dir / name
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def reset_health_sample(db: Database, cfg: Settings, user: dict[str, Any]) -> dict[str, int]:
+    """Delete all domain rows, advisor history, usage events, and workspace files for the sample user."""
+    uid = str(user["id"])
+    removed: dict[str, int] = {}
+    db.clear_user_health_data(uid)
+    with db.connect() as conn:
+        for table in ("protocols", "advisor_threads", "usage_events", "push_subscriptions", "push_preferences"):
+            cur = conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
+            removed[table] = cur.rowcount
+        conn.execute(
+            """
+            UPDATE user_profile
+            SET age = NULL,
+                sex = '',
+                height_in = NULL,
+                timezone = '',
+                target_weight_lb = NULL,
+                goals_text = '',
+                health_notes = '',
+                doctor_questions_json = '[]',
+                nudge_notes_json = '[]',
+                sample_seeded = 0,
+                updated_at = ?
+            WHERE user_id = ?
+            """,
+            (utc_now(), uid),
+        )
+    _remove_user_dirs(cfg, uid)
+    return removed
+
+
+def has_health_sample_data(db: Database, user: dict[str, Any]) -> bool:
+    uid = str(user["id"])
+    return bool(
+        db.list_entries(uid, limit=1)
+        or db.list_vitals(uid, limit=1)
+        or db.list_meds(uid)
+        or db.list_interventions(uid)
+        or db.list_labs(uid, limit=1)
+    )
+
+
+def _seed_sample_advisor_thread(db: Database, uid: str) -> None:
+    thread = db.create_thread(uid, title="Sleep continuity & evening walk check-in")
+    db.add_message(
+        uid,
+        thread["id"],
+        role="user",
+        content=(
+            "My sleep continuity feels better since bumping Magnesium Glycinate to 400 mg, "
+            "and afternoon lattes crept back in this week. What should I flag for my next checkup?"
+        ),
+    )
+    asst_msg = db.add_message(
+        uid,
+        thread["id"],
+        role="assistant",
+        content=(
+            "Your last 35 days show a clear pattern: nights after a 3 PM latte average ~0.8h less sleep "
+            "with more 3 AM awakenings, while evening walks line up with ~5 mmHg lower next-morning systolic BP. "
+            "Since you recently stepped Magnesium Glycinate up to 400 mg alongside Amlodipine 5 mg, "
+            "I drafted a focused doctor question below so you can add it to your clinician brief."
+        ),
+        model="gemini-4-neon-medium",
+    )
+    db.create_proposals(
+        uid,
+        thread["id"],
+        asst_msg["id"],
+        [
+            {
+                "action": "add_doctor_question",
+                "title": "Add Magnesium & sleep question to Doctor Brief",
+                "summary": "Confirm whether continuing 400 mg Magnesium Glycinate at bedtime is ideal alongside Amlodipine 5 mg.",
+                "payload": {
+                    "question": (
+                        "Sleep continuity improved after increasing Magnesium Glycinate to 400 mg at bedtime — "
+                        "any interactions or labs to watch alongside Amlodipine 5 mg?"
+                    ),
+                },
+            }
+        ],
+    )
+
+
+def _seed_near_cap_usage(db: Database, cfg: Settings, uid: str) -> None:
+    limits = cfg.effective_limits()
+    usd_lim = float(limits.get("member_monthly_usd_limit") or 0.0)
+    tok_lim = int(limits.get("member_monthly_token_limit") or 0)
+    target_usd = round(usd_lim * 0.85, 2) if usd_lim > 0 else 4.25
+    target_tokens = int(tok_lim * 0.85) if tok_lim > 0 else 1_700_000
+    in_tok = int(target_tokens * 0.75)
+    out_tok = max(1, target_tokens - in_tok)
+    db.record_usage(
+        uid,
+        workflow="sample_advisor_turn",
+        model="gemini-4-neon-medium",
+        auth_mode="api_key",
+        usage={"input_tokens": in_tok, "output_tokens": out_tok},
+        cost_usd=target_usd,
+    )
+
+
+def seed_health_sample(
+    db: Database,
+    cfg: Settings,
+    user: dict[str, Any],
+    scenario: str,
+    request: Request | None = None,
+) -> dict[str, int]:
+    """Seed one curated Health Tracker scenario into the sample user's isolated workspace."""
+    uid = str(user["id"])
+    if request is not None:
+        from app.routes.deps import user_tz
+
+        tz = user_tz(request, db, uid, user=user)
+    else:
+        tz = "UTC"
+    ref_today = today_in_tz(tz)
+
+    if scenario == "empty":
+        return {"entries": 0, "vitals": 0}
+    counts = db.seed_sample_data(uid, today=ref_today)
+    _seed_sample_advisor_thread(db, uid)
+    counts["proposals"] = 1
+    if scenario == "near_cap":
+        _seed_near_cap_usage(db, cfg, uid)
+        counts["usage_events"] = 1
+    return counts
+
+
+def build_health_sample_provider(db: Database, cfg: Settings) -> SampleWorkspaceProvider:
+    return SampleWorkspaceProvider(
+        scenarios=HEALTH_SAMPLE_SCENARIOS,
+        default_scenario="rich",
+        seed=lambda user, scenario, request=None: seed_health_sample(db, cfg, user, scenario, request),
+        reset=lambda user, _request=None: reset_health_sample(db, cfg, user),
+        has_data=lambda user, _request=None: has_health_sample_data(db, user),
+    )

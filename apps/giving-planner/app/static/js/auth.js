@@ -1,6 +1,11 @@
 /* Giving Planner — Auth Gate, Dark-Mode Google Sign-In & Logout Lifecycle */
 
-import { initGoogleSignIn as tbInitGoogleSignIn, initToolboxTimezone, purgeOnSignOut } from "toolbox-ui";
+import {
+  initGoogleSignIn as tbInitGoogleSignIn,
+  initToolboxTimezone,
+  purgeOnSignOut,
+  syncSampleBanner,
+} from "toolbox-ui";
 import { apiFetch } from "./api.js";
 import { $, flushAllPendingDeletes } from "./dom.js";
 import { applyHashState } from "./routing.js";
@@ -46,7 +51,9 @@ export function showAuthGate() {
   state.user = null;
   state.suite = null;
   state.suitePrefs = null;
+  syncSampleBanner(null);
   $("suite-menu")?.close?.();
+  $("suite-menu")?.setSuite?.({}, null);
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   $("dev-login-wrap").hidden = !state.boot.dev_bypass_enabled;
@@ -54,13 +61,19 @@ export function showAuthGate() {
 }
 
 export async function onAuthenticated(authData) {
+  const raw = authData?.raw && typeof authData.raw === "object" ? authData.raw : authData || {};
+  const sampleWorkspace = authData?.sample_workspace || raw.sample_workspace || null;
+  syncSampleBanner(authData);
   state.user = authData.user;
   state.suite = authData.suite || null;
-  state.suitePrefs = authData.suite_prefs || authData.raw?.suite_prefs || null;
+  state.suitePrefs = authData.suite_prefs || raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  $("suite-menu")?.setSuite?.(authData, state.user);
+  $("suite-menu")?.setSuite?.(
+    { ...state.suite, sample_workspace: sampleWorkspace },
+    state.user,
+  );
   applyHashState({ resetDefaults: false });
   appHooks.restoreAdvisorState();
   await appHooks.refreshAll();

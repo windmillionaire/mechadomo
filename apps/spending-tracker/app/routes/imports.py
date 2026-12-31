@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.db import SAMPLE_LIFE_NOTES
+from app.db.sample_data import seed_demo_spending
 from app.parsers import parse_transactions_csv
 from app.routes.deps import (
     MAX_UPLOAD_BYTES,
@@ -148,82 +147,7 @@ def build_imports_router(deps: AppDeps) -> APIRouter:
         if db.list_accounts(uid):
             raise HTTPException(status_code=400, detail="Accounts already exist. Clear data first before loading demo.")
 
-        acc_p_chk = db.create_account(uid, name="Chase Personal Checking", institution="Chase", account_mask="****4120", account_type="checking", entity_scope="personal", is_sample=True)
-        acc_p_cc = db.create_account(uid, name="Chase Sapphire Reserve", institution="Chase", account_mask="****8891", account_type="credit_card", entity_scope="personal", is_sample=True)
-        acc_llc = db.create_account(uid, name="Hobby LLC Business Checking", institution="Chase", account_mask="****7734", account_type="checking", entity_scope="llc", is_sample=True)
-        acc_schwab = db.create_account(uid, name="Schwab Investor Checking", institution="Schwab", account_mask="****3055", account_type="checking", entity_scope="personal", is_sample=True)
-
-        categories = db.list_categories(uid)
-        rules = db.list_rules(uid)
-
-        today = today_in_tz(request_tz(request, user))
-        p_chk_lines = ["Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #"]
-        p_cc_lines = ["Transaction Date,Post Date,Description,Category,Type,Amount,Memo"]
-        llc_lines = ["Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #"]
-        schwab_lines = ["Date,Status,Type,CheckNumber,Description,Withdrawal,Deposit,RunningBalance"]
-
-        for m_offset in range(6):
-            ref = today.replace(day=15) - timedelta(days=30 * m_offset)
-            ym = ref.strftime("%Y-%m")
-            d05 = f"{ym}-05"
-            d10 = f"{ym}-10"
-            d14 = f"{ym}-14"
-            d18 = f"{ym}-18"
-            d22 = f"{ym}-22"
-
-            schwab_lines.append(f"{d05},Posted,TRANSFER,,Funds Transfer from Brokerage ...465,,$12000.00,$30500.00")
-            schwab_lines.append(f"{d05},Posted,ACH,,Electronic Withdrawal,$12000.00,,$18500.00")
-            p_chk_lines.append(f"CREDIT,{d05},CHARLES SCHWAB MONEYLINK TRANSFER,12000.00,ACH_CREDIT,24500.00,")
-            p_chk_lines.append(f"DEBIT,{d10},ONLINE TRANSFER TO BUSINESS LLC CHK 7734,-4200.00,ACCT_XFER,20300.00,")
-            llc_lines.append(f"CREDIT,{d10},ONLINE TRANSFER FROM PERSONAL CHK 4120,4200.00,ACCT_XFER,16200.00,")
-            p_chk_lines.append(f"DEBIT,{d05},CHASE HOME LENDING MORTGAGE,-3450.00,ACH_DEBIT,21050.00,")
-            p_chk_lines.append(f"DEBIT,{d14},DUKE ENERGY ELECTRIC CO,-215.40,ACH_DEBIT,20084.60,")
-            p_chk_lines.append(f"DEBIT,{d22},PAYMENT TO CHASE CARD ENDING IN 8891,-3120.00,ACH_DEBIT,16964.60,")
-            p_cc_lines.append(f"{d22},{d22},AUTOMATIC PAYMENT - THANK,,Payment,3120.00,")
-
-            p_cc_lines.append(f"{d05},{d05},WHOLE FOODS MARKET 10244,Groceries,Sale,-685.30,")
-            p_cc_lines.append(f"{d10},{d10},TRADER JOES #118,Groceries,Sale,-242.15,")
-            p_cc_lines.append(f"{d14},{d14},SWEETGREEN & LOCAL BISTRO,Food & Drink,Sale,-465.80,")
-            p_cc_lines.append(f"{d18},{d18},AMZN MKTP US*2K9P11,Shopping,Sale,-389.45,")
-            p_cc_lines.append(f"{d18},{d18},DELTA AIR LINES,Travel,Sale,-620.00,")
-            p_cc_lines.append(f"{d22},{d22},NETFLIX.COM,Entertainment,Sale,-22.99,")
-            p_cc_lines.append(f"{d22},{d22},SHELL OIL 57442,Gas,Sale,-118.40,")
-
-            llc_lines.append(f"DEBIT,{d05},ORIG CO NAME:AMAZON WEB SERVICES,-1480.00,ACH_DEBIT,14720.00,")
-            llc_lines.append(f"DEBIT,{d10},ORIG CO NAME:ANTHROPIC API,-620.00,ACH_DEBIT,14100.00,")
-            llc_lines.append(f"DEBIT,{d14},ORIG CO NAME:NORTHSTAR LABS CONSULTING,-1650.00,ACH_DEBIT,12450.00,")
-            llc_lines.append(f"DEBIT,{d18},ORIG CO NAME:MCMASTER-CARR SUPPLY,-395.00,ACH_DEBIT,12055.00,")
-
-        recent = (today - timedelta(days=20)).isoformat()
-        p_chk_lines.append(f"DEBIT,{recent},IRS USATAXPYMT ESTIMATED TAX,-11500.00,ACH_DEBIT,9500.00,")
-        p_chk_lines.append(f"CHECK,{recent},CHECK #1042,-850.00,CHECK_PAID,8650.00,1042")
-        p_chk_lines.append(f"DEBIT,{recent},ZELLE PAYMENT TO ALEX RIVERA,-420.00,QUICKPAY_DEBIT,8230.00,")
-        p_cc_lines.append(f"{recent},{recent},APEX ROOFING & SOLAR REPAIR,Home,Sale,-8400.00,")
-
-        for acc, fname, lines in (
-            (acc_p_chk, "sample_chase_personal_checking.csv", p_chk_lines),
-            (acc_p_cc, "sample_chase_credit_card.csv", p_cc_lines),
-            (acc_llc, "sample_chase_llc_checking.csv", llc_lines),
-            (acc_schwab, "sample_schwab_checking.csv", schwab_lines),
-        ):
-            parsed = parse_transactions_csv("\n".join(lines), account=acc, categories=categories, rules=rules)
-            db.create_import_and_insert_transactions(
-                uid,
-                account_id=acc["id"],
-                filename=fname,
-                detected_format=parsed["detected_format"],
-                rows_total=parsed["rows_total"],
-                rows_skipped=parsed["rows_skipped"],
-                parsed_rows=parsed["parsed_rows"],
-                is_sample=True,
-            )
-        reconcile_user_transfers(db, uid)
-
-        for t in db.list_transactions(uid, search="APEX ROOFING", limit=5):
-            db.update_transaction(uid, t["id"], {"is_one_off": True, "memo": "One-time roof repair"}, mark_manual=True)
-
-        if not db.get_settings(uid).get("life_notes"):
-            db.update_settings(uid, {"life_notes": SAMPLE_LIFE_NOTES})
+        seed_demo_spending(db, uid, today=today_in_tz(request_tz(request, user)))
         return {"ok": True}
 
     @router.post("/api/data/clear")

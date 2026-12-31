@@ -33,6 +33,7 @@ import { safeHttpUrl } from "./url.js";
  * @typedef {object} ShareSettingsPayload
  * @property {boolean} [supported]
  * @property {boolean} [configured]
+ * @property {boolean} [sample_disabled]
  * @property {string} [public_origin]
  * @property {string} [share_name]
  * @property {string[]} [item_types]
@@ -316,6 +317,7 @@ export async function openShareModal({
 
   const preview = stateData?.preview || {};
   const configured = Boolean(stateData?.configured);
+  const sampleDisabled = Boolean(stateData?.sample_disabled);
   const shareName = String(stateData?.share_name || "").trim();
   /** @type {PublicShareRecord | null} */
   let activeShare = stateData?.share || null;
@@ -440,7 +442,9 @@ export async function openShareModal({
   uncfgBanner.className = "banner";
   uncfgBanner.hidden = configured;
   const uncfgText = document.createElement("span");
-  uncfgText.textContent = "Run ./setup.sh share-setup to enable public share links.";
+  uncfgText.textContent = sampleDisabled
+    ? "Public share links are disabled in Sample Workspace."
+    : "Run ./setup.sh share-setup to enable public share links.";
   uncfgBanner.append(uncfgText);
 
   // Form options
@@ -745,10 +749,16 @@ export function renderShareSettingsSection(container, opts = {}) {
     if (destroyed) return;
     const cfg = currentCfg;
     const configured = Boolean(cfg?.configured);
+    const sampleDisabled = Boolean(cfg?.sample_disabled);
     const shares = Array.isArray(cfg?.shares) ? cfg.shares : [];
 
+    uncfgHint.textContent = sampleDisabled
+      ? "Public share links are disabled in Sample Workspace."
+      : "Run ./setup.sh share-setup on your host to configure public sharing.";
     uncfgHint.hidden = configured || !cfg;
-    if (!configured) {
+    if (sampleDisabled) {
+      countPill.textContent = "Sample Mode";
+    } else if (!configured) {
       countPill.textContent = "Not configured";
     } else if (shares.length === 0) {
       countPill.textContent = "No links";

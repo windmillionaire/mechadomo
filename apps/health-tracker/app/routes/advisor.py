@@ -42,6 +42,7 @@ from app.routes.schemas import DailyCheckinRequest, ThreadCreateRequest
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript, format_sse_event
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.sample_workspace import is_sample_user
 from toolbox_core.tz import today_in_tz
 
 router = APIRouter()
@@ -140,6 +141,8 @@ def _make_proposal_ctx(request: Request, user: dict[str, Any]) -> HealthProposal
     tz = user_tz(request, db, uid)
 
     def _on_checkin_logged(u: str, eff_date: str, eff_tz: str) -> None:
+        if is_sample_user(user):
+            return
         fire_push_mark_done(push, u, "evening", eff_date)
         fire_push_daily_summary(db, push, u, eff_tz)
 
@@ -276,7 +279,8 @@ def register_health_advisor_routes(app: FastAPI) -> None:
             return
         uid = user["id"]
         get_db(request).mark_checkin_thread_completed(uid, str(thread["id"]))
-        fire_push_mark_done(get_push(request), uid, "evening", checkin_day)
+        if not is_sample_user(user):
+            fire_push_mark_done(get_push(request), uid, "evening", checkin_day)
 
     register_advisor_routes(
         app,
@@ -519,5 +523,6 @@ def complete_daily_checkin(
     th = db.get_checkin_thread(uid, today_str)
     if th:
         db.mark_checkin_thread_completed(uid, th["id"])
-    fire_push_mark_done(get_push(request), uid, "evening", today_str)
+    if not is_sample_user(user):
+        fire_push_mark_done(get_push(request), uid, "evening", today_str)
     return {"ok": True, "date": today_str, "thread_id": th["id"] if th else ""}

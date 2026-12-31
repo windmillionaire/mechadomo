@@ -101,7 +101,7 @@ def _build_demo_app(
     *,
     allowlist_file: Path | None = None,
     launch_max_age: int = 60,
-) -> tuple[FastAPI, dict[str, dict[str, Any]], BaseToolboxSettings]:
+) -> tuple[FastAPI, dict[str, list[str]], BaseToolboxSettings]:
     clear_sample_caches()
     cfg = _make_settings(tmp_path, allowlist_file=allowlist_file)
     signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session")
@@ -409,4 +409,100 @@ def test_suppress_feedback_scope_context_var() -> None:
             assert _SUPPRESS_FEEDBACK.get() is False
         assert _SUPPRESS_FEEDBACK.get() is True
     assert _SUPPRESS_FEEDBACK.get() is False
+
+
+def test_public_shares_blocked_in_sample_workspace(tmp_path: Path) -> None:
+    from toolbox_core.shares import (
+        ShareCard,
+        SharePreview,
+        ShareStoreMixin,
+        build_share_schema_sql,
+        register_share_routes,
+    )
+    from toolbox_core.sqlite import SQLiteDatabase
+
+    class _DemoShareStore(ShareStoreMixin, SQLiteDatabase):
+        def __init__(self, db_path: Path) -> None:
+            super().__init__(db_path)
+            with self.transaction() as conn:
+                conn.executescript(build_share_schema_sql("user_email"))
+
+    class _FakeShareClient:
+        configured = True
+        public_origin = "https://public.example.com"
+
+        def __init__(self) -> None:
+            self.published = 0
+            self.deleted = 0
+
+        def publish_share(self, slug: str, payload: dict[str, Any]) -> dict[str, Any]:
+            self.published += 1
+            return {"ok": True, "slug": slug}
+
+        def delete_share(self, slug: str) -> bool:
+            self.deleted += 1
+            return True
+
+    al_dir = tmp_path / "allowlists"
+    al_dir.mkdir()
+    (al_dir / ".wake-hub").write_text("managed\n", encoding="utf-8")
+    al_file = al_dir / "demoapp.json"
+    al_file.write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+
+    app, _sample_data, cfg = _build_demo_app(tmp_path, allowlist_file=al_file)
+    share_store = _DemoShareStore(tmp_path / "shares.db")
+    share_client = _FakeShareClient()
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session")
+    current_user = make_current_user_dependency(cfg, signer, allow_implicit_dev_bypass=False)
+
+    register_share_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        share_client=share_client,
+        store=share_store,
+        card_builders={
+            "pick": lambda _u, item_id, _opts: ShareCard(
+                kind="book",
+                badge="Pick",
+                title=f"Item {item_id}",
+            ),
+        },
+        preview_builders={
+            "pick": lambda _u, item_id: SharePreview(
+                item_type="pick",
+                item_id=item_id,
+                title=f"Item {item_id}",
+            ),
+        },
+        suite_prefs_db=SuitePrefsDB(tmp_path / "suite_prefs.db"),
+    )
+
+    client = TestClient(app, base_url="http://127.0.0.1:8290")
+    assert client.post("/api/auth/dev", json={"email": "admin@example.com"}).status_code == 200
+    assert client.post("/api/sample-workspace/enter", json={"role": "member"}).status_code == 200
+
+    # Settings & item preview report sample_disabled=True, configured=False
+    s_resp = client.get("/api/shares/settings")
+    assert s_resp.status_code == 200
+    assert s_resp.json()["sample_disabled"] is True
+    assert s_resp.json()["configured"] is False
+    assert s_resp.json()["shares"] == []
+
+    prev_resp = client.get("/api/shares/item/pick/item_1")
+    assert prev_resp.status_code == 200
+    assert prev_resp.json()["sample_disabled"] is True
+    assert prev_resp.json()["configured"] is False
+    assert prev_resp.json()["share"] is None
+
+    # Publishing and revoking are rejected with 403 and never touch the share client
+    pub_resp = client.post("/api/shares", json={"item_type": "pick", "item_id": "item_1"})
+    assert pub_resp.status_code == 403
+    del_resp = client.delete("/api/shares/abcd1234ef56")
+    assert del_resp.status_code == 403
+    assert share_client.published == 0
+    assert share_client.deleted == 0
 

@@ -13,6 +13,7 @@ import {
   showToast,
   swapPanel,
   syncPendingProposalPlaceholder,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { clearPendingLogs, clearPendingShares, logQueue } from "../offline_queue.js";
 import {
@@ -216,7 +217,9 @@ export function wireEvents() {
   const handleLogout = async () => {
     closeSuiteSwitcherPopover();
     await flushPendingDeletesNow();
-    await disablePushOnThisDevice({ silent: true });
+    if (!state.user?.is_sample_workspace) {
+      await disablePushOnThisDevice({ silent: true });
+    }
     try {
       await apiJson("/api/auth/logout", { method: "POST" });
     } catch {
@@ -227,9 +230,11 @@ export function wireEvents() {
       dataCachePrefix: "health-tracker-",
     });
     clearPendingShares().catch(() => {});
+    syncSampleBanner(null);
     state.user = null;
     logQueue.setUserScope(state.user?.id);
     state.suite = null;
+    state.sampleWorkspace = null;
     syncSuiteMenu(null, null);
     appHooks.showAuthGate();
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;

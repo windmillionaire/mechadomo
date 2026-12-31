@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 from app.agent_runner import GivingAgentRunner
 from app.config import Settings, load_settings
 from app.db import Database
+from app.db.sample_data import build_giving_sample_provider
 from app.parsers import get_custom_hook_errors
 from app.portfolio_bridge import build_bridge_hub, fetch_portfolio_context
 from app.proposals import build_proposal_registry
@@ -37,6 +38,7 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.sample_workspace import is_sample_user
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -149,6 +151,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         public_config_extra=lambda request: public_boot_config(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_giving_sample_provider(db, cfg),
     )
 
     def _get_app_settings(user: dict[str, Any]) -> dict[str, Any]:
@@ -288,7 +291,9 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 {"label": "Export Tax Summary CSV", "url": "/api/export?format=tax_csv"},
             ],
             "print": True,
-            "sample": {
+            "sample": None
+            if is_sample_user(user)
+            else {
                 "active": has_sample,
                 "seed_url": "" if has_any else "/api/sample/seed",
                 "clear_url": "/api/sample/clear",

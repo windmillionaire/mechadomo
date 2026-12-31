@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from toolbox_core.bridges import build_context_envelope, verify_internal_bridge_request
+from toolbox_core.sample_workspace import is_sample_email
 
 from app.config import Settings
 from app.db import RadarDB
@@ -34,7 +35,7 @@ def internal_context(
 ) -> dict[str, Any]:
     verify_internal_bridge_request(request, cfg.internal_context_token)
     clean_email = email.strip().lower()
-    if cfg.role_for_email(clean_email) is None:
+    if is_sample_email(clean_email) or cfg.role_for_email(clean_email) is None:
         return build_context_envelope(cfg.app_key, found=False)
     ctx = db.build_bridge_context(clean_email, today_iso=today)
     return build_context_envelope(

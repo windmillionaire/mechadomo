@@ -17,6 +17,7 @@ export const ILLUSTRATION_STYLE_NOUNS = {
 export const state = {
   user: null,
   suite: null,
+  sampleWorkspace: null,
   suitePrefs: null,
   googleClientId: "",
   devBypassEnabled: false,

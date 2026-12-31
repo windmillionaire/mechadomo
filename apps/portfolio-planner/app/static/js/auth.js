@@ -9,6 +9,7 @@ import {
   purgeOnSignOut,
   scrollIntoViewSafe,
   swapPanel,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { api } from "./api.js";
 import { $, confirmAction, el, isTypingTarget, showToast } from "./dom.js";
@@ -33,8 +34,10 @@ export function showAuthView(errorMsg = "") {
   const suiteMenu = getSuiteMenu();
   suiteMenu?.close?.();
   suiteMenu?.setSuite?.(null, null);
+  syncSampleBanner(null);
   state.user = null;
   state.suite = null;
+  state.sampleWorkspace = null;
   state.rebalancePlans = [];
   state.treasuryCurve = null;
   state.treasuryCurveLoading = false;
@@ -90,6 +93,8 @@ export function renderGoogleButton() {
         state.user = data.user;
         state.suite = data.suite || null;
         state.suitePrefs = data.suite_prefs || null;
+        state.sampleWorkspace = data.sample_workspace || null;
+        syncSampleBanner(data);
         initToolboxTimezone(state.suitePrefs);
         await actions.enterApp();
       } catch (err) {
@@ -224,6 +229,8 @@ export function wireTopbarAndTabs() {
       state.user = data.user;
       state.suite = data.suite || null;
       state.suitePrefs = data.suite_prefs || null;
+      state.sampleWorkspace = data.sample_workspace || null;
+      syncSampleBanner(data);
       initToolboxTimezone(state.suitePrefs);
       await actions.enterApp();
     } catch (err) {
@@ -237,8 +244,10 @@ export function wireTopbarAndTabs() {
     suiteMenu?.close?.();
     await api("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     await purgeOnSignOut({ dataCachePrefix: "portfolio-data-" }).catch(() => undefined);
+    syncSampleBanner(null);
     state.user = null;
     state.suite = null;
+    state.sampleWorkspace = null;
     suiteMenu?.setSuite?.(null, null);
     showAuthView();
   };

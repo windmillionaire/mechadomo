@@ -10,6 +10,7 @@ from app.db.base import DatabaseBase
 from app.db.schema import _json_loads, _new_id, utc_now
 from app.fsrs import to_iso_utc, utc_now_dt
 from app.starter_decks import PRESET_CATALOG, get_starter_cards, get_starter_drills
+from toolbox_core.sample_workspace import is_sample_email
 from toolbox_core.tz import local_day_bounds_utc, today_in_tz
 
 
@@ -67,11 +68,12 @@ class UsersProfilesMixin(DatabaseBase):
             user["accent_mode"] = "fast" if user.get("accent_mode") == "fast" else "deep"
 
             # Seed neutral starter profile on first sign-in so the app is immediately usable
+            # (skip for virtual +sample users whose data is seeded by SampleWorkspaceProvider).
             profiles = self.list_profiles(user["id"])
-            if not profiles:
+            if not profiles and not is_sample_email(norm_email):
                 created = self.create_profile_from_preset(user["id"], "spanish_travel")
                 user["active_profile_id"] = created["id"]
-            elif not user.get("active_profile_id"):
+            elif profiles and not user.get("active_profile_id"):
                 self.set_active_profile(user["id"], profiles[0]["id"])
                 user["active_profile_id"] = profiles[0]["id"]
             return user
@@ -198,7 +200,65 @@ class UsersProfilesMixin(DatabaseBase):
         if profiles:
             self.set_active_profile(user_id, profiles[0]["id"])
             return profiles[0]
+        if user and is_sample_email(str(user.get("email") or "")):
+            return self.create_blank_profile(user_id)
         return self.create_profile_from_preset(user_id, "spanish_travel")
+
+    def create_blank_profile(
+        self,
+        user_id: str,
+        *,
+        name: str = "Spanish",
+        target_lang: str = "es",
+        spoken_dialect: str = "es-MX",
+        listening_dialect: str = "es-MX",
+        secondary_lang: str = "",
+        cefr_level: str = "A2",
+        goal_title: str = "",
+        goal_date: str = "",
+        interests: list[str] | None = None,
+        notes: str = "",
+        daily_new_limit: int = 12,
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        """Create a profile without auto-seeding starter cards or drills."""
+        pid = _new_id("prof")
+        now = utc_now()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO language_profiles (
+                    id, user_id, name, preset_key, target_lang, spoken_dialect, listening_dialect,
+                    secondary_lang, cefr_level, goal_title, goal_date, interests_json, notes,
+                    daily_new_limit, placement_json, created_at, updated_at
+                ) VALUES (?, ?, ?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)""",
+                (
+                    pid,
+                    user_id,
+                    str(name).strip()[:80] or "Language Profile",
+                    str(target_lang).strip().lower()[:12] or "es",
+                    str(spoken_dialect).strip()[:20] or "es-MX",
+                    str(listening_dialect or spoken_dialect).strip()[:20] or "es-MX",
+                    str(secondary_lang).strip().lower()[:12],
+                    str(cefr_level).strip().upper()[:12] or "A2",
+                    str(goal_title).strip()[:80],
+                    str(goal_date).strip()[:20],
+                    json.dumps(interests or [], ensure_ascii=False),
+                    str(notes).strip()[:1200],
+                    max(1, min(100, int(daily_new_limit or 12))),
+                    now,
+                    now,
+                ),
+            )
+            cur_user = conn.execute("SELECT active_profile_id FROM users WHERE id = ?", (user_id,)).fetchone()
+            has_active = bool(cur_user and str(cur_user["active_profile_id"] or "").strip())
+            if activate or not has_active:
+                conn.execute(
+                    "UPDATE users SET active_profile_id = ?, updated_at = ? WHERE id = ?",
+                    (pid, now, user_id),
+                )
+            prof = self.get_profile(user_id, pid)
+            assert prof is not None
+            return prof
 
     def create_profile_from_preset(
         self,

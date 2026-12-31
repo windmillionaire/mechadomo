@@ -858,7 +858,29 @@ def register_share_routes(
         except Exception:  # noqa: BLE001
             return ""
 
+    def _reject_if_sample(user: Mapping[str, Any]) -> None:
+        from toolbox_core.sample_workspace import is_sample_user
+
+        if is_sample_user(user):
+            raise HTTPException(
+                status_code=403,
+                detail="Public share links are disabled in Sample Workspace.",
+            )
+
     def build_share_status(user: Mapping[str, Any], _request: Request | None = None) -> dict[str, Any]:
+        from toolbox_core.sample_workspace import is_sample_user
+
+        if is_sample_user(user):
+            return {
+                "supported": True,
+                "configured": False,
+                "sample_disabled": True,
+                "public_origin": "",
+                "share_name": "",
+                "item_types": sorted(norm_builders.keys()),
+                "shares_count": 0,
+                "shares": [],
+            }
         owner = _owner_key(user)
         shares = store.list_public_shares(owner)
         configured = bool(getattr(share_client, "configured", False))
@@ -940,14 +962,18 @@ def register_share_routes(
                 rating=probe.rating,
             )
 
-        existing = store.get_public_share_by_item(owner, norm_type, clean_id)
-        configured = bool(getattr(share_client, "configured", False))
+        from toolbox_core.sample_workspace import is_sample_user
+
+        sample_disabled = is_sample_user(user)
+        existing = None if sample_disabled else store.get_public_share_by_item(owner, norm_type, clean_id)
+        configured = False if sample_disabled else bool(getattr(share_client, "configured", False))
         return {
             "configured": configured,
+            "sample_disabled": sample_disabled,
             "public_origin": str(getattr(share_client, "public_origin", "") or "")
             if configured
             else "",
-            "share_name": _read_share_name(user),
+            "share_name": "" if sample_disabled else _read_share_name(user),
             "preview": {
                 "item_type": preview.item_type,
                 "item_id": preview.item_id,
@@ -966,6 +992,7 @@ def register_share_routes(
         request: Request,
         user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
+        _reject_if_sample(user)
         norm_type = req.item_type.strip().lower()
         clean_id = req.item_id.strip()
         if norm_type not in norm_builders:
@@ -1073,6 +1100,7 @@ def register_share_routes(
 
     @router.delete("/{slug}")
     def revoke_share(slug: str, user: dict[str, Any] = user_dep) -> dict[str, Any]:
+        _reject_if_sample(user)
         clean_slug = slug.strip().lower()
         if not _SLUG_RE.match(clean_slug):
             raise HTTPException(status_code=400, detail="Invalid share link ID.")

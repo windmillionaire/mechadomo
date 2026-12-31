@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from app.agent_runner import ScheduleAgentRunner
 from app.config import Settings, load_settings, make_session_signer
 from app.db import ScheduleDB
+from app.db.sample_data import build_schedule_sample_provider
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_schedule_advisor_routes
 from app.routes.deps import (
@@ -66,7 +67,10 @@ def create_schedule_app(
         db_user = db.get_user(uid) if uid else None
         if not db_user:
             raise HTTPException(status_code=401, detail="User session not found.")
-        live_role = cfg.role_for_email(db_user["email"])
+        if user.get("is_sample_workspace") is True:
+            live_role: str | None = str(user.get("role") or "member")
+        else:
+            live_role = cfg.role_for_email(db_user["email"])
         if not live_role:
             raise HTTPException(status_code=403, detail="This account is no longer on the allowlist.")
         if live_role != db_user["role"]:
@@ -104,6 +108,7 @@ def create_schedule_app(
         public_config_extra=lambda req: public_config_payload(cfg, request=req),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_schedule_sample_provider(db, cfg),
     )
 
     def _get_schedule_app_settings(user: dict[str, Any]) -> dict[str, Any]:

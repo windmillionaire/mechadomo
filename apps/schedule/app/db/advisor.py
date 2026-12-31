@@ -168,6 +168,47 @@ class AdvisorMixin(AdvisorStoreMixin, BaseScheduleDB):
             )
             return self.get_proposal(user_id, proposal_id)
 
+    def get_monthly_usage(
+        self,
+        owner: str | None = None,
+        *,
+        month_key: str | None = None,
+    ) -> dict[str, Any]:
+        if owner is not None and str(owner).strip():
+            return super().get_monthly_usage(owner, month_key=month_key)
+
+        month = (month_key or utc_now_iso()[:7]).strip()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(ue.input_tokens), 0) AS in_tok,
+                       COALESCE(SUM(ue.output_tokens), 0) AS out_tok,
+                       COALESCE(SUM(ue.total_tokens), 0) AS tot_tok,
+                       COALESCE(SUM(ue.estimated_usd), 0.0) AS usd,
+                       COUNT(*) AS cnt
+                FROM usage_events ue
+                LEFT JOIN users u ON u.id = ue.user_id
+                WHERE ue.created_at LIKE ?
+                  AND LOWER(COALESCE(u.email, '')) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(u.email, '')) NOT LIKE '%-sample@%'
+                """,
+                (f"{month}%",),
+            ).fetchone()
+        usd = round(float(row["usd"] or 0.0), 6) if row is not None else 0.0
+        cnt = int(row["cnt"] or 0) if row is not None else 0
+        return {
+            "month": month,
+            "input_tokens": int(row["in_tok"] or 0) if row is not None else 0,
+            "output_tokens": int(row["out_tok"] or 0) if row is not None else 0,
+            "cached_tokens": 0,
+            "total_tokens": int(row["tot_tok"] or 0) if row is not None else 0,
+            "cost_usd": usd,
+            "total_usd": usd,
+            "estimated_usd": usd,
+            "total_cost_usd": usd,
+            "events": cnt,
+        }
+
     def monthly_usage(
         self,
         user_id: str | None = None,
@@ -189,6 +230,8 @@ class AdvisorMixin(AdvisorStoreMixin, BaseScheduleDB):
                 FROM usage_events ue
                 LEFT JOIN users u ON u.id = ue.user_id
                 WHERE ue.created_at LIKE ?
+                  AND LOWER(COALESCE(u.email, ue.user_id)) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(u.email, ue.user_id)) NOT LIKE '%-sample@%'
                 GROUP BY COALESCE(u.email, ue.user_id)
                 ORDER BY total_tokens DESC, email ASC
                 """,

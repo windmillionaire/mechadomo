@@ -7,6 +7,7 @@ import {
   initToolboxTimezone,
   purgeOnSignOut,
   syncPushSubscriptionOnLoad,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { $ } from "./dom.js";
@@ -51,6 +52,8 @@ export function showAuthGate() {
   state.suite = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  syncSampleBanner(null);
+  $("suite-menu")?.setSuite?.({}, null);
   if (state.publicConfig?.dev_bypass_active) {
     $("dev-login-wrap").hidden = false;
   }
@@ -58,24 +61,30 @@ export function showAuthGate() {
 }
 
 export async function onSignedIn(payload) {
-  state.user = payload.user;
-  state.suite = payload.suite || null;
-  state.suitePrefs = payload.suite_prefs || payload.raw?.suite_prefs || null;
+  const raw = payload?.raw && typeof payload.raw === "object" ? payload.raw : payload || {};
+  const sampleWorkspace = payload?.sample_workspace || raw.sample_workspace || null;
+  syncSampleBanner(payload);
+  state.user = payload?.user || raw.user || null;
+  state.suite = payload?.suite || raw.suite || null;
+  state.suitePrefs = payload?.suite_prefs || raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
-  state.capabilities = payload.capabilities || state.capabilities;
-  state.preferences = payload.preferences || state.preferences;
+  state.capabilities = payload?.capabilities || raw.capabilities || state.capabilities;
+  state.preferences = payload?.preferences || raw.preferences || state.preferences;
   const savedRadius = Number(state.preferences?.default_radius_miles);
   if (Number.isFinite(savedRadius) && savedRadius >= 0.5 && savedRadius <= 50) {
     state.nearMe.radiusMiles = savedRadius;
   }
-  state.facets = payload.facets || state.facets;
+  state.facets = payload?.facets || raw.facets || state.facets;
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
 
   const suiteMenu = $("suite-menu");
   if (suiteMenu && typeof suiteMenu.setSuite === "function") {
-    suiteMenu.setSuite(state.suite || {}, state.user);
+    suiteMenu.setSuite(
+      { ...state.suite, sample_workspace: sampleWorkspace },
+      state.user,
+    );
   }
 
   if (!state.homeCityAppliedOnce && state.preferences?.home_city) {
@@ -95,13 +104,17 @@ export async function onSignedIn(payload) {
   if (state.mode === "place") {
     appHooks.tryAutoLocateNearbyPlaces();
   }
-  void syncPushSubscriptionOnLoad();
+  if (!state.user?.is_sample_workspace) {
+    void syncPushSubscriptionOnLoad();
+  }
   await appHooks.drainPendingShares();
 }
 
 export async function signOut() {
   flushPendingUndoCommits({ keepalive: true });
-  await disablePushOnThisDevice({ silent: true });
+  if (!state.user?.is_sample_workspace) {
+    await disablePushOnThisDevice({ silent: true });
+  }
   try {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
   } catch {

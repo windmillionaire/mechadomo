@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from app.db.sample_data import seed_demo_portfolio
 from app.routes.deps import (
     build_full_overview,
     delete_disk_file_safely,
@@ -151,105 +152,7 @@ def seed_sample_portfolio(
     if db.list_accounts(user["id"]):
         raise HTTPException(status_code=400, detail="Sample portfolio can only be loaded into an empty workspace.")
 
-    acc_tax = db.create_account(
-        user["id"],
-        name="Fidelity Individual Brokerage",
-        institution="Fidelity",
-        account_mask="****4821",
-        account_type="taxable_brokerage",
-        tax_bucket="taxable",
-        is_sample=True,
-    )
-    acc_roth = db.create_account(
-        user["id"],
-        name="Fidelity Roth IRA",
-        institution="Fidelity",
-        account_mask="****9034",
-        account_type="roth_ira",
-        tax_bucket="tax_free",
-        is_sample=True,
-    )
-    acc_401k = db.create_account(
-        user["id"],
-        name="Employer 401(k)",
-        institution="Vanguard",
-        account_mask="****1172",
-        account_type="401k",
-        tax_bucket="tax_deferred",
-        is_sample=True,
-    )
-
-    # Older snapshot so timeline chart immediately comes alive!
-    db.create_snapshot(
-        user["id"],
-        account_id=acc_tax["id"],
-        as_of_date="2025-12-31",
-        source_type="manual",
-        is_sample=True,
-        holdings=[
-            {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 420, "price_usd": 280.0, "market_value_usd": 117600.0, "cost_basis_usd": 84000.0},
-            {"ticker": "VXUS", "name": "Vanguard Total International Stock ETF", "shares": 420, "price_usd": 60.0, "market_value_usd": 25200.0, "cost_basis_usd": 24000.0},
-            {"ticker": "SPAXX", "name": "Fidelity Government Money Market", "shares": 16000, "price_usd": 1.0, "market_value_usd": 16000.0, "cost_basis_usd": 16000.0, "is_cash": True},
-        ],
-    )
-    db.create_snapshot(
-        user["id"],
-        account_id=acc_roth["id"],
-        as_of_date="2025-12-31",
-        source_type="manual",
-        is_sample=True,
-        holdings=[
-            {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 95, "price_usd": 500.0, "market_value_usd": 47500.0, "cost_basis_usd": 31000.0},
-            {"ticker": "NVDA", "name": "NVIDIA Corp", "shares": 50, "price_usd": 130.0, "market_value_usd": 6500.0, "cost_basis_usd": 3800.0},
-        ],
-    )
-    db.create_snapshot(
-        user["id"],
-        account_id=acc_401k["id"],
-        as_of_date="2025-12-31",
-        source_type="manual",
-        is_sample=True,
-        holdings=[
-            {"ticker": "VFIFX", "name": "Vanguard Target Retirement 2050", "shares": 1300, "price_usd": 52.0, "market_value_usd": 67600.0},
-            {"ticker": "BND", "name": "Vanguard Total Bond Market ETF", "shares": 320, "price_usd": 72.0, "market_value_usd": 23040.0},
-        ],
-    )
-
-    # Latest drifted snapshot (US Equities drifted overweight, Intl underweight!)
-    db.create_snapshot(
-        user["id"],
-        account_id=acc_tax["id"],
-        as_of_date="2026-11-30",
-        source_type="manual",
-        is_sample=True,
-        holdings=[
-            {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 420, "price_usd": 325.0, "market_value_usd": 136500.0, "cost_basis_usd": 84000.0},
-            {"ticker": "VXUS", "name": "Vanguard Total International Stock ETF", "shares": 420, "price_usd": 62.0, "market_value_usd": 26040.0, "cost_basis_usd": 24000.0},
-            {"ticker": "SPAXX", "name": "Fidelity Government Money Market", "shares": 24000, "price_usd": 1.0, "market_value_usd": 24000.0, "cost_basis_usd": 24000.0, "is_cash": True},
-        ],
-    )
-    db.create_snapshot(
-        user["id"],
-        account_id=acc_roth["id"],
-        as_of_date="2026-11-30",
-        source_type="manual",
-        is_sample=True,
-        holdings=[
-            {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 95, "price_usd": 565.0, "market_value_usd": 53675.0, "cost_basis_usd": 31000.0},
-            {"ticker": "NVDA", "name": "NVIDIA Corp", "shares": 50, "price_usd": 148.0, "market_value_usd": 7400.0, "cost_basis_usd": 3800.0},
-        ],
-    )
-    db.create_snapshot(
-        user["id"],
-        account_id=acc_401k["id"],
-        as_of_date="2026-11-30",
-        source_type="manual",
-        is_sample=True,
-        holdings=[
-            {"ticker": "VFIFX", "name": "Vanguard Target Retirement 2050", "shares": 1300, "price_usd": 56.5, "market_value_usd": 73450.0},
-            {"ticker": "BND", "name": "Vanguard Total Bond Market ETF", "shares": 320, "price_usd": 73.5, "market_value_usd": 23520.0},
-        ],
-    )
+    seed_demo_portfolio(db, user["id"])
     return {
         "overview": build_full_overview(
             db,

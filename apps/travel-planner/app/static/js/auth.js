@@ -4,6 +4,7 @@ import {
   initShortcutsDialog,
   initToolboxTimezone,
   purgeOnSignOut,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson, setUnauthorizedHandler } from "./api.js";
 import {
@@ -61,14 +62,20 @@ export function getShortcutsCtrl() {
 export function renderSuiteMenu() {
   if (!suiteMenu) return;
   const user = state.me?.user || null;
+  const baseSuite = state.suite || state.me?.suite || null;
+  const sampleWorkspace = state.me?.sample_workspace || null;
+  const suitePayload = baseSuite
+    ? { ...baseSuite, sample_workspace: sampleWorkspace }
+    : (sampleWorkspace ? { sample_workspace: sampleWorkspace } : null);
   suiteMenu.setUtilities([]);
-  suiteMenu.setSuite(state.suite || state.me?.suite || null, user);
+  suiteMenu.setSuite(suitePayload, user);
 }
 
 export function showAuthView(message = "") {
   state.me = null;
   state.suite = null;
   state.suitePrefs = null;
+  syncSampleBanner(null);
   suiteMenu?.close();
   suiteMenu?.setUtilities([]);
   suiteMenu?.setSuite(null, null);
@@ -147,6 +154,7 @@ export async function logout() {
   state.me = null;
   state.suite = null;
   state.suitePrefs = null;
+  syncSampleBanner(null);
   state.trips = [];
   state.tripDetail = null;
   state.activeTripId = "";
@@ -229,6 +237,7 @@ export async function bootstrapApp() {
     showAuthView();
     return;
   }
+  syncSampleBanner(boot);
   state.me = boot.raw;
   state.suite = boot.suite || boot.raw.suite || null;
   state.suitePrefs = boot.raw.suite_prefs || null;

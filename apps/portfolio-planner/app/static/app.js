@@ -5,6 +5,7 @@ import {
   initSettingsModal,
   initToolboxTimezone,
   preserveViewportState,
+  syncSampleBanner,
 } from "toolbox-ui";
 import {
   loadChatThread,
@@ -71,7 +72,7 @@ function renderAllFromOverview() {
   const ov = state.overview;
   if (!ov) return;
   preserveViewportState($("workspace-main"), () => {
-    $("sample-banner").hidden = !ov.is_sample_portfolio;
+    $("sample-banner").hidden = !ov.is_sample_portfolio || Boolean(state.user?.is_sample_workspace);
     $("reset-all-data-btn").hidden = !ov.accounts || ov.accounts.length === 0;
 
     renderOverviewTab();
@@ -99,7 +100,10 @@ function renderAllFromOverview() {
 async function enterApp() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  getSuiteMenu()?.setSuite?.(state.suite, state.user);
+  getSuiteMenu()?.setSuite?.(
+    { ...state.suite, sample_workspace: state.sampleWorkspace },
+    state.user,
+  );
   await Promise.all([
     refreshOverview(),
     refreshImports(),
@@ -220,6 +224,8 @@ async function bootstrap() {
   if (boot.authenticated && boot.user) {
     state.user = boot.user;
     state.suitePrefs = boot.raw?.suite_prefs || null;
+    state.sampleWorkspace = boot.sample_workspace || boot.raw?.sample_workspace || null;
+    syncSampleBanner(boot);
     initToolboxTimezone(state.suitePrefs);
     state.suite = boot.suite || {
       suite_apps: boot.raw?.suite_apps || [],

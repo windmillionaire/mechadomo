@@ -49,9 +49,44 @@ class AdvisorMixin(AdvisorStoreMixin, LedgerMixin):
         owner: str | None = None,
         month_key: str | None = None,
     ) -> dict[str, Any]:
-        out = super().get_monthly_usage(owner, month_key=month_key)
-        out["month_key"] = out["month"]
-        return out
+        if owner is not None and str(owner).strip():
+            out = super().get_monthly_usage(owner, month_key=month_key)
+            out["month_key"] = out["month"]
+            return out
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(l.input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(l.output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(l.cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(l.input_tokens + l.output_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(l.cost_usd), 0.0) AS cost_usd,
+                       COUNT(*) AS calls
+                FROM usage_ledger l
+                LEFT JOIN users u ON u.id = l.user_id
+                WHERE l.month_key = ?
+                  AND LOWER(COALESCE(u.email, '')) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(u.email, '')) NOT LIKE '%-sample@%'
+                """,
+                (month,),
+            ).fetchone()
+        assert row is not None
+        cost_usd = round(float(row["cost_usd"] or 0.0), 6)
+        return {
+            "month": month,
+            "month_key": month,
+            "input_tokens": int(row["input_tokens"] or 0),
+            "output_tokens": int(row["output_tokens"] or 0),
+            "cached_tokens": int(row["cached_tokens"] or 0),
+            "total_tokens": int(row["total_tokens"] or 0),
+            "cost_usd": cost_usd,
+            "total_usd": cost_usd,
+            "estimated_usd": cost_usd,
+            "total_cost_usd": cost_usd,
+            "events": int(row["calls"] or 0),
+            "calls": int(row["calls"] or 0),
+        }
 
     def monthly_usage_by_user(self, month_key: str | None = None) -> list[dict[str, Any]]:
         month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
@@ -65,6 +100,8 @@ class AdvisorMixin(AdvisorStoreMixin, LedgerMixin):
                 FROM usage_ledger l
                 LEFT JOIN users u ON u.id = l.user_id
                 WHERE l.month_key = ?
+                  AND LOWER(COALESCE(u.email, '')) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(u.email, '')) NOT LIKE '%-sample@%'
                 GROUP BY COALESCE(NULLIF(u.email, ''), l.user_id)
                 ORDER BY total_tokens DESC, email ASC
                 """,

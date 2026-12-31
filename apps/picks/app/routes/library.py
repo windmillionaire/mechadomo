@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.sample_workspace import is_sample_user
 from toolbox_core.shares import revoke_item_share_best_effort
 
 from app.csv_io import export_csv_text, import_csv_text
@@ -101,7 +102,7 @@ def upsert_library(
         clean_trailer = sanitize_http_url(body.trailer_url, strict=True, field_name="trailer_url")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    hook_active = sync_mgr.hook_path.is_file()
+    hook_active = sync_mgr.hook_path.is_file() and not is_sample_user(user)
     queue_writeback = hook_active and body.status == "consumed"
     try:
         item, created = db.upsert_item(
@@ -196,7 +197,7 @@ async def quick_add_library(
                 status_code=422,
                 detail="Could not identify a book or movie from that input.",
             )
-        hook_is_active = sync_mgr.hook_path.is_file()
+        hook_is_active = sync_mgr.hook_path.is_file() and not is_sample_user(user)
         try:
             saved_item, was_created = db.upsert_item(
                 user["email"],
@@ -402,7 +403,7 @@ def patch_library(
     if not existing:
         raise HTTPException(status_code=404, detail="Item not found.")
     next_status = updates.get("status", existing["status"])
-    hook_active = sync_mgr.hook_path.is_file()
+    hook_active = sync_mgr.hook_path.is_file() and not is_sample_user(user)
     queue_writeback = hook_active and next_status == "consumed"
     try:
         item = db.patch_item(

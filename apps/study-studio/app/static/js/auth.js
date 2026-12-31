@@ -6,6 +6,7 @@ import {
   initShortcutsDialog,
   initToolboxTimezone,
   purgeOnSignOut,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { api } from "./api.js";
 import {
@@ -150,6 +151,7 @@ export function showAuthView(errorMsg = "") {
   if (els.shortcutsDialog?.open) closeDialog(els.shortcutsDialog, "");
   authHandlers.onShowAuthView();
   state.user = null;
+  syncSampleBanner(null);
   els.suiteMenu?.setUtilities?.([]);
   els.suiteMenu?.setSuite?.(null, null);
   state.searchResults = null;
@@ -184,6 +186,7 @@ export async function handleLogout() {
     await api("/api/auth/logout", { method: "POST" });
   } catch { /* ignore */ }
   await purgeOnSignOut({ dataCachePrefix: "study-data-" });
+  syncSampleBanner(null);
   state.user = null;
   state.suitePrefs = null;
   window.Sentry?.setUser(null);
@@ -196,6 +199,8 @@ export async function bootAuthenticated() {
     throw new Error("Sign in required.");
   }
   const me = bootRes.raw;
+  const sampleWorkspace = bootRes.sample_workspace || me.sample_workspace || null;
+  syncSampleBanner(bootRes);
   state.user = me.user;
   state.suitePrefs = me.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
@@ -214,7 +219,7 @@ export async function bootAuthenticated() {
   const rawWake = String(suite.wake_origin ?? "").trim().replace(/\/+$/, "");
   state.wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   els.suiteMenu?.setUtilities?.([]);
-  els.suiteMenu?.setSuite?.(suite, me.user);
+  els.suiteMenu?.setSuite?.({ ...suite, sample_workspace: sampleWorkspace }, me.user);
   renderModelOptions(me.available_models, state.defaultModel);
   renderLevelOptions(me.available_levels, state.defaultLevel);
   renderMemberQuota();

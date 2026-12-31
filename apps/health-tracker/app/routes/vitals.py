@@ -15,6 +15,7 @@ from app.routes.deps import (
     user_tz,
 )
 from app.routes.schemas import VitalCreateRequest, VitalUpdateRequest
+from toolbox_core.sample_workspace import is_sample_user
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter(prefix="/api/vitals")
@@ -65,18 +66,23 @@ def create_vital(
             chk_thr = db.get_checkin_thread(user["id"], ld)
             if chk_thr:
                 db.mark_checkin_thread_completed(user["id"], chk_thr["id"])
-            fire_push_mark_done(push, user["id"], "evening", ld)
-        fire_push_daily_summary(db, push, user["id"], tz)
+            if not is_sample_user(user):
+                fire_push_mark_done(push, user["id"], "evening", ld)
+        if not is_sample_user(user):
+            fire_push_daily_summary(db, push, user["id"], tz)
         return row
     data = req.model_dump()
     if not data.get("local_date"):
         data["local_date"] = today_s
     row = db.create_vital(user["id"], data)
-    if req.vital_type in {"bp", "weight"} and (
-        req.time_of_day == "am" or str(row.get("recorded_at") or "")[11:13] < "12"
+    if (
+        not is_sample_user(user)
+        and req.vital_type in {"bp", "weight"}
+        and (req.time_of_day == "am" or str(row.get("recorded_at") or "")[11:13] < "12")
     ):
         fire_push_mark_done(push, user["id"], "morning", str(row["local_date"])[:10])
-    fire_push_daily_summary(db, push, user["id"], tz)
+    if not is_sample_user(user):
+        fire_push_daily_summary(db, push, user["id"], tz)
     return row
 
 

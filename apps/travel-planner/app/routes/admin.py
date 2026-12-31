@@ -6,7 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
+from app.db.sample_data import SAMPLE_COTRAVELERS
 from app.routes.deps import get_db, get_settings, require_admin
+from toolbox_core.sample_workspace import is_sample_user
 
 router = APIRouter()
 
@@ -16,9 +18,28 @@ def get_allowlist(
     request: Request,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    del admin
     cfg = get_settings(request)
     db = get_db(request)
+    if is_sample_user(admin):
+        entries = [
+            {
+                "email": str(admin["email"]).strip().lower(),
+                "role": "admin",
+                "name": str(admin.get("name") or ""),
+                "picture": str(admin.get("picture") or ""),
+                "signed_in": True,
+            }
+        ]
+        for spec in SAMPLE_COTRAVELERS:
+            entries.append({
+                "email": spec["email"],
+                "role": "member",
+                "name": spec["name"],
+                "picture": "",
+                "signed_in": True,
+            })
+        return {"entries": entries}
+
     admins, members = cfg.effective_allowlists()
     known = db.list_users_by_email()
     entries = []

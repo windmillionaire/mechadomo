@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from app.db.sample_data import SAMPLE_COTRAVELER_EMAILS
 from app.exports import compute_cost_rollup, resolve_trip_days
 from app.prompts import ensure_trip_workspace
 from app.routes.deps import (
@@ -34,6 +35,7 @@ from app.routes.schemas import (
     TripUpdateRequest,
 )
 from app.tz import validate_tz
+from toolbox_core.sample_workspace import is_sample_actor_authorized, is_sample_user
 
 router = APIRouter()
 
@@ -58,13 +60,23 @@ def create_trip(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
-    admins, members = cfg.effective_allowlists()
-    valid_emails = admins | members
-    cleaned_members = [
-        e.strip().lower()
-        for e in body.member_emails
-        if e.strip().lower() in valid_emails
-    ]
+    if is_sample_user(admin):
+        admin_email = str(admin["email"]).strip().lower()
+        valid_emails = {admin_email, *SAMPLE_COTRAVELER_EMAILS}
+        cleaned_members = sorted(
+            {
+                admin_email,
+                *(e.strip().lower() for e in body.member_emails if e.strip().lower() in valid_emails),
+            }
+        )
+    else:
+        admins, members = cfg.effective_allowlists()
+        valid_emails = admins | members
+        cleaned_members = [
+            e.strip().lower()
+            for e in body.member_emails
+            if e.strip().lower() in valid_emails
+        ]
     default_effort = cfg.admin_default_effort
     trip = db.create_trip(
         title=body.title,
@@ -131,9 +143,19 @@ def patch_trip(
     require_trip(request, trip_id, admin)
     member_emails = None
     if body.member_emails is not None:
-        admins, members = cfg.effective_allowlists()
-        valid = admins | members
-        member_emails = [e.strip().lower() for e in body.member_emails if e.strip().lower() in valid]
+        if is_sample_user(admin):
+            admin_email = str(admin["email"]).strip().lower()
+            valid = {admin_email, *SAMPLE_COTRAVELER_EMAILS}
+            member_emails = sorted(
+                {
+                    admin_email,
+                    *(e.strip().lower() for e in body.member_emails if e.strip().lower() in valid),
+                }
+            )
+        else:
+            admins, members = cfg.effective_allowlists()
+            valid = admins | members
+            member_emails = [e.strip().lower() for e in body.member_emails if e.strip().lower() in valid]
     updated = db.update_trip(
         trip_id,
         title=body.title,
@@ -193,7 +215,13 @@ async def trip_events_stream(
     queue = event_hub.subscribe(trip_id)
 
     def _still_has_access() -> bool:
-        role = cfg.role_for_email(user["email"])
+        if user.get("is_sample_workspace") is True:
+            actor_email = str(user.get("actor_email") or "")
+            if not is_sample_actor_authorized(cfg, actor_email):
+                return False
+            role: str | None = str(user.get("role") or "")
+        else:
+            role = cfg.role_for_email(user["email"])
         return bool(role and db.user_can_access_trip(trip_id, email=user["email"], role=role))
 
     async def _stream() -> AsyncIterator[str]:

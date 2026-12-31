@@ -7,6 +7,7 @@ import {
   initToolboxTimezone,
   purgeOnSignOut,
   showToast,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiFetch, flushOfflineQueue } from "./api.js";
 import { $ } from "./dom.js";
@@ -51,9 +52,12 @@ export function showAuthGate(errorMsg = "") {
   state.user = null;
   offlineQueue.setUserScope(state.user?.id);
   state.suite = null;
+  state.sampleWorkspace = null;
   state.suitePrefs = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  syncSampleBanner(null);
+  $("suite-menu")?.setSuite?.({}, null);
   $("dev-login-wrap").hidden = !state.devBypass;
   const errEl = $("auth-error");
   if (errorMsg) {
@@ -80,7 +84,10 @@ export function renderSuiteSwitcher() {
   const menu = $("suite-menu");
   if (!menu) return;
   menu.setUtilities([]);
-  menu.setSuite(state.suite || {}, state.user || null);
+  const suitePayload = state.suite
+    ? { ...state.suite, sample_workspace: state.sampleWorkspace }
+    : { sample_workspace: state.sampleWorkspace };
+  menu.setSuite(suitePayload, state.user || null);
 }
 
 export async function bootstrapSession() {
@@ -102,10 +109,15 @@ export async function bootstrapSession() {
       return;
     }
 
+    state.sampleWorkspace = boot.sample_workspace || boot.raw?.sample_workspace || null;
+    syncSampleBanner(boot);
     state.user = boot.user;
     offlineQueue.setUserScope(state.user?.id);
-    await offlineQueue.claimUnowned(state.user.email);
-    state.suite = boot.suite || {};
+    const isSample = Boolean(state.user?.is_sample_workspace);
+    if (!isSample) {
+      await offlineQueue.claimUnowned(state.user.email);
+    }
+    state.suite = boot.suite || null;
     state.suitePrefs = boot.raw?.suite_prefs || null;
     initToolboxTimezone(state.suitePrefs);
     $("auth-view").hidden = true;
@@ -119,7 +131,9 @@ export async function bootstrapSession() {
     if (runtime.advisorDrawer?.isOpen()) {
       appHooks.ensureAdvisorThreadsLoaded();
     }
-    flushOfflineQueue();
+    if (!isSample) {
+      flushOfflineQueue();
+    }
   } catch (err) {
     if (err.offline) {
       setOfflineStatus(true);

@@ -6,6 +6,7 @@ import {
   initGoogleSignIn,
   initToolboxTimezone,
   purgeOnSignOut,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson, refreshAllData } from "./api.js";
 import { $ } from "./dom.js";
@@ -50,6 +51,8 @@ export function showAuthGate() {
   state.suite = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  syncSampleBanner(null);
+  $("suite-menu")?.setSuite?.({}, null);
   if (state.publicConfig?.dev_bypass_active) {
     $("dev-login-wrap").hidden = false;
   }
@@ -57,19 +60,25 @@ export function showAuthGate() {
 }
 
 export async function onSignedIn(payload) {
-  state.user = payload.user;
-  state.suite = payload.suite || null;
-  state.suitePrefs = payload.suite_prefs || payload.raw?.suite_prefs || null;
+  const raw = payload?.raw && typeof payload.raw === "object" ? payload.raw : payload || {};
+  const sampleWorkspace = payload?.sample_workspace || raw.sample_workspace || null;
+  syncSampleBanner(payload);
+  state.user = payload?.user || raw.user || null;
+  state.suite = payload?.suite || raw.suite || null;
+  state.suitePrefs = payload?.suite_prefs || raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
-  state.capabilities = payload.capabilities || state.capabilities;
-  state.sync = payload.sync || payload.raw?.sync || null;
+  state.capabilities = payload?.capabilities || raw.capabilities || state.capabilities;
+  state.sync = payload?.sync || raw.sync || null;
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
 
   const suiteMenu = $("suite-menu");
   if (suiteMenu && typeof suiteMenu.setSuite === "function") {
-    suiteMenu.setSuite(state.suite || {}, state.user);
+    suiteMenu.setSuite(
+      { ...state.suite, sample_workspace: sampleWorkspace },
+      state.user,
+    );
   }
 
   appHooks.applyMediumUi?.();

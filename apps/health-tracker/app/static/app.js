@@ -8,6 +8,7 @@ import {
   initToolboxTimezone,
   preserveViewportState,
   showToast,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { loadThreads, startOrOpenDailyCheckin, syncCheckinBar } from "./js/advisor.js";
 import { apiJson, loadAllData, loadDoctorSummary } from "./js/api.js";
@@ -161,6 +162,8 @@ function showAuthGate(errMsg = "") {
   state.user = null;
   logQueue.setUserScope(state.user?.id);
   state.suite = null;
+  state.sampleWorkspace = null;
+  syncSampleBanner(null);
   syncSuiteMenu(null, null);
   $("auth-view").hidden = false;
   $("app-shell").hidden = true;
@@ -189,6 +192,10 @@ function initGoogleSignIn() {
             body: JSON.stringify({ credential }),
           });
           state.user = authRes.user || null;
+          state.suite = authRes.suite || null;
+          state.suitePrefs = authRes.suite_prefs || null;
+          state.sampleWorkspace = authRes.sample_workspace || null;
+          syncSampleBanner(authRes);
           logQueue.setUserScope(state.user?.id);
           await bootstrapAuthenticated();
         } catch (err) {
@@ -233,6 +240,8 @@ async function checkAuthAndBoot() {
     logQueue.setUserScope(state.user?.id);
     state.suite = boot.suite || null;
     state.suitePrefs = boot.raw?.suite_prefs || null;
+    state.sampleWorkspace = boot.sample_workspace || boot.raw?.sample_workspace || null;
+    syncSampleBanner(boot);
     initToolboxTimezone(state.suitePrefs);
     await bootstrapAuthenticated();
     return;
@@ -241,6 +250,8 @@ async function checkAuthAndBoot() {
     state.user = null;
     logQueue.setUserScope(state.user?.id);
     state.suite = null;
+    state.sampleWorkspace = null;
+    syncSampleBanner(null);
     syncSuiteMenu(null, null);
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     showAuthGate();
@@ -273,17 +284,24 @@ async function bootstrapAuthenticated() {
       if (boot.raw?.config) state.config = { ...state.config, ...boot.raw.config };
       state.suite = boot.suite || null;
       state.suitePrefs = boot.raw?.suite_prefs || state.suitePrefs;
+      state.sampleWorkspace = boot.sample_workspace || boot.raw?.sample_workspace || null;
+      syncSampleBanner(boot);
     }
   }
   initToolboxTimezone(state.suitePrefs);
-  syncSuiteMenu(state.suite, state.user);
+  syncSuiteMenu({ ...state.suite, sample_workspace: state.sampleWorkspace }, state.user);
+  const isSample = Boolean(state.user?.is_sample_workspace);
   await refreshOfflineQueueBanner();
-  await logQueue.claimUnowned(state.user?.email);
-  await flushOfflineQueue(true);
+  if (!isSample) {
+    await logQueue.claimUnowned(state.user?.email);
+    await flushOfflineQueue(true);
+  }
   await loadAllData();
   if ($("doctor-summary-disclosure")?.open) await loadDoctorSummary();
   await loadThreads();
-  loadPushConfig().catch(() => {});
+  if (!isSample) {
+    loadPushConfig().catch(() => {});
+  }
   await drainPendingShares({ mode: "online" });
   if (state.pendingAutoCheckin) {
     state.pendingAutoCheckin = false;
@@ -348,7 +366,7 @@ function renderAll() {
 
           // Sample banner & onboarding
           const prof = dash.profile || {};
-          $("sample-banner").hidden = !prof.sample_seeded;
+          $("sample-banner").hidden = !prof.sample_seeded || Boolean(state.user?.is_sample_workspace);
           const isEmpty = !state.entries.length && !state.vitals.length && !state.meds.length;
           $("empty-onboarding-card").hidden = !isEmpty;
 

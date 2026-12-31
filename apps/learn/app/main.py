@@ -12,6 +12,7 @@ from app.agent_runner import LearnAgentRunner
 from app.artifact_auth import LearnTokenSigner
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
+from app.db.sample_data import build_learn_sample_provider
 from app.domains import build_custom_hooks
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_learn_advisor_routes
@@ -86,7 +87,14 @@ def create_learn_app(
         user = db.get_user(uid) if uid else None
         if not user:
             raise HTTPException(status_code=401, detail="Sign in required.")
-        user["role"] = str(claims_user.get("role") or user.get("role") or "member")
+        role = str(claims_user.get("role") or user.get("role") or "member")
+        if role != user.get("role"):
+            user = db.upsert_user(
+                email=user["email"],
+                name=user.get("name") or "",
+                picture=user.get("picture") or "",
+                role=role,
+            )
         return user
 
     _require_user = make_current_user_dependency(
@@ -159,6 +167,7 @@ def create_learn_app(
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_learn_sample_provider(db, cfg),
     )
 
     def _get_learn_app_settings(user: dict[str, Any]) -> dict[str, Any]:

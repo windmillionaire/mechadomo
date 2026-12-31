@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from app.agent_runner import TravelAgentRunner
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import STAGES, Database
+from app.db.sample_data import build_travel_sample_provider
 from app.events import TripEventHub
 from app.extractor import GeminiBookingExtractor
 from app.routes import (
@@ -131,14 +132,19 @@ def create_travel_app(
         }
 
     def _travel_suite_builder(user: dict[str, Any]) -> dict[str, Any]:
-        return get_suite_apps_for_user(
-            email=user["email"],
+        is_sample = bool(user.get("is_sample_workspace"))
+        lookup_email = str(user.get("actor_email") or user["email"]) if is_sample else str(user["email"])
+        out = get_suite_apps_for_user(
+            email=lookup_email,
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="travel",
             base_domain=cfg.base_domain,
             user_role=user.get("role", ""),
         )
+        if is_sample:
+            out["is_admin"] = user.get("role") == "admin"
+        return out
 
     def _travel_bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
         usage = db.user_monthly_usage(user["id"])
@@ -229,6 +235,7 @@ def create_travel_app(
         also_auth_me=True,
         include_dev_login=False,
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_travel_sample_provider(db, cfg),
     )
     register_settings_routes(
         app,

@@ -24,6 +24,7 @@ from toolbox_core.ui import _get_dir_version_hash
 from app.agent_runner import PicksAgentRunner
 from app.config import Settings, load_settings
 from app.db import PicksDB
+from app.db.sample_data import build_picks_sample_provider
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_picks_advisor_routes
 from app.shares import build_picks_share_handlers
@@ -133,6 +134,7 @@ def create_app(
         also_auth_me=True,
         include_dev_login=True,
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_picks_sample_provider(db, cfg),
     )
 
     def _get_picks_app_settings(user: dict[str, Any]) -> dict[str, Any]:

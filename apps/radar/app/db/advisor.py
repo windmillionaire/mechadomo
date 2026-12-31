@@ -141,6 +141,51 @@ class AdvisorMixin(AdvisorStoreMixin, BaseRadarDB):
             for r in rows
         ]
 
+    def get_monthly_usage(
+        self,
+        owner: str | None = None,
+        *,
+        month_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate monthly AI usage for one user, or across real (non-sample) users when owner is None."""
+        if owner is not None and str(owner).strip():
+            return super().get_monthly_usage(owner, month_key=month_key)
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()[:7]
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(input_tokens), 0) AS in_tok,
+                       COALESCE(SUM(output_tokens), 0) AS out_tok,
+                       COALESCE(SUM(cached_tokens), 0) AS cache_tok,
+                       COALESCE(SUM(total_tokens), 0) AS tot_tok,
+                       COALESCE(SUM(cost_usd), 0.0) AS usd,
+                       COUNT(*) AS cnt
+                FROM usage_events
+                WHERE created_at LIKE ?
+                  AND LOWER(user_email) NOT LIKE '%+sample@%'
+                  AND LOWER(user_email) NOT LIKE '%-sample@%'
+                """,
+                (f"{month}%",),
+            ).fetchone()
+        in_tok = int(row["in_tok"] or 0) if row is not None else 0
+        out_tok = int(row["out_tok"] or 0) if row is not None else 0
+        cache_tok = int(row["cache_tok"] or 0) if row is not None else 0
+        tot_tok = int(row["tot_tok"] or 0) if row is not None else 0
+        usd = round(float(row["usd"] or 0.0), 6) if row is not None else 0.0
+        cnt = int(row["cnt"] or 0) if row is not None else 0
+        return {
+            "month": month,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cached_tokens": cache_tok,
+            "total_tokens": tot_tok,
+            "cost_usd": usd,
+            "total_usd": usd,
+            "estimated_usd": usd,
+            "total_cost_usd": usd,
+            "events": cnt,
+        }
+
     def get_monthly_usage_by_user(self, *, month_key: str | None = None) -> list[dict[str, Any]]:
         """Aggregate monthly AI usage per user for admin usage reporting."""
         month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()[:7]
@@ -156,6 +201,8 @@ class AdvisorMixin(AdvisorStoreMixin, BaseRadarDB):
                        COUNT(*) AS calls
                 FROM usage_events
                 WHERE created_at LIKE ?
+                  AND LOWER(user_email) NOT LIKE '%+sample@%'
+                  AND LOWER(user_email) NOT LIKE '%-sample@%'
                 GROUP BY user_email
                 ORDER BY total_tokens DESC, user_email ASC
                 """,

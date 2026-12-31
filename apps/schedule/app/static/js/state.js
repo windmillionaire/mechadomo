@@ -21,6 +21,7 @@ export const STORAGE_PREFIX = "schedule.";
 export const state = {
   user: null,
   suite: null,
+  sampleWorkspace: null,
   suitePrefs: null,
   googleClientId: "",
   devBypass: false,

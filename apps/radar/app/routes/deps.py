@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import Request, Response
 from toolbox_core.config import check_usage_budget
 from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
+from toolbox_core.sample_workspace import is_sample_user
 from toolbox_core.tz import resolve_request_tz
 
 from app.config import Settings
@@ -50,6 +51,8 @@ def resolve_radar_tz(
 
 def trigger_radar_daily_summary(request: Request, user: Mapping[str, Any]) -> None:
     """Coalesce a background daily-summary sync to Cloudflare Worker KV if user has push enabled."""
+    if is_sample_user(user):
+        return
     push_client = getattr(request.app.state, "push_client", None)
     push_dispatcher = getattr(request.app.state, "push_dispatcher", None)
     db = getattr(request.app.state, "db", None)

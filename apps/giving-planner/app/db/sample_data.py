@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from datetime import date, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.db.advisor import AdvisorMixin
-from app.db.schema import _SAMPLE_SETTINGS, _SAMPLE_TABLES, utc_now_iso
+from app.db.schema import _SAMPLE_SETTINGS, _SAMPLE_TABLES, new_id, utc_now_iso
+from toolbox_core.sample_workspace import SampleScenario, SampleWorkspaceProvider
+
+if TYPE_CHECKING:
+    from fastapi import Request
+
+    from app.config import Settings
+    from app.db import Database
 
 
 class SampleDataMixin(AdvisorMixin):
@@ -428,3 +436,154 @@ class SampleDataMixin(AdvisorMixin):
             "grant_slates": self.list_slates(user_id),
             "import_batches": self.list_import_batches(user_id, limit=100),
         }
+
+
+GIVING_SAMPLE_SCENARIOS: tuple[SampleScenario, ...] = (
+    SampleScenario(
+        key="rich",
+        label="Full DAF portfolio",
+        description="6 charities with Form 990 filings, 12 months of stock transfers and grants, draft slate, and a pending AI Advisor proposal",
+        default_role="member",
+    ),
+    SampleScenario(
+        key="near_cap",
+        label="Near budget cap",
+        description="Full DAF portfolio plus synthetic monthly AI usage near the member budget cap",
+        default_role="member",
+    ),
+    SampleScenario(
+        key="empty",
+        label="Empty state",
+        description="Blank workspace for reviewing Schwab CSV import and first-organization onboarding",
+        default_role="member",
+    ),
+)
+
+
+def _remove_user_dirs(cfg: Settings, uid: str) -> None:
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(uid))[:80] or "user"
+    for name in {uid, safe}:
+        target = cfg.users_dir / name
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def reset_giving_sample(db: Database, cfg: Settings, user: dict[str, Any]) -> dict[str, int]:
+    """Delete all domain rows, advisor history, usage ledger, and workspace files for the sample user."""
+    uid = str(user["id"])
+    removed: dict[str, int] = {}
+    db.clear_all_user_data(uid)
+    with db._conn() as conn:
+        for table in ("advisor_threads", "usage_ledger", "cause_buckets", "user_settings"):
+            cur = conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
+            removed[table] = cur.rowcount
+    # Re-create fresh default settings and cause buckets
+    db.get_user_settings(uid)
+    db.list_causes(uid)
+    _remove_user_dirs(cfg, uid)
+    return removed
+
+
+def has_giving_sample_data(db: Database, user: dict[str, Any]) -> bool:
+    return bool(db.has_user_data(str(user["id"])))
+
+
+def _seed_sample_advisor_thread(db: Database, uid: str) -> None:
+    orgs = db.list_orgs(uid)
+    candidate = next((o for o in orgs if o.get("name") == "Clean Grid Policy Lab"), None)
+    thread = db.create_advisor_thread(uid, title="Annual giving audit & slate")
+    db.add_advisor_message(
+        thread["id"],
+        role="user",
+        content=(
+            "Legacy Wildlife has over 48 months of reserves. Should we audit Clean Grid Policy Lab "
+            "as a climate replacement for the year-end slate?"
+        ),
+    )
+    proposals: list[dict[str, Any]] = []
+    if candidate is not None:
+        proposals.append(
+            {
+                "id": new_id("prop"),
+                "action": "upsert_org_audit",
+                "title": "Record baseline audit for Clean Grid Policy Lab",
+                "summary": "Score Clean Grid Policy Lab (Keep, 4.4/5 avg) based on lean 990 ratios and clear funding room.",
+                "status": "pending",
+                "payload": {
+                    "org_id": candidate["id"],
+                    "org_name": candidate["name"],
+                    "ein": candidate.get("ein") or "910000106",
+                    "cause_slug": "climate_env",
+                    "verdict": "keep",
+                    "score_evidence": 4,
+                    "score_cost_effectiveness": 4,
+                    "score_room_for_funding": 5,
+                    "score_transparency": 4,
+                    "score_alignment": 5,
+                    "rationale_md": (
+                        "87% program expense ratio on latest Form 990 with ~7.6 months of net reserves — "
+                        "strong climate policy replacement for high-reserve Legacy Wildlife."
+                    ),
+                },
+            }
+        )
+    db.add_advisor_message(
+        thread["id"],
+        role="assistant",
+        content=(
+            "Clean Grid Policy Lab's Form 990 shows 87% program spend and lean reserves (~7.6 months), "
+            "which is a sharp contrast to Legacy Wildlife's >48 months of reserves. I drafted a baseline "
+            "audit scorecard below so you can apply it directly to your roster."
+        ),
+        model="gemini-4-neon-medium",
+        proposals=proposals,
+    )
+
+
+def _seed_near_cap_usage(db: Database, cfg: Settings, uid: str) -> None:
+    limits = cfg.effective_limits()
+    usd_lim = float(limits.get("member_monthly_usd_limit") or 0.0)
+    tok_lim = int(limits.get("member_monthly_token_limit") or 0)
+    target_usd = round(usd_lim * 0.85, 2) if usd_lim > 0 else 4.25
+    target_tokens = int(tok_lim * 0.85) if tok_lim > 0 else 1_700_000
+    in_tok = int(target_tokens * 0.75)
+    out_tok = max(1, target_tokens - in_tok)
+    db.record_usage(
+        uid,
+        model="gemini-4-neon-medium",
+        auth_mode="api_key",
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cost_usd=target_usd,
+    )
+
+
+def seed_giving_sample(
+    db: Database,
+    cfg: Settings,
+    user: dict[str, Any],
+    scenario: str,
+    request: Request | None = None,
+) -> dict[str, Any]:
+    """Seed one curated Giving Planner scenario into the sample user's isolated workspace."""
+    _ = request
+    uid = str(user["id"])
+    if scenario == "empty":
+        return {"seeded": False, "org_count": 0}
+    res = db.seed_sample_data(uid)
+    _seed_sample_advisor_thread(db, uid)
+    res["proposals"] = 1
+    if scenario == "near_cap":
+        _seed_near_cap_usage(db, cfg, uid)
+        res["usage_events"] = 1
+    return res
+
+
+def build_giving_sample_provider(db: Database, cfg: Settings) -> SampleWorkspaceProvider:
+    return SampleWorkspaceProvider(
+        scenarios=GIVING_SAMPLE_SCENARIOS,
+        default_scenario="rich",
+        seed=lambda user, scenario, request=None: seed_giving_sample(db, cfg, user, scenario, request),
+        reset=lambda user, _request=None: reset_giving_sample(db, cfg, user),
+        has_data=lambda user, _request=None: has_giving_sample_data(db, user),
+    )

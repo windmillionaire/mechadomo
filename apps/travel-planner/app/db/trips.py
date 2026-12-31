@@ -9,6 +9,7 @@ from typing import Any
 from app.db.base import DatabaseBase
 from app.db.schema import STAGES, _norm_email, _safe_float_or_none, utc_now
 from app.tz import infer_destination_tz, validate_tz
+from toolbox_core.sample_workspace import is_sample_email
 
 
 class TripsMixin(DatabaseBase):
@@ -51,9 +52,32 @@ class TripsMixin(DatabaseBase):
 
     def list_trips_for_user(self, *, email: str, role: str) -> list[dict[str, Any]]:
         email = _norm_email(email)
+        sample_caller = is_sample_email(email)
         with self.connect() as conn:
-            if role == "admin":
-                rows = conn.execute("SELECT * FROM trips ORDER BY updated_at DESC").fetchall()
+            if sample_caller:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT t.*
+                    FROM trips t
+                    LEFT JOIN trip_members tm ON tm.trip_id = t.id
+                    WHERE (
+                        LOWER(t.created_by_email) LIKE '%+sample@%'
+                        OR LOWER(t.created_by_email) LIKE '%-sample@%'
+                    )
+                      AND (LOWER(t.created_by_email) = ? OR tm.email = ?)
+                    ORDER BY t.updated_at DESC
+                    """,
+                    (email, email),
+                ).fetchall()
+            elif role == "admin":
+                rows = conn.execute(
+                    """
+                    SELECT * FROM trips
+                    WHERE LOWER(created_by_email) NOT LIKE '%+sample@%'
+                      AND LOWER(created_by_email) NOT LIKE '%-sample@%'
+                    ORDER BY updated_at DESC
+                    """
+                ).fetchall()
             else:
                 rows = conn.execute(
                     """
@@ -61,6 +85,8 @@ class TripsMixin(DatabaseBase):
                     FROM trips t
                     JOIN trip_members tm ON tm.trip_id = t.id
                     WHERE tm.email = ?
+                      AND LOWER(t.created_by_email) NOT LIKE '%+sample@%'
+                      AND LOWER(t.created_by_email) NOT LIKE '%-sample@%'
                     ORDER BY t.updated_at DESC
                     """,
                     (email,),
@@ -69,10 +95,26 @@ class TripsMixin(DatabaseBase):
 
     def user_can_access_trip(self, trip_id: str, *, email: str, role: str) -> bool:
         email = _norm_email(email)
+        sample_caller = is_sample_email(email)
         with self.connect() as conn:
-            exists = conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            if not exists:
+            trip_row = conn.execute(
+                "SELECT created_by_email FROM trips WHERE id = ?",
+                (trip_id,),
+            ).fetchone()
+            if not trip_row:
                 return False
+            creator_email = _norm_email(str(trip_row["created_by_email"] or ""))
+            sample_trip = is_sample_email(creator_email)
+            if sample_caller != sample_trip:
+                return False
+            if sample_caller:
+                if creator_email == email:
+                    return True
+                row = conn.execute(
+                    "SELECT 1 FROM trip_members WHERE trip_id = ? AND email = ?",
+                    (trip_id, email),
+                ).fetchone()
+                return row is not None
             if role == "admin":
                 return True
             row = conn.execute(

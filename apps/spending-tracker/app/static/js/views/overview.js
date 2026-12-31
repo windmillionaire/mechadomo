@@ -83,7 +83,7 @@ export function syncTimeframeControls() {
   const tfSel = $("timeframe-select");
   if (tfSel && tfSel.value !== state.timeframe) tfSel.value = state.timeframe;
 
-  $("sample-banner").hidden = !ov.is_sample_data;
+  $("sample-banner").hidden = !ov.is_sample_data || Boolean(state.user?.is_sample_workspace);
 
   const scopeTitle = state.scope === "combined" ? `Combined (Personal + ${llcLabel()})` : scopeLabel(state.scope);
   const winCap = $("overview-window-caption");

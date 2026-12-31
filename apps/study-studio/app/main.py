@@ -31,6 +31,7 @@ from app.routes import (
 )
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, default_model_for
 from app.routes.usage import build_study_usage
+from app.sample_data import build_study_sample_provider
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
@@ -125,14 +126,19 @@ def create_studio_app(
         }
 
     def _study_suite_builder(user: dict[str, Any]) -> dict[str, Any]:
-        return get_suite_apps_for_user(
-            email=user["email"],
+        is_sample = bool(user.get("is_sample_workspace"))
+        lookup_email = str(user.get("actor_email") or user["email"]) if is_sample else str(user["email"])
+        out = get_suite_apps_for_user(
+            email=lookup_email,
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="study",
             base_domain=cfg.base_domain,
             user_role=user.get("role", ""),
         )
+        if is_sample:
+            out["is_admin"] = user.get("role") == "admin"
+        return out
 
     def _study_bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
         usage = db.user_monthly_usage(user["id"])
@@ -178,6 +184,7 @@ def create_studio_app(
         also_auth_me=True,
         include_dev_login=False,
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_study_sample_provider(db, cfg),
     )
 
     valid_study_levels = {lid for lid, _, _ in STUDY_LEVELS}

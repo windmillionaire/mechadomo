@@ -746,14 +746,17 @@ class Database(SQLiteDatabase):
                 row = conn.execute(
                     """
                     SELECT
-                        COUNT(id) AS calls,
-                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd
-                    FROM api_usage
-                    WHERE created_at LIKE ?
+                        COUNT(a.id) AS calls,
+                        COALESCE(SUM(a.input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(a.output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(a.cached_tokens), 0) AS cached_tokens,
+                        COALESCE(SUM(a.total_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(a.cost_usd), 0.0) AS cost_usd
+                    FROM api_usage a
+                    JOIN users u ON u.id = a.user_id
+                    WHERE a.created_at LIKE ?
+                      AND LOWER(u.email) NOT LIKE '%+sample@%'
+                      AND LOWER(u.email) NOT LIKE '%-sample@%'
                     """,
                     (prefix,),
                 ).fetchone()
@@ -849,7 +852,11 @@ class Database(SQLiteDatabase):
                         COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
                         COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
                     FROM turns tr
+                    JOIN topics t ON t.id = tr.topic_id
+                    JOIN users u ON u.id = t.user_id
                     WHERE tr.created_at LIKE ?
+                      AND LOWER(u.email) NOT LIKE '%+sample@%'
+                      AND LOWER(u.email) NOT LIKE '%-sample@%'
                     GROUP BY tr.model
                     """,
                     (prefix,),
@@ -868,6 +875,8 @@ class Database(SQLiteDatabase):
                     JOIN topics t ON t.id = tr.topic_id
                     JOIN users u ON u.id = t.user_id
                     WHERE u.role = 'member' AND tr.created_at LIKE ?
+                      AND LOWER(u.email) NOT LIKE '%+sample@%'
+                      AND LOWER(u.email) NOT LIKE '%-sample@%'
                     GROUP BY tr.model
                     """,
                     (prefix,),
@@ -875,12 +884,15 @@ class Database(SQLiteDatabase):
             api_row = conn.execute(
                 """
                 SELECT
-                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
-                FROM api_usage
-                WHERE created_at LIKE ?
+                    COALESCE(SUM(a.input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(a.output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(a.cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(a.cost_usd), 0.0) AS cost_usd
+                FROM api_usage a
+                JOIN users u ON u.id = a.user_id
+                WHERE a.created_at LIKE ?
+                  AND LOWER(u.email) NOT LIKE '%+sample@%'
+                  AND LOWER(u.email) NOT LIKE '%-sample@%'
                 """,
                 (prefix,),
             ).fetchone()
@@ -956,7 +968,13 @@ class Database(SQLiteDatabase):
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
             users = conn.execute(
-                "SELECT id, email, name, role FROM users ORDER BY role ASC, email ASC"
+                """
+                SELECT id, email, name, role
+                FROM users
+                WHERE LOWER(email) NOT LIKE '%+sample@%'
+                  AND LOWER(email) NOT LIKE '%-sample@%'
+                ORDER BY role ASC, email ASC
+                """
             ).fetchall()
             by_user: dict[str, dict[str, Any]] = {
                 u["id"]: {
@@ -1037,9 +1055,20 @@ class Database(SQLiteDatabase):
             rows = conn.execute(
                 """
                 SELECT DISTINCT month FROM (
-                    SELECT substr(created_at, 1, 7) AS month FROM turns WHERE length(created_at) >= 7
+                    SELECT substr(tr.created_at, 1, 7) AS month
+                    FROM turns tr
+                    JOIN topics t ON t.id = tr.topic_id
+                    JOIN users u ON u.id = t.user_id
+                    WHERE length(tr.created_at) >= 7
+                      AND LOWER(u.email) NOT LIKE '%+sample@%'
+                      AND LOWER(u.email) NOT LIKE '%-sample@%'
                     UNION
-                    SELECT substr(created_at, 1, 7) AS month FROM api_usage WHERE length(created_at) >= 7
+                    SELECT substr(a.created_at, 1, 7) AS month
+                    FROM api_usage a
+                    JOIN users u ON u.id = a.user_id
+                    WHERE length(a.created_at) >= 7
+                      AND LOWER(u.email) NOT LIKE '%+sample@%'
+                      AND LOWER(u.email) NOT LIKE '%-sample@%'
                 )
                 ORDER BY month DESC
                 """

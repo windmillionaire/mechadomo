@@ -355,14 +355,17 @@ class TurnsMixin(DatabaseBase):
                 row = conn.execute(
                     """
                     SELECT
-                        COUNT(id) AS calls,
-                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd
-                    FROM api_usage
-                    WHERE created_at LIKE ?
+                        COUNT(a.id) AS calls,
+                        COALESCE(SUM(a.input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(a.output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(a.cached_tokens), 0) AS cached_tokens,
+                        COALESCE(SUM(a.total_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(a.cost_usd), 0.0) AS cost_usd
+                    FROM api_usage a
+                    JOIN users u ON u.id = a.user_id
+                    WHERE a.created_at LIKE ?
+                      AND LOWER(u.email) NOT LIKE '%+sample@%'
+                      AND LOWER(u.email) NOT LIKE '%-sample@%'
                     """,
                     (prefix,),
                 ).fetchone()
@@ -446,27 +449,33 @@ class TurnsMixin(DatabaseBase):
             rows = conn.execute(
                 """
                 SELECT
-                    model,
-                    COUNT(id) AS turns,
-                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                    COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens,
-                    COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens
-                FROM turns
-                WHERE auth_mode = 'api_key' AND created_at LIKE ?
-                GROUP BY model
+                    tr.model,
+                    COUNT(tr.id) AS turns,
+                    COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
+                    COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
+                FROM turns tr
+                JOIN users u ON u.id = tr.user_id
+                WHERE tr.auth_mode = 'api_key' AND tr.created_at LIKE ?
+                  AND LOWER(u.email) NOT LIKE '%+sample@%'
+                  AND LOWER(u.email) NOT LIKE '%-sample@%'
+                GROUP BY tr.model
                 """,
                 (prefix,),
             ).fetchall()
             api_row = conn.execute(
                 """
                 SELECT
-                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
-                FROM api_usage
-                WHERE created_at LIKE ?
+                    COALESCE(SUM(a.input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(a.output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(a.cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(a.cost_usd), 0.0) AS cost_usd
+                FROM api_usage a
+                JOIN users u ON u.id = a.user_id
+                WHERE a.created_at LIKE ?
+                  AND LOWER(u.email) NOT LIKE '%+sample@%'
+                  AND LOWER(u.email) NOT LIKE '%-sample@%'
                 """,
                 (prefix,),
             ).fetchone()
@@ -537,7 +546,13 @@ class TurnsMixin(DatabaseBase):
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
             users = conn.execute(
-                "SELECT id, email, name, role FROM users ORDER BY role ASC, email ASC"
+                """
+                SELECT id, email, name, role
+                FROM users
+                WHERE LOWER(email) NOT LIKE '%+sample@%'
+                  AND LOWER(email) NOT LIKE '%-sample@%'
+                ORDER BY role ASC, email ASC
+                """
             ).fetchall()
             by_user: dict[str, dict[str, Any]] = {
                 u["id"]: {

@@ -33,6 +33,7 @@ from toolbox_core.ui import _get_dir_version_hash
 from app.agent_runner import RadarAgentRunner
 from app.config import Settings, load_settings
 from app.db import EVENT_CATEGORIES, PLACE_CATEGORIES, VALID_RATINGS, RadarDB
+from app.db.sample_data import build_radar_sample_provider
 from app.places_verify import (
     autocomplete_places,
     expand_google_maps_short_links,
@@ -206,6 +207,7 @@ def create_app(
         suite_builder=lambda user: cfg.suite_payload(user["email"], user["role"]),
         also_auth_me=True,
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_radar_sample_provider(db, cfg, suite_prefs_db),
     )
 
     push_status_builder = register_push_routes(

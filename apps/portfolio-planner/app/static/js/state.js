@@ -9,6 +9,7 @@ export const state = {
   user: null,
   suite: null,
   suitePrefs: null,
+  sampleWorkspace: null,
   pricingMode: "statement",
   activeTab: "overview",
   advisorOpen: false,

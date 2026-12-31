@@ -6,6 +6,7 @@ import {
   initGoogleSignIn,
   initToolboxTimezone,
   purgeOnSignOut,
+  syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { els } from "./dom.js";
@@ -20,10 +21,13 @@ export function showAuthGate(errorMsg = "") {
   flushPendingUndoCommits();
   state.user = null;
   state.suitePrefs = null;
+  state.sampleWorkspace = null;
   offlineReviewQueue.setUserScope(state.user?.id);
   state.suite = null;
   els.appShell.hidden = true;
   els.authView.hidden = false;
+  syncSampleBanner(null);
+  els.suiteMenu?.setSuite?.({}, null);
   els.devLoginWrap.hidden = !state.devBypassEnabled;
   els.authError.hidden = !errorMsg;
   els.authError.textContent = errorMsg;
@@ -68,7 +72,10 @@ export function mountGoogleSignIn() {
 }
 
 export function renderSuiteSwitcher() {
-  els.suiteMenu?.setSuite({ suite: state.suite, user: state.user }, state.user);
+  els.suiteMenu?.setSuite(
+    { suite: state.suite, user: state.user, sample_workspace: state.sampleWorkspace },
+    state.user,
+  );
 }
 
 /** @param {Record<string, any>} [opts] */
@@ -118,13 +125,18 @@ export async function bootstrapApp() {
   }
 
   const raw = boot.raw || {};
+  state.sampleWorkspace = boot.sample_workspace || raw.sample_workspace || null;
+  syncSampleBanner(boot);
   state.googleClientId = raw.google_oauth_client_id || state.googleClientId;
   state.devBypassEnabled = Boolean(raw.dev_bypass_enabled ?? state.devBypassEnabled);
   state.artifactOrigin = raw.artifact_origin || state.artifactOrigin;
   state.youtubeEnabled = Boolean(raw.youtube_enabled ?? state.youtubeEnabled);
   state.user = boot.user;
   offlineReviewQueue.setUserScope(state.user?.id);
-  await offlineReviewQueue.claimUnowned(state.user.email);
+  const isSample = Boolean(state.user?.is_sample_workspace);
+  if (!isSample) {
+    await offlineReviewQueue.claimUnowned(state.user.email);
+  }
   state.suite = boot.suite || null;
   state.suitePrefs = raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
@@ -151,7 +163,9 @@ export async function bootstrapApp() {
   appHooks.setAdvisorOpen(isDesktop && savedOpen);
 
   await Promise.all([appHooks.loadDomains(), appHooks.loadSharedInbox()]);
-  await appHooks.syncPendingOfflineReviews({ quiet: true });
+  if (!isSample) {
+    await appHooks.syncPendingOfflineReviews({ quiet: true });
+  }
   await applyHashState({ resetDefaults: false });
   scheduleScrollJumpSync();
 }

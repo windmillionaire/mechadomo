@@ -194,29 +194,73 @@ class TutorUsageMixin(AdvisorStoreMixin, DatabaseBase):
         month_key: str | None = None,
         user_id: str | None = None,
     ) -> dict[str, Any]:
+        from datetime import UTC, datetime
+
         target_owner = owner if owner is not None else user_id
-        out = super().get_monthly_usage(target_owner, month_key=month_key)
-        mk = out["month"]
-        clauses = ["month_key = ?"]
-        params: list[Any] = [mk]
-        if target_owner:
-            clauses.append("user_id = ?")
-            params.append(self._norm_owner(target_owner))
-        where = " AND ".join(clauses)
+        if target_owner is not None and str(target_owner).strip():
+            out = super().get_monthly_usage(target_owner, month_key=month_key)
+            mk = out["month"]
+            with self.connect() as conn:
+                by_wf = conn.execute(
+                    """SELECT workflow, model, COUNT(*) AS calls,
+                              SUM(input_tokens + output_tokens) AS total_tokens,
+                              ROUND(SUM(estimated_usd), 4) AS estimated_usd
+                       FROM usage_logs
+                       WHERE month_key = ? AND user_id = ?
+                       GROUP BY workflow, model
+                       ORDER BY total_tokens DESC""",
+                    (mk, self._norm_owner(target_owner)),
+                ).fetchall()
+            out["estimated_usd"] = round(float(out["cost_usd"]), 4)
+            out["calls"] = int(out["events"])
+            out["breakdown"] = [dict(r) for r in by_wf]
+            return out
+
+        mk = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
         with self.connect() as conn:
+            row = conn.execute(
+                """SELECT COALESCE(SUM(l.input_tokens), 0) AS in_tok,
+                          COALESCE(SUM(l.output_tokens), 0) AS out_tok,
+                          COALESCE(SUM(l.cached_tokens), 0) AS cache_tok,
+                          COALESCE(SUM(l.input_tokens + l.output_tokens), 0) AS tot_tok,
+                          COALESCE(SUM(l.estimated_usd), 0.0) AS usd,
+                          COUNT(*) AS cnt
+                   FROM usage_logs l
+                   LEFT JOIN users u ON u.id = l.user_id
+                   WHERE l.month_key = ?
+                     AND LOWER(COALESCE(u.email, '')) NOT LIKE '%+sample@%'
+                     AND LOWER(COALESCE(u.email, '')) NOT LIKE '%-sample@%'""",
+                (mk,),
+            ).fetchone()
             by_wf = conn.execute(
-                f"""SELECT workflow, model, COUNT(*) AS calls,
-                           SUM(input_tokens + output_tokens) AS total_tokens,
-                           ROUND(SUM(estimated_usd), 4) AS estimated_usd
-                    FROM usage_logs WHERE {where}
-                    GROUP BY workflow, model
-                    ORDER BY total_tokens DESC""",
-                params,
+                """SELECT l.workflow, l.model, COUNT(*) AS calls,
+                          SUM(l.input_tokens + l.output_tokens) AS total_tokens,
+                          ROUND(SUM(l.estimated_usd), 4) AS estimated_usd
+                   FROM usage_logs l
+                   LEFT JOIN users u ON u.id = l.user_id
+                   WHERE l.month_key = ?
+                     AND LOWER(COALESCE(u.email, '')) NOT LIKE '%+sample@%'
+                     AND LOWER(COALESCE(u.email, '')) NOT LIKE '%-sample@%'
+                   GROUP BY l.workflow, l.model
+                   ORDER BY total_tokens DESC""",
+                (mk,),
             ).fetchall()
-        out["estimated_usd"] = round(float(out["cost_usd"]), 4)
-        out["calls"] = int(out["events"])
-        out["breakdown"] = [dict(r) for r in by_wf]
-        return out
+        usd = round(float(row["usd"] or 0.0), 6) if row is not None else 0.0
+        cnt = int(row["cnt"] or 0) if row is not None else 0
+        return {
+            "month": mk,
+            "input_tokens": int(row["in_tok"] or 0) if row is not None else 0,
+            "output_tokens": int(row["out_tok"] or 0) if row is not None else 0,
+            "cached_tokens": int(row["cache_tok"] or 0) if row is not None else 0,
+            "total_tokens": int(row["tot_tok"] or 0) if row is not None else 0,
+            "cost_usd": usd,
+            "total_usd": usd,
+            "estimated_usd": round(usd, 4),
+            "total_cost_usd": usd,
+            "events": cnt,
+            "calls": cnt,
+            "breakdown": [dict(r) for r in by_wf],
+        }
 
     def get_monthly_usage_by_user(self, month_key: str) -> list[dict[str, Any]]:
         mk = month_key.strip()
@@ -231,6 +275,8 @@ class TutorUsageMixin(AdvisorStoreMixin, DatabaseBase):
                 FROM usage_logs l
                 LEFT JOIN users u ON u.id = l.user_id
                 WHERE l.month_key = ?
+                  AND LOWER(COALESCE(u.email, l.user_id)) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(u.email, l.user_id)) NOT LIKE '%-sample@%'
                 GROUP BY COALESCE(u.email, l.user_id)
                 ORDER BY total_tokens DESC, email ASC
                 """,

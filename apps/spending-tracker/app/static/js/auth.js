@@ -1,4 +1,10 @@
-import { fetchBootstrap, initGoogleSignIn, initToolboxTimezone, purgeOnSignOut } from "toolbox-ui";
+import {
+  fetchBootstrap,
+  initGoogleSignIn,
+  initToolboxTimezone,
+  purgeOnSignOut,
+  syncSampleBanner,
+} from "toolbox-ui";
 import { api, tzHeaders } from "./api.js";
 import { $ } from "./dom.js";
 import { offlineQueue, refreshPendingOfflineActions, syncOfflineQueue, updateOfflineUi } from "./offline.js";
@@ -18,6 +24,8 @@ export function syncSuiteMenu(suite, user) {
 
 export function showAuthGate(errorText = "") {
   $("suite-menu")?.close?.();
+  $("suite-menu")?.setSuite?.({}, null);
+  syncSampleBanner(null);
   actions.clearDupScanPoll({ resetCount: true });
   state.user = null;
   state.pendingOfflineActions = [];
@@ -75,15 +83,20 @@ export async function bootAuthenticated() {
     showAuthGate(offlineMsg);
     return;
   }
+  const sampleWorkspace = boot.sample_workspace || boot.raw?.sample_workspace || null;
+  syncSampleBanner(boot);
   state.user = boot.user;
   state.suitePrefs = boot.raw?.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
   actions.syncQueueUserScope();
-  await offlineQueue.claimUnowned(state.user.email);
+  const isSample = Boolean(state.user?.is_sample_workspace);
+  if (!isSample) {
+    await offlineQueue.claimUnowned(state.user.email);
+  }
   state.suite = boot.suite || null;
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  syncSuiteMenu(state.suite, state.user);
+  syncSuiteMenu({ ...state.suite, sample_workspace: sampleWorkspace }, state.user);
   actions.renderOverviewLoadingSkeleton();
   await refreshPendingOfflineActions();
   await Promise.all([
@@ -91,7 +104,7 @@ export async function bootAuthenticated() {
     actions.refreshPortfolioContext(),
     actions.loadAdvisorThread(),
   ]);
-  if (state.pendingOfflineActions.length) {
+  if (!isSample && state.pendingOfflineActions.length) {
     syncOfflineQueue({ silent: true });
   }
 }

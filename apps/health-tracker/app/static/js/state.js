@@ -138,6 +138,7 @@ export const state = {
   config: {},
   suite: null,
   suitePrefs: null,
+  sampleWorkspace: null,
   days: 30,
   activeTab: "today",
   timelineFilter: "all",

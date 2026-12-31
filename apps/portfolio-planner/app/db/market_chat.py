@@ -416,20 +416,57 @@ class MarketChatMixin(AdvisorStoreMixin, BasePortfolioDB):
         )
 
     def monthly_usage(self, user_id: str | None = None, *, month_key: str | None = None) -> dict[str, Any]:
-        return self.get_monthly_usage(user_id, month_key=month_key)
+        if user_id is not None:
+            return self.get_monthly_usage(user_id, month_key=month_key)
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(l.input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(l.output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(l.cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(l.total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(l.cost_usd), 0.0) AS cost_usd,
+                       COUNT(*) AS calls
+                FROM usage_logs l
+                LEFT JOIN users u ON u.id = l.user_id
+                WHERE l.created_at LIKE ?
+                  AND LOWER(COALESCE(NULLIF(u.email, ''), l.email)) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(NULLIF(u.email, ''), l.email)) NOT LIKE '%-sample@%'
+                """,
+                (f"{month}%",),
+            ).fetchone()
+        assert row is not None
+        cost_usd = round(float(row["cost_usd"] or 0.0), 6)
+        return {
+            "month": month,
+            "input_tokens": int(row["input_tokens"] or 0),
+            "output_tokens": int(row["output_tokens"] or 0),
+            "cached_tokens": int(row["cached_tokens"] or 0),
+            "total_tokens": int(row["total_tokens"] or 0),
+            "cost_usd": cost_usd,
+            "total_usd": cost_usd,
+            "estimated_usd": cost_usd,
+            "total_cost_usd": cost_usd,
+            "events": int(row["calls"] or 0),
+            "calls": int(row["calls"] or 0),
+        }
 
     def monthly_usage_by_user(self, month_key: str | None = None) -> list[dict[str, Any]]:
         month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
         with self._conn() as conn:
             rows = conn.execute(
                 """
-                SELECT COALESCE(NULLIF(email, ''), user_id) AS email,
-                       COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                       COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                SELECT COALESCE(NULLIF(u.email, ''), NULLIF(l.email, ''), l.user_id) AS email,
+                       COALESCE(SUM(l.total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(l.cost_usd), 0.0) AS cost_usd,
                        COUNT(*) AS calls
-                FROM usage_logs
-                WHERE created_at LIKE ?
-                GROUP BY COALESCE(NULLIF(email, ''), user_id)
+                FROM usage_logs l
+                LEFT JOIN users u ON u.id = l.user_id
+                WHERE l.created_at LIKE ?
+                  AND LOWER(COALESCE(NULLIF(u.email, ''), l.email)) NOT LIKE '%+sample@%'
+                  AND LOWER(COALESCE(NULLIF(u.email, ''), l.email)) NOT LIKE '%-sample@%'
+                GROUP BY COALESCE(NULLIF(u.email, ''), NULLIF(l.email, ''), l.user_id)
                 ORDER BY total_tokens DESC, email ASC
                 """,
                 (f"{month}%",),

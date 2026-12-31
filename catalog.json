@@ -52,7 +52,8 @@
         "include_globs": ["data/users/*/topics/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["study_levels", "token_caps"]
+      "customization_hooks": ["study_levels", "token_caps"],
+      "sample_workspace": true
     },
     "travel": {
       "name": "Travel Planner",
@@ -88,7 +89,8 @@
         "include_globs": ["data/trips/**", "data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },
-      "customization_hooks": ["trip_templates", "caps_and_models"]
+      "customization_hooks": ["trip_templates", "caps_and_models"],
+      "sample_workspace": true
     },
     "portfolio": {
       "name": "Portfolio Planner",
@@ -129,7 +131,8 @@
         "include_globs": ["data/users/*/statements/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["brokerage_csv_parsers", "asset_targets_and_ips"]
+      "customization_hooks": ["brokerage_csv_parsers", "asset_targets_and_ips"],
+      "sample_workspace": true
     },
     "spending": {
       "name": "Spending Tracker",
@@ -185,7 +188,8 @@
         "bank_csv_parsers",
         "business_scope_and_categories",
         "transfer_heuristics"
-      ]
+      ],
+      "sample_workspace": true
     },
     "health": {
       "name": "Health Tracker",
@@ -215,8 +219,8 @@
       "agent_image_env": "HEALTH_AGENT_IMAGE",
       "sandbox_network_env": "HEALTH_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
-      "optional_secrets": ["PUSH_API_TOKEN"],
-      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
+      "optional_secrets": ["PUSH_API_TOKEN", "SHARE_API_TOKEN"],
+      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY", "SHARE_WORKER_URL", "SHARE_PUBLIC_ORIGIN"],
       "provides_bridge": {
         "name": "health_context",
         "token_env": "INTERNAL_CONTEXT_TOKEN",
@@ -227,7 +231,8 @@
         "include_globs": ["data/users/*/lab-files/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/parse-jobs/**", "data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["daily_habits_and_metrics"]
+      "customization_hooks": ["daily_habits_and_metrics"],
+      "sample_workspace": true
     },
     "focus": {
       "name": "Focus Lab",
@@ -313,7 +318,8 @@
           "data/users/*/recordings/**"
         ]
       },
-      "customization_hooks": ["language_profiles", "starter_decks"]
+      "customization_hooks": ["language_profiles", "starter_decks"],
+      "sample_workspace": true
     },
     "giving": {
       "name": "Giving Planner",
@@ -361,7 +367,8 @@
         "include_globs": ["data/custom_*", "data/users/*/org-docs/**"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["daf_csv_parsers", "cause_buckets_and_thesis"]
+      "customization_hooks": ["daf_csv_parsers", "cause_buckets_and_thesis"],
+      "sample_workspace": true
     },
     "decisions": {
       "name": "Decisions",
@@ -391,8 +398,8 @@
       "agent_image_env": "DECISIONS_AGENT_IMAGE",
       "sandbox_network_env": "DECISIONS_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
-      "optional_secrets": ["PUSH_API_TOKEN", "SHARE_API_TOKEN"],
-      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY", "SHARE_WORKER_URL", "SHARE_PUBLIC_ORIGIN"],
+      "optional_secrets": ["PUSH_API_TOKEN"],
+      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
       "backup": {
         "sqlite_db": "data/decisions.db",
         "include_globs": ["data/custom_*"],
@@ -435,7 +442,8 @@
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["routine_presets"]
+      "customization_hooks": ["routine_presets"],
+      "sample_workspace": true
     },
     "learn": {
       "name": "Learn",
@@ -482,7 +490,8 @@
         "include_globs": ["data/users/*/lessons/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["domains_catalog"]
+      "customization_hooks": ["domains_catalog"],
+      "sample_workspace": true
     },
     "picks": {
       "name": "Picks",
@@ -519,7 +528,8 @@
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },
-      "customization_hooks": []
+      "customization_hooks": [],
+      "sample_workspace": true
     },
     "radar": {
       "name": "Radar",
@@ -561,7 +571,8 @@
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },
-      "customization_hooks": []
+      "customization_hooks": [],
+      "sample_workspace": true
     }
   }
 }

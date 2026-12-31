@@ -17,6 +17,7 @@ from app.config import (
     make_session_signer,
 )
 from app.db import Database
+from app.db.sample_data import build_language_sample_provider
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_tutor_routes
 from app.routes.deps import AppRuntime, public_boot_config
@@ -86,12 +87,15 @@ def create_language_app(
         db_user = db.get_user(uid) if uid else None
         if not db_user:
             raise HTTPException(status_code=401, detail="Session expired.")
-        live_role = cfg.role_for_email(db_user["email"])
-        if not live_role and not (
-            is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
-            and db_user["email"] == cfg.dev_bypass_email
-        ):
-            raise HTTPException(status_code=403, detail="Account is no longer on the allowlist.")
+        if user.get("is_sample_workspace") is True:
+            live_role: str | None = str(user.get("role") or "member")
+        else:
+            live_role = cfg.role_for_email(db_user["email"])
+            if not live_role and not (
+                is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
+                and db_user["email"] == cfg.dev_bypass_email
+            ):
+                raise HTTPException(status_code=403, detail="Account is no longer on the allowlist.")
         if live_role and live_role != db_user["role"]:
             db_user = db.upsert_user(
                 email=db_user["email"],
@@ -167,6 +171,7 @@ def create_language_app(
         public_config_extra=lambda req: public_boot_config(cfg, request=req),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_language_sample_provider(db, cfg),
     )
 
     def _get_language_app_settings(user: dict[str, Any]) -> dict[str, Any]:

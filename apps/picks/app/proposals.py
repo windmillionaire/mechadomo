@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalRegistry
+from toolbox_core.sample_workspace import is_sample_email
 
 from app.db import VALID_MEDIA, VALID_RATINGS, PicksDB
 from app.sync_hooks import ExternalSyncManager
@@ -70,7 +71,7 @@ def _apply_library_mutation(
         title=payload.title,
         creator=payload.creator,
     )
-    hook_active = ctx.sync_mgr.hook_path.is_file()
+    hook_active = ctx.sync_mgr.hook_path.is_file() and not is_sample_email(ctx.user_email)
     queue_wb = hook_active and status == "consumed"
 
     try:

@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from app.agent_runner import SpendingAgentRunner
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
+from app.db.sample_data import build_spending_sample_provider
 from app.duplicate_reviewer import DuplicateReviewManager, GeminiDuplicateReviewer
 from app.extractor import GeminiReceiptExtractor
 from app.parsers import get_custom_hook_errors, normalize_merchant
@@ -37,6 +38,7 @@ from toolbox_core.bridges import BridgeHub
 from toolbox_core.overrides import get_override_errors
 from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import DEFAULT_UNDO_WINDOW_SECONDS
+from toolbox_core.sample_workspace import is_sample_user
 
 logger = logging.getLogger("spending_tracker.main")
 
@@ -205,6 +207,7 @@ def create_spending_app(
         dev_login_aliases=("/api/auth/dev-login",),
         suite_builder=_suite_builder,
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_spending_sample_provider(db, cfg),
         capabilities={
             "advisor": True,
             "proposals_undo": True,
@@ -305,7 +308,9 @@ def create_spending_app(
                 {"label": "Tax Summary CSV", "url": "/api/export?format=tax_csv"},
             ],
             "print": True,
-            "sample": {
+            "sample": None
+            if is_sample_user(user)
+            else {
                 "active": has_sample,
                 "seed_url": "" if has_any else "/api/demo/seed",
                 "clear_url": "/api/data/clear",

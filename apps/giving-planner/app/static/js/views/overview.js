@@ -16,7 +16,7 @@ export function renderTopbarAndYears() {
   const ov = state.overview;
   if (!ov) return;
   const kpis = ov.kpis || {};
-  $("sample-banner").hidden = !ov.is_sample_data;
+  $("sample-banner").hidden = !ov.is_sample_data || Boolean(state.user?.is_sample_workspace);
 
   // Populate calendar years dropdown
   const yrSel = $("year-select");

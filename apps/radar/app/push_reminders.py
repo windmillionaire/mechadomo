@@ -6,6 +6,7 @@ from datetime import date
 from typing import Any
 
 from toolbox_core.push import PushBackgroundDispatcher, PushReminderSlot
+from toolbox_core.sample_workspace import is_sample_email
 from toolbox_core.tz import today_iso_in_tz
 
 from app.db import RadarDB, _parse_date_safe
@@ -113,7 +114,7 @@ def schedule_radar_daily_summary(
     if not getattr(push_client, "configured", False):
         return False
     email = user_email.strip().lower()
-    if not email or not db.list_push_subscriptions(email):
+    if not email or is_sample_email(email) or not db.list_push_subscriptions(email):
         return False
 
     def _job() -> None:

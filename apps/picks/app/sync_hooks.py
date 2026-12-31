@@ -18,6 +18,7 @@ from types import ModuleType
 from typing import Any
 
 from toolbox_core.overrides import get_override_errors
+from toolbox_core.sample_workspace import is_sample_email
 
 from app.db import PicksDB, utc_now
 
@@ -150,6 +151,24 @@ class ExternalSyncManager:
         return hooks
 
     def get_status(self, user_email: str) -> dict[str, Any]:
+        if is_sample_email(user_email):
+            return {
+                "configured": False,
+                "ready": False,
+                "ready_detail": "External sync is disabled in Sample Workspace.",
+                "sample_disabled": True,
+                "name": "",
+                "writeback_policy": "consumed_only",
+                "syncing": False,
+                "progress": "",
+                "last_pull_result": None,
+                "pending_count": 0,
+                "error_count": 0,
+                "pending_items": [],
+                "last_pull_at": "",
+                "last_push_at": "",
+                "last_error": "",
+            }
         mod = self._load_hook()
         meta = self.db.get_sync_meta(user_email)
         pending = self.db.list_pending_sync_items(user_email)
@@ -204,6 +223,8 @@ class ExternalSyncManager:
 
     def schedule_push(self, user_email: str) -> None:
         """Debounce rapid Read/Watched clicks into a single batch push."""
+        if is_sample_email(user_email):
+            return
         if self._load_hook() is None:
             return
         with self._lock:
@@ -220,6 +241,8 @@ class ExternalSyncManager:
             timer.start()
 
     def flush_push(self, user_email: str) -> dict[str, Any]:
+        if is_sample_email(user_email):
+            return {"ok": False, "error": "External sync is disabled in Sample Workspace."}
         with self._lock:
             existing = self._timers.pop(user_email, None)
             if existing is not None:
@@ -338,6 +361,8 @@ class ExternalSyncManager:
                 self._progress.pop(user_email, None)
 
     def pull_now(self, user_email: str, *, full: bool = False, background: bool = False) -> dict[str, Any]:
+        if is_sample_email(user_email):
+            return {"ok": False, "error": "External sync is disabled in Sample Workspace."}
         with self._lock:
             if user_email in self._active_users:
                 return {"ok": True, "started": True, "already_running": True}

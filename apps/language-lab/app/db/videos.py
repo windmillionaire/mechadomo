@@ -219,8 +219,12 @@ class VideosMixin(DatabaseBase):
         day_prefix = utc_now()[:10]
         with self.connect() as conn:
             row = conn.execute(
-                """SELECT COALESCE(SUM(CASE WHEN duration_sec > 0 THEN duration_sec ELSE 360 END), 0)
-                   FROM videos WHERE analyzed_at LIKE ?""",
+                """SELECT COALESCE(SUM(CASE WHEN v.duration_sec > 0 THEN v.duration_sec ELSE 360 END), 0)
+                   FROM videos v
+                   LEFT JOIN users u ON u.id = v.user_id
+                   WHERE v.analyzed_at LIKE ?
+                     AND LOWER(COALESCE(u.email, '')) NOT LIKE '%+sample@%'
+                     AND LOWER(COALESCE(u.email, '')) NOT LIKE '%-sample@%'""",
                 (f"{day_prefix}%",),
             ).fetchone()
             return int(row[0] or 0)

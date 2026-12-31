@@ -29,6 +29,7 @@ from app.routes.schemas import (
     MedUpdateRequest,
 )
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.sample_workspace import is_sample_user
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
@@ -168,9 +169,10 @@ def log_med_stack(
         local_date=ld,
         taken_at=taken_at,
     )
-    if req.schedule_slot == "morning" and events:
+    if req.schedule_slot == "morning" and events and not is_sample_user(user):
         fire_push_mark_done(push, user["id"], "morning", ld)
-    fire_push_daily_summary(db, push, user["id"], tz)
+    if not is_sample_user(user):
+        fire_push_daily_summary(db, push, user["id"], tz)
     return {"ok": True, "events": events}
 
 

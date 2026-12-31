@@ -23,6 +23,12 @@ export {
 };
 
 export async function loadPushConfig() {
+  if (state.user?.is_sample_workspace) {
+    state.pushConfig = { configured: false, sample_disabled: true };
+    state.pushSubscribedOnThisDevice = false;
+    state.pushCurrentEndpoint = "";
+    return null;
+  }
   const res = await syncPushSubscriptionOnLoad({
     onExpiredToast: () => {
       showToast("A push subscription expired. Re-enable Push Reminders in Settings.", { tone: "warm" });
@@ -35,6 +41,11 @@ export async function loadPushConfig() {
 }
 
 export async function disablePushOnThisDevice({ silent = false } = {}) {
+  if (state.user?.is_sample_workspace) {
+    state.pushSubscribedOnThisDevice = false;
+    state.pushCurrentEndpoint = "";
+    return;
+  }
   await disableCorePushOnThisDevice({ silent });
   state.pushSubscribedOnThisDevice = false;
   state.pushCurrentEndpoint = "";

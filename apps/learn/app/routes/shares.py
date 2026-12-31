@@ -16,6 +16,7 @@ from app.routes.deps import (
     require_user,
 )
 from app.routes.schemas import LessonShareCreateRequest
+from toolbox_core.sample_workspace import is_sample_email, is_sample_user
 
 router = APIRouter()
 
@@ -25,13 +26,15 @@ def api_share_recipients(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    if is_sample_user(user):
+        return {"recipients": []}
     cfg = get_settings(request)
     db = get_db(request)
     my_email = str(user.get("email") or "").strip().lower()
     by_email: dict[str, dict[str, Any]] = {}
     for u in db.list_users():
         em = str(u.get("email") or "").strip().lower()
-        if not em or em == my_email:
+        if not em or em == my_email or is_sample_email(em):
             continue
         if not cfg.role_for_email(em):
             continue
@@ -61,6 +64,11 @@ def api_create_lesson_share(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    if is_sample_user(user):
+        raise HTTPException(
+            status_code=403,
+            detail="Lesson sharing to household members is disabled in Sample Workspace.",
+        )
     cfg = get_settings(request)
     db = get_db(request)
     bundle = db.get_lesson_bundle(user["id"], lesson_id)
@@ -137,6 +145,8 @@ def api_shares_inbox(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    if is_sample_user(user):
+        return {"shares": []}
     db = get_db(request)
     items = db.list_shared_inbox(str(user.get("email") or ""))
     return {"shares": items}
@@ -148,6 +158,11 @@ def api_open_share(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    if is_sample_user(user):
+        raise HTTPException(
+            status_code=403,
+            detail="Opening shared household lessons is disabled in Sample Workspace.",
+        )
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)

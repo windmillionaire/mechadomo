@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from app.agent_runner import PortfolioAgentRunner
 from app.config import Settings, load_settings
 from app.db import Database
+from app.db.sample_data import build_portfolio_sample_provider
 from app.extractor import GeminiHoldingExtractor
 from app.market_data import MarketDataService
 from app.privacy import get_custom_hook_errors
@@ -43,6 +44,7 @@ from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.overrides import get_override_errors
 from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.sample_workspace import is_sample_user
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -116,6 +118,11 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     )
 
     def _suite_builder(user: dict[str, Any]) -> dict[str, Any]:
+        if is_sample_user(user):
+            actor_email = str(user.get("actor_email") or user["email"])
+            sim_role = str(user.get("role") or "member")
+            suite = suite_for_user(cfg, {**user, "email": actor_email})
+            return {**suite, "is_admin": sim_role == "admin"}
         return suite_for_user(cfg, user)
 
     def _bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
@@ -155,6 +162,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         public_config_extra=lambda request: public_boot_config(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
+        sample_provider=build_portfolio_sample_provider(db, cfg),
     )
 
     def _get_app_settings(user: dict[str, Any]) -> dict[str, Any]:
@@ -235,7 +243,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 {"label": "Export CSV", "url": "/api/export?format=csv"},
             ],
             "print": True,
-            "sample": {
+            "sample": None
+            if is_sample_user(user)
+            else {
                 "active": has_sample,
                 "seed_url": "" if has_any else "/api/demo/seed",
                 "clear_url": "/api/portfolio/clear",
