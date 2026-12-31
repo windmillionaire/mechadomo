@@ -435,7 +435,7 @@ def test_dry_run_csv_parser_and_scaffold_custom_parser_zero_pii_leak(tmp_path: P
 
 def test_apply_app_config_through_real_app_dbs_and_rejects_secrets(tmp_path: Path) -> None:
     fake_root = tmp_path / "repo"
-    for app_dir in ("spending-tracker", "health-tracker", "focus-lab", "giving-planner"):
+    for app_dir in ("spending-tracker", "health-tracker", "habits", "giving-planner"):
         src = REPO_ROOT / "apps" / app_dir / "app"
         dst = fake_root / "apps" / app_dir / "app"
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -507,7 +507,7 @@ def test_apply_app_config_through_real_app_dbs_and_rejects_secrets(tmp_path: Pat
         ),
         encoding="utf-8",
     )
-    fc_res = apply_app_config(fake_root, "focus", fc_cfg, user_email="admin@example.com")
+    fc_res = apply_app_config(fake_root, "habits", fc_cfg, user_email="admin@example.com")
     assert fc_res["ok"] is True
     assert fc_res["applied"]["tags"]["upserted"] == 1
     assert fc_res["applied"]["ideas"]["created"] == 1

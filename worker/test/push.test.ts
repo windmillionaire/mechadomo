@@ -67,7 +67,7 @@ async function makePushTestEnv() {
 		WAKE_URL: "https://wake.example.com/",
 		APP_ROUTES: JSON.stringify({
 			"health.example.com": "health",
-			"focus.example.com": "focus",
+			"habits.example.com": "habits",
 		}),
 		PUSH_KV: testEnv.PUSH_KV,
 		PUSH_API_TOKEN: "test-push-secret-token",
@@ -362,14 +362,14 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		const keys = await generateBrowserSubscriptionKeys();
 
 		await worker.fetch(
-			new Request("https://focus.example.com/_toolbox/push/subscriptions/sub_ios_focus_01", {
+			new Request("https://habits.example.com/_toolbox/push/subscriptions/sub_ios_focus_01", {
 				method: "PUT",
 				headers: {
 					Authorization: "Bearer test-push-secret-token",
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					app_key: "focus",
+					app_key: "habits",
 					user_key: "usr_son_123",
 					endpoint: "https://web.push.apple.com/QExampleToken",
 					p256dh: keys.p256dh,
@@ -385,14 +385,14 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 
 		vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 201 }));
 		const testResp = await worker.fetch(
-			new Request("https://focus.example.com/_toolbox/push/test", {
+			new Request("https://habits.example.com/_toolbox/push/test", {
 				method: "POST",
 				headers: {
 					Authorization: "Bearer test-push-secret-token",
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					app_key: "focus",
+					app_key: "habits",
 					user_key: "usr_son_123",
 					title: "Focus Check",
 					body: "iOS Web Push works!",
@@ -411,14 +411,14 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		const keys = await generateBrowserSubscriptionKeys();
 
 		await worker.fetch(
-			new Request("https://focus.example.com/_toolbox/push/subscriptions/sub_neutral_01", {
+			new Request("https://habits.example.com/_toolbox/push/subscriptions/sub_neutral_01", {
 				method: "PUT",
 				headers: {
 					Authorization: "Bearer test-push-secret-token",
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					app_key: "focus",
+					app_key: "habits",
 					user_key: "usr_neutral_1",
 					endpoint: "https://fcm.googleapis.com/fcm/send/neutral-1",
 					p256dh: keys.p256dh,
@@ -445,7 +445,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 
 		const stored = await env.PUSH_KV?.get<{
 			reminders: Array<{ url: string; icon?: string; badge?: string }>;
-		}>("sub:focus:sub_neutral_01", "json");
+		}>("sub:habits:sub_neutral_01", "json");
 		expect(stored?.reminders[0]?.icon).toBe("/static/icon.svg");
 		expect(stored?.reminders[0]?.badge).toBe("/static/icon.svg");
 
@@ -457,14 +457,14 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		});
 
 		const defaultResp = await worker.fetch(
-			new Request("https://focus.example.com/_toolbox/push/test", {
+			new Request("https://habits.example.com/_toolbox/push/test", {
 				method: "POST",
 				headers: {
 					Authorization: "Bearer test-push-secret-token",
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					app_key: "focus",
+					app_key: "habits",
 					user_key: "usr_neutral_1",
 				}),
 			}),
@@ -478,14 +478,14 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		expect(defaultPayload.badge).toBeUndefined();
 
 		const customResp = await worker.fetch(
-			new Request("https://focus.example.com/_toolbox/push/test", {
+			new Request("https://habits.example.com/_toolbox/push/test", {
 				method: "POST",
 				headers: {
 					Authorization: "Bearer test-push-secret-token",
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					app_key: "focus",
+					app_key: "habits",
 					user_key: "usr_neutral_1",
 					url: "/#custom-tab",
 					icon: "/static/icon.svg",
@@ -764,7 +764,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 						method: "PUT",
 						headers,
 						body: JSON.stringify({
-							app_key: "focus",
+							app_key: "habits",
 							user_key: "usr_scope_1",
 							endpoint: "https://fcm.googleapis.com/fcm/send/scope-1",
 							p256dh: keys.p256dh,
@@ -780,7 +780,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 			(
 				await worker.fetch(
 					new Request(
-						"https://health.example.com/_toolbox/push/subscriptions?app_key=focus&user_key=usr_scope_1",
+						"https://health.example.com/_toolbox/push/subscriptions?app_key=habits&user_key=usr_scope_1",
 						{ headers: { Authorization: "Bearer test-push-secret-token" } },
 					),
 					env,
@@ -795,7 +795,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 						method: "POST",
 						headers,
 						body: JSON.stringify({
-							app_key: "focus",
+							app_key: "habits",
 							user_key: "usr_scope_1",
 							slot: "evening",
 							local_date: "2026-06-15",
@@ -813,7 +813,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 						method: "POST",
 						headers,
 						body: JSON.stringify({
-							app_key: "focus",
+							app_key: "habits",
 							user_key: "usr_scope_1",
 							slot: "evening",
 							local_date: "2026-06-15",
@@ -831,7 +831,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 					new Request("https://health.example.com/_toolbox/push/test", {
 						method: "POST",
 						headers,
-						body: JSON.stringify({ app_key: "focus", user_key: "usr_scope_1" }),
+						body: JSON.stringify({ app_key: "habits", user_key: "usr_scope_1" }),
 					}),
 					env,
 				)
@@ -842,7 +842,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 			(
 				await worker.fetch(
 					new Request(
-						"https://health.example.com/_toolbox/push/subscriptions/sub_scope_01?app_key=focus",
+						"https://health.example.com/_toolbox/push/subscriptions/sub_scope_01?app_key=habits",
 						{ method: "DELETE", headers: { Authorization: "Bearer test-push-secret-token" } },
 					),
 					env,
@@ -1057,11 +1057,11 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 
 		// 1. Daytime quiet hours [09:00, 17:00)
 		const putDay = await worker.fetch(
-			new Request("https://focus.example.com/_toolbox/push/subscriptions/sub_quiet_day", {
+			new Request("https://habits.example.com/_toolbox/push/subscriptions/sub_quiet_day", {
 				method: "PUT",
 				headers,
 				body: JSON.stringify({
-					app_key: "focus",
+					app_key: "habits",
 					user_key: "usr_quiet_1",
 					endpoint: "https://fcm.googleapis.com/fcm/send/quiet-day",
 					p256dh: keys.p256dh,
@@ -1089,7 +1089,7 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		const storedDay = await env.PUSH_KV?.get<{
 			quiet_hours_start?: string;
 			quiet_hours_end?: string;
-		}>("sub:focus:sub_quiet_day", "json");
+		}>("sub:habits:sub_quiet_day", "json");
 		expect(storedDay?.quiet_hours_start).toBe("09:00");
 		expect(storedDay?.quiet_hours_end).toBe("17:00");
 

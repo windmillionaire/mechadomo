@@ -222,7 +222,7 @@ Apply non-secret JSON configuration cleanly through an app's own WAL-safe `db.py
 Supported apps and top-level JSON sections:
 - **`spending`:** `settings` (e.g. `llc_label`, opaque threshold), `categories`, `rules`, `user_email`
 - **`health`:** `profile`, `habits`, `meds`, `interventions`, `protocols`, `user_email`
-- **`focus`:** `profile`, `tags`, `medications`, `ideas` / `custom_ideas`, `user_email`
+- **`habits`:** `profile`, `tags`, `medications`, `ideas` / `custom_ideas`, `user_email`
 - **`giving`:** `settings`, `causes`, `user_email`
 
 ### Per-App AI Prompt Override (`apps/<app>/data/custom_prompt.md`)

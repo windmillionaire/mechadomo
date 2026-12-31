@@ -23,16 +23,17 @@ def _run_node_module(script: str, label: str) -> None:
 
 
 def test_sw_response_enable_push_and_new_core_assets(tmp_path: Path) -> None:
-    r_off = sw_response("focus")
+    r_off = sw_response("habits")
     body_off = bytes(r_off.body).decode("utf-8")
     for asset in ("/tz.js", "/push.js", "/settings.js"):
         assert asset in body_off, f"Missing {asset} in generated /sw.js"
     assert '"enablePush"' not in body_off
+    assert "push-icons/" not in body_off
 
     r_on = sw_response(
-        "focus",
+        "habits",
         enable_push=True,
-        push_default_title="Focus Lab",
+        push_default_title="Habits",
         push_default_url="/#tab=log",
         push_default_badge="/static/badge-96.png",
     )
@@ -41,9 +42,30 @@ def test_sw_response_enable_push_and_new_core_assets(tmp_path: Path) -> None:
     assert m_cfg is not None
     cfg = json.loads(m_cfg.group(1))
     assert cfg["enablePush"] is True
-    assert cfg["pushDefaultTitle"] == "Focus Lab"
+    assert cfg["pushDefaultTitle"] == "Habits"
     assert cfg["pushDefaultUrl"] == "/#tab=log"
     assert cfg["pushDefaultBadge"] == "/static/badge-96.png"
+    assert cfg["pushDefaultIcon"].endswith("/push-icons/habits-default.png")
+    assert cfg["pushDefaultIcon"] in cfg["uiAssets"]
+    for rule_key, expected_file in (
+        ("morning", "habits-morning.png"),
+        ("evening", "habits-evening.png"),
+        ("medication", "habits-medication.png"),
+        ("habit", "habits-habit.png"),
+        ("experiment", "habits-experiment.png"),
+    ):
+        icon_url = cfg["pushRuleIcons"][rule_key]
+        assert icon_url.endswith(f"/push-icons/{expected_file}")
+        assert icon_url in cfg["uiAssets"]
+        assert (UI_STATIC_DIR / "push-icons" / expected_file).is_file()
+
+    # Verify unknown/custom apps fall back cleanly to default-bell.png
+    r_custom = sw_response("custom-local", enable_push=True)
+    m_custom = re.search(r"self\.__TOOLBOX_SW__ = (\{[\s\S]*?\n\});", bytes(r_custom.body).decode("utf-8"))
+    assert m_custom is not None
+    custom_cfg = json.loads(m_custom.group(1))
+    assert custom_cfg["pushDefaultIcon"].endswith("/push-icons/default-bell.png")
+    assert custom_cfg["pushDefaultIcon"] in custom_cfg["uiAssets"]
 
     m_shell_off = re.search(r'const SHELL_CACHE = "([^"]+)";', body_off)
     m_shell_on = re.search(r'const SHELL_CACHE = "([^"]+)";', body_on)
@@ -80,7 +102,7 @@ function bootSw(config) {{
     AbortController,
     setTimeout,
     clearTimeout,
-    location: {{ origin: "https://focus.example.test" }},
+    location: {{ origin: "https://habits.example.test" }},
     caches: {{
       async open() {{ return {{ async add() {{}}, async match() {{}}, async put() {{}} }}; }},
       async match() {{ return undefined; }},
@@ -141,19 +163,26 @@ assert.equal(disabled.listeners.has("notificationclick"), false);
 
 // 2. enablePush: true registers push, notificationclick, and auto-resubscribe pushsubscriptionchange
 const enabled = bootSw({{
-  appKey: "focus",
+  appKey: "habits",
   enablePush: true,
-  pushDefaultTitle: "Focus Lab",
+  pushDefaultTitle: "Habits",
   pushDefaultUrl: "/#tab=log",
   pushDefaultBadge: "/static/badge-96.png",
+  pushDefaultIcon: "/_toolbox/ui/v/abc123/push-icons/habits-default.png",
+  pushRuleIcons: {{
+    morning: "/_toolbox/ui/v/abc123/push-icons/habits-morning.png",
+    evening: "/_toolbox/ui/v/abc123/push-icons/habits-evening.png",
+    habit: "/_toolbox/ui/v/abc123/push-icons/habits-habit.png",
+    revisit: "/_toolbox/ui/v/abc123/push-icons/decisions-revisit.png",
+  }},
 }});
 assert.equal(enabled.listeners.get("push")?.length, 1);
 assert.equal(enabled.listeners.get("notificationclick")?.length, 1);
 
-// 2a. JSON push payload
+// 2a. JSON push payload resolves icon by rule_id
 let waitP = null;
 enabled.listeners.get("push")[0]({{
-  data: {{ json: () => ({{ title: "Daily Check-In", body: "Log today", url: "/#tab=today&checkin=1" }}) }},
+  data: {{ json: () => ({{ title: "Daily Check-In", body: "Log today", url: "/#tab=today&checkin=1", rule_id: "evening" }}) }},
   waitUntil(p) {{ waitP = p; }},
 }});
 await waitP;
@@ -161,9 +190,28 @@ assert.equal(enabled.notifications.length, 1);
 assert.equal(enabled.notifications[0].title, "Daily Check-In");
 assert.equal(enabled.notifications[0].options.body, "Log today");
 assert.equal(enabled.notifications[0].options.badge, "/static/badge-96.png");
+assert.equal(enabled.notifications[0].options.icon, "/_toolbox/ui/v/abc123/push-icons/habits-evening.png");
 assert.equal(enabled.notifications[0].options.data.url, "/#tab=today&checkin=1");
 
-// 2b. Plain-text push payload falls back cleanly to defaults
+// 2a-ii. Explicit unversioned icon upgrades to versioned precached URL (offline-safe while VM sleeps)
+waitP = null;
+enabled.listeners.get("push")[0]({{
+  data: {{ json: () => ({{ title: "Habit", body: "Walk", icon: "/_toolbox/ui/push-icons/habits-habit.png" }}) }},
+  waitUntil(p) {{ waitP = p; }},
+}});
+await waitP;
+assert.equal(enabled.notifications[1].options.icon, "/_toolbox/ui/v/abc123/push-icons/habits-habit.png");
+
+// 2a-iii. Decisions revisit via /_toolbox/push/test (rule_id="test", tag="decisions-revisit-42") matches tag token
+waitP = null;
+enabled.listeners.get("push")[0]({{
+  data: {{ json: () => ({{ title: "Revisit", body: "Check in", rule_id: "test", tag: "decisions-revisit-42" }}) }},
+  waitUntil(p) {{ waitP = p; }},
+}});
+await waitP;
+assert.equal(enabled.notifications[2].options.icon, "/_toolbox/ui/v/abc123/push-icons/decisions-revisit.png");
+
+// 2b. Plain-text push payload falls back cleanly to defaults + pushDefaultIcon
 waitP = null;
 enabled.listeners.get("push")[0]({{
   data: {{
@@ -173,9 +221,10 @@ enabled.listeners.get("push")[0]({{
   waitUntil(p) {{ waitP = p; }},
 }});
 await waitP;
-assert.equal(enabled.notifications[1].title, "Focus Lab");
-assert.equal(enabled.notifications[1].options.body, "Plain text reminder");
-assert.equal(enabled.notifications[1].options.data.url, "/#tab=log");
+assert.equal(enabled.notifications[3].title, "Habits");
+assert.equal(enabled.notifications[3].options.body, "Plain text reminder");
+assert.equal(enabled.notifications[3].options.icon, "/_toolbox/ui/v/abc123/push-icons/habits-default.png");
+assert.equal(enabled.notifications[3].options.data.url, "/#tab=log");
 
 // 2c. notificationclick focuses existing window & posts OPEN_DAILY_CHECKIN when checkin=1
 let closed = false;
@@ -183,7 +232,7 @@ let focused = false;
 const messages = [];
 enabled.setClients([
   {{
-    url: "https://focus.example.test/#tab=home",
+    url: "https://habits.example.test/#tab=home",
     async focus() {{ focused = true; }},
     postMessage(m) {{ messages.push(m); }},
   }},
@@ -200,7 +249,7 @@ await waitP;
 assert.equal(closed, true);
 assert.equal(focused, true);
 assert.equal(messages[0].type, "OPEN_DAILY_CHECKIN");
-assert.equal(messages[0].url, "https://focus.example.test/#tab=today&checkin=1");
+assert.equal(messages[0].url, "https://habits.example.test/#tab=today&checkin=1");
 
 // 2d. notificationclick posts OPEN_URL for non-checkin URLs
 waitP = null;
@@ -213,7 +262,7 @@ enabled.listeners.get("notificationclick")[0]({{
 }});
 await waitP;
 assert.equal(messages[1].type, "OPEN_URL");
-assert.equal(messages[1].url, "https://focus.example.test/#tab=now");
+assert.equal(messages[1].url, "https://habits.example.test/#tab=now");
 
 // 2e. notificationclick opens a new window when no existing window matches
 enabled.setClients([]);
@@ -226,7 +275,7 @@ enabled.listeners.get("notificationclick")[0]({{
   waitUntil(p) {{ waitP = p; }},
 }});
 await waitP;
-assert.deepEqual(enabled.openWindows, ["https://focus.example.test/#tab=log"]);
+assert.deepEqual(enabled.openWindows, ["https://habits.example.test/#tab=log"]);
 
 // 2f. pushsubscriptionchange auto-resubscribes + POSTs /api/push/subscribe + notifies windows
 const subMessages = [];
@@ -484,7 +533,7 @@ menu.setSuite(
     is_admin: true,
     suite_apps: [
       {{ key: "schedule", name: "Schedule", url: "https://schedule.example.test/", current: true }},
-      {{ key: "focus", name: "Focus Lab", url: "https://focus.example.test/" }},
+      {{ key: "habits", name: "Habits", url: "https://habits.example.test/" }},
     ],
   }},
   {{ email: "alex@example.com", is_admin: true }},

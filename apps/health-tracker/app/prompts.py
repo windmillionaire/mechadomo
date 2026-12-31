@@ -160,11 +160,10 @@ def build_omni_parse_prompt(
 4. For **alcohol** (`entry_type: "alcohol"`): estimate `std_drinks` (e.g., 1 regular beer/wine = 1.0, 1 craft IPA = 1.2) and `kcal`.
 5. For **activities** (`entry_type: "activity"`): extract `duration_min`, `intensity` (`light` | `moderate` | `vigorous`), and optional `distance_mi`, `active_kcal`, `avg_hr`.
 6. For **symptoms** (`entry_type: "symptom"`): extract `severity_1_5` (1-5) and concise tags (e.g. `headache`, `reflux`, `woke_at_3am`, `soreness`).
-7. For **vitals** (`vitals` array): `vital_type` must be one of `weight`, `bp`, `sleep`, `checkin`. Put all numeric fields directly as top-level keys on each vital object (NEVER nested inside `metrics`), along with `local_date` (`YYYY-MM-DD`), `recorded_at` (`YYYY-MM-DDTHH:MM`), `time_of_day` (`am` | `pm`), and optional `notes`:
+7. For **vitals** (`vitals` array): `vital_type` must be one of `weight`, `bp`, `sleep`. Put all numeric fields directly as top-level keys on each vital object (NEVER nested inside `metrics`), along with `local_date` (`YYYY-MM-DD`), `recorded_at` (`YYYY-MM-DDTHH:MM`), `time_of_day` (`am` | `pm`), and optional `notes`:
    - `weight`: `weight_lb` (always convert kg to lb via `kg * 2.20462`), optional `body_fat_pct`
    - `bp`: `systolic` (integer mmHg), `diastolic` (integer mmHg), optional `pulse` (integer bpm)
    - `sleep`: `sleep_hours` (float), optional `sleep_quality` (1-5), `bedtime` (`HH:MM`), `wake_time` (`HH:MM`), `awakenings` (int), `hrv_ms` (float), `resting_hr` (int)
-   - `checkin`: optional `energy` (1-5), `mood` (1-5), `stress` (1-5)
 8. For **medications** mentioned as taken/skipped (e.g. `"took 400mg ibuprofen"` or `"took morning meds"`), output in `med_events`.
 9. For **bloodwork / lab reports** (`labs` array) — **Lab Report Extraction Rules**:
    - Extract EVERY reported test or biomarker into `labs` (including single-test reports like TSH and qualitative/non-blood lab tests like Rapid Antigen Test). Do NOT put lab results into `entries` or `vitals`.
@@ -235,9 +234,9 @@ def build_advisor_prompt(
     corr_lines = "\n".join(f"- {c['summary']}" for c in corrs[:6]) or "- Not enough days logged yet for guarded correlations."
 
     header = "" if is_followup else """You are the user's private, evidence-based **AI Health Advisor**. You have Python access to their exact personal health data exported into `/workspace`:
-- `/workspace/health_daily.csv` (daily aggregated vitals, sleep, BP AM/PM, weight & 7d MA, kcal/protein/fiber/sodium/caffeine/alcohol, active/walk minutes, energy/mood/stress)
+- `/workspace/health_daily.csv` (daily aggregated vitals, sleep, BP AM/PM, weight & 7d MA, kcal/protein/fiber/sodium/caffeine/alcohol, active/walk minutes)
 - `/workspace/health_entries.csv` (individual meals, activities, caffeine, alcohol, symptoms with timestamps & tags)
-- `/workspace/vitals.csv` (raw weight, BP, sleep, subjective check-in records)
+- `/workspace/vitals.csv` (raw weight, BP, sleep records)
 - `/workspace/interventions.json` (Playbook habits, running experiments, saved experiment ideas, archived trials, and daily check-ins)
 - `/workspace/protocols.json` (user's saved situational Protocols & Reference Guides in Markdown)
 - `/workspace/meds_and_labs.json` (active & historical medications/supplements and bloodwork lab results)
@@ -275,7 +274,7 @@ Whenever you recommend creating an experiment, saving a backlog idea, saving a s
 }
 ```
 Allowed `action` values and payload keys:
-- `start_experiment`: `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`awakenings`|`hrv_ms`|`resting_hr`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`energy`|`mood`|`stress`|`active_min`|`symptom_count`), `target_direction` (`higher`|`lower`), `auto_detect_rule` (`""`|`no_caffeine_after_13`|`no_caffeine_after_14`|`no_alcohol`|`walk_30m`|`activity_30m`|`dinner_before_1930`|`protein_100g`|`sodium_under_2300`|`sleep_7h`), `outcome_lag_days` (`0` = same-day, `1` = next-morning/overnight), `duration_days`, optional `baseline_days` (`5`–`60`), `regimen_id`, `target_biomarker`
+- `start_experiment`: `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`awakenings`|`hrv_ms`|`resting_hr`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`active_min`|`symptom_count`), `target_direction` (`higher`|`lower`), `auto_detect_rule` (`""`|`no_caffeine_after_13`|`no_caffeine_after_14`|`no_alcohol`|`walk_30m`|`activity_30m`|`dinner_before_1930`|`protein_100g`|`sodium_under_2300`|`sleep_7h`), `outcome_lag_days` (`0` = same-day, `1` = next-morning/overnight), `duration_days`, optional `baseline_days` (`5`–`60`), `regimen_id`, `target_biomarker`
 - `save_experiment_idea`: saves a backlog experiment idea to **Ideas / Up Next** without adding it to Today's checklist yet (`title`, `rule_text`, `hypothesis`, `target_metric`, `target_direction`, `auto_detect_rule`, `outcome_lag_days`, `duration_days`, optional `baseline_days`, `regimen_id`, `target_biomarker`)
 - `save_protocol`: saves a reference card to **Protocols & Guides** (`title`, `when_to_use`, `body_md`, `tags`)
 - `graduate_intervention`: `intervention_id`, `proven_effect_summary`, `outcome_notes`
@@ -284,7 +283,7 @@ Allowed `action` values and payload keys:
 - `update_health_notes`: `health_notes` (full updated notes text or `append_note`)
 - `add_med_regimen`: `name`, `kind` (`medication`|`supplement`), `dose`, `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), optional `intended_effect`, `notes`
 - `update_med_regimen`: update an existing medication or supplement from `/workspace/meds_and_labs.json` (use for supplement titrations/stops or recording a clinician-directed change — never tell the user to alter a prescription on their own): `med_id`, optional `name`, `kind` (`medication`|`supplement`), `dose`, `effective_on` (`YYYY-MM-DD`, appends a dated `med_dose_history` step when `dose` changes), `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), `active` (`true`|`false`), `started_on` (`YYYY-MM-DD`), `ended_on` (`YYYY-MM-DD`), `intended_effect`, `change_note`, `notes`
-- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]` to patch an existing entry from today in place — e.g. adding missing `duration_min` to a logged workout instead of duplicating it, optional `vitals` array for `bp`/`weight`/`sleep`, optional `checkin` object `{energy, notes}` with `energy` 1–5 — omit `mood`/`stress` unless explicitly mentioned, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array, optional `intervention_checkins` array `[{intervention_id, title, status: "done"|"missed"|"partial", notes}]`). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
+- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]` to patch an existing entry from today in place — e.g. adding missing `duration_min` to a logged workout instead of duplicating it, optional `vitals` array for `bp`/`weight`/`sleep`, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array, optional `intervention_checkins` array `[{intervention_id, title, status: "done"|"missed"|"partial", notes}]`). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
 - `set_nudge`: add a brief temporary reminder chip on the user's Today & Log page (`text` <= 70 chars, optional `prefill` like `"BP "` or `"Weight "`, optional `days` default 7)
 
 """
@@ -295,7 +294,7 @@ Allowed `action` values and payload keys:
         else "N/A"
     )
     snapshot = f"""## Live Health Snapshot ({dashboard.get('today')})
-- **7d KPIs:** Weight={kpis.get('latest_weight_lb')} lb (7d MA {kpis.get('weight_ma7_lb')}, Δ {kpis.get('weight_delta_7d_lb')}), 7d Avg BP={bp_7d_str}, 7d Avg Sleep={kpis.get('sleep_7d_hrs')}h, 7d Active={kpis.get('active_7d_min')} min, 7d Energy={kpis.get('energy_7d')}/5
+- **7d KPIs:** Weight={kpis.get('latest_weight_lb')} lb (7d MA {kpis.get('weight_ma7_lb')}, Δ {kpis.get('weight_delta_7d_lb')}), 7d Avg BP={bp_7d_str}, 7d Avg Sleep={kpis.get('sleep_7d_hrs')}h, 7d Active={kpis.get('active_7d_min')} min
 - **Goals:** {profile.get('goals_text') or 'Not set'}
 - **Health Notes:** {profile.get('health_notes') or 'None'}
 
@@ -450,8 +449,6 @@ def build_instant_checkin_content(
         ("Activity", activity_val),
         ("Meds & Drinks", meds_drinks_val),
     ]
-    if ts.get("energy") is not None:
-        rows.append(("Energy", f"{float(ts['energy']):g}/5"))
 
     def _esc(val: str) -> str:
         return val.replace("|", "\\|").replace("\n", " ")
@@ -544,15 +541,6 @@ def build_daily_checkin_prompt(
             return f"- {t} [Weight] {v.get('weight_lb')} lb"
         if vt == "sleep":
             return f"- {t} [Sleep] {v.get('sleep_hours')} hrs"
-        if vt == "checkin":
-            bits = []
-            if v.get("energy") is not None:
-                bits.append(f"energy={v.get('energy')}/5")
-            if v.get("mood") is not None:
-                bits.append(f"mood={v.get('mood')}/5")
-            if v.get("stress") is not None:
-                bits.append(f"stress={v.get('stress')}/5")
-            return f"- {t} [Check-in] " + (", ".join(bits) or "logged")
         return f"- {t} [{vt}]"
 
     vital_lines = "\n".join(_fmt_vital(v) for v in vitals_logged) or "- None logged yet today."
@@ -562,8 +550,7 @@ def build_daily_checkin_prompt(
         f"Meals={ts.get('meal_count', 0)} (~{ts.get('kcal_est', 0)} kcal, "
         f"{ts.get('protein_g', 0)}g protein, {ts.get('fiber_g', 0)}g fiber, {ts.get('sodium_mg', 0)} mg sodium), "
         f"Active={ts.get('active_min', 0)} min (walk {ts.get('walk_min', 0)} min), "
-        f"Caffeine={ts.get('caffeine_mg', 0)} mg, Alcohol={ts.get('std_drinks', 0)} std drinks, "
-        f"Energy={'not logged yet' if ts.get('energy') is None else str(ts.get('energy')) + '/5'}"
+        f"Caffeine={ts.get('caffeine_mg', 0)} mg, Alcohol={ts.get('std_drinks', 0)} std drinks"
     )
     due_med_lines = (
         "\n".join(f"- {m['label']} ({m['remaining']} untaken)" for m in due_meds)
@@ -579,14 +566,7 @@ def build_daily_checkin_prompt(
         f"Over the prior {win} days (logged on {rb.get('logged_days', 0)}/{win} days): "
         f"BP {rb.get('bp_days', 0)}d (AM {rb.get('bp_am_days', 0)}d, PM {rb.get('bp_pm_days', 0)}d), "
         f"Weight {rb.get('weight_days', 0)}d, Sleep {rb.get('sleep_days', 0)}d, "
-        f"Meals {rb.get('meal_days', 0)}d, Activity {rb.get('activity_days', 0)}d, "
-        f"Energy (1–5) {rb.get('checkin_days', 0)}d."
-    )
-
-    energy_question_rule = (
-        "- **Always ask for today's Energy level (1–5)** as one of your questions since it hasn't been logged yet today."
-        if ts.get("energy") is None
-        else f"- Today's Energy ({ts.get('energy')}/5) is already logged, so no need to ask again."
+        f"Meals {rb.get('meal_days', 0)}d, Activity {rb.get('activity_days', 0)}d."
     )
 
     checkin_msg = f"""Run my quick **Evening Check-In** for **{today_str}** (current local time: `{current_time_str or 'evening'}`).
@@ -598,7 +578,7 @@ def build_daily_checkin_prompt(
 ### Entries
 {entry_lines}
 
-### Vitals & Check-In
+### Vitals
 {vital_lines}
 
 ### Untaken Scheduled Med Stacks
@@ -611,14 +591,13 @@ def build_daily_checkin_prompt(
 {rhythm_summary}
 
 ## Instructions for This Check-In
-1. Keep your response **warm, scannable, and phone-friendly** (~120–210 words — no long essays, and no need to run Python unless something surprising stands out).
+1. Keep your response **warm, scannable, and phone-friendly** (~100–180 words — no long essays, and no need to run Python unless something surprising stands out).
 2. Start with a crisp **Today's Rundown** (3–5 short bullets summarizing what was logged today: vitals/sleep, meals & rough totals, activity, caffeine/alcohol, and meds/habits).
-3. Then include a short **Quick Wrap-Up** section with 2–4 numbered questions:
-   {energy_question_rule}
-   - Do **not** ask for Mood or Stress unless I bring them up myself.
+3. Then include a short **Quick Wrap-Up** section with 1–3 numbered questions:
+   - Do **not** ask for Energy, Mood, or Stress ratings (subjective scales live in the Habits app).
    - Ask only about 1–3 likely missed items based on **my own 14-day rhythm**, untaken meds, or active habits/experiments (e.g., dinner if missing, evening BP if regularly tracked, untaken evening meds, or active experiment check-off).
 4. End with a 1-line invite: *"Reply casually in one message and I'll bundle everything into a 1-click Save card."*
-5. **When I reply** in this thread with answers (energy 1–5, meals, BP, weight, sleep, meds taken, or habit check-offs), parse them cleanly and emit **ONE** `log_checkin_items` `health-proposal` block containing all items for `{today_str}` (putting energy in `checkin: {{"energy": N}}` and omitting mood/stress unless I explicitly shared them) so I can log them in 1 click! (Do NOT emit a `log_checkin_items` block on this opening prompt before I answer.)"""
+5. **When I reply** in this thread with answers (meals, BP, weight, sleep, meds taken, or habit check-offs), parse them cleanly and emit **ONE** `log_checkin_items` `health-proposal` block containing all items for `{today_str}` so I can log them in 1 click! (Do NOT emit a `log_checkin_items` block on this opening prompt before I answer.)"""
 
     return build_advisor_prompt(
         user_message=checkin_msg,

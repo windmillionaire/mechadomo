@@ -148,29 +148,6 @@ export function wireModalForms() {
       body.awakenings = awk;
       body.resting_hr = rhr;
       body.hrv_ms = hrv;
-    } else if (vt === "checkin") {
-      const energy = numOrNull("vf-energy");
-      const mood = numOrNull("vf-mood");
-      const stress = numOrNull("vf-stress");
-      if (energy === null && mood === null && stress === null && !body.notes) {
-        showToast("Enter at least one check-in rating (1–5) or note.", { tone: "warm" });
-        return;
-      }
-      /** @type {[string, number | null][]} */
-      const checkinFields = [
-        ["Energy", energy],
-        ["Mood", mood],
-        ["Stress", stress],
-      ];
-      for (const [label, val] of checkinFields) {
-        if (val !== null && (!Number.isInteger(val) || val < 1 || val > 5)) {
-          showToast(`${label} must be between 1 and 5.`, { tone: "warm" });
-          return;
-        }
-      }
-      body.energy = energy;
-      body.mood = mood;
-      body.stress = stress;
     }
     try {
       await apiJson(`/api/vitals/${id}`, {

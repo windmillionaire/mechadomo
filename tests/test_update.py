@@ -81,7 +81,7 @@ def test_update_ignores_untracked_files_records_shas_reloads_catalog_and_install
             (root / "docker" / "agent.Dockerfile").write_text("FROM python:3.12\nRUN echo updated\n", encoding="utf-8")
             cat_doc = json.loads((root / "catalog.json").read_text(encoding="utf-8"))
             cat_doc["apps"]["notes"] = {
-                **cat_doc["apps"]["focus"],
+                **cat_doc["apps"]["habits"],
                 "name": "Notes Lab",
                 "path": "apps/notes-lab",
                 "ports": {"main": 8220},

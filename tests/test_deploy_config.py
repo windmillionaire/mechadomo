@@ -296,7 +296,7 @@ def test_build_deploy_commands_custom_service_and_missing_fields(
     root = _make_repo(tmp_path)
 
     # Configure health + focus apps
-    for app_dir in ("health-tracker", "focus-lab"):
+    for app_dir in ("health-tracker", "habits"):
         p = root / "apps" / app_dir / ".env"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("APP_SECRET_KEY=dummy\n", encoding="utf-8")
@@ -359,7 +359,7 @@ def test_build_deploy_commands_custom_service_and_missing_fields(
     assert "CLOUDFLARE_ZONE=family.example.com" in worker_cmd
     assert "WAKE_URL=https://wake.family.example.com/" in worker_cmd
     assert '"health.family.example.com":"health"' in worker_cmd
-    assert '"focus.family.example.com":"focus"' in worker_cmd
+    assert '"habits.family.example.com":"habits"' in worker_cmd
     assert "wake-hub-router" not in worker_cmd
     assert "npm run deploy" in worker_cmd
 

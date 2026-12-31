@@ -53,7 +53,7 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
     from app.config import derive_suite_app_url, get_suite_apps_for_user
 
     assert derive_suite_app_url("https://wake.example.com", "health") == "https://health.example.com"
-    assert derive_suite_app_url("https://wake.example.com:8443/", "focus") == "https://focus.example.com:8443"
+    assert derive_suite_app_url("https://wake.example.com:8443/", "habits") == "https://habits.example.com:8443"
     assert derive_suite_app_url("", "health", base_domain="example.org") == "https://health.example.org"
     assert derive_suite_app_url("", "health") == "http://127.0.0.1:8120"
     assert derive_suite_app_url("https://wake.example.com", "BAD KEY!") == ""
@@ -64,7 +64,7 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
         json.dumps({"admins": ["admin@example.com"], "members": ["member@example.com"]}),
         encoding="utf-8",
     )
-    (allow_dir / "focus.json").write_text(
+    (allow_dir / "habits.json").write_text(
         json.dumps({"admins": ["admin@example.com"], "members": []}),
         encoding="utf-8",
     )
@@ -88,11 +88,11 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
         wake_origin="https://wake.example.com",
         current_app_key="health",
     )
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "health", "focus"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "health", "habits"]
     assert admin_suite["is_admin"] is True
     assert admin_suite["wake_origin"] == "https://wake.example.com"
     assert next(a for a in admin_suite["suite_apps"] if a["key"] == "health")["current"] is True
-    assert next(a for a in admin_suite["suite_apps"] if a["key"] == "focus")["current"] is False
+    assert next(a for a in admin_suite["suite_apps"] if a["key"] == "habits")["current"] is False
 
     # Domain mode without Wake Hub (wake_origin="" + base_domain="example.com") still links sibling apps cleanly
     no_wake_suite = get_suite_apps_for_user(
@@ -106,7 +106,7 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
     assert [a["url"] for a in no_wake_suite["suite_apps"]] == [
         "https://study.example.com",
         "https://health.example.com",
-        "https://focus.example.com",
+        "https://habits.example.com",
     ]
 
     member_suite = get_suite_apps_for_user(

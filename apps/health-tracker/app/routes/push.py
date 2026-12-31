@@ -38,6 +38,7 @@ def register_health_push_routes(app: FastAPI) -> Callable[..., dict[str, Any]]:
             "title": "Evening Health Check-In",
             "body": rundown,
             "url": "/#tab=today&checkin=1",
+            "icon": "/_toolbox/ui/push-icons/health-evening.png",
         }
 
     return register_push_routes(

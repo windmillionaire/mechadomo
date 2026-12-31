@@ -400,8 +400,7 @@ export function openEditVitalDialog(vital) {
   const dlg = $("edit-vital-dialog");
   const prof = currentProfile();
   const metric = isMetric(prof);
-  $("edit-vital-dialog-title").textContent =
-    vital.vital_type === "checkin" ? "Edit Check-in" : `Edit ${formatTimelineTypeLabel(vital.vital_type)} Vital`;
+  $("edit-vital-dialog-title").textContent = `Edit ${formatTimelineTypeLabel(vital.vital_type)} Vital`;
   $("vf-id").value = vital.id;
   $("vf-type").value = vital.vital_type;
   $("vf-recorded").value = toDatetimeLocalValue(vital.recorded_at, vital.local_date);
@@ -410,7 +409,6 @@ export function openEditVitalDialog(vital) {
   $("vf-weight-fields").hidden = vital.vital_type !== "weight";
   $("vf-bp-fields").hidden = vital.vital_type !== "bp";
   $("vf-sleep-fields").hidden = vital.vital_type !== "sleep";
-  $("vf-checkin-fields").hidden = vital.vital_type !== "checkin";
 
   if (vital.vital_type === "weight") {
     setText("vf-weight-label", metric ? "Weight (kg)" : "Weight (lb)");
@@ -429,10 +427,6 @@ export function openEditVitalDialog(vital) {
     $("vf-awakenings").value = vital.awakenings ?? "";
     $("vf-rhr").value = vital.resting_hr ?? "";
     $("vf-hrv").value = vital.hrv_ms ?? "";
-  } else if (vital.vital_type === "checkin") {
-    $("vf-energy").value = vital.energy ?? "";
-    $("vf-mood").value = vital.mood ?? "";
-    $("vf-stress").value = vital.stress ?? "";
   }
   openDialog(dlg);
 }

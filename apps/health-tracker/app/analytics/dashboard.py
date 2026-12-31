@@ -73,7 +73,6 @@ def compute_dashboard(
     sleep_7d = _window_avg(last7, "sleep_hours", 2)
     sleep_prev7 = _window_avg(prev7, "sleep_hours", 2)
     active_7d_total = int(sum(r["active_min"] for r in last7))
-    energy_7d = _window_avg(last7, "energy", 1)
 
     # Top-8 frequent repeatable entries for 1-tap Quick-Repeat chips (H1)
     repeatable_types = {"meal", "activity", "caffeine", "alcohol", "water"}
@@ -274,7 +273,6 @@ def compute_dashboard(
                 round(sleep_7d - sleep_prev7, 2) if (sleep_7d is not None and sleep_prev7 is not None) else None
             ),
             "active_7d_min": active_7d_total,
-            "energy_7d": energy_7d,
             "today_kcal_est": today_rec.get("kcal_est", 0),
             "today_protein_g": today_rec.get("protein_g", 0),
             "today_fiber_g": today_rec.get("fiber_g", 0),
@@ -296,11 +294,6 @@ def compute_dashboard(
         "frequent_entries": frequent_entries,
         "med_stacks": med_stacks_list,
         "prn_meds": prn_meds,
-        "today_checkin": {
-            "energy": today_rec.get("energy"),
-            "mood": today_rec.get("mood"),
-            "stress": today_rec.get("stress"),
-        },
         "nudges": checkin_ctx["nudges"],
         "routine_baseline": checkin_ctx["routine_baseline"],
         "today_summary": checkin_ctx["today_summary"],

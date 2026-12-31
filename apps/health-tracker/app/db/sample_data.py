@@ -475,26 +475,8 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                     "bedtime": "22:45" if not prev_had_alcohol else "23:30",
                     "wake_time": "06:30",
                     "awakenings": 2 if prev_late_caffeine else 0,
+                    "hrv_ms": round(52.0 - (9.0 if prev_had_alcohol else 0.0) + (6.0 if did_walk else 0.0), 1),
                     "resting_hr": 58 + (4 if prev_had_alcohol else 0),
-                    "source": "sample",
-                    "is_sample": True,
-                },
-            )
-            vitals_count += 1
-
-            # Daily Check-in
-            energy = max(1, min(5, 4 if sleep_h >= 7.2 else 2))
-            mood = max(1, min(5, 4 if did_walk else 3))
-            stress = 3 if late_caffeine else 2
-            self.create_vital(
-                user_id,
-                {
-                    "vital_type": "checkin",
-                    "local_date": ds,
-                    "recorded_at": f"{ds}T21:00",
-                    "energy": energy,
-                    "mood": mood,
-                    "stress": stress,
                     "source": "sample",
                     "is_sample": True,
                 },

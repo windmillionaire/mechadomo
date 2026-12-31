@@ -44,9 +44,6 @@ export const METRIC_LABELS = {
   bp_systolic: "Systolic BP (mmHg)",
   bp_diastolic: "Diastolic BP (mmHg)",
   weight_lb: "Weight",
-  energy: "Energy (/5)",
-  mood: "Mood (/5)",
-  stress: "Stress (/5)",
   active_min: "Active Minutes",
   symptom_count: "Daily Symptoms (/day)",
 };
@@ -121,14 +118,6 @@ export const CORRELATION_EXPERIMENT_PRESETS = Object.freeze({
     target_metric: "sleep_hours",
     target_direction: "higher",
     auto_detect_rule: "dinner_before_1930",
-    duration_days: 14,
-  },
-  sleep_energy: {
-    title: "7+ hours sleep nightly",
-    rule_text: "Aim for at least 7 hours of sleep each night",
-    target_metric: "energy",
-    target_direction: "higher",
-    auto_detect_rule: "sleep_7h",
     duration_days: 14,
   },
 });

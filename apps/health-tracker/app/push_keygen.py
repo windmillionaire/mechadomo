@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     print("# Generated locally — keep VAPID_PRIVATE_KEY and PUSH_API_TOKEN secret!")
-    print("# 1) Put VAPID_PUBLIC_KEY and PUSH_API_TOKEN into apps/health-tracker/.env (and apps/focus-lab/.env):")
+    print("# 1) Put VAPID_PUBLIC_KEY and PUSH_API_TOKEN into apps/health-tracker/.env (and apps/habits/.env):")
     print(f"VAPID_PUBLIC_KEY={creds['VAPID_PUBLIC_KEY']}")
     print(f"PUSH_API_TOKEN={creds['PUSH_API_TOKEN']}")
     print()

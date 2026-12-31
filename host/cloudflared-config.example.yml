@@ -19,7 +19,7 @@ ingress:
     service: http://127.0.0.1:8110
   - hostname: health.example.com
     service: http://127.0.0.1:8120
-  - hostname: focus.example.com
+  - hostname: habits.example.com
     service: http://127.0.0.1:8130
   - hostname: language.example.com
     service: http://127.0.0.1:8140

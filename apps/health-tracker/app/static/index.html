@@ -97,19 +97,6 @@
         </div>
 
         <div id="checkin-bar" class="checkin-bar" hidden>
-          <div id="checkin-energy-row" class="checkin-energy-row">
-            <div class="checkin-energy-head">
-              <span class="checkin-energy-label">Energy today</span>
-              <span id="checkin-energy-state" class="muted tiny num">1–5</span>
-            </div>
-            <div id="checkin-energy-pills" class="rating-pills checkin-energy-pills" role="group" aria-label="Rate today's energy from 1 to 5">
-              <button type="button" data-energy-val="1" aria-pressed="false"><span>1</span></button>
-              <button type="button" data-energy-val="2" aria-pressed="false"><span>2</span></button>
-              <button type="button" data-energy-val="3" aria-pressed="false"><span>3</span></button>
-              <button type="button" data-energy-val="4" aria-pressed="false"><span>4</span></button>
-              <button type="button" data-energy-val="5" aria-pressed="false"><span>5</span></button>
-            </div>
-          </div>
           <div class="checkin-actions-row">
             <button type="button" id="checkin-followup-btn" class="btn btn-secondary btn-sm">
               <tb-icon name="edit"></tb-icon>
@@ -418,14 +405,6 @@
                 <span class="chart-legend"><span class="dot dot-ok"></span>Minutes / day</span>
               </div>
               <div id="chart-activity"></div>
-            </div>
-
-            <div class="card">
-              <div class="row-between">
-                <h3>Daily Energy (1–5)</h3>
-                <span class="chart-legend"><span class="dot dot-ok"></span>Energy (logged via Evening Check-In)</span>
-              </div>
-              <div id="chart-checkin"></div>
             </div>
           </div>
 
@@ -750,20 +729,6 @@
               <input id="vf-hrv" name="hrv_ms" type="number" step="0.1" min="5" max="300" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
           </div>
-          <div id="vf-checkin-fields" class="field-full form-grid" hidden>
-            <div class="field">
-              <label for="vf-energy">Energy (1–5)</label>
-              <input id="vf-energy" name="energy" type="number" min="1" max="5" step="1" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div class="field">
-              <label for="vf-mood">Mood (1–5)</label>
-              <input id="vf-mood" name="mood" type="number" min="1" max="5" step="1" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div class="field">
-              <label for="vf-stress">Stress (1–5)</label>
-              <input id="vf-stress" name="stress" type="number" min="1" max="5" step="1" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-          </div>
           <div class="field field-full">
             <label for="vf-notes">Notes</label>
             <input id="vf-notes" type="text" maxlength="500" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -858,9 +823,6 @@
                 <option value="bp_systolic">Systolic BP (mmHg)</option>
                 <option value="bp_diastolic">Diastolic BP (mmHg)</option>
                 <option value="weight_lb">Weight</option>
-                <option value="energy">Energy (/5)</option>
-                <option value="mood">Mood (/5)</option>
-                <option value="stress">Stress (/5)</option>
                 <option value="active_min">Active Minutes</option>
                 <option value="symptom_count">Daily Symptoms (/day)</option>
               </select>

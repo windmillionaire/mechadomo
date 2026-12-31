@@ -480,6 +480,16 @@
   }
 
   /* ===== 5-State Canonical Proposal Cards (Building / Ready / Applying / Applied + 10s Undo / Malformed) ===== */
+  .chat-proposals {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .chat-proposals:empty {
+    display: none;
+  }
+
   .tb-proposal,
   .proposal-card {
     position: relative;

@@ -16,7 +16,7 @@ def test_offline_queue() -> None:
     subprocess.run(["node", str(Path(__file__).with_name("offline_queue.mjs"))], check=True, timeout=30)
 
 
-@pytest.mark.parametrize("app", ["focus-lab", "health-tracker", "language-lab", "schedule", "learn", "spending-tracker"])
+@pytest.mark.parametrize("app", ["habits", "health-tracker", "language-lab", "schedule", "learn", "spending-tracker"])
 def test_queue_session_integration(app: str) -> None:
     directory = Path(__file__).resolve().parents[1] / "apps" / app / "app"
     scripts = "\n".join(

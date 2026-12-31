@@ -485,12 +485,13 @@ def test_push_endpoints_and_keygen(tmp_path: Path) -> None:
     assert pref_resp.json()["preferences"]["evening_time"] == "21:00"
     assert pref_resp.json()["preferences"]["morning_enabled"] is True
 
-    # Send test notification -> includes live daily rundown + energy prompt
+    # Send test notification -> includes live daily rundown (without subjective energy prompt)
     test_resp = client.post("/api/push/test", headers=hdrs, json={})
     assert test_resp.status_code == 200
     assert test_resp.json()["sent"] == 1
     assert len(fake_push.test_calls) == 1
-    assert "energy" in str(fake_push.test_calls[0]["body"] or "").lower()
+    assert "energy" not in str(fake_push.test_calls[0]["body"] or "").lower()
+    assert "wrap-up" in str(fake_push.test_calls[0]["body"] or "").lower()
 
     # Reconcile KV-pruned expired subscription on GET /api/push/settings
     fake_push.active_sub_ids = set()
@@ -639,12 +640,11 @@ def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None
         current_time_str="20:30",
     )
     assert "Today's Rundown" in prompt_no_energy
-    assert "Always ask for today's Energy level (1–5)" in prompt_no_energy
-    assert "not** ask for Mood or Stress" in prompt_no_energy
+    assert "not** ask for Energy, Mood, or Stress" in prompt_no_energy
 
     empty_msg = build_evening_push_rundown({"today_summary": {}, "routine_baseline": {}})
     assert "Nothing logged yet today." in empty_msg
-    assert "energy" in empty_msg.lower()
+    assert "energy" not in empty_msg.lower()
     assert len(empty_msg) <= 250
 
     busy_msg = build_evening_push_rundown(
@@ -668,7 +668,8 @@ def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None
     assert "35m active" in busy_msg
     assert "BP 124/79" in busy_msg
     assert "7.4h sleep" in busy_msg
-    assert "energy (1–5)" in busy_msg.lower()
+    assert "energy (1–5)" not in busy_msg.lower()
+    assert "evening meds" in busy_msg.lower()
     assert len(busy_msg) <= 250
 
     done_energy_msg = build_evening_push_rundown(
@@ -953,6 +954,10 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
     assert sleep_meta["unit"] == "hrs"
     assert sleep_meta["default_lag_days"] == 1
     assert sleep_meta["sample_days"] >= 1
+    # Expanded available_fields exposes variables + outcomes + dynamic med taken/time fields (and excludes energy/mood/stress)
+    avail_keys = {f["key"] for f in ctx_metrics["data"]["available_fields"]}
+    assert {"sleep_hours", "last_caffeine_time_min", "protein_g", "walk_min", "med_magnesium_glycinate_taken", "med_magnesium_glycinate_time_min"}.issubset(avail_keys)
+    assert {"energy", "mood", "stress"}.isdisjoint(avail_keys)
 
     ctx_missing = client.get(
         "/internal/context",

@@ -36,7 +36,7 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "portfolio-planner",
         "spending-tracker",
         "health-tracker",
-        "focus-lab",
+        "habits",
         "language-lab",
         "giving-planner",
         "decisions",
@@ -209,7 +209,7 @@ def test_language_lab_optional_youtube_api_key_vault_routing(tmp_path: Path) -> 
     answers_path.write_text(
         json.dumps(
             {
-                "apps": ["language", "focus"],
+                "apps": ["language", "habits"],
                 "hosting_mode": "local",
                 "allowlist_dir": str(allowlist_dir),
                 "admin_emails": ["alice@example.com"],
@@ -243,7 +243,7 @@ def test_language_lab_optional_youtube_api_key_vault_routing(tmp_path: Path) -> 
     )
     assert code == EXIT_OK
     lang_env = parse_env_file(root / "apps" / "language-lab" / ".env")
-    focus_env = parse_env_file(root / "apps" / "focus-lab" / ".env")
+    focus_env = parse_env_file(root / "apps" / "habits" / ".env")
     assert lang_env["YOUTUBE_API_KEY"] == "AIzaSyFakeYouTubeKey9876543210xyz"
     assert "YOUTUBE_API_KEY" not in focus_env
 
@@ -1114,7 +1114,7 @@ def test_docker_build_redirects_stdout_to_stderr_and_skip_image_build(
     ans.write_text(
         json.dumps(
             {
-                "apps": ["focus"],
+                "apps": ["habits"],
                 "hosting_mode": "local",
                 "allowlist_dir": str(tmp_path / "allowlists"),
                 "admin_emails": ["alice@example.com"],

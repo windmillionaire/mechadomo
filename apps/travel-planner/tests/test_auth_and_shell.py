@@ -189,7 +189,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(
     tmp_path: Path, make_settings, sign_in_client, fake_runner_factory
 ) -> None:
     assert derive_suite_app_url("https://wake.example.com", "travel") == "https://travel.example.com"
-    assert derive_suite_app_url("https://wake.example.com/", "focus") == "https://focus.example.com"
+    assert derive_suite_app_url("https://wake.example.com/", "habits") == "https://habits.example.com"
     assert derive_suite_app_url("http://wake.example.com:8443", "study") == "http://study.example.com:8443"
     assert derive_suite_app_url("https://app.example.com", "travel") == ""
     assert derive_suite_app_url("", "travel") == ""
@@ -205,7 +205,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(
         json.dumps({"admins": ["admin@example.com"], "members": ["alice@example.com"]}),
         encoding="utf-8",
     )
-    (allow_dir / "focus.json").write_text(
+    (allow_dir / "habits.json").write_text(
         json.dumps({"admins": ["admin@example.com"], "members": ["bob@example.com"]}),
         encoding="utf-8",
     )
@@ -239,7 +239,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(
         current_app_key="travel",
     )
     assert admin_suite["is_admin"] is True
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "travel", "habits"]
 
     # Domain mode without Wake Hub (BASE_DOMAIN set, WAKE_ORIGIN empty) still returns sibling apps
     no_wake_suite = get_suite_apps_for_user(
@@ -250,7 +250,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(
         current_app_key="travel",
     )
     assert no_wake_suite["wake_origin"] == ""
-    assert [a["key"] for a in no_wake_suite["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in no_wake_suite["suite_apps"]] == ["study", "travel", "habits"]
     assert no_wake_suite["suite_apps"][1]["url"] == "https://travel.family.example.org"
 
     # Missing allowlist file returns clean empty suite
@@ -276,7 +276,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(
 
     admin_client = sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
     me_admin = admin_client.get("/api/me").json()
-    assert [a["key"] for a in me_admin["suite"]["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in me_admin["suite"]["suite_apps"]] == ["study", "travel", "habits"]
     assert me_admin["suite"]["is_admin"] is True
     assert me_admin["has_wake_hub"] is True
 
@@ -294,7 +294,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(
     me_no_wake = no_wake_admin.get("/api/me").json()
     assert me_no_wake["has_wake_hub"] is False
     assert me_no_wake["suite"]["wake_origin"] == ""
-    assert [a["key"] for a in me_no_wake["suite"]["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in me_no_wake["suite"]["suite_apps"]] == ["study", "travel", "habits"]
 
 
 def test_makita_chassis_bootstrap_and_agent_kernel_contract(

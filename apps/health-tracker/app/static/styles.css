@@ -255,36 +255,6 @@
     flex-shrink: 0;
   }
 
-  .checkin-energy-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.55rem;
-    flex-wrap: wrap;
-  }
-
-  .checkin-energy-head {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 0.4rem;
-  }
-
-  .checkin-energy-label {
-    font-size: 0.82rem;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .checkin-energy-pills {
-    gap: 0.3rem;
-  }
-
-  .checkin-energy-pills button {
-    min-inline-size: 2.1rem;
-    min-block-size: 34px;
-    font-weight: 600;
-  }
-
   .checkin-actions-row {
     display: flex;
     align-items: center;
@@ -2377,8 +2347,7 @@
   #chart-weight,
   #chart-bp,
   #chart-sleep,
-  #chart-activity,
-  #chart-checkin {
+  #chart-activity {
     min-block-size: 210px;
   }
 

@@ -770,7 +770,7 @@ def _build_parser() -> _JSONArgumentParser:
         "--app",
         dest="app_key",
         default=None,
-        help="Target app key (spending, health, focus, giving).",
+        help="Target app key (spending, health, habits, giving).",
     )
     p_apply.add_argument("--email", dest="user_email", default=None, help="Target user email.")
     p_apply.add_argument(

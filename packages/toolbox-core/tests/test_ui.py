@@ -1060,13 +1060,24 @@ def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     assert "::-moz-color-swatch" in base_css
     assert "calc(var(--radius-sm) - 3px)" in base_css
 
-    # Customizable <select> progressive enhancement in base.css
+    # Customizable <select> progressive enhancement in base.css (including <optgroup> headers)
     assert "@supports (appearance: base-select)" in base_css
     assert "select::picker(select)" in base_css
     assert "select::picker-icon" in base_css
+    assert "select optgroup" in base_css
+    assert "select optgroup > legend" in base_css
+    assert "select optgroup + optgroup" in base_css
+    assert "text-transform: none;" in base_css
     assert "select option::checkmark" in base_css
     assert "transition-behavior: allow-discrete;" in base_css
     assert "min-inline-size: anchor-size(width);" in base_css
+
+    # Advisor proposal stacks must space cards & batch bars cleanly across all suite apps
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+    prop_stack = re.search(r"\.chat-proposals\s*\{([^}]+)\}", advisor_css)
+    assert prop_stack is not None
+    assert "flex-direction: column;" in prop_stack.group(1)
+    assert "gap:" in prop_stack.group(1)
 
     # Mobile tap-highlight suppression and horizontally scrollable, non-shrinking .tb-segmented controls
     assert "-webkit-tap-highlight-color: transparent;" in base_css

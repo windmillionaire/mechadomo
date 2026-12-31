@@ -70,6 +70,7 @@ DECISIONS_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
         body="A past decision has reached its revisit date.",
         url="/#tab=journal",
         tag="decisions-revisit",
+        icon="/_toolbox/ui/push-icons/decisions-revisit.png",
         supports_skip_if_done=False,
     ),
 )
@@ -177,11 +178,13 @@ def build_decisions_test_payload(
             "title": "Revisit Check-In Ready",
             "body": f'Time to check in on "{title}"{extra}.'[:240],
             "url": f"/#tab=journal&checkin={first['id']}" if len(due) == 1 else "/#tab=journal",
+            "icon": "/_toolbox/ui/push-icons/decisions-revisit.png",
         }
     return {
         "title": "Decisions Revisit Reminders",
         "body": "Opt-in revisit reminders are active on this device.",
         "url": "/#tab=journal",
+        "icon": "/_toolbox/ui/push-icons/decisions-default.png",
     }
 
 
@@ -299,6 +302,7 @@ def _dispatch_due_revisit_pushes_for_user_locked(
             body=body,
             url=url,
             tag=tag,
+            icon="/_toolbox/ui/push-icons/decisions-revisit.png",
         )
     except PushClientError as exc:
         logger.debug("Revisit push send skipped for %s: %s", uid, exc)

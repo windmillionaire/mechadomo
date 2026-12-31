@@ -313,7 +313,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
           ai_notes: { supported: true, label: "App AI notes", placeholder: "Context", value: "", max_length: 4000 },
           deep_links: [],
         },
-        push: ["health", "focus", "radar"].includes(entryKey)
+        push: ["health", "habits", "radar"].includes(entryKey)
           ? makePushSettings(entryKey)
           : { supported: false },
         bridges: { provides: [], consumes: [] },
@@ -374,7 +374,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         return null;
       }
 
-      case "focus": {
+      case "habits": {
         if (pathname === "/api/dashboard") {
           return jsonResponse({
             today: "2026-01-15",
@@ -411,7 +411,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         if (pathname === "/api/catalog/all") return jsonResponse({ items: [] });
         if (pathname === "/api/catalog/deal") return jsonResponse({ items: [], wrapped: false });
         if (pathname === "/api/push/settings" || pathname === "/api/push/preferences") {
-          return jsonResponse(makePushSettings("focus"));
+          return jsonResponse(makePushSettings("habits"));
         }
         return null;
       }
@@ -902,12 +902,12 @@ export const ENTRYPOINTS = [
     hasGis: true,
   },
   {
-    key: "focus",
+    key: "habits",
     name: "Habits",
     kind: "app",
-    htmlPath: "apps/focus-lab/app/static/index.html",
-    entryJs: "apps/focus-lab/app/static/app.js",
-    url: "https://focus.example.test/",
+    htmlPath: "apps/habits/app/static/index.html",
+    entryJs: "apps/habits/app/static/app.js",
+    url: "https://habits.example.test/",
     authGateId: "auth-view",
     appShellId: "app-shell",
     hasSuiteMenu: true,

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.analytics import build_daily_series, build_doctor_summary, compute_dashboard
-from app.analytics.series import METRIC_META
+from app.analytics.series import METRIC_META, slugify_med_name
 from app.parsers import now_in_tz
 from app.push_client import PushClientError
 from app.routes.deps import (
@@ -41,11 +41,37 @@ _BRIDGE_EXPORT_METRICS: tuple[tuple[str, int], ...] = (
     ("bp_systolic", 1),
     ("bp_diastolic", 1),
     ("weight_lb", 0),
-    ("energy", 0),
-    ("mood", 0),
-    ("stress", 0),
     ("active_min", 0),
     ("symptom_count", 0),
+)
+
+# Unified Health telemetry fields exposed to Habits (usable as Variables and/or Outcomes).
+_BRIDGE_FIELD_SPECS: tuple[dict[str, Any], ...] = (
+    {"key": "sleep_hours", "label": "Sleep Duration", "category": "sleep", "value_type": "number", "unit": "hrs", "good_dir": "higher", "default_lag_days": 1, "step": 0.25, "min_val": 0.0, "max_val": 18.0, "usable_as": ["variable", "outcome"]},
+    {"key": "sleep_quality", "label": "Sleep Quality", "category": "sleep", "value_type": "number", "unit": "/5", "good_dir": "higher", "default_lag_days": 1, "step": 1.0, "min_val": 1.0, "max_val": 5.0, "usable_as": ["variable", "outcome"]},
+    {"key": "awakenings", "label": "Night Awakenings", "category": "sleep", "value_type": "number", "unit": "/night", "good_dir": "lower", "default_lag_days": 1, "step": 1.0, "min_val": 0.0, "max_val": 20.0, "usable_as": ["variable", "outcome"]},
+    {"key": "hrv_ms", "label": "Overnight HRV", "category": "sleep", "value_type": "number", "unit": "ms", "good_dir": "higher", "default_lag_days": 1, "step": 1.0, "min_val": 5.0, "max_val": 250.0, "usable_as": ["variable", "outcome"]},
+    {"key": "resting_hr", "label": "Resting HR", "category": "sleep", "value_type": "number", "unit": "bpm", "good_dir": "lower", "default_lag_days": 1, "step": 1.0, "min_val": 30.0, "max_val": 140.0, "usable_as": ["variable", "outcome"]},
+    {"key": "bedtime_min", "label": "Bedtime", "category": "sleep", "value_type": "time_min", "unit": "time", "good_dir": "lower", "default_lag_days": 1, "step": 15.0, "min_val": 1080.0, "max_val": 1800.0, "usable_as": ["variable", "outcome"]},
+    {"key": "wake_time_min", "label": "Wake Time", "category": "sleep", "value_type": "time_min", "unit": "time", "good_dir": "neutral", "default_lag_days": 0, "step": 15.0, "min_val": 180.0, "max_val": 780.0, "usable_as": ["variable", "outcome"]},
+    {"key": "bp_systolic", "label": "Systolic BP", "category": "vitals", "value_type": "number", "unit": "mmHg", "good_dir": "lower", "default_lag_days": 1, "step": 1.0, "min_val": 70.0, "max_val": 220.0, "usable_as": ["variable", "outcome"]},
+    {"key": "bp_diastolic", "label": "Diastolic BP", "category": "vitals", "value_type": "number", "unit": "mmHg", "good_dir": "lower", "default_lag_days": 1, "step": 1.0, "min_val": 40.0, "max_val": 140.0, "usable_as": ["variable", "outcome"]},
+    {"key": "pulse", "label": "Pulse", "category": "vitals", "value_type": "number", "unit": "bpm", "good_dir": "lower", "default_lag_days": 0, "step": 1.0, "min_val": 35.0, "max_val": 160.0, "usable_as": ["variable", "outcome"]},
+    {"key": "weight_lb", "label": "Weight", "category": "vitals", "value_type": "number", "unit": "lb", "good_dir": "lower", "default_lag_days": 0, "step": 0.2, "min_val": 40.0, "max_val": 500.0, "usable_as": ["variable", "outcome"]},
+    {"key": "body_fat_pct", "label": "Body Fat", "category": "vitals", "value_type": "number", "unit": "%", "good_dir": "lower", "default_lag_days": 0, "step": 0.1, "min_val": 3.0, "max_val": 65.0, "usable_as": ["variable", "outcome"]},
+    {"key": "active_min", "label": "Active Minutes", "category": "activity", "value_type": "number", "unit": "min", "good_dir": "higher", "default_lag_days": 0, "step": 5.0, "min_val": 0.0, "max_val": 480.0, "usable_as": ["variable", "outcome"]},
+    {"key": "walk_min", "label": "Walking Minutes", "category": "activity", "value_type": "number", "unit": "min", "good_dir": "higher", "default_lag_days": 0, "step": 5.0, "min_val": 0.0, "max_val": 360.0, "usable_as": ["variable", "outcome"]},
+    {"key": "kcal_est", "label": "Calories", "category": "nutrition", "value_type": "number", "unit": "kcal", "good_dir": "neutral", "default_lag_days": 0, "step": 50.0, "min_val": 0.0, "max_val": 6000.0, "usable_as": ["variable", "outcome"]},
+    {"key": "protein_g", "label": "Protein", "category": "nutrition", "value_type": "number", "unit": "g", "good_dir": "higher", "default_lag_days": 0, "step": 5.0, "min_val": 0.0, "max_val": 350.0, "usable_as": ["variable", "outcome"]},
+    {"key": "fiber_g", "label": "Fiber", "category": "nutrition", "value_type": "number", "unit": "g", "good_dir": "higher", "default_lag_days": 0, "step": 2.0, "min_val": 0.0, "max_val": 120.0, "usable_as": ["variable", "outcome"]},
+    {"key": "sodium_mg", "label": "Sodium", "category": "nutrition", "value_type": "number", "unit": "mg", "good_dir": "lower", "default_lag_days": 0, "step": 100.0, "min_val": 0.0, "max_val": 8000.0, "usable_as": ["variable", "outcome"]},
+    {"key": "dinner_time_min", "label": "Dinner Time", "category": "nutrition", "value_type": "time_min", "unit": "time", "good_dir": "lower", "default_lag_days": 0, "step": 15.0, "min_val": 960.0, "max_val": 1435.0, "usable_as": ["variable"]},
+    {"key": "last_meal_time_min", "label": "Last Meal Time", "category": "nutrition", "value_type": "time_min", "unit": "time", "good_dir": "lower", "default_lag_days": 0, "step": 15.0, "min_val": 600.0, "max_val": 1435.0, "usable_as": ["variable"]},
+    {"key": "caffeine_mg", "label": "Caffeine", "category": "substances", "value_type": "number", "unit": "mg", "good_dir": "lower", "default_lag_days": 0, "step": 25.0, "min_val": 0.0, "max_val": 1000.0, "usable_as": ["variable"]},
+    {"key": "last_caffeine_time_min", "label": "Last Caffeine Time", "category": "substances", "value_type": "time_min", "unit": "time", "good_dir": "lower", "default_lag_days": 0, "step": 15.0, "min_val": 240.0, "max_val": 1435.0, "usable_as": ["variable"]},
+    {"key": "std_drinks", "label": "Alcohol Drinks", "category": "substances", "value_type": "number", "unit": "drinks", "good_dir": "lower", "default_lag_days": 0, "step": 0.5, "min_val": 0.0, "max_val": 15.0, "usable_as": ["variable"]},
+    {"key": "had_alcohol", "label": "Had Alcohol", "category": "substances", "value_type": "boolean", "unit": "", "good_dir": "lower", "default_lag_days": 0, "step": 1.0, "min_val": 0.0, "max_val": 1.0, "usable_as": ["variable"]},
+    {"key": "symptom_count", "label": "Daily Symptoms", "category": "symptoms", "value_type": "number", "unit": "/day", "good_dir": "lower", "default_lag_days": 0, "step": 1.0, "min_val": 0.0, "max_val": 20.0, "usable_as": ["variable", "outcome"]},
 )
 
 
@@ -55,7 +81,7 @@ def internal_health_context(
     email: str = Query(..., min_length=3, max_length=254),
     days: int = Query(default=90, ge=7, le=365),
 ) -> JSONResponse:
-    """Read-only localhost bridge exposing active meds and daily telemetry metrics."""
+    """Read-only localhost bridge exposing meds, daily variables/inputs, and outcome telemetry."""
     cfg = get_settings(request)
     db = get_db(request)
     verify_internal_bridge_request(request, cfg.internal_context_token)
@@ -67,7 +93,12 @@ def internal_health_context(
             content=build_context_envelope(
                 "health",
                 found=False,
-                data={"med_regimen": [], "daily_metrics": [], "available_metrics": []},
+                data={
+                    "med_regimen": [],
+                    "daily_metrics": [],
+                    "available_metrics": [],
+                    "available_fields": [],
+                },
             ),
             headers={"Cache-Control": "no-store"},
         )
@@ -77,36 +108,117 @@ def internal_health_context(
     tz = user_tz(request, db, uid, prof, user=user)
     end_dt = today_in_tz(tz)
 
-    active_meds = [
-        {
-            "name": str(m.get("name") or "").strip(),
+    all_meds = db.list_meds(uid)
+    active_meds: list[dict[str, Any]] = []
+    med_by_slug: dict[str, dict[str, Any]] = {}
+    for m in all_meds:
+        if not m.get("active"):
+            continue
+        mname = str(m.get("name") or "").strip()
+        if not mname:
+            continue
+        mslug = slugify_med_name(mname)
+        item_m = {
+            "name": mname,
             "kind": str(m.get("kind") or "medication").strip(),
             "dose": str(m.get("dose") or "").strip(),
             "schedule_slot": str(m.get("schedule_slot") or "morning").strip(),
             "notes": str(m.get("notes") or "").strip(),
             "intended_effect": str(m.get("intended_effect") or "").strip(),
         }
-        for m in db.list_meds(uid)
-        if m.get("active") and str(m.get("name") or "").strip()
-    ]
+        active_meds.append(item_m)
+        if mslug and mslug not in med_by_slug:
+            med_by_slug[mslug] = {**item_m, "id": str(m.get("id") or ""), "slug": mslug}
 
     entries = db.list_entries(uid, limit=2500)
     vitals = db.list_vitals(uid, limit=2500)
     med_events = db.list_med_events(uid, limit=2500)
     series = build_daily_series(entries, vitals, med_events, days=days, end_date=end_dt)
 
-    metric_counts: dict[str, int] = {k: 0 for k, _ in _BRIDGE_EXPORT_METRICS}
-    daily_metrics: list[dict[str, Any]] = []
+    # Also discover any med slugs logged in med_events even if inactive/PRN
     for row in series:
-        item: dict[str, Any] = {"date": row["date"]}
-        has_metric = False
-        for key, _lag in _BRIDGE_EXPORT_METRICS:
-            val = row.get(key)
-            if val is not None and not (key in {"active_min", "symptom_count"} and val == 0 and not row.get("has_any_log")):
-                item[key] = val
-                metric_counts[key] += 1
-                has_metric = True
-        if has_metric or row.get("has_any_log"):
+        for mslug, info in (row.get("meds_taken") or {}).items():
+            if mslug and mslug not in med_by_slug:
+                med_by_slug[mslug] = {
+                    "id": str(info.get("regimen_id") or ""),
+                    "slug": mslug,
+                    "name": str(info.get("name") or mslug.replace("_", " ").title()),
+                    "kind": "medication",
+                    "dose": str(info.get("dose") or ""),
+                    "schedule_slot": "prn",
+                    "notes": "",
+                    "intended_effect": "",
+                }
+
+    zero_when_unlogged = {
+        "active_min",
+        "walk_min",
+        "symptom_count",
+        "kcal_est",
+        "protein_g",
+        "fiber_g",
+        "sodium_mg",
+        "caffeine_mg",
+        "std_drinks",
+    }
+    meal_dependent_zero = {"kcal_est", "protein_g", "fiber_g", "sodium_mg"}
+
+    field_counts: dict[str, int] = {spec["key"]: 0 for spec in _BRIDGE_FIELD_SPECS}
+    med_taken_counts: dict[str, int] = {slug: 0 for slug in med_by_slug}
+    med_time_counts: dict[str, int] = {slug: 0 for slug in med_by_slug}
+    daily_metrics: list[dict[str, Any]] = []
+
+    for row in series:
+        has_any = bool(row.get("has_any_log"))
+        has_meals = int(row.get("meal_count") or 0) > 0
+        item: dict[str, Any] = {"date": row["date"], "has_any_log": has_any}
+        has_signal = False
+
+        for spec in _BRIDGE_FIELD_SPECS:
+            k = spec["key"]
+            val = row.get(k)
+            if val is None:
+                continue
+            if k in meal_dependent_zero and not has_meals and float(val) == 0.0:
+                continue
+            if k in zero_when_unlogged and not has_any and float(val) == 0.0:
+                continue
+            if k == "had_alcohol":
+                if not has_any:
+                    continue
+                item[k] = bool(val)
+                field_counts[k] += 1
+                has_signal = True
+                continue
+            item[k] = val
+            field_counts[k] += 1
+            has_signal = True
+
+        # Per-medication daily adherence & taken time
+        meds_row = row.get("meds_taken") or {}
+        if meds_row or has_any:
+            meds_out: dict[str, dict[str, Any]] = {}
+            for mslug in med_by_slug:
+                info = meds_row.get(mslug)
+                taken = bool(info and info.get("taken"))
+                t_min = info.get("time_min") if info else None
+                item[f"med_{mslug}_taken"] = 1.0 if taken else 0.0
+                if taken:
+                    med_taken_counts[mslug] += 1
+                    has_signal = True
+                    meds_out[mslug] = {
+                        "taken": True,
+                        "count": int(info.get("count") or 1),
+                        "time_min": t_min,
+                        "dose": str(info.get("dose") or ""),
+                    }
+                    if t_min is not None:
+                        item[f"med_{mslug}_time_min"] = float(t_min)
+                        med_time_counts[mslug] += 1
+            if meds_out:
+                item["meds"] = meds_out
+
+        if has_signal or has_any:
             item["late_caffeine_13"] = bool(row.get("late_caffeine_13"))
             item["had_alcohol"] = bool(row.get("had_alcohol"))
             item["late_dinner"] = bool(row.get("late_dinner"))
@@ -123,7 +235,56 @@ def internal_health_context(
                 "unit": str(meta.get("unit") or ""),
                 "good_dir": str(meta.get("good_dir") or "higher"),
                 "default_lag_days": default_lag,
-                "sample_days": metric_counts[key],
+                "sample_days": field_counts.get(key, 0),
+            }
+        )
+
+    available_fields: list[dict[str, Any]] = [
+        {**spec, "sample_days": field_counts.get(spec["key"], 0)}
+        for spec in _BRIDGE_FIELD_SPECS
+    ]
+    for mslug, minfo in med_by_slug.items():
+        mname = minfo["name"]
+        mdose = minfo.get("dose") or ""
+        lbl_base = f"{mname} ({mdose})" if mdose else mname
+        available_fields.append(
+            {
+                "key": f"med_{mslug}_taken",
+                "label": f"{lbl_base} taken",
+                "category": "medications",
+                "value_type": "boolean",
+                "unit": "",
+                "good_dir": "neutral",
+                "default_lag_days": 0,
+                "step": 1.0,
+                "min_val": 0.0,
+                "max_val": 1.0,
+                "usable_as": ["variable"],
+                "sample_days": med_taken_counts.get(mslug, 0),
+                "med_id": minfo.get("id") or "",
+                "med_slug": mslug,
+                "med_name": mname,
+                "med_dose": mdose,
+            }
+        )
+        available_fields.append(
+            {
+                "key": f"med_{mslug}_time_min",
+                "label": f"{lbl_base} time",
+                "category": "medications",
+                "value_type": "time_min",
+                "unit": "time",
+                "good_dir": "neutral",
+                "default_lag_days": 0,
+                "step": 15.0,
+                "min_val": 0.0,
+                "max_val": 1435.0,
+                "usable_as": ["variable"],
+                "sample_days": med_time_counts.get(mslug, 0),
+                "med_id": minfo.get("id") or "",
+                "med_slug": mslug,
+                "med_name": mname,
+                "med_dose": mdose,
             }
         )
 
@@ -131,7 +292,7 @@ def internal_health_context(
     if active_meds:
         highlights.append(f"{len(active_meds)} active medication/supplement regimen item(s)")
     if daily_metrics:
-        highlights.append(f"{len(daily_metrics)} day(s) of daily health metrics ({days}d window)")
+        highlights.append(f"{len(daily_metrics)} day(s) of daily health telemetry ({days}d window)")
 
     return JSONResponse(
         content=build_context_envelope(
@@ -141,6 +302,7 @@ def internal_health_context(
                 "med_regimen": active_meds,
                 "daily_metrics": daily_metrics,
                 "available_metrics": available_metrics,
+                "available_fields": available_fields,
                 "today": end_dt.isoformat(),
                 "window_days": days,
             },

@@ -34,7 +34,7 @@ _APP_DIR_MAP: dict[str, str] = {
     "portfolio": "portfolio-planner",
     "giving": "giving-planner",
     "health": "health-tracker",
-    "focus": "focus-lab",
+    "habits": "habits",
 }
 
 _HOOK_TARGETS_META: dict[str, tuple[str, str, tuple[str, ...]]] = {
@@ -1415,14 +1415,14 @@ def scaffold_custom_parser(
 _APPLY_CONFIG_ALLOWED_SECTIONS: dict[str, frozenset[str]] = {
     "spending": frozenset({"user_email", "settings", "categories", "rules"}),
     "health": frozenset({"user_email", "profile", "habits", "interventions", "protocols", "meds"}),
-    "focus": frozenset({"user_email", "profile", "tags", "ideas", "custom_ideas", "medications"}),
+    "habits": frozenset({"user_email", "profile", "tags", "ideas", "custom_ideas", "medications"}),
     "giving": frozenset({"user_email", "settings", "causes"}),
 }
 
 _APP_DEFAULT_DB: dict[str, str] = {
     "spending": "data/spending.db",
     "health": "data/health.db",
-    "focus": "data/focus.db",
+    "habits": "data/habits.db",
     "giving": "data/giving.db",
 }
 
@@ -1641,7 +1641,7 @@ try:
                     created += 1
             applied["meds"] = {"created": created, "updated": updated}
 
-    elif app_key == "focus":
+    elif app_key == "habits":
         from app.db import FocusDB
 
         db = FocusDB(db_path)

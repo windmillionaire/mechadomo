@@ -31,7 +31,7 @@ ALL_CORE_APP_DIRS = (
     "portfolio-planner",
     "spending-tracker",
     "health-tracker",
-    "focus-lab",
+    "habits",
     "language-lab",
     "giving-planner",
 )

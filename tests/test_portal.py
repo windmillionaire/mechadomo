@@ -1990,7 +1990,7 @@ def test_portal_sample_launch_ticket_and_super_admins_allowlist_sync(tmp_path: P
     )
     assert me.status_code == 200
     assert me.json()["catalog_apps"]["decisions"]["sample_workspace"] is True
-    assert me.json()["catalog_apps"]["focus"]["sample_workspace"] is True
+    assert me.json()["catalog_apps"]["habits"]["sample_workspace"] is True
     assert isinstance(me.json()["all_apps"], list)
 
     # CSRF header is enforced

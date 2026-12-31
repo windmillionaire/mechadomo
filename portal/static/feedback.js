@@ -117,7 +117,6 @@ const els = {
   cntPlanned: document.getElementById("cnt-planned"),
   cntDone: document.getElementById("cnt-done"),
   cntAll: document.getElementById("cnt-all"),
-  copyVisibleBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("copy-visible-btn")),
   toggleAllBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("toggle-all-btn")),
   refreshBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("refresh-btn")),
   addIssueBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-issue-btn")),
@@ -1351,7 +1350,6 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
 function renderList() {
   const visible = getFilteredItems();
   els.listContainer.textContent = "";
-  els.copyVisibleBtn.hidden = visible.length === 0;
   els.empty.hidden = visible.length > 0;
   if (visible.length === 0) {
     els.emptyMsg.textContent =
@@ -1517,17 +1515,6 @@ els.filterQuery.addEventListener("input", () => {
 });
 els.filterForm.addEventListener("submit", (e) => e.preventDefault());
 
-els.copyVisibleBtn.addEventListener("click", () => {
-  const visible = getFilteredItems();
-  if (visible.length === 0) return;
-  const text = [
-    `## Mechadomo Feedback (${visible.length} item${visible.length === 1 ? "" : "s"})`,
-    "",
-    ...visible.map(formatItemAsPrompt),
-  ].join("\n\n");
-  copyPromptText(els.copyVisibleBtn, text);
-});
-
 els.refreshBtn.addEventListener("click", loadFeedback);
 els.addIssueBtn?.addEventListener("click", () => {
   void openAddIssueDialog();
@@ -1620,6 +1607,13 @@ els.addIssueDialog?.addEventListener("drop", async (e) => {
   e.preventDefault();
   els.issueDropzone?.classList.remove("is-dragover");
   await addPendingFiles(e.dataTransfer.files);
+});
+
+els.addIssueForm?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    if (!state.submittingIssue) els.addIssueForm?.requestSubmit();
+  }
 });
 
 els.addIssueForm?.addEventListener("submit", async (e) => {

@@ -292,7 +292,7 @@ def test_settings_routes_admin_vs_member_security_and_crud(tmp_path: Path) -> No
 
 
 def test_bootstrap_suite_prefs_and_push_auto_resync_and_advisor_wiring(tmp_path: Path) -> None:
-    cfg = _make_settings(tmp_path, app_key="focus", app_name="Focus Lab")
+    cfg = _make_settings(tmp_path, app_key="habits", app_name="Habits")
     prefs_db = SuitePrefsDB(tmp_path / "suite_prefs.db")
     prefs_db.update_prefs(
         "admin@example.com",
@@ -325,7 +325,7 @@ def test_bootstrap_suite_prefs_and_push_auto_resync_and_advisor_wiring(tmp_path:
 
     class _SpyRunner(ToolboxAgentRunner):
         def __init__(self) -> None:
-            super().__init__(app_key="focus", data_dir=cfg.data_dir)
+            super().__init__(app_key="habits", data_dir=cfg.data_dir)
             self.calls: list[dict[str, Any]] = []
 
         async def stream_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -335,7 +335,7 @@ def test_bootstrap_suite_prefs_and_push_auto_resync_and_advisor_wiring(tmp_path:
     app = FastAPI()
     signer = TokenSigner(cfg.app_secret_key, cookie_name="focus_sess", salt="focus-v1")
     spy_push = _SpyPush()
-    push_db = _PushDB(tmp_path / "focus.db")
+    push_db = _PushDB(tmp_path / "habits.db")
     spy_runner = _SpyRunner()
 
     register_auth_routes(
@@ -376,7 +376,7 @@ def test_bootstrap_suite_prefs_and_push_auto_resync_and_advisor_wiring(tmp_path:
         settings=cfg,
         get_current_user=_header_user_dep,
         runner=spy_runner,
-        proposal_registry=ProposalRegistry(app_key="focus", fence_tag="focus-proposal"),
+        proposal_registry=ProposalRegistry(app_key="habits", fence_tag="habits-proposal"),
         suite_prefs_db=prefs_db,
     )
 
@@ -418,7 +418,7 @@ def test_register_shell_routes_forwards_enable_push(tmp_path: Path) -> None:
     static_dir.mkdir()
     (static_dir / "index.html").write_text("<!doctype html><html><head><!-- TOOLBOX_UI_HEAD --></head><body></body></html>", encoding="utf-8")
     (static_dir / "manifest.json").write_text('{"name":"Demo","start_url":"/"}', encoding="utf-8")
-    cfg = _make_settings(tmp_path, app_key="focus", app_name="Focus Lab")
+    cfg = _make_settings(tmp_path, app_key="habits", app_name="Habits")
     app = FastAPI()
     register_shell_routes(
         app,
@@ -433,7 +433,7 @@ def test_register_shell_routes_forwards_enable_push(tmp_path: Path) -> None:
     assert "self.__TOOLBOX_SW__" in sw_resp.text
     assert '"enablePush": true' in sw_resp.text
     assert '"pushDefaultUrl": "/#tab=log"' in sw_resp.text
-    assert '"pushDefaultTitle": "Focus Lab"' in sw_resp.text
+    assert '"pushDefaultTitle": "Habits"' in sw_resp.text
 
 
 def test_point20_settings_and_copy_contract_and_route_auditor(tmp_path: Path) -> None:

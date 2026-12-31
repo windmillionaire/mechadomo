@@ -73,12 +73,12 @@ Click any app for features, bridges, and details — or run `./setup.sh catalog 
 | <img src="apps/schedule/app/static/icon.svg" width="24" height="24" alt="" /> | [**Schedule**](apps/schedule/README.md) | Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, offline PWA queue, and AI Schedule Advisor. |
 | <img src="apps/decisions/app/static/icon.svg" width="24" height="24" alt="" /> | [**Decisions**](apps/decisions/README.md) | Low-cognitive-load decision workbench with 6-step AI-led Guided mode (default) plus manual Quick (3-step) & Deep (5-step) flows, pairwise priority check, Calibration Journal, and AI Adviser. |
 
-### Health & Focus
+### Health & Habits
 
 | | App | What It Does |
 | :---: | :--- | :--- |
 | <img src="apps/health-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Health Tracker**](apps/health-tracker/README.md) | Offline-capable PWA health logger, locally regex-scrubbed digital lab PDF & consent-gated screenshot extractor, lag-aware pattern splits, N-of-1 habits & experiments, optional Web Push reminders, and 90-day doctor summaries. |
-| <img src="apps/focus-lab/app/static/icon.svg" width="24" height="24" alt="" /> | [**Focus Lab**](apps/focus-lab/README.md) | Timestamped focus/mood/energy/medication notebook with customizable button bars, 30-idea 7-day experiments & Habits deck, med-vs-no-med patterns, doctor summary, and AI Advisor sidebar. |
+| <img src="apps/habits/app/static/icon.svg" width="24" height="24" alt="" /> | [**Habits**](apps/habits/README.md) | Personal `Variable → Outcome` N-of-1 experiments (daily & per-session), Health-synced variables/outcomes, linked habits, and AI Experimental Designer. |
 
 ---
 

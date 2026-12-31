@@ -240,7 +240,7 @@ def test_sample_email_and_ticket_crypto_unit() -> None:
         verify_sample_launch_ticket(key, ticket, expected_app_key="decisions", replay_cache=cache)
 
     # Wrong app audience rejected
-    ticket2 = sign_sample_launch_ticket(key, app_key="focus", actor_email="admin@example.com")
+    ticket2 = sign_sample_launch_ticket(key, app_key="habits", actor_email="admin@example.com")
     with pytest.raises(SampleLaunchError, match="does not match"):
         verify_sample_launch_ticket(key, ticket2, expected_app_key="decisions", replay_cache=cache)
 

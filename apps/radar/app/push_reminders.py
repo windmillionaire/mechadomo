@@ -22,6 +22,7 @@ RADAR_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
         body="Check upcoming events, ticket deadlines, and closing-soon runs.",
         url="/#tab=now",
         tag="radar-daily",
+        icon="/_toolbox/ui/push-icons/radar-daily.png",
         supports_skip_if_done=False,
     ),
 )
@@ -100,6 +101,7 @@ def build_radar_test_payload(
         "title": "Radar Events & Deadlines",
         "body": body,
         "url": "/#tab=now",
+        "icon": "/_toolbox/ui/push-icons/radar-daily.png",
     }
 
 

@@ -155,7 +155,6 @@ export function updateTrendsScrubStrip(dash, dateStr) {
   }
   if (dayRec.weight_lb != null) vitalsBits.push(formatWeight(dayRec.weight_lb, prof));
   if (dayRec.active_min > 0) vitalsBits.push(`${dayRec.active_min}m active`);
-  if (dayRec.energy != null) vitalsBits.push(`Energy ${dayRec.energy}/5`);
   left.append(
     dateStrong,
     document.createTextNode(vitalsBits.length ? ` · ${vitalsBits.join(" · ")}` : " · No vitals logged"),
@@ -599,19 +598,6 @@ export function renderTrendsTab(dash) {
     highlightRange,
     scrubDate: state.scrubDate,
     onScrub: (ds) => handleChartScrub(dash, ds),
-  });
-
-  renderLineChart($("chart-checkin"), series, {
-    ariaLabel: "Daily energy ratings trend",
-    unit: "/5",
-    yMin: 1,
-    yMax: 5,
-    markers,
-    highlightRange,
-    scrubDate: state.scrubDate,
-    onScrub: (ds) => handleChartScrub(dash, ds),
-    emptyText: "Log Energy (1–5) in Check-In to chart daily trends.",
-    lines: [{ key: "energy", label: "Energy", color: "var(--ok)", width: 2.1 }],
   });
 
   // Saved weekly reviews

@@ -24,7 +24,7 @@ ALL_APP_DIRS = (
     "portfolio-planner",
     "spending-tracker",
     "health-tracker",
-    "focus-lab",
+    "habits",
     "language-lab",
     "giving-planner",
 )
@@ -105,7 +105,7 @@ def test_install_dry_run_json_and_legacy_agent_routing(
     answers_path.write_text(
         json.dumps(
             {
-                "apps": ["focus"],
+                "apps": ["habits"],
                 "hosting_mode": "local",
                 "allowlist_dir": str(al_dir),
                 "admin_emails": ["admin@example.com"],
@@ -126,9 +126,9 @@ def test_install_dry_run_json_and_legacy_agent_routing(
     assert plan["ok"] is True
     assert plan["status"] == "dry_run"
     assert plan["dry_run"] is True
-    assert plan["apps"] == ["focus"]
+    assert plan["apps"] == ["habits"]
     assert plan["service_actions"]["image_build_needed"] is False
-    assert not (root / "apps" / "focus-lab" / ".env").exists()
+    assert not (root / "apps" / "habits" / ".env").exists()
 
     # Legacy invocation without `install` subcommand: `--agent --answers ... --dry-run --json`
     rc_legacy = suite_cli.main(
@@ -139,7 +139,7 @@ def test_install_dry_run_json_and_legacy_agent_routing(
     plan2, _ = _parse_json_stdout(capsys)
     assert plan2["ok"] is True
     assert plan2["status"] == "dry_run"
-    assert plan2["apps"] == ["focus"]
+    assert plan2["apps"] == ["habits"]
 
     # Legacy `--agent --dry-run --json` auto-discovers `.setup/answers.json`
     setup_answers = root / ".setup" / "answers.json"
@@ -150,7 +150,7 @@ def test_install_dry_run_json_and_legacy_agent_routing(
     plan3, _ = _parse_json_stdout(capsys)
     assert plan3["ok"] is True
     assert plan3["status"] == "dry_run"
-    assert plan3["apps"] == ["focus"]
+    assert plan3["apps"] == ["habits"]
 
     # Verify `--port` binds vault_runner and `--no-browser` sets open_browser=False
     seen_calls: list[dict[str, Any]] = []
@@ -339,7 +339,7 @@ def test_secrets_status_start_and_default_run(
             "pid": 4242,
             "expires_at": "2026-12-26T20:15:00Z",
             "status_file": str(root / ".setup" / "vault-status.json"),
-            "apps": ["focus"],
+            "apps": ["habits"],
             "headless": False,
         }
 
@@ -349,7 +349,7 @@ def test_secrets_status_start_and_default_run(
             "secrets",
             "start",
             "--app",
-            "focus",
+            "habits",
             "--port",
             "8765",
             "--no-browser",
@@ -366,7 +366,7 @@ def test_secrets_status_start_and_default_run(
     assert started["ok"] is True
     assert started["status"] == "running"
     assert started["port"] == 8765
-    assert start_calls[0]["apps"] == ["focus"]
+    assert start_calls[0]["apps"] == ["habits"]
     assert start_calls[0]["port"] == 8765
     assert start_calls[0]["open_browser"] is False
     assert start_calls[0]["include_tiingo"] is True
@@ -383,14 +383,14 @@ def test_secrets_status_start_and_default_run(
 
     monkeypatch.setattr(suite_cli, "run_agent_secrets", _fake_run_secrets)
     rc_run = suite_cli.main(
-        ["secrets", "--app", "focus", "--port", "8766", "--no-browser", "--include-tmdb", "--include-sentry", "--json"],
+        ["secrets", "--app", "habits", "--port", "8766", "--no-browser", "--include-tmdb", "--include-sentry", "--json"],
         root_dir=root,
     )
     assert rc_run == EXIT_OK
     ran, _ = _parse_json_stdout(capsys)
     assert ran["ok"] is True
     assert ran["status"] == "ok"
-    assert run_calls[0]["apps"] == ["focus"]
+    assert run_calls[0]["apps"] == ["habits"]
     assert run_calls[0]["open_browser"] is False
     assert run_calls[0]["include_tmdb"] is True
     assert run_calls[0]["include_sentry"] is True
@@ -411,8 +411,8 @@ def test_status_and_process_ctl_subcommands(
     assert empty_out["error_code"] == "no_configured_apps"
 
     # Configure focus app locally -> real status_apps returns ok=True
-    (root / "apps" / "focus-lab" / ".env").write_text("FOCUS_PORT=19130\n", encoding="utf-8")
-    os.chmod(root / "apps" / "focus-lab" / ".env", 0o600)
+    (root / "apps" / "habits" / ".env").write_text("HABITS_PORT=19130\n", encoding="utf-8")
+    os.chmod(root / "apps" / "habits" / ".env", 0o600)
     monkeypatch.setattr("suite.process_ctl.detect_app_scope", lambda spec, **kw: "local")
     monkeypatch.setattr("suite.process_ctl.probe_local_healthz", lambda port, **kw: False)
 
@@ -421,15 +421,15 @@ def test_status_and_process_ctl_subcommands(
     st_out, _ = _parse_json_stdout(capsys)
     assert st_out["ok"] is True
     assert st_out["status"] == "ok"
-    assert st_out["apps"]["focus"]["scope"] == "local"
-    assert st_out["apps"]["focus"]["running"] is False
+    assert st_out["apps"]["habits"]["scope"] == "local"
+    assert st_out["apps"]["habits"]["running"] is False
 
     # logs focus --lines 15 --json (real logs_app on missing log file)
-    rc_lg = suite_cli.main(["logs", "focus", "--lines", "15", "--json"], root_dir=root)
+    rc_lg = suite_cli.main(["logs", "habits", "--lines", "15", "--json"], root_dir=root)
     assert rc_lg == EXIT_OK
     lg_out, _ = _parse_json_stdout(capsys)
     assert lg_out["ok"] is True
-    assert lg_out["app"] == "focus"
+    assert lg_out["app"] == "habits"
     assert lg_out["lines"] == []
 
     # Wire start, stop, restart, reload, remove
@@ -466,11 +466,11 @@ def test_status_and_process_ctl_subcommands(
     )
 
     for argv in (
-        ["start", "--app", "focus", "--json"],
-        ["stop", "--app", "focus", "--json"],
-        ["restart", "--app", "focus", "--json"],
-        ["reload", "--app", "focus", "--health-timeout", "3.5", "--json"],
-        ["remove", "--app", "focus", "--delete-data", "--json"],
+        ["start", "--app", "habits", "--json"],
+        ["stop", "--app", "habits", "--json"],
+        ["restart", "--app", "habits", "--json"],
+        ["reload", "--app", "habits", "--health-timeout", "3.5", "--json"],
+        ["remove", "--app", "habits", "--delete-data", "--json"],
     ):
         rc_op = suite_cli.main(argv, root_dir=root)
         assert rc_op == EXIT_OK
@@ -479,11 +479,11 @@ def test_status_and_process_ctl_subcommands(
         assert out_op["status"] == "ok"
 
     assert recorded == [
-        ("start", ["focus"]),
-        ("stop", ["focus"]),
-        ("restart", ["focus"]),
-        ("reload", (["focus"], 3.5)),
-        ("remove", (["focus"], True)),
+        ("start", ["habits"]),
+        ("stop", ["habits"]),
+        ("restart", ["habits"]),
+        ("reload", (["habits"], 3.5)),
+        ("remove", (["habits"], True)),
     ]
 
 
@@ -648,41 +648,41 @@ def test_users_backup_restore_update_and_subcommand_help(
     root = _make_mini_repo(tmp_path)
     al_dir = tmp_path / "allowlists"
     al_dir.mkdir()
-    (al_dir / "focus.json").write_text(
+    (al_dir / "habits.json").write_text(
         json.dumps({"admins": ["admin@example.com"], "members": []}),
         encoding="utf-8",
     )
-    focus_env = root / "apps" / "focus-lab" / ".env"
+    focus_env = root / "apps" / "habits" / ".env"
     focus_env.write_text(
-        f"ALLOWLIST_FILE={al_dir / 'focus.json'}\nADMIN_EMAILS=admin@example.com\n",
+        f"ALLOWLIST_FILE={al_dir / 'habits.json'}\nADMIN_EMAILS=admin@example.com\n",
         encoding="utf-8",
     )
     os.chmod(focus_env, 0o600)
 
     # users list / add --email / remove --email
-    rc_ul = suite_cli.main(["users", "list", "--app", "focus", "--json"], root_dir=root)
+    rc_ul = suite_cli.main(["users", "list", "--app", "habits", "--json"], root_dir=root)
     assert rc_ul == EXIT_OK
     ul, _ = _parse_json_stdout(capsys)
     assert ul["ok"] is True
-    assert ul["apps"]["focus"]["admins"] == ["admin@example.com"]
+    assert ul["apps"]["habits"]["admins"] == ["admin@example.com"]
 
     rc_ua = suite_cli.main(
-        ["users", "add", "--app", "focus", "--email", "fam@example.com", "--role", "member", "--json"],
+        ["users", "add", "--app", "habits", "--email", "fam@example.com", "--role", "member", "--json"],
         root_dir=root,
     )
     assert rc_ua == EXIT_OK
     ua, _ = _parse_json_stdout(capsys)
     assert ua["ok"] is True
-    assert ua["apps"]["focus"]["members"] == ["fam@example.com"]
+    assert ua["apps"]["habits"]["members"] == ["fam@example.com"]
 
     rc_ur = suite_cli.main(
-        ["users", "remove", "--app", "focus", "--email", "fam@example.com", "--json"],
+        ["users", "remove", "--app", "habits", "--email", "fam@example.com", "--json"],
         root_dir=root,
     )
     assert rc_ur == EXIT_OK
     ur, _ = _parse_json_stdout(capsys)
     assert ur["ok"] is True
-    assert ur["apps"]["focus"]["members"] == []
+    assert ur["apps"]["habits"]["members"] == []
 
     # backup + backup status + restore positional snapshot --dry-run --restore-overlay
     fake_home = tmp_path / "home"
@@ -690,7 +690,7 @@ def test_users_backup_restore_update_and_subcommand_help(
     monkeypatch.setenv("HOME", str(fake_home))
     bkp_dest = tmp_path / "bkp"
     rc_bkp = suite_cli.main(
-        ["backup", "--app", "focus", "--backend", "local", "--target", str(bkp_dest), "--force", "--json"],
+        ["backup", "--app", "habits", "--backend", "local", "--target", str(bkp_dest), "--force", "--json"],
         root_dir=root,
     )
     assert rc_bkp == EXIT_OK
@@ -705,13 +705,13 @@ def test_users_backup_restore_update_and_subcommand_help(
     assert bkp_st["last_backup"] is not None
 
     # Restore using positional snapshot argument with --restore-overlay --dry-run
-    run_backup(root, backend="local", target=str(bkp_dest), apps=["focus"])
+    run_backup(root, backend="local", target=str(bkp_dest), apps=["habits"])
     rc_rst = suite_cli.main(
         [
             "restore",
             str(bkp_dest),
             "--app",
-            "focus",
+            "habits",
             "--backend",
             "local",
             "--restore-overlay",
@@ -734,14 +734,14 @@ def test_users_backup_restore_update_and_subcommand_help(
         lambda r, **kw: (update_seen.append(kw) or {"ok": True, "status": "ok", "steps": [], "apps": {}}),
     )
     rc_upd = suite_cli.main(
-        ["update", "--app", "focus", "--skip-pull", "--skip-backup", "--json"],
+        ["update", "--app", "habits", "--skip-pull", "--skip-backup", "--json"],
         root_dir=root,
     )
     assert rc_upd == EXIT_OK
     upd_out, _ = _parse_json_stdout(capsys)
     assert upd_out["ok"] is True
     assert update_seen == [
-        {"apps": ["focus"], "skip_backup": True, "skip_pull": True, "restart_services": True}
+        {"apps": ["habits"], "skip_backup": True, "skip_pull": True, "restart_services": True}
     ]
 
     # Every top-level subcommand supports `--help` cleanly

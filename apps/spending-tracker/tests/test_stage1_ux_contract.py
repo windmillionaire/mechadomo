@@ -59,7 +59,7 @@ def test_derive_suite_app_url_and_allowlist_filtering(tmp_path: Path) -> None:
         json.dumps({"admins": ["alice@example.com"], "members": ["bob@example.com"]}),
         encoding="utf-8",
     )
-    (al_dir / "focus.json").write_text(
+    (al_dir / "habits.json").write_text(
         json.dumps({"admins": ["alice@example.com"], "members": []}),
         encoding="utf-8",
     )
@@ -76,11 +76,11 @@ def test_derive_suite_app_url_and_allowlist_filtering(tmp_path: Path) -> None:
     )
     assert alice_suite["is_admin"] is True
     assert alice_suite["wake_origin"] == "https://wake.example.com"
-    assert [a["key"] for a in alice_suite["suite_apps"]] == ["portfolio", "spending", "focus"]
+    assert [a["key"] for a in alice_suite["suite_apps"]] == ["portfolio", "spending", "habits"]
     assert [a["url"] for a in alice_suite["suite_apps"]] == [
         "https://portfolio.example.com",
         "https://spending.example.com",
-        "https://focus.example.com",
+        "https://habits.example.com",
     ]
     assert [a["current"] for a in alice_suite["suite_apps"]] == [False, True, False]
 
@@ -96,7 +96,7 @@ def test_derive_suite_app_url_and_allowlist_filtering(tmp_path: Path) -> None:
     assert [a["url"] for a in domain_no_wake["suite_apps"]] == [
         "https://portfolio.example.org",
         "https://spending.example.org",
-        "https://focus.example.org",
+        "https://habits.example.org",
     ]
 
     # Local mode (no wake_origin, no base_domain): resolves loopback ports

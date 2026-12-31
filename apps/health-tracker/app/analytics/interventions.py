@@ -107,19 +107,6 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             "no_label": "Earlier dinner nights",
             "min_effect": 0.2,
         },
-        {
-            "id": "sleep_energy",
-            "factor": "7+ Hours Sleep",
-            "outcome_key": "energy",
-            "outcome_label": "Daily Energy",
-            "unit": "/5",
-            "lag": 0,
-            "good_dir": "higher",
-            "predicate": lambda d: d["sleep_hours"] is not None and d["sleep_hours"] >= 7.0,
-            "yes_label": "Days w/ 7+ hr sleep",
-            "no_label": "Days w/ <7 hr sleep",
-            "min_effect": 0.35,
-        },
     ]
 
     results: list[dict[str, Any]] = []
@@ -135,9 +122,6 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
                 continue
             val = tgt.get(spec["outcome_key"])
             if val is None:
-                continue
-            # Special guard for sleep_energy so days without sleep data aren't placed in "<7 hr"
-            if spec["id"] == "sleep_energy" and src.get("sleep_hours") is None:
                 continue
             if spec["predicate"](src):
                 yes_vals.append(float(val))

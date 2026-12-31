@@ -246,7 +246,7 @@ def test_allowlist_file_live_reload_role_update_and_fallback(tmp_path: Path) -> 
 
 def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> None:
     assert derive_suite_app_url("https://wake.example.com", "study") == "https://study.example.com"
-    assert derive_suite_app_url("https://wake.example.com/", "focus") == "https://focus.example.com"
+    assert derive_suite_app_url("https://wake.example.com/", "habits") == "https://habits.example.com"
     assert derive_suite_app_url("https://example.com", "study") == ""
     assert derive_suite_app_url("", "study") == ""
 
@@ -257,7 +257,7 @@ def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> No
         json.dumps({"admins": ["admin@example.com"], "members": ["student@example.com"]}),
         encoding="utf-8",
     )
-    (allow_dir / "focus.json").write_text(
+    (allow_dir / "habits.json").write_text(
         json.dumps({"admins": ["admin@example.com"], "members": []}),
         encoding="utf-8",
     )
@@ -277,7 +277,7 @@ def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> No
         wake_origin="https://wake.example.com",
         current_app_key="study",
     )
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "travel", "habits"]
     assert admin_suite["is_admin"] is True
     assert admin_suite["wake_origin"] == "https://wake.example.com"
     assert [a["current"] for a in admin_suite["suite_apps"]] == [True, False, False]
@@ -308,7 +308,7 @@ def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> No
     student = db.upsert_user(email="student@example.com", name="Student", role="member")
 
     me_admin = client.get("/api/me", cookies=auth_cookie(settings, admin)).json()
-    assert [a["key"] for a in me_admin["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in me_admin["suite_apps"]] == ["study", "travel", "habits"]
     assert me_admin["suite"]["is_admin"] is True
     assert me_admin["wake_origin"] == "https://wake.example.com"
     assert me_admin["has_wake_hub"] is True
@@ -326,7 +326,7 @@ def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> No
     assert '"hasWakeHub": false' in no_wake_idx.text
     assert '"baseDomain": "family.example.org"' in no_wake_idx.text
     me_no_wake = no_wake_client.get("/api/me", cookies=auth_cookie(no_wake_settings, admin)).json()
-    assert [a["key"] for a in me_no_wake["suite_apps"]] == ["study", "travel", "focus"]
+    assert [a["key"] for a in me_no_wake["suite_apps"]] == ["study", "travel", "habits"]
     assert me_no_wake["suite_apps"][0]["url"] == "https://study.family.example.org"
     assert me_no_wake["wake_origin"] == ""
     assert me_no_wake["has_wake_hub"] is False

@@ -40,13 +40,13 @@ All drop-in hooks live inside gitignored `data/`, are auto-backed up via `data/c
 ### 2. Structured WAL-Safe DB Config (`./setup.sh customize apply-config`)
 Apply non-secret JSON configuration directly through an app's own WAL-safe `db.py` (supports `--dry-run` and rejects secret-like keys):
 ```bash
-./setup.sh customize apply-config --app <spending|health|focus|giving> config.json --email user@example.com --dry-run --json
-./setup.sh customize apply-config --app <spending|health|focus|giving> config.json --email user@example.com --json
+./setup.sh customize apply-config --app <spending|health|habits|giving> config.json --email user@example.com --dry-run --json
+./setup.sh customize apply-config --app <spending|health|habits|giving> config.json --email user@example.com --json
 ```
 Supported sections:
 - `spending`: `settings` (e.g., `llc_label`), `categories`, `rules`, `user_email`
 - `health`: `profile`, `habits`, `meds`, `interventions`, `protocols`, `user_email`
-- `focus`: `profile`, `tags`, `medications`, `ideas` / `custom_ideas`, `user_email`
+- `habits`: `profile`, `tags`, `medications`, `ideas` / `custom_ideas`, `user_email`
 - `giving`: `settings`, `causes`, `user_email`
 
 ### 3. AI Prompt Overrides, Workspace Notes & Personal External Connectors

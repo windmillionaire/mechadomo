@@ -125,6 +125,7 @@ class PushReminderSlot:
     body: str = ""
     url: str = "/"
     tag: str = ""
+    icon: str = ""
     supports_skip_if_done: bool = True
     days_of_week: tuple[int, ...] | None = None
 
@@ -247,6 +248,8 @@ def build_reminder_rules(
             "skip_if_done": bool(skip_if_done and spec.supports_skip_if_done),
             "done_slot": sid,
         }
+        if spec.icon.strip():
+            rule["icon"] = spec.icon.strip()[:260]
         if spec.days_of_week:
             rule["days_of_week"] = list(spec.days_of_week)
         rules.append(rule)
@@ -498,6 +501,7 @@ class WorkerPushClient:
         body: str | None = None,
         url: str = "/",
         tag: str = "",
+        icon: str = "",
     ) -> dict[str, Any]:
         self._require_configured()
         seed = self._resolve_seed(user_id=user_id, user_key_seed=user_key_seed)
@@ -524,6 +528,8 @@ class WorkerPushClient:
             payload["sub_id"] = sub_id
         if tag.strip():
             payload["tag"] = tag.strip()[:64]
+        if icon.strip():
+            payload["icon"] = icon.strip()[:260]
         try:
             resp = requests.post(endpoint, headers=self._headers(), json=payload, timeout=10.0)
         except requests.RequestException as exc:
@@ -1057,6 +1063,7 @@ def _call_send_test(
     title: str,
     body: str,
     url: str,
+    icon: str = "",
 ) -> dict[str, Any]:
     fn = push_client.send_test
     sig = inspect.signature(fn)
@@ -1073,6 +1080,8 @@ def _call_send_test(
         kwargs["user_key_seed"] = owner_key
     if "url" in params or has_var_kw:
         kwargs["url"] = url
+    if icon and ("icon" in params or has_var_kw):
+        kwargs["icon"] = icon
     return fn(**kwargs)
 
 
@@ -1439,6 +1448,7 @@ def register_push_routes(
             else "Push notifications are active on this device."
         )
         default_url = slot_tuple[0].url if slot_tuple and slot_tuple[0].url else "/"
+        default_icon = slot_tuple[0].icon if slot_tuple and slot_tuple[0].icon else ""
 
         if build_test_payload is not None:
             custom = _invoke_cb(
@@ -1448,10 +1458,11 @@ def register_push_routes(
                 title = str(custom.get("title") or default_title)
                 body = str(custom.get("body") or default_body)
                 url = str(custom.get("url") or default_url)
+                icon = str(custom.get("icon") or default_icon)
             else:
-                title, body, url = default_title, default_body, default_url
+                title, body, url, icon = default_title, default_body, default_url, default_icon
         else:
-            title, body, url = default_title, default_body, default_url
+            title, body, url, icon = default_title, default_body, default_url, default_icon
 
         try:
             res = _call_send_test(
@@ -1461,6 +1472,7 @@ def register_push_routes(
                 title=title,
                 body=body,
                 url=url,
+                icon=icon,
             )
         except PushClientError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

@@ -43,11 +43,10 @@ def compute_routine_and_nudges(
         "sleep_days": _cnt(lambda r: r.get("sleep_hours") is not None),
         "meal_days": _cnt(lambda r: (r.get("meal_count") or 0) > 0),
         "activity_days": _cnt(lambda r: (r.get("active_min") or 0) > 0),
-        "checkin_days": _cnt(lambda r: r.get("energy") is not None),
     }
 
     today_entries = [e for e in entries if str(e.get("local_date") or "")[:10] == today_str]
-    today_vitals = [v for v in vitals if str(v.get("local_date") or "")[:10] == today_str]
+    today_vitals = [v for v in vitals if str(v.get("local_date") or "")[:10] == today_str and v.get("vital_type") != "checkin"]
 
     has_bp_am = today_rec.get("bp_sys_am") is not None
     has_bp_pm = today_rec.get("bp_sys_pm") is not None
@@ -59,8 +58,6 @@ def compute_routine_and_nudges(
         and (e.get("meal_slot") == "dinner" or _hour_of(str(e.get("occurred_at") or "")) >= 17)
         for e in today_entries
     )
-    checkin_complete = today_rec.get("energy") is not None
-    checkin_any = today_rec.get("energy") is not None
 
     due_med_stacks = [
         st
@@ -105,7 +102,6 @@ def compute_routine_and_nudges(
         "weight_lb": today_rec.get("weight_lb"),
         "has_sleep": has_sleep,
         "sleep_hours": today_rec.get("sleep_hours"),
-        "energy": today_rec.get("energy"),
         "meal_count": int(today_rec.get("meal_count") or 0),
         "kcal_est": int(round(today_rec.get("kcal_est") or 0)),
         "protein_g": round(float(today_rec.get("protein_g") or 0), 1),
@@ -117,8 +113,8 @@ def compute_routine_and_nudges(
         "caffeine_mg": int(today_rec.get("caffeine_mg") or 0),
         "std_drinks": float(today_rec.get("std_drinks") or 0),
         "meds_taken": meds_taken_today,
-        "checkin_complete": checkin_complete,
-        "checkin_any": checkin_any,
+        "checkin_complete": evening_checkin_completed,
+        "checkin_any": evening_checkin_completed,
         "entries_logged": [
             {
                 "id": e.get("id") or "",
@@ -139,9 +135,6 @@ def compute_routine_and_nudges(
                 "systolic": v.get("systolic"),
                 "diastolic": v.get("diastolic"),
                 "sleep_hours": v.get("sleep_hours"),
-                "energy": v.get("energy"),
-                "mood": v.get("mood"),
-                "stress": v.get("stress"),
             }
             for v in today_vitals[:20]
         ],
@@ -381,12 +374,7 @@ def build_evening_push_rundown(dashboard: dict[str, Any]) -> str:
     if int(rb.get("bp_pm_days") or 0) >= 3 and not ts.get("has_bp_pm"):
         asks.append("evening BP")
 
-    needs_energy = ts.get("energy") is None
-    if needs_energy and asks:
-        question = f"Any {' / '.join(asks[:2])}? How was your energy (1–5)?"
-    elif needs_energy:
-        question = "How was your energy today (1–5)? Tap to wrap up."
-    elif asks:
+    if asks:
         question = f"Still open: {', '.join(asks[:2])}. Tap to wrap up."
     else:
         question = "Tap for your full rundown & evening wrap-up."

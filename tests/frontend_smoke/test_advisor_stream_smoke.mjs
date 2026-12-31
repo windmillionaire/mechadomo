@@ -50,7 +50,7 @@ function createControllableSseResponse() {
 
 const ADVISOR_APPS = [
   { key: "decisions", fenceTag: "decisions-proposal", prefix: "/api/advisor" },
-  { key: "focus", fenceTag: "focus-proposal", prefix: "/api/advisor" },
+  { key: "habits", fenceTag: "habits-proposal", prefix: "/api/advisor" },
   { key: "giving", fenceTag: "giving-proposal", prefix: "/api/advisor" },
   { key: "health", fenceTag: "health-proposal", prefix: "/api/advisor" },
   { key: "language", fenceTag: "language-proposal", prefix: "/api/tutor" },

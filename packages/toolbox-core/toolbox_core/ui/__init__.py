@@ -69,6 +69,55 @@ _CORE_SW_UI_ASSETS: tuple[str, ...] = (
     "sw-runtime.js",
 )
 
+# Per-app Option A (soft-tinted Editorial Jewel) Android Web Push largeIcon glyphs.
+_APP_PUSH_RULE_ICONS: dict[str, dict[str, str]] = {
+    "health": {
+        "morning": "push-icons/health-morning.png",
+        "evening": "push-icons/health-evening.png",
+        "medication": "push-icons/health-medication.png",
+        "default": "push-icons/health-default.png",
+    },
+    "habits": {
+        "morning": "push-icons/habits-morning.png",
+        "evening": "push-icons/habits-evening.png",
+        "checkin": "push-icons/habits-evening.png",
+        "medication": "push-icons/habits-medication.png",
+        "habit": "push-icons/habits-habit.png",
+        "experiment": "push-icons/habits-experiment.png",
+        "default": "push-icons/habits-default.png",
+    },
+    "decisions": {
+        "revisit": "push-icons/decisions-revisit.png",
+        "default": "push-icons/decisions-default.png",
+    },
+    "radar": {
+        "daily": "push-icons/radar-daily.png",
+        "default": "push-icons/radar-default.png",
+    },
+}
+_FALLBACK_PUSH_ICON_REL = "push-icons/default-bell.png"
+
+
+def push_icon_asset_path(
+    app_key: str,
+    kind: str = "default",
+    *,
+    prefix: str = "/_toolbox/ui",
+) -> str:
+    """Return a stable unversioned ``/_toolbox/ui/push-icons/*.png`` path for Worker push payloads.
+
+    ``sw-runtime.js`` automatically upgrades this path to the current versioned ``SHELL_CACHE`` URL
+    so push notification glyphs load offline even while the origin VM is asleep.
+    """
+    clean_prefix = _normalize_prefix(prefix)
+    clean_key = re.sub(r"[^a-z0-9-]+", "-", str(app_key or "").strip().lower()).strip("-")
+    clean_kind = str(kind or "default").strip().lower() or "default"
+    app_map = _APP_PUSH_RULE_ICONS.get(clean_key, {})
+    rel = app_map.get(clean_kind) or app_map.get("default") or _FALLBACK_PUSH_ICON_REL
+    if not (UI_STATIC_DIR / rel).is_file():
+        rel = _FALLBACK_PUSH_ICON_REL
+    return f"{clean_prefix}/{rel}"
+
 # Curated WCAG-verified Editorial Jewel foreground inks matching catalog.json apps.
 _CURATED_APP_ACCENTS: dict[str, dict[str, str]] = {
     "study": {
@@ -111,8 +160,8 @@ _CURATED_APP_ACCENTS: dict[str, dict[str, str]] = {
         "fg_light": "#ffffff",
         "fg_dark": "#062421",
     },
-    "focus": {
-        "name": "Focus Lab",
+    "habits": {
+        "name": "Habits",
         "hue": "Indigo",
         "light": "#4a3b96",
         "dark": "#a89cf2",
@@ -1014,6 +1063,8 @@ def sw_response(
     push_default_title: str = "",
     push_default_url: str = "/",
     push_default_badge: str = "/icon.svg",
+    push_default_icon: str = "",
+    push_rule_icons: Mapping[str, str] | None = None,
 ) -> Response:
     """Generate a Wake-Portal-aware ``/sw.js`` Response with automatic cache invalidation.
 
@@ -1058,9 +1109,13 @@ def sw_response(
         digest_payload["offline_header"] = offline_header
     if extra_keep_caches:
         digest_payload["extra_keep_caches"] = extra_keep_caches
+    base = f"{clean_prefix}/v/{ui_hash}"
     resolved_push_title = ""
     resolved_push_url = "/"
     resolved_push_badge = "/icon.svg"
+    resolved_push_icon = ""
+    resolved_push_rule_icons: dict[str, str] = {}
+    push_precache_icons: list[str] = []
     if enable_push:
         accent_meta = get_app_accent(clean_key)
         resolved_push_title = (
@@ -1070,18 +1125,52 @@ def sw_response(
         )
         resolved_push_url = str(push_default_url or "/").strip() or "/"
         resolved_push_badge = str(push_default_badge or "/icon.svg").strip() or "/icon.svg"
+
+        app_icon_map = _APP_PUSH_RULE_ICONS.get(clean_key, {})
+        explicit_default_icon = str(push_default_icon or "").strip()
+        if explicit_default_icon:
+            resolved_push_icon = explicit_default_icon
+        else:
+            default_rel = app_icon_map.get("default") or _FALLBACK_PUSH_ICON_REL
+            if not (UI_STATIC_DIR / default_rel).is_file():
+                default_rel = _FALLBACK_PUSH_ICON_REL
+            if (UI_STATIC_DIR / default_rel).is_file():
+                resolved_push_icon = f"{base}/{default_rel}"
+
+        for rule_name, rel_path in app_icon_map.items():
+            if rule_name == "default":
+                continue
+            if (UI_STATIC_DIR / rel_path).is_file():
+                resolved_push_rule_icons[rule_name] = f"{base}/{rel_path}"
+        if push_rule_icons:
+            for rule_name, icon_url in push_rule_icons.items():
+                clean_rule = str(rule_name or "").strip().lower()
+                clean_icon = str(icon_url or "").strip()
+                if clean_rule and clean_icon:
+                    resolved_push_rule_icons[clean_rule] = clean_icon
+
+        for candidate in (resolved_push_icon, *resolved_push_rule_icons.values()):
+            if candidate and candidate not in push_precache_icons:
+                push_precache_icons.append(candidate)
+
         digest_payload["enable_push"] = True
         digest_payload["push_default_title"] = resolved_push_title
         digest_payload["push_default_url"] = resolved_push_url
         digest_payload["push_default_badge"] = resolved_push_badge
+        if resolved_push_icon:
+            digest_payload["push_default_icon"] = resolved_push_icon
+        if resolved_push_rule_icons:
+            digest_payload["push_rule_icons"] = resolved_push_rule_icons
 
     digest_input = json.dumps(digest_payload, sort_keys=True).encode()
     shell_digest = hashlib.sha256(digest_input).hexdigest()[:12]
     shell_cache = f"{clean_key}-shell-{shell_digest}"
     data_cache = f"{clean_key}-data-v1"
 
-    base = f"{clean_prefix}/v/{ui_hash}"
     ui_assets = [f"{base}/{fname}" for fname in _CORE_SW_UI_ASSETS]
+    for icon_asset in push_precache_icons:
+        if icon_asset not in ui_assets:
+            ui_assets.append(icon_asset)
     runtime_url = f"{base}/sw-runtime.js"
 
     sw_config: dict[str, Any] = {
@@ -1107,6 +1196,10 @@ def sw_response(
         sw_config["pushDefaultTitle"] = resolved_push_title
         sw_config["pushDefaultUrl"] = resolved_push_url
         sw_config["pushDefaultBadge"] = resolved_push_badge
+        if resolved_push_icon:
+            sw_config["pushDefaultIcon"] = resolved_push_icon
+        if resolved_push_rule_icons:
+            sw_config["pushRuleIcons"] = resolved_push_rule_icons
 
     lines = [
         f"/* Generated by toolbox_core.ui.sw_response for {clean_key} (ui={ui_hash}) */",
@@ -1166,6 +1259,7 @@ __all__ = [
     "manifest_response",
     "mount_app_static",
     "mount_toolbox_ui",
+    "push_icon_asset_path",
     "rewrite_static_asset_attrs",
     "sw_response",
     "toolbox_modulepreload_tags",

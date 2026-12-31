@@ -1,5 +1,5 @@
 // Multi-app Web Push subscription registry & cron scheduler for Personal Toolbox apps
-// Works seamlessly across health, focus, and any future Toolbox app even while the VM sleeps.
+// Works seamlessly across health, habits, and any future Toolbox app even while the VM sleeps.
 
 import type { WebPushSendResult } from "./webpush.ts";
 import { base64UrlDecode, sendWebPush } from "./webpush.ts";

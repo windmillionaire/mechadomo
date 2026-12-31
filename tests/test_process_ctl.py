@@ -41,7 +41,7 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "portfolio-planner",
         "spending-tracker",
         "health-tracker",
-        "focus-lab",
+        "habits",
         "language-lab",
         "giving-planner",
     ):
@@ -104,14 +104,14 @@ def test_local_start_status_logs_restart_reload_stop_lifecycle(tmp_path: Path) -
     empty_sd = tmp_path / "empty_sd"
     empty_sd.mkdir()
     port = _free_port()
-    _install_fake_local_health_app(root, "focus-lab", "FOCUS_PORT", port)
+    _install_fake_local_health_app(root, "habits", "HABITS_PORT", port)
 
     try:
-        start_res = start_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        start_res = start_apps(root, ["habits"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
         assert start_res["ok"] is True
-        pid1 = start_res["apps"]["focus"]["pid"]
+        pid1 = start_res["apps"]["habits"]["pid"]
         assert isinstance(pid1, int) and pid1 > 0
-        pid_file = root / ".setup" / "pids" / "focus.pid"
+        pid_file = root / ".setup" / "pids" / "habits.pid"
         record = json.loads(pid_file.read_text())
         assert record["pid"] == pid1 and record["start"]
         assert record["command"][-2:] == ["-m", "app.run_server"]
@@ -122,36 +122,36 @@ def test_local_start_status_logs_restart_reload_stop_lifecycle(tmp_path: Path) -
         # Reload verifies healthz polling succeeds on the effective port and swaps PID
         reload_res = reload_apps(
             root,
-            ["focus"],
+            ["habits"],
             health_timeout=5.0,
             user_systemd_dir=empty_sd,
             system_systemd_dir=empty_sd,
         )
         assert reload_res["ok"] is True
-        assert reload_res["apps"]["focus"]["restarted"] is True
-        assert reload_res["apps"]["focus"]["healthy"] is True
-        assert reload_res["apps"]["focus"]["ports"] == {port: True}
-        pid2 = reload_res["apps"]["focus"]["pid"]
+        assert reload_res["apps"]["habits"]["restarted"] is True
+        assert reload_res["apps"]["habits"]["healthy"] is True
+        assert reload_res["apps"]["habits"]["ports"] == {port: True}
+        pid2 = reload_res["apps"]["habits"]["pid"]
         assert pid2 != pid1
 
-        st = status_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        st = status_apps(root, ["habits"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
         assert st["ok"] is True
-        assert st["apps"]["focus"]["scope"] == "local"
-        assert st["apps"]["focus"]["running"] is True
-        assert st["apps"]["focus"]["healthy"] is True
+        assert st["apps"]["habits"]["scope"] == "local"
+        assert st["apps"]["habits"]["running"] is True
+        assert st["apps"]["habits"]["healthy"] is True
 
-        lg = logs_app(root, "focus", lines=20, user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        lg = logs_app(root, "habits", lines=20, user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
         assert lg["ok"] is True
         assert lg["scope"] == "local"
         assert "BOOTING_TEST_SERVER" in lg["text"]
 
-        re_res = restart_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        re_res = restart_apps(root, ["habits"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
         assert re_res["ok"] is True
-        assert re_res["apps"]["focus"]["pid"] != pid2
+        assert re_res["apps"]["habits"]["pid"] != pid2
     finally:
-        stop_res = stop_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        stop_res = stop_apps(root, ["habits"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
         assert stop_res["ok"] is True
-        assert not (root / ".setup" / "pids" / "focus.pid").exists()
+        assert not (root / ".setup" / "pids" / "habits.pid").exists()
 
 
 def test_reload_apps_blocks_broken_custom_hook_and_retries_healthz(
@@ -228,9 +228,9 @@ def test_user_and_system_scope_dispatch(tmp_path: Path, monkeypatch: Any) -> Non
     user_sd.mkdir()
     sys_sd.mkdir()
     (user_sd / "study-studio.service").write_text("[Unit]\n", encoding="utf-8")
-    (sys_sd / "focus.service").write_text("[Unit]\n", encoding="utf-8")
+    (sys_sd / "habits.service").write_text("[Unit]\n", encoding="utf-8")
     (root / "apps" / "study-studio" / ".env").write_text("STUDIO_PORT=8080\n", encoding="utf-8")
-    (root / "apps" / "focus-lab" / ".env").write_text("FOCUS_PORT=8130\n", encoding="utf-8")
+    (root / "apps" / "habits" / ".env").write_text("HABITS_PORT=8130\n", encoding="utf-8")
 
     cmds: list[list[str]] = []
 
@@ -254,10 +254,10 @@ def test_user_and_system_scope_dispatch(tmp_path: Path, monkeypatch: Any) -> Non
     assert ["journalctl", "--user", "-u", "study-studio.service", "-n", "10", "--no-pager"] in cmds
 
     # System scope returns needs_action when sudo -n fails
-    st_sys = start_apps(root, ["focus"], user_systemd_dir=user_sd, system_systemd_dir=sys_sd)
+    st_sys = start_apps(root, ["habits"], user_systemd_dir=user_sd, system_systemd_dir=sys_sd)
     assert st_sys["ok"] is False
     assert st_sys["status"] == "needs_action"
-    assert st_sys["apps"]["focus"]["command"] == "sudo systemctl start focus.service"
+    assert st_sys["apps"]["habits"]["command"] == "sudo systemctl start habits.service"
 
 
 def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
@@ -438,14 +438,14 @@ def test_remove_apps_system_scope_emits_apply_step_when_sudo_needed(
     sys_sd = tmp_path / "sys_sd"
     user_sd.mkdir()
     sys_sd.mkdir()
-    (sys_sd / "focus.service").write_text("[Unit]\n", encoding="utf-8")
-    (root / "apps" / "focus-lab" / ".env").write_text("FOCUS_PORT=8130\n", encoding="utf-8")
+    (sys_sd / "habits.service").write_text("[Unit]\n", encoding="utf-8")
+    (root / "apps" / "habits" / ".env").write_text("HABITS_PORT=8130\n", encoding="utf-8")
 
     monkeypatch.setattr(pc, "_run_cmd", lambda cmd, timeout=15.0: (1, "", "sudo: password required"))
 
     res = remove_apps(
         root,
-        ["focus"],
+        ["habits"],
         delete_data=False,
         user_systemd_dir=user_sd,
         system_systemd_dir=sys_sd,
@@ -453,10 +453,10 @@ def test_remove_apps_system_scope_emits_apply_step_when_sudo_needed(
     assert res["ok"] is False
     assert res["status"] == "needs_action"
     assert len(res["apply_steps"]) == 1
-    assert "sudo systemctl disable --now focus.service" in res["apply_steps"][0]
+    assert "sudo systemctl disable --now habits.service" in res["apply_steps"][0]
     assert "sudo systemctl daemon-reload" in res["apply_steps"][0]
     assert not res["removed_apps"] and not res["generated_ops"]
-    assert (root / "apps" / "focus-lab" / ".env").is_file()
+    assert (root / "apps" / "habits" / ".env").is_file()
 
 
 @pytest.mark.parametrize("scope", ["local", "user", "system"])
@@ -504,7 +504,7 @@ def test_remove_preserves_app_when_service_stop_fails(
 
 
 def test_disable_waits_for_inactive_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "focus.service"
+    path = tmp_path / "habits.service"
     path.write_text("[Unit]")
     monkeypatch.setattr(pc, "_run_cmd", lambda cmd: (0, "active", ""))
     assert not pc._disable_service("user", path.name, path)["ok"]
@@ -516,7 +516,7 @@ def test_reused_pid_is_never_signaled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
 ) -> None:
     root = _make_mini_toolbox(tmp_path / "repo")
-    spec = pc.load_catalog(root).get("focus")
+    spec = pc.load_catalog(root).get("habits")
     path = pc._pid_file(root, spec.key)
     path.parent.mkdir(parents=True)
     if legacy:
@@ -533,7 +533,7 @@ def test_reused_pid_is_never_signaled(
 
 def test_stop_keeps_pid_file_for_surviving_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _make_mini_toolbox(tmp_path / "repo")
-    spec = pc.load_catalog(root).get("focus")
+    spec = pc.load_catalog(root).get("habits")
     path = pc._pid_file(root, spec.key)
     path.parent.mkdir(parents=True)
     pc._record_pid(path, 1234, "active", pc._local_command(root, spec))

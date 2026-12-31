@@ -624,9 +624,6 @@ export function parseInterventionQuickFill(rawText) {
     if (/\bdiastolic\b/.test(t)) return "bp_diastolic";
     if (/\b(bp|blood\s+pressure|systolic|hypertension)\b/.test(t)) return "bp_systolic";
     if (/\b(weight|lbs?|kg|body\s+fat)\b/.test(t)) return "weight_lb";
-    if (/\b(energy|fatigue|slump)\b/.test(t)) return "energy";
-    if (/\b(mood|focus|clarity)\b/.test(t)) return "mood";
-    if (/\b(stress|cortisol|anxiety)\b/.test(t)) return "stress";
     if (/\b(active|steps|cardio|fitness|activity)\b/.test(t)) return "active_min";
     return "";
   };

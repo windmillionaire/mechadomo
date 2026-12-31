@@ -29,11 +29,11 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, Any]] = {
         "tagline": "Guided decision workbench with pairwise ranking and calibration log",
         "sample_workspace": True,
     },
-    "focus": {
-        "name": "Focus Lab",
+    "habits": {
+        "name": "Habits",
         "accent_light": "#4a3b96",
         "accent_dark": "#a89cf2",
-        "tagline": "Timestamped focus/mood/energy/meds notebook and AI Coach",
+        "tagline": "Quick daily tracking, N-of-1 experiments, and personal habits",
         "sample_workspace": True,
     },
     "giving": {

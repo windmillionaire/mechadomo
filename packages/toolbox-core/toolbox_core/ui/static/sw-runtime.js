@@ -62,6 +62,8 @@
         pushDefaultTitle: "",
         pushDefaultUrl: "/",
         pushDefaultBadge: "/icon.svg",
+        pushDefaultIcon: "",
+        pushRuleIcons: null,
         pushDefaultTag: "",
         extraFetchHandler: null,
         onPushSubscriptionChange: null,
@@ -130,6 +132,55 @@
     });
 
     if (cfg.enablePush === true) {
+      const ruleIcons =
+        cfg.pushRuleIcons && typeof cfg.pushRuleIcons === "object" ? cfg.pushRuleIcons : {};
+      const precachedByBasename = {};
+      const registerPrecachedIcon = function registerPrecachedIcon(url) {
+        const clean = String(url || "").trim();
+        if (!clean) return;
+        const slashIdx = clean.lastIndexOf("/");
+        const baseName = slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean;
+        if (baseName) precachedByBasename[baseName] = clean;
+      };
+      registerPrecachedIcon(cfg.pushDefaultIcon);
+      Object.keys(ruleIcons).forEach(function regKey(k) {
+        registerPrecachedIcon(ruleIcons[k]);
+      });
+
+      const resolvePushIcon = function resolvePushIcon(data) {
+        const explicitRaw = String(data.icon || "").trim();
+        if (explicitRaw) {
+          const lowerExplicit = explicitRaw.toLowerCase();
+          if (ruleIcons[lowerExplicit]) {
+            return String(ruleIcons[lowerExplicit]);
+          }
+          const slashIdx = explicitRaw.lastIndexOf("/");
+          const baseName = slashIdx >= 0 ? explicitRaw.slice(slashIdx + 1) : explicitRaw;
+          if (baseName && precachedByBasename[baseName]) {
+            return precachedByBasename[baseName];
+          }
+          return explicitRaw;
+        }
+        const ruleId = String(data.rule_id || "").trim().toLowerCase();
+        if (ruleId && ruleId !== "test" && ruleIcons[ruleId]) {
+          return String(ruleIcons[ruleId]);
+        }
+        const tag = String(data.tag || "").trim().toLowerCase();
+        if (tag) {
+          const tokens = tag.split(/[^a-z0-9]+/);
+          for (let i = 0; i < tokens.length; i += 1) {
+            const tok = tokens[i];
+            if (tok && ruleIcons[tok]) {
+              return String(ruleIcons[tok]);
+            }
+          }
+        }
+        if (ruleId && ruleIcons[ruleId]) {
+          return String(ruleIcons[ruleId]);
+        }
+        return String(cfg.pushDefaultIcon || "").trim();
+      };
+
       globalScope.addEventListener("push", function onPush(/** @type {PushEvent} */ event) {
         const defaultTitle = String(cfg.pushDefaultTitle || cfg.appKey || "Mechadomo");
         const defaultUrl = String(cfg.pushDefaultUrl || "/");
@@ -145,6 +196,7 @@
           tag: defaultTag,
           badge: defaultBadge,
           rule_id: "",
+          icon: "",
         };
 
         if (event && event.data) {
@@ -173,8 +225,9 @@
             rule_id: String(data.rule_id || ""),
           },
         };
-        if (data.icon) {
-          options.icon = String(data.icon);
+        const resolvedIcon = resolvePushIcon(data);
+        if (resolvedIcon) {
+          options.icon = resolvedIcon;
         }
 
         event.waitUntil(

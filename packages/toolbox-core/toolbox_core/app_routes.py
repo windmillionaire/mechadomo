@@ -350,6 +350,8 @@ def register_shell_routes(
     push_default_title: str = "",
     push_default_url: str = "/",
     push_default_badge: str = "/icon.svg",
+    push_default_icon: str = "",
+    push_rule_icons: Mapping[str, str] | None = None,
 ) -> Callable[[str], str]:
     """Mount shared UI chassis, content-hashed static files, ``/healthz``, ``/``, ``/manifest.json``, and ``/sw.js``.
 
@@ -451,6 +453,10 @@ def register_shell_routes(
             sw_kwargs["push_default_url"] = push_default_url
         if "push_default_badge" in sw_params:
             sw_kwargs["push_default_badge"] = push_default_badge
+        if "push_default_icon" in sw_params and push_default_icon:
+            sw_kwargs["push_default_icon"] = push_default_icon
+        if "push_rule_icons" in sw_params and push_rule_icons:
+            sw_kwargs["push_rule_icons"] = push_rule_icons
         return sw_response(settings.app_key, **sw_kwargs)
 
     return static_url

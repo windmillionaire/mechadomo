@@ -234,11 +234,11 @@
       "customization_hooks": ["daily_habits_and_metrics"],
       "sample_workspace": true
     },
-    "focus": {
+    "habits": {
       "name": "Habits",
       "tagline": "Quick daily tracking, N-of-1 experiments, and personal habits",
       "category": "wellbeing",
-      "path": "apps/focus-lab",
+      "path": "apps/habits",
       "group": "advisor",
       "accent": {
         "name": "Indigo",
@@ -249,18 +249,18 @@
         "main": 8130
       },
       "subdomains": {
-        "main": "focus"
+        "main": "habits"
       },
-      "env_prefix": "FOCUS",
-      "origin_env": "FOCUS_ORIGIN",
-      "port_env": "FOCUS_PORT",
+      "env_prefix": "HABITS",
+      "origin_env": "HABITS_ORIGIN",
+      "port_env": "HABITS_PORT",
       "run_module": "app.run_server",
-      "service_name": "focus",
-      "runtime_dir": "focus",
-      "activity_env": "FOCUS_ACTIVITY_FILE",
-      "dev_bypass_env": "FOCUS_DEV_BYPASS_EMAIL",
-      "agent_image_env": "FOCUS_AGENT_IMAGE",
-      "sandbox_network_env": "FOCUS_SANDBOX_NETWORK",
+      "service_name": "habits",
+      "runtime_dir": "habits",
+      "activity_env": "HABITS_ACTIVITY_FILE",
+      "dev_bypass_env": "HABITS_DEV_BYPASS_EMAIL",
+      "agent_image_env": "HABITS_AGENT_IMAGE",
+      "sandbox_network_env": "HABITS_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": ["PUSH_API_TOKEN"],
       "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
@@ -272,7 +272,7 @@
         }
       ],
       "backup": {
-        "sqlite_db": "data/focus.db",
+        "sqlite_db": "data/habits.db",
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },

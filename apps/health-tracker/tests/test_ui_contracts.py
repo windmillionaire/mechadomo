@@ -226,10 +226,10 @@ def test_h1_to_h7_static_contract_and_ui_wiring() -> None:
         'id="daily-guardrails"',
         'id="bp-chart-mode"',
         'id="sleep-chart-mode"',
-        'id="chart-checkin"',
         'id="labs-latest-toggle"',
     ):
         assert dom_id in html, f"Missing {dom_id} in index.html"
+    assert 'id="chart-checkin"' not in html
 
     # Charts module exports renderMiniSparkline and guards touch focus
     assert "export function renderMiniSparkline(" in charts_js
@@ -265,12 +265,12 @@ def test_meds_and_checkin_editorial_polish() -> None:
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Medications card in index.html (inline 1-5 Energy/Mood/Stress block removed — Energy tracked in Evening Check-In)
+    # Medications card in index.html (subjective Energy/Mood/Stress removed — lives in Habits app)
     assert 'id="meds-checkin-card"' in html
     assert "<h3>Medications</h3>" in html
     for field in ("energy", "mood", "stress"):
         assert f'data-checkin-field="{field}"' not in html
-    assert "<h3>Daily Energy (1–5)</h3>" in html
+    assert "<h3>Daily Energy (1–5)</h3>" not in html
 
     # renderMedStacks uses compact .tl-type-badge schedule badges, single-line 1-med rows,
     # rectangular toggle chips, and zero giant oval status pills or redundant "Every Friday" copy
@@ -519,15 +519,15 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
         assert dom_id in meds_html, f"Missing {dom_id} inside Medical tab"
     assert "function renderDoctorSummary(" in app_js
 
-    # Instant Evening Check-In bar (1-tap Energy 1-5 + Follow Up / Review / Done) & Yes/No proposal card wiring
+    # Instant Evening Check-In bar (Follow Up / Review / Done; subjective Energy removed) & Yes/No proposal card wiring
     for dom_id in (
         'id="checkin-bar"',
-        'id="checkin-energy-pills"',
         'id="checkin-followup-btn"',
         'id="checkin-review-btn"',
         'id="checkin-done-btn"',
     ):
         assert dom_id in html, f"Missing {dom_id} in index.html"
+    assert 'id="checkin-energy-pills"' not in html
     assert ".chat-proposals" in css
     assert ".tb-proposal-yesno" in css
     assert ':root[data-kb-open="true"] .advisor-prompts' in css
@@ -606,24 +606,18 @@ def test_polish_health_1_to_3_ui_and_node_contracts() -> None:
     format_js = (static_dir / "js" / "format.js").read_text(encoding="utf-8")
     meds_labs_js = (static_dir / "js" / "views" / "meds_labs.js").read_text(encoding="utf-8")
 
-    # POLISH-HEALTH-1: Sleep bedtime/wake_time + Check-in vitals in timeline and #edit-vital-dialog
+    # POLISH-HEALTH-1: Sleep bedtime/wake_time in timeline and #edit-vital-dialog (subjective checkin vitals removed)
     for dom_id in (
         'id="vf-bedtime"',
         'id="vf-wake-time"',
-        'id="vf-checkin-fields"',
-        'id="vf-energy"',
-        'id="vf-mood"',
-        'id="vf-stress"',
     ):
         assert dom_id in html, f"Missing {dom_id} in index.html"
-    assert 'v.vital_type === "checkin" ||' not in timeline_js
-    assert "formatCheckinSummary(v)" in timeline_js
+    for removed_id in ('id="vf-checkin-fields"', 'id="vf-energy"', 'id="vf-mood"', 'id="vf-stress"'):
+        assert removed_id not in html, f"{removed_id} should be removed from index.html"
+    assert 'if (v.vital_type === "checkin") continue;' in timeline_js
     assert '$("vf-bedtime").value' in editors_js
     assert '$("vf-wake-time").value' in editors_js
-    assert '$("vf-checkin-fields").hidden' in editors_js
-    assert '$("vf-energy").value' in editors_js
     assert "body.bedtime" in forms_js and "body.wake_time" in forms_js
-    assert "body.energy = energy;" in forms_js and "body.mood = mood;" in forms_js and "body.stress = stress;" in forms_js
 
     # POLISH-HEALTH-2: fiber_g in #entry-form & zero phantom glucose_mg_dl in static UI
     assert 'id="ef-fiber"' in html

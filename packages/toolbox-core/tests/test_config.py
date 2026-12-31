@@ -152,7 +152,7 @@ def test_load_catalog_suite_apps_real_repo() -> None:
         "portfolio",
         "spending",
         "health",
-        "focus",
+        "habits",
         "language",
         "giving",
         "decisions",

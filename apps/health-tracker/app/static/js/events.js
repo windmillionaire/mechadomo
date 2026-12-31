@@ -22,7 +22,6 @@ import {
   formatToolStepLabel,
   loadThreadDetail,
   loadThreads,
-  logCheckinEnergy,
   openAdvisorWithPrompt,
   openCheckinFollowupComposer,
   requestCheckinDayReview,
@@ -705,14 +704,9 @@ export function wireEvents() {
   $("checkin-followup-btn")?.addEventListener("click", () => openCheckinFollowupComposer());
   $("checkin-review-btn")?.addEventListener("click", () => requestCheckinDayReview());
   $("checkin-done-btn")?.addEventListener("click", () => completeDailyCheckin());
-  $("checkin-energy-pills")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-energy-val]");
-    if (!btn) return;
-    logCheckinEnergy(btn.dataset.energyVal);
-  });
   $("ask-corrs-btn").addEventListener("click", () =>
     openAdvisorWithPrompt(
-      "Run a Python correlation & lag analysis across my last 90 days of health logs (sleep, BP, weight, energy vs. caffeine, alcohol, sodium, meals, walks, and meds). Highlight the strongest actionable levers.",
+      "Run a Python correlation & lag analysis across my last 90 days of health logs (sleep, BP, weight, HRV vs. caffeine, alcohol, sodium, meals, walks, and meds). Highlight the strongest actionable levers.",
     ),
   );
 }

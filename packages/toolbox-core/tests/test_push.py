@@ -43,8 +43,8 @@ class _DemoPushDB(PushStoreMixin, SQLiteDatabase):
 def _make_settings(
     tmp_path: Path,
     *,
-    app_key: str = "focus",
-    origin: str = "https://focus.example.com",
+    app_key: str = "habits",
+    origin: str = "https://habits.example.com",
     push_worker_url: str = "",
     push_api_token: str = "tok_test_123",
     vapid_public_key: str = "BTestVapidPublicKey1234567890",
@@ -53,7 +53,7 @@ def _make_settings(
     data_dir.mkdir(parents=True, exist_ok=True)
     return BaseToolboxSettings(
         app_key=app_key,
-        app_name="Focus Lab",
+        app_name="Habits",
         tagline="Focus tracker",
         origin=origin,
         port=8130,
@@ -84,9 +84,9 @@ def test_opaque_user_key_health_compat_and_new_app() -> None:
 
     expected_focus = (
         "u_"
-        + hmac.new(secret.encode(), b"focus:alice@example.com", hashlib.sha256).hexdigest()[:24]
+        + hmac.new(secret.encode(), b"habits:alice@example.com", hashlib.sha256).hexdigest()[:24]
     )
-    assert opaque_user_key("alice@example.com", secret, app_key="focus") == expected_focus
+    assert opaque_user_key("alice@example.com", secret, app_key="habits") == expected_focus
     assert expected_health != expected_focus
 
     sid = subscription_id_for_endpoint("https://fcm.googleapis.com/fcm/send/abc")
@@ -104,6 +104,7 @@ def test_push_slots_and_suite_time_inheritance() -> None:
             title="Daily Focus Check-In",
             body="Log focus and mood.",
             url="/#tab=log",
+            icon="/_toolbox/ui/push-icons/habits-evening.png",
             supports_skip_if_done=True,
         ),
         PushReminderSlot(
@@ -125,14 +126,16 @@ def test_push_slots_and_suite_time_inheritance() -> None:
     rules = build_reminder_rules(
         slots,
         {"enabled": True, "skip_if_done": True, "slots": {"morning": {"enabled": True}}},
-        app_key="focus",
+        app_key="habits",
         suite_prefs=suite_prefs,
     )
     assert len(rules) == 2
     assert rules[0]["id"] == "evening"
     assert rules[0]["time"] == "21:45"
-    assert rules[0]["tag"] == "focus-evening"
+    assert rules[0]["tag"] == "habits-evening"
+    assert rules[0]["icon"] == "/_toolbox/ui/push-icons/habits-evening.png"
     assert rules[1]["id"] == "morning"
+    assert "icon" not in rules[1]
     assert rules[1]["time"] == "07:15"
     assert rules[1]["days_of_week"] == [1, 2, 3, 4, 5]
 
@@ -142,12 +145,12 @@ def test_worker_push_client_origin_default_and_quiet_hours(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # HTTPS origin is used by default (matching Worker host-scoped app_key guard)
-    cfg = _make_settings(tmp_path, app_key="focus", origin="https://focus.example.com")
-    assert cfg.effective_push_worker_url == "https://focus.example.com"
+    cfg = _make_settings(tmp_path, app_key="habits", origin="https://habits.example.com")
+    assert cfg.effective_push_worker_url == "https://habits.example.com"
     assert cfg.push_configured is True
 
     # HTTP localhost without explicit PUSH_WORKER_URL is NOT configured
-    local_cfg = _make_settings(tmp_path, app_key="focus", origin="http://127.0.0.1:8130")
+    local_cfg = _make_settings(tmp_path, app_key="habits", origin="http://127.0.0.1:8130")
     assert local_cfg.effective_push_worker_url == ""
     assert local_cfg.push_configured is False
 
@@ -166,7 +169,7 @@ def test_worker_push_client_origin_default_and_quiet_hours(
         return _FakeResp()
 
     monkeypatch.setattr("toolbox_core.push.requests.put", _fake_put)
-    client = WorkerPushClient(cfg, app_key="focus")
+    client = WorkerPushClient(cfg, app_key="habits")
     res = client.sync_subscription(
         user_key_seed="alice@example.com",
         sub={
@@ -184,17 +187,17 @@ def test_worker_push_client_origin_default_and_quiet_hours(
     )
     assert res["ok"] is True
     assert len(captured) == 1
-    assert captured[0]["url"] == "https://focus.example.com/_toolbox/push/subscriptions/sub_12345678"
+    assert captured[0]["url"] == "https://habits.example.com/_toolbox/push/subscriptions/sub_12345678"
     body = captured[0]["json"]
-    assert body["app_key"] == "focus"
-    assert body["user_key"] == opaque_user_key("alice@example.com", cfg.app_secret_key, app_key="focus")
+    assert body["app_key"] == "habits"
+    assert body["user_key"] == opaque_user_key("alice@example.com", cfg.app_secret_key, app_key="habits")
     assert body["quiet_hours_start"] == "22:00"
     assert body["quiet_hours_end"] == "07:00"
-    assert body["origin"] == "https://focus.example.com"
+    assert body["origin"] == "https://habits.example.com"
 
 
 def test_push_store_mixin_and_register_push_routes_full_flow(tmp_path: Path) -> None:
-    cfg = _make_settings(tmp_path, app_key="focus", origin="https://focus.example.com")
+    cfg = _make_settings(tmp_path, app_key="habits", origin="https://habits.example.com")
     store = _DemoPushDB(tmp_path / "focus.db")
     prefs_db = SuitePrefsDB(tmp_path / "suite_prefs.db")
     prefs_db.update_prefs(
@@ -417,7 +420,7 @@ def test_push_background_dispatcher_coalesces_and_shuts_down() -> None:
 
 def test_worker_push_client_raises_on_unconfigured(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path, origin="http://127.0.0.1:8130", push_api_token="", vapid_public_key="")
-    client = WorkerPushClient(cfg, app_key="focus")
+    client = WorkerPushClient(cfg, app_key="habits")
     with pytest.raises(PushClientError) as exc_info:
         client.send_test(user_key_seed="alice@example.com")
     assert exc_info.value.status_code == 503

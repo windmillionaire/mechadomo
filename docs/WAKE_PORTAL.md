@@ -131,7 +131,7 @@ Run the `worker_deploy` command emitted by `./setup.sh wake-setup --json`, or ex
 
 The same `worker/` router includes a zero-dependency Web Push hub (`/_toolbox/push/*` + a 15-minute Cron Trigger, configurable via `PUSH_CRON` or disabled via `DISABLE_PUSH=1`) backed by Cloudflare Workers KV. Because it runs at the Cloudflare edge, daily check-in notifications fire on time on **Android Chrome**, **Desktop browsers**, and **iOS 16.4+ Home Screen PWAs** even when the GCE VM is powered off — and apps ping `/_toolbox/push/mark-done` so reminders skip automatically once you check in.
 
-One KV namespace and one VAPID keypair serve the entire suite (`app_key`: `health`, `focus`, …):
+One KV namespace and one VAPID keypair serve the entire suite (`app_key`: `health`, `habits`, …):
 
 1. **Create a Cloudflare KV namespace** (once):
    ```bash

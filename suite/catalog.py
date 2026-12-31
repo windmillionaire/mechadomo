@@ -123,7 +123,7 @@ class AppSpec:
         # Both tracked and local scaffolds use generic overrides. The original
         # eight apps only read their own prefixed data directory.
         prefixed_only = self.key in {
-            "study", "travel", "portfolio", "spending", "health", "focus", "language", "giving"
+            "study", "travel", "portfolio", "spending", "health", "habits", "language", "giving"
         }
         data = env.get(f"{self.env_prefix}_DATA_DIR")
         if not prefixed_only:

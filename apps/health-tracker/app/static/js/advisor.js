@@ -10,7 +10,7 @@ import {
   tbIcon,
 } from "toolbox-ui";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "./api.js";
-import { $, activeTodayIso, localIsoDate, localIsoDatetime, setText, tzHeaders } from "./dom.js";
+import { $, setText, tzHeaders } from "./dom.js";
 import {
   extractDefaultTitleFromMarkdown,
   formatMedScheduleLabel,
@@ -24,7 +24,6 @@ import { AUTO_RULE_LABELS, METRIC_LABELS, appHooks, pendingDeletes, state } from
 let advisorCtrl = null;
 let checkinComposerOpen = false;
 let lastRenderedThreadId = "";
-let energySaving = false;
 
 const REVIEW_DAY_PROMPT =
   "Review my day against my 14-day rhythm, goals, and active habits. Keep it brief and practical, and only include an Apply card if something should be logged, updated, or tried.";
@@ -321,27 +320,10 @@ export function buildProposalPreview(pr) {
           }
           if (v.vital_type === "weight" && v.weight_lb != null) return formatWeight(v.weight_lb);
           if (v.vital_type === "sleep" && v.sleep_hours != null) return `Sleep ${v.sleep_hours}h`;
-          if (v.vital_type === "checkin") {
-            return [
-              v.energy != null ? `Energy ${v.energy}/5` : "",
-              v.mood != null ? `Mood ${v.mood}/5` : "",
-              v.stress != null ? `Stress ${v.stress}/5` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ");
-          }
           return v.vital_type || "";
         })
         .filter(Boolean);
       if (vDesc.length) rows.push(["Vitals", vDesc.join(" · ")]);
-    }
-    if (p.checkin && typeof p.checkin === "object") {
-      const bits = [
-        p.checkin.energy != null ? `Energy ${p.checkin.energy}/5` : "",
-        p.checkin.mood != null ? `Mood ${p.checkin.mood}/5` : "",
-        p.checkin.stress != null ? `Stress ${p.checkin.stress}/5` : "",
-      ].filter(Boolean);
-      if (bits.length) rows.push(["Check-in", bits.join(" · ")]);
     }
     if (Array.isArray(p.med_stacks) && p.med_stacks.length) {
       rows.push([
@@ -508,9 +490,6 @@ export function syncCheckinBar() {
   const bar = $("checkin-bar");
   const promptsEl = $("advisor-prompts");
   const formEl = $("advisor-form");
-  const energyRow = $("checkin-energy-row");
-  const energyStateEl = $("checkin-energy-state");
-  const energyPills = $("checkin-energy-pills");
   const followupBtn = $("checkin-followup-btn");
   const reviewBtn = $("checkin-review-btn");
   if (!bar) return;
@@ -530,55 +509,6 @@ export function syncCheckinBar() {
   if (formEl) formEl.hidden = !checkinComposerOpen;
   if (followupBtn) followupBtn.hidden = checkinComposerOpen;
   if (reviewBtn) reviewBtn.disabled = Boolean(advisorCtrl?.isStreaming());
-
-  const todayIso = activeTodayIso();
-  const threadDate = String(activeThread?.checkin_date || todayIso).slice(0, 10);
-  const isTodayCheckin = threadDate === todayIso;
-  if (energyRow) energyRow.hidden = !isTodayCheckin;
-
-  if (isTodayCheckin && energyPills) {
-    const curEnergy = state.dashboard?.today_checkin?.energy;
-    const hasEnergy = curEnergy !== null && curEnergy !== undefined;
-    if (energyStateEl) {
-      energyStateEl.textContent = hasEnergy ? `${curEnergy}/5 logged` : "1–5";
-      energyStateEl.classList.toggle("text-ok", hasEnergy);
-    }
-    for (const btn of energyPills.querySelectorAll("button[data-energy-val]")) {
-      const val = Number(btn.dataset.energyVal);
-      btn.setAttribute("aria-pressed", String(hasEnergy && Number(curEnergy) === val));
-      btn.disabled = energySaving;
-    }
-  }
-}
-
-export async function logCheckinEnergy(val) {
-  const num = Number(val);
-  if (!Number.isInteger(num) || num < 1 || num > 5 || energySaving) return;
-  energySaving = true;
-  const activeThread = getActiveThreadMeta();
-  const targetDate = String(activeThread?.checkin_date || activeTodayIso() || localIsoDate()).slice(0, 10);
-  if (state.dashboard) {
-    state.dashboard.today_checkin = { ...state.dashboard.today_checkin, energy: num };
-  }
-  syncCheckinBar();
-  try {
-    await apiJson("/api/vitals", {
-      method: "POST",
-      body: JSON.stringify({
-        vital_type: "checkin",
-        energy: num,
-        local_date: targetDate,
-        recorded_at: localIsoDatetime(),
-      }),
-    });
-    showToast(`Energy ${num}/5 logged`, { tone: "ok", durationMs: 3000 });
-    await loadAllData();
-  } catch (err) {
-    showToast(`Could not save energy: ${err.message}`, { tone: "danger" });
-  } finally {
-    energySaving = false;
-    syncCheckinBar();
-  }
 }
 
 export function openCheckinFollowupComposer() {

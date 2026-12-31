@@ -147,7 +147,7 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
     root = _make_scaffold_repo(tmp_path)
     # Mark focus + health as configured on custom domain
     for app_dir, env_text in (
-        ("focus-lab", "BASE_DOMAIN=mybox.example.com\nFOCUS_ORIGIN=https://focus.mybox.example.com\n"),
+        ("habits", "BASE_DOMAIN=mybox.example.com\nHABITS_ORIGIN=https://habits.mybox.example.com\n"),
         ("health-tracker", "BASE_DOMAIN=mybox.example.com\nHEALTH_ORIGIN=https://health.mybox.example.com\n"),
     ):
         p = root / "apps" / app_dir / ".env"
@@ -162,7 +162,7 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
     assert wk["sync_token_reused"] is False
     assert wk["app_routes"] == {
         "health.mybox.example.com": "health",
-        "focus.mybox.example.com": "focus",
+        "habits.mybox.example.com": "habits",
     }
     assert stat.S_IMODE(sync_env.stat().st_mode) == 0o600
     raw_sync = sync_env.read_text(encoding="utf-8")
@@ -218,14 +218,14 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
     ps_all = run_push_setup(root, write_env=push_env)
     assert ps_all["ok"] is True
     assert ps_all["app"] == "all"
-    assert ps_all["push_apps"] == ["health", "focus", "decisions", "radar"]
+    assert ps_all["push_apps"] == ["health", "habits", "decisions", "radar"]
     hints = ps_all["commands"]["app_env_hints"]
-    assert set(hints.keys()) == {"health", "focus", "decisions", "radar"}
+    assert set(hints.keys()) == {"health", "habits", "decisions", "radar"}
     assert "PUSH_WORKER_URL is optional" in ps_all["commands"]["app_env_hint"]
     assert "ORIGIN" in ps_all["commands"]["app_env_hint"]
     for k, origin_var, sub in (
         ("health", "HEALTH_ORIGIN", "health"),
-        ("focus", "FOCUS_ORIGIN", "focus"),
+        ("habits", "HABITS_ORIGIN", "habits"),
         ("decisions", "DECISIONS_ORIGIN", "decisions"),
         ("radar", "RADAR_ORIGIN", "radar"),
     ):
@@ -234,13 +234,13 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
         assert f"https://{sub}.mybox.example.com" in hints[k]
 
     ps_explicit_all = run_push_setup(root, write_env=push_env, app_key="all", dry_run=True)
-    assert ps_explicit_all["push_apps"] == ["health", "focus", "decisions", "radar"]
+    assert ps_explicit_all["push_apps"] == ["health", "habits", "decisions", "radar"]
 
-    ps_focus = run_push_setup(root, write_env=push_env, app_key="focus", dry_run=True)
-    assert ps_focus["app"] == "focus"
-    assert ps_focus["push_apps"] == ["focus"]
-    assert list(ps_focus["commands"]["app_env_hints"].keys()) == ["focus"]
-    assert "FOCUS_ORIGIN" in ps_focus["commands"]["app_env_hint"]
+    ps_focus = run_push_setup(root, write_env=push_env, app_key="habits", dry_run=True)
+    assert ps_focus["app"] == "habits"
+    assert ps_focus["push_apps"] == ["habits"]
+    assert list(ps_focus["commands"]["app_env_hints"].keys()) == ["habits"]
+    assert "HABITS_ORIGIN" in ps_focus["commands"]["app_env_hint"]
     assert "PUSH_WORKER_URL is optional" in ps_focus["commands"]["app_env_hint"]
 
 
@@ -560,20 +560,20 @@ def test_ui_lab_runner_and_cli_dispatch(
     rc_ps_default = suite_cli.main(["push-setup", "--dry-run", "--json"], root_dir=root)
     assert rc_ps_default == 0
     ps_default_out = json.loads(capsys.readouterr().out)
-    assert ps_default_out["push_apps"] == ["health", "focus", "decisions", "radar"]
+    assert ps_default_out["push_apps"] == ["health", "habits", "decisions", "radar"]
 
     rc_ps_all = suite_cli.main(["push-setup", "--all", "--dry-run", "--json"], root_dir=root)
     assert rc_ps_all == 0
     ps_all_out = json.loads(capsys.readouterr().out)
-    assert ps_all_out["push_apps"] == ["health", "focus", "decisions", "radar"]
+    assert ps_all_out["push_apps"] == ["health", "habits", "decisions", "radar"]
 
     rc_ps_focus = suite_cli.main(
-        ["push-setup", "--app", "focus", "--dry-run", "--json"], root_dir=root
+        ["push-setup", "--app", "habits", "--dry-run", "--json"], root_dir=root
     )
     assert rc_ps_focus == 0
     ps_focus_out = json.loads(capsys.readouterr().out)
-    assert ps_focus_out["app"] == "focus"
-    assert ps_focus_out["push_apps"] == ["focus"]
+    assert ps_focus_out["app"] == "habits"
+    assert ps_focus_out["push_apps"] == ["habits"]
 
 
 @pytest.mark.parametrize("template", ["advisor", "studio"])

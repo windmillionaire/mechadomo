@@ -31,6 +31,7 @@ HEALTH_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
         body="Tap for today's rundown, rate your energy (1–5), and catch anything you missed.",
         url="/#tab=today&checkin=1",
         tag="health-evening-checkin",
+        icon="/_toolbox/ui/push-icons/health-evening.png",
         supports_skip_if_done=True,
     ),
     PushReminderSlot(
@@ -43,6 +44,7 @@ HEALTH_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
         body="Quick check-in for morning BP, weigh-in, or morning medications.",
         url="/#tab=today",
         tag="health-morning-checkin",
+        icon="/_toolbox/ui/push-icons/health-morning.png",
         supports_skip_if_done=True,
     ),
 )

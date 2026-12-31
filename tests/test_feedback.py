@@ -1126,6 +1126,10 @@ def test_manual_issue_create_attachments_security_and_cleanup(tmp_path: Path) ->
     portal_css = (portal_static / "styles.css").read_text(encoding="utf-8")
     assert '<option value="ux_friction" selected>' in fb_html
     assert '<option value="low" selected>' in fb_html
+    assert 'id="copy-visible-btn"' not in fb_html
+    assert "copyVisibleBtn" not in fb_js
+    assert "e.metaKey || e.ctrlKey" in fb_js
+    assert "requestSubmit()" in fb_js
     assert "patchItem(item.id, { app_key: v })" in fb_js
     assert ".app-row-buttons" in portal_css
 

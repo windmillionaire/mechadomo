@@ -107,13 +107,13 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
         "port": 8120,
         "order": 5,
     },
-    "focus": {
+    "habits": {
         "name": "Habits",
         "category": "wellbeing",
         "group": "advisor",
         "accent_light": "#4a3b96",
         "accent_dark": "#a89cf2",
-        "subdomain": "focus",
+        "subdomain": "habits",
         "port": 8130,
         "order": 6,
     },

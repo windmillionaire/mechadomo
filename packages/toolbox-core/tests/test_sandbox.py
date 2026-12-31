@@ -272,7 +272,7 @@ def test_resolve_egress_mode_risk_tiered_precedence_and_exports(
         "language",
         "decisions",
         "schedule",
-        "focus",
+        "habits",
     )
     for var in (
         "TOOLBOX_SANDBOX_EGRESS",

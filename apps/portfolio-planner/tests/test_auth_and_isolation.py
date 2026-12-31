@@ -161,7 +161,7 @@ def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
 
 def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> None:
     assert derive_suite_app_url("https://wake.example.com", "portfolio") == "https://portfolio.example.com"
-    assert derive_suite_app_url("https://wake.example.com:8443/", "focus") == "https://focus.example.com:8443"
+    assert derive_suite_app_url("https://wake.example.com:8443/", "habits") == "https://habits.example.com:8443"
     assert derive_suite_app_url("", "portfolio", base_domain="example.org") == "https://portfolio.example.org"
     assert derive_suite_app_url("", "portfolio") == "http://127.0.0.1:8100"
     assert derive_suite_app_url("https://wake.example.com", "../bad") == ""
@@ -172,7 +172,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
         json.dumps({"admins": ["alice@example.com"], "members": ["bob@example.com"]}),
         encoding="utf-8",
     )
-    (allow_dir / "focus.json").write_text(
+    (allow_dir / "habits.json").write_text(
         json.dumps({"admins": ["alice@example.com"], "members": []}),
         encoding="utf-8",
     )
@@ -195,7 +195,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
     )
     assert alice_suite["is_admin"] is True
     assert alice_suite["wake_origin"] == "https://wake.example.com"
-    assert [a["key"] for a in alice_suite["suite_apps"]] == ["portfolio", "spending", "focus"]
+    assert [a["key"] for a in alice_suite["suite_apps"]] == ["portfolio", "spending", "habits"]
     port_entry = next(a for a in alice_suite["suite_apps"] if a["key"] == "portfolio")
     assert port_entry["current"] is True
     assert port_entry["url"] == "https://portfolio.example.com"
@@ -214,7 +214,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
     assert [a["url"] for a in no_wake["suite_apps"]] == [
         "https://portfolio.example.org",
         "https://spending.example.org",
-        "https://focus.example.org",
+        "https://habits.example.org",
     ]
 
     # Member sees ONLY apps they are allowlisted in (no Focus) and is_admin is False

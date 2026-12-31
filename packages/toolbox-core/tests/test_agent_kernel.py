@@ -652,7 +652,7 @@ def test_toolbox_agent_runner_cancel_and_concurrent_guard(
     monkeypatch.setattr("toolbox_core.agent_runner.asyncio.create_subprocess_exec", _fake_exec)
 
     runner = ToolboxAgentRunner(
-        app_key="focus",
+        app_key="habits",
         gemini_api_key="test-key",
         users_dir=tmp_path / "users",
         enable_feedback=False,

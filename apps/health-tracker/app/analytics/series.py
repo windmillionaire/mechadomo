@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 from statistics import mean
 from typing import Any
+
+_MED_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def slugify_med_name(raw: str) -> str:
+    return _MED_SLUG_RE.sub("_", str(raw or "").strip().lower()).strip("_")[:32]
+
 
 METRIC_META: dict[str, dict[str, Any]] = {
     "sleep_hours": {"label": "Sleep Duration", "unit": "hrs", "good_dir": "higher", "digits": 2},
@@ -15,9 +23,6 @@ METRIC_META: dict[str, dict[str, Any]] = {
     "bp_systolic": {"label": "Systolic BP", "unit": "mmHg", "good_dir": "lower", "digits": 1},
     "bp_diastolic": {"label": "Diastolic BP", "unit": "mmHg", "good_dir": "lower", "digits": 1},
     "weight_lb": {"label": "Weight", "unit": "lb", "good_dir": "lower", "digits": 1},
-    "energy": {"label": "Energy", "unit": "/5", "good_dir": "higher", "digits": 2},
-    "mood": {"label": "Mood", "unit": "/5", "good_dir": "higher", "digits": 2},
-    "stress": {"label": "Stress", "unit": "/5", "good_dir": "lower", "digits": 2},
     "active_min": {"label": "Active Minutes", "unit": "min", "good_dir": "higher", "digits": 0},
     "symptom_count": {"label": "Daily Symptoms", "unit": "/day", "good_dir": "lower", "digits": 1},
 }
@@ -47,6 +52,27 @@ def _minutes_of(ts: str) -> int:
     except (ValueError, IndexError):
         return 12 * 60
 
+
+def _clock_hhmm_to_min(hhmm: str, *, bedtime_rollover: bool = False) -> int | None:
+    raw = str(hhmm or "").strip()
+    if not raw:
+        return None
+    if "T" in raw:
+        raw = raw.split("T", 1)[1]
+    if ":" not in raw:
+        return None
+    try:
+        h = int(raw[:2])
+        m = int(raw[3:5])
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            return None
+        mins = h * 60 + m
+        if bedtime_rollover and mins < 6 * 60:
+            mins += 24 * 60
+        return mins
+    except (ValueError, IndexError):
+        return None
+
 def build_daily_series(
     entries: list[dict[str, Any]],
     vitals: list[dict[str, Any]],
@@ -66,6 +92,7 @@ def build_daily_series(
         by_day[ds] = {
             "date": ds,
             "weight_vals": [],
+            "body_fat_vals": [],
             "bp_sys_vals": [],
             "bp_dia_vals": [],
             "bp_sys_am": [],
@@ -78,18 +105,20 @@ def build_daily_series(
             "awakenings_vals": [],
             "hrv_vals": [],
             "resting_hr_vals": [],
-            "energy_vals": [],
-            "mood_vals": [],
-            "stress_vals": [],
+            "bedtime_mins": [],
+            "wake_time_mins": [],
             "kcal_est": 0.0,
             "protein_g": 0.0,
             "fiber_g": 0.0,
             "sodium_mg": 0.0,
             "caffeine_mg": 0.0,
+            "caffeine_times": [],
             "late_caffeine_13": False,
             "late_caffeine_14": False,
             "std_drinks": 0.0,
             "had_alcohol": False,
+            "dinner_times": [],
+            "meal_times": [],
             "late_dinner": False,
             "dinner_after_1930": False,
             "high_sodium_tag": False,
@@ -99,6 +128,7 @@ def build_daily_series(
             "meal_count": 0,
             "symptom_count": 0,
             "med_taken_count": 0,
+            "meds_taken": {},
             "has_any_log": False,
         }
         cur += timedelta(days=1)
@@ -110,8 +140,11 @@ def build_daily_series(
             continue
         rec["has_any_log"] = True
         vt = v.get("vital_type")
-        if vt == "weight" and v.get("weight_lb") is not None:
-            rec["weight_vals"].append(float(v["weight_lb"]))
+        if vt == "weight":
+            if v.get("weight_lb") is not None:
+                rec["weight_vals"].append(float(v["weight_lb"]))
+            if v.get("body_fat_pct") is not None:
+                rec["body_fat_vals"].append(float(v["body_fat_pct"]))
         elif vt == "bp" and v.get("systolic") is not None and v.get("diastolic") is not None:
             s = float(v["systolic"])
             d = float(v["diastolic"])
@@ -136,13 +169,12 @@ def build_daily_series(
                 rec["hrv_vals"].append(float(v["hrv_ms"]))
             if v.get("resting_hr") is not None:
                 rec["resting_hr_vals"].append(float(v["resting_hr"]))
-        elif vt == "checkin":
-            if v.get("energy") is not None:
-                rec["energy_vals"].append(float(v["energy"]))
-            if v.get("mood") is not None:
-                rec["mood_vals"].append(float(v["mood"]))
-            if v.get("stress") is not None:
-                rec["stress_vals"].append(float(v["stress"]))
+            bt = _clock_hhmm_to_min(str(v.get("bedtime") or ""), bedtime_rollover=True)
+            if bt is not None:
+                rec["bedtime_mins"].append(float(bt))
+            wt = _clock_hhmm_to_min(str(v.get("wake_time") or ""))
+            if wt is not None:
+                rec["wake_time_mins"].append(float(wt))
 
     for e in entries:
         ds = str(e.get("local_date") or "")[:10]
@@ -162,10 +194,14 @@ def build_daily_series(
             rec["protein_g"] += float(m.get("protein_g") or 0)
             rec["fiber_g"] += float(m.get("fiber_g") or 0)
             rec["sodium_mg"] += float(m.get("sodium_mg") or 0)
+            if "T" in occ:
+                rec["meal_times"].append(mins_of_day)
             if "high_sodium" in tags:
                 rec["high_sodium_tag"] = True
                 rec["high_sodium_meal_count"] += 1
             if e.get("meal_slot") == "dinner" or mins_of_day >= 18 * 60:
+                if "T" in occ:
+                    rec["dinner_times"].append(mins_of_day)
                 if mins_of_day >= 20 * 60:
                     rec["late_dinner"] = True
                 if mins_of_day > 19 * 60 + 30:
@@ -179,6 +215,8 @@ def build_daily_series(
         elif et == "caffeine":
             rec["caffeine_mg"] += float(m.get("caffeine_mg") or 95)
             rec["kcal_est"] += float(m.get("kcal") or 0)
+            if "T" in occ:
+                rec["caffeine_times"].append(mins_of_day)
             if mins_of_day >= 13 * 60:
                 rec["late_caffeine_13"] = True
             if mins_of_day >= 14 * 60:
@@ -198,6 +236,24 @@ def build_daily_series(
         if rec and me.get("status") == "taken":
             rec["med_taken_count"] += 1
             rec["has_any_log"] = True
+            mslug = slugify_med_name(str(me.get("med_name") or ""))
+            if mslug:
+                taken_min = _clock_hhmm_to_min(str(me.get("taken_at") or ""))
+                med_map = rec["meds_taken"]
+                cur_m = med_map.get(mslug)
+                if cur_m is None:
+                    med_map[mslug] = {
+                        "regimen_id": str(me.get("regimen_id") or ""),
+                        "name": str(me.get("med_name") or "").strip(),
+                        "dose": str(me.get("dose") or "").strip(),
+                        "taken": True,
+                        "count": 1,
+                        "time_min": taken_min,
+                    }
+                else:
+                    cur_m["count"] += 1
+                    if taken_min is not None and (cur_m["time_min"] is None or taken_min > cur_m["time_min"]):
+                        cur_m["time_min"] = taken_min
 
     series: list[dict[str, Any]] = []
     weight_window: list[float] = []
@@ -215,6 +271,7 @@ def build_daily_series(
                 "date": ds,
                 "weight_lb": round(w, 1) if w is not None else None,
                 "weight_ma7": w_ma7,
+                "body_fat_pct": _round_avg(r["body_fat_vals"], 1),
                 "bp_systolic": _round_avg(r["bp_sys_vals"], 1),
                 "bp_diastolic": _round_avg(r["bp_dia_vals"], 1),
                 "bp_sys_am": _round_avg(r["bp_sys_am"], 1),
@@ -227,9 +284,8 @@ def build_daily_series(
                 "awakenings": _round_avg(r["awakenings_vals"], 1),
                 "hrv_ms": _round_avg(r["hrv_vals"], 1),
                 "resting_hr": _round_avg(r["resting_hr_vals"], 1),
-                "energy": _round_avg(r["energy_vals"], 2),
-                "mood": _round_avg(r["mood_vals"], 2),
-                "stress": _round_avg(r["stress_vals"], 2),
+                "bedtime_min": _round_avg(r["bedtime_mins"], 0),
+                "wake_time_min": _round_avg(r["wake_time_mins"], 0),
                 "kcal_est": round(r["kcal_est"]),
                 "protein_g": round(r["protein_g"], 1),
                 "fiber_g": round(r["fiber_g"], 1),
@@ -238,10 +294,13 @@ def build_daily_series(
                 "high_sodium_meal_count": int(r["high_sodium_meal_count"]),
                 "high_sodium_day": bool(r["sodium_mg"] >= 2300 or (r["sodium_mg"] == 0 and r["high_sodium_tag"])),
                 "caffeine_mg": round(r["caffeine_mg"]),
+                "last_caffeine_time_min": max(r["caffeine_times"]) if r["caffeine_times"] else None,
                 "late_caffeine_13": r["late_caffeine_13"],
                 "late_caffeine_14": r["late_caffeine_14"],
                 "std_drinks": round(r["std_drinks"], 1),
                 "had_alcohol": r["had_alcohol"],
+                "dinner_time_min": max(r["dinner_times"]) if r["dinner_times"] else None,
+                "last_meal_time_min": max(r["meal_times"]) if r["meal_times"] else None,
                 "late_dinner": r["late_dinner"],
                 "dinner_after_1930": r["dinner_after_1930"],
                 "active_min": round(r["active_min"]),
@@ -249,6 +308,7 @@ def build_daily_series(
                 "meal_count": r["meal_count"],
                 "symptom_count": r["symptom_count"],
                 "med_taken_count": r["med_taken_count"],
+                "meds_taken": r["meds_taken"],
                 "has_any_log": r["has_any_log"],
             }
         )
