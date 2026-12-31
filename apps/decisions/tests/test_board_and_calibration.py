@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
 from conftest import client_authed
 
-from app.analytics import compute_pairwise_weights
+from app.analytics import build_calibration_summary, compute_pairwise_weights, evaluate_decision
+from app.main import STATIC_DIR
 
 
 def test_quick_mode_template_promote_and_export(tmp_path: Path) -> None:
@@ -320,3 +324,342 @@ def test_pairwise_weights_handles_ties_and_single_item() -> None:
     )
     assert res["a"] == 5
     assert res["b"] == res["c"] == 1
+
+
+def test_delete_parked_preserves_pairwise_completed_at_regression(tmp_path: Path) -> None:
+    """DECISIONS-1 regression: deleting a parked slip must NEVER reset pairwise_completed_at."""
+    client = client_authed(tmp_path)
+
+    dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Move to Portland or renew lease?",
+            "mode": "deep",
+            "options": [{"title": "Move to Portland"}, {"title": "Renew Boston lease"}],
+            "criteria": [
+                {"name": "Outdoor Access", "weight": 3},
+                {"name": "Nearby Friends", "weight": 3},
+                {"name": "Housing Cost", "weight": 3},
+            ],
+        },
+    ).json()["decision"]
+    c1, c2, c3 = dec["criteria"]
+
+    pw = client.post(
+        f"/api/decisions/{dec['id']}/criteria/pairwise",
+        json={
+            "comparisons": [
+                {"a": c1["id"], "b": c2["id"], "winner": c1["id"]},
+                {"a": c1["id"], "b": c3["id"], "winner": c1["id"]},
+                {"a": c2["id"], "b": c3["id"], "winner": c2["id"]},
+            ]
+        },
+    )
+    assert pw.status_code == 200
+    pw_timestamp = pw.json()["decision"]["pairwise_completed_at"]
+    assert pw_timestamp != ""
+
+    p1 = client.post(
+        f"/api/decisions/{dec['id']}/parked",
+        json={"kind": "worry", "text": "Gray winters might drain energy"},
+    ).json()["parked_item"]
+    p2 = client.post(
+        f"/api/decisions/{dec['id']}/parked",
+        json={"kind": "constraint", "text": "$2,400 lease break fee before Aug 31"},
+    ).json()["parked_item"]
+
+    # Resolve p1 -> pairwise_completed_at intact
+    res_patch = client.patch(f"/api/decisions/{dec['id']}/parked/{p1['id']}", json={"resolved": True})
+    assert res_patch.status_code == 200
+    assert res_patch.json()["decision"]["pairwise_completed_at"] == pw_timestamp
+
+    # Delete p2 -> pairwise_completed_at MUST remain identical (never wiped to '')
+    res_del = client.delete(f"/api/decisions/{dec['id']}/parked/{p2['id']}")
+    assert res_del.status_code == 200
+    after_del = res_del.json()["decision"]
+    assert after_del["pairwise_completed_at"] == pw_timestamp
+    assert [p["id"] for p in after_del["parked"]] == [p1["id"]]
+
+    # Deleting a non-existent parked item returns 404 and preserves pairwise_completed_at
+    assert client.delete(f"/api/decisions/{dec['id']}/parked/prk_missing").status_code == 404
+    reloaded = client.get(f"/api/decisions/{dec['id']}").json()["decision"]
+    assert reloaded["pairwise_completed_at"] == pw_timestamp
+
+    # Guided mode: deleting a parked slip after /guided/rank also preserves pairwise_completed_at
+    g_dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Guided park deletion test",
+            "mode": "guided",
+            "options": [{"title": "Opt A"}, {"title": "Opt B"}],
+            "criteria": [{"name": "Speed", "weight": 3}, {"name": "Quality", "weight": 3}],
+            "parked": [{"kind": "unknown", "text": "Check vendor turnaround time"}],
+        },
+    ).json()["decision"]
+    gc1, gc2 = g_dec["criteria"]
+    gp = g_dec["parked"][0]
+    g_rank = client.post(
+        f"/api/decisions/{g_dec['id']}/guided/rank",
+        json={"answers": [{"a": gc1["id"], "b": gc2["id"], "winner": gc1["id"]}]},
+    ).json()["decision"]
+    g_pw_ts = g_rank["pairwise_completed_at"]
+    assert g_pw_ts != ""
+
+    g_del = client.delete(f"/api/decisions/{g_dec['id']}/parked/{gp['id']}")
+    assert g_del.status_code == 200
+    assert g_del.json()["decision"]["pairwise_completed_at"] == g_pw_ts
+    assert g_del.json()["decision"]["parked"] == []
+
+
+def test_confidence_buckets_archive_unarchive_and_markdown_export(tmp_path: Path) -> None:
+    """DECISIONS-3: confidence_buckets derivation, Archive/Unarchive persistence, and Markdown export."""
+    # Empty state returns all 3 deterministic buckets cleanly
+    empty_cal = build_calibration_summary([], [], "2026-12-31")
+    assert [b["key"] for b in empty_cal["confidence_buckets"]] == ["high", "mid", "low"]
+    assert all(b["reviewed"] == 0 and b["glad_rate_pct"] is None for b in empty_cal["confidence_buckets"])
+
+    client = client_authed(tmp_path)
+
+    def _make_committed(
+        title: str,
+        confidence: int | None,
+        outcomes: list[tuple[str, str, str]],
+    ) -> dict:
+        created = client.post(
+            "/api/decisions",
+            json={
+                "title": title,
+                "mode": "guided",
+                "options": [{"title": "Option A"}, {"title": "Option B"}],
+            },
+        ).json()["decision"]
+        opt_a = created["options"][0]["id"]
+        committed = client.post(
+            f"/api/decisions/{created['id']}/commit",
+            json={
+                "chosen_option_id": opt_a,
+                "decision_reason": f"Reason for {title}",
+                "first_step": "Take first step",
+                "confidence": confidence,
+                "revisit_date": "2025-01-01",
+            },
+        )
+        assert committed.status_code == 200
+        dec = committed.json()["decision"]
+        for rating, worry, takeaway in outcomes:
+            out_resp = client.post(
+                f"/api/decisions/{dec['id']}/outcomes",
+                json={"outcome_rating": rating, "worry_happened": worry, "takeaway": takeaway},
+            )
+            assert out_resp.status_code == 200
+        return dec
+
+    _make_committed("High conf glad", 5, [("glad", "no", "Worked out cleanly")])
+    # Multiple check-ins on same decision: only latest ("mixed") counts in buckets
+    _make_committed(
+        "High conf latest mixed",
+        4,
+        [("glad", "no", "Early impression"), ("mixed", "partly", "Later nuance")],
+    )
+    mid_dec = _make_committed("Mid conf archived", 3, [("glad", "no", "Good call")])
+    _make_committed("Low conf regret", 2, [("regret", "yes", "Should have waited")])
+    # Unrated confidence decision should not crash bucket computation
+    _make_committed("No confidence logged", None, [("glad", "no", "Fine")])
+
+    # Archive mid_dec and verify decided_at preserved + filtered cleanly + Markdown keeps Commitment
+    orig_decided_at = mid_dec["decided_at"]
+    assert orig_decided_at != ""
+    archived = client.patch(f"/api/decisions/{mid_dec['id']}", json={"status": "archived"})
+    assert archived.status_code == 200
+    assert archived.json()["decision"]["status"] == "archived"
+    assert archived.json()["decision"]["decided_at"] == orig_decided_at
+
+    archived_list = client.get("/api/decisions?status=archived").json()["decisions"]
+    assert [d["id"] for d in archived_list] == [mid_dec["id"]]
+    assert archived_list[0]["latest_outcome"]["outcome_rating"] == "glad"
+
+    md_resp = client.get(f"/api/export?format=md&decision_id={mid_dec['id']}")
+    assert md_resp.status_code == 200
+    assert "## Commitment" in md_resp.text
+    assert "Confidence:** 3 / 5" in md_resp.text
+
+    # Verify calibration metrics & confidence buckets (including archived decision!)
+    cal = client.get("/api/calibration").json()["calibration"]
+    assert cal["counts"]["reviewed"] == 5
+    assert cal["counts"]["archived"] == 1
+    assert cal["metrics"]["avg_confidence"] == 3.5
+
+    by_key = {b["key"]: b for b in cal["confidence_buckets"]}
+    assert by_key["high"]["reviewed"] == 2
+    assert by_key["high"]["glad"] == 1
+    assert by_key["high"]["mixed"] == 1
+    assert by_key["high"]["glad_rate_pct"] == 50
+
+    assert by_key["mid"]["reviewed"] == 1
+    assert by_key["mid"]["glad"] == 1
+    assert by_key["mid"]["glad_rate_pct"] == 100
+
+    assert by_key["low"]["reviewed"] == 1
+    assert by_key["low"]["regret"] == 1
+    assert by_key["low"]["glad_rate_pct"] == 0
+
+    # Unarchive back to decided preserves decided_at
+    restored = client.patch(f"/api/decisions/{mid_dec['id']}", json={"status": "decided"})
+    assert restored.status_code == 200
+    assert restored.json()["decision"]["status"] == "decided"
+    assert restored.json()["decision"]["decided_at"] == orig_decided_at
+
+
+def test_js_sensitivity_breakdown_and_cycle_helpers_via_node() -> None:
+    """DECISIONS-2: verify pure JS evaluateWhatIf, findTippingPoint & cycle ordering match Python analytics."""
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node is required to test Decisions JS helpers"
+
+    bundle = {
+        "options": [
+            {"id": "o1", "title": "Join Northstar", "status": "active", "gut_reaction": "relief"},
+            {"id": "o2", "title": "Stay at Meridian", "status": "active", "gut_reaction": "neutral"},
+            {"id": "o3", "title": "4-day scope", "status": "active", "gut_reaction": ""},
+        ],
+        "criteria": [
+            {"id": "c1", "name": "Growth", "weight": 5, "is_dealbreaker": False},
+            {"id": "c2", "name": "Comp", "weight": 4, "is_dealbreaker": True},
+            {"id": "c3", "name": "Autonomy", "weight": 4, "is_dealbreaker": False},
+            {"id": "c4", "name": "Commute", "weight": 3, "is_dealbreaker": False},
+        ],
+        "scores": [
+            {"option_id": "o1", "criterion_id": "c1", "score": 5, "dealbreaker_failed": False},
+            {"option_id": "o1", "criterion_id": "c2", "score": 2, "dealbreaker_failed": False},
+            {"option_id": "o1", "criterion_id": "c3", "score": 5, "dealbreaker_failed": False},
+            {"option_id": "o1", "criterion_id": "c4", "score": 3, "dealbreaker_failed": False},
+            {"option_id": "o2", "criterion_id": "c1", "score": 2, "dealbreaker_failed": False},
+            {"option_id": "o2", "criterion_id": "c2", "score": 5, "dealbreaker_failed": False},
+            {"option_id": "o2", "criterion_id": "c3", "score": 4, "dealbreaker_failed": False},
+            {"option_id": "o2", "criterion_id": "c4", "score": 5, "dealbreaker_failed": False},
+            {"option_id": "o3", "criterion_id": "c1", "score": 3, "dealbreaker_failed": False},
+            {"option_id": "o3", "criterion_id": "c2", "score": 4, "dealbreaker_failed": False},
+            {"option_id": "o3", "criterion_id": "c3", "score": 4, "dealbreaker_failed": False},
+            {"option_id": "o3", "criterion_id": "c4", "score": 4, "dealbreaker_failed": False},
+        ],
+        "parked": [],
+    }
+    py_analysis = evaluate_decision(bundle)
+
+    mod_url = (STATIC_DIR / "js" / "views" / "sensitivity.js").resolve().as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+import {{
+  evaluateWhatIf,
+  findTippingPoint,
+  detectPreferenceCycles,
+  orderCycleChain,
+}} from {json.dumps(mod_url)};
+
+const pyAnalysis = {json.dumps(py_analysis)};
+const criteria = {json.dumps(bundle["criteria"])};
+const savedW = {{ c1: 5, c2: 4, c3: 4, c4: 3 }};
+
+// 1. Exact parity with Python evaluate_decision()
+const res = evaluateWhatIf(pyAnalysis.rankings, criteria, savedW);
+assert.equal(res.leader.option_id, pyAnalysis.leader_id);
+assert.equal(res.runnerUp.option_id, pyAnalysis.runner_up_id);
+assert.equal(res.gapPoints, pyAnalysis.gap_points);
+assert.equal(res.closeness, pyAnalysis.closeness);
+assert.equal(res.keyDriver.criterion_id, pyAnalysis.key_driver.criterion_id);
+assert.equal(res.keyDriver.swing_points, pyAnalysis.key_driver.swing_points);
+
+// Sum of per-criterion point contributions equals weighted_score
+for (const r of res.rankings) {{
+  const sum = Object.values(r.contributions).reduce((acc, item) => acc + item.points, 0);
+  assert.ok(Math.abs(Math.round(sum * 10) / 10 - r.weighted_score) <= 0.1);
+  assert.equal(r.delta, 0);
+}}
+
+// 2. Sensitivity tipping point: raising Comp 4->5 flips #1 to Stay at Meridian
+const tip = findTippingPoint(pyAnalysis.rankings, criteria, savedW);
+assert.ok(tip !== null);
+assert.equal(tip.dist, 1);
+assert.equal(tip.newLeaderId, "o2");
+
+const flipped = evaluateWhatIf(pyAnalysis.rankings, criteria, {{ ...savedW, c2: 5 }});
+assert.equal(flipped.leader.option_id, "o2");
+assert.ok(flipped.rankings.find((r) => r.option_id === "o2").delta > 0);
+
+// 3. Robust lead returns null tipping point
+const robustRankings = [
+  {{
+    option_id: "a",
+    title: "Clear Winner",
+    weighted_score: 100,
+    dealbreaker_failed: false,
+    gut_reaction: "",
+    per_criterion: {{
+      c1: {{ score: 5, normalized: 100, weight: 3 }},
+      c2: {{ score: 5, normalized: 100, weight: 3 }},
+    }},
+  }},
+  {{
+    option_id: "b",
+    title: "Trailing",
+    weighted_score: 25,
+    dealbreaker_failed: false,
+    gut_reaction: "",
+    per_criterion: {{
+      c1: {{ score: 2, normalized: 25, weight: 3 }},
+      c2: {{ score: 2, normalized: 25, weight: 3 }},
+    }},
+  }},
+];
+assert.equal(findTippingPoint(robustRankings, criteria.slice(0, 2), {{ c1: 3, c2: 3 }}), null);
+
+// 4. Intransitive cycle detection and directed ordering
+const cycAnswers = [
+  {{ a: "c1", b: "c2", winner: "c1" }},
+  {{ a: "c2", b: "c3", winner: "c2" }},
+  {{ a: "c3", b: "c1", winner: "c3" }},
+];
+const cycles = detectPreferenceCycles(["c1", "c2", "c3"], cycAnswers);
+assert.equal(cycles.length, 1);
+const chain = orderCycleChain(cycles[0], cycAnswers);
+assert.deepEqual(chain, ["c1", "c2", "c3", "c1"]);
+
+// Flipping one edge resolves the loop
+const resolved = detectPreferenceCycles(["c1", "c2", "c3"], [
+  {{ a: "c1", b: "c2", winner: "c1" }},
+  {{ a: "c2", b: "c3", winner: "c2" }},
+  {{ a: "c3", b: "c1", winner: "c1" }},
+]);
+assert.equal(resolved.length, 0);
+console.log("OK");
+"""
+    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node sensitivity test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout
+
+
+def test_decisions_wave_d_ui_surfaces_and_print_contract(tmp_path: Path) -> None:
+    """Verify DECISIONS-1..3 shell hooks, CORE-1/CORE-4 adoption, and settings print=True."""
+    client = client_authed(tmp_path)
+    st = client.get("/api/suite/settings").json()
+    assert st["data_actions"]["print"] is True
+
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="dec-worries-jar-btn"' in html
+    assert 'id="worries-jar-slot"' in html
+    assert 'id="decision-print-sheet"' in html
+    assert "tb-print-sheet" in html and "tb-print-only" in html
+    assert 'id="outcome-capsule"' in html
+    assert 'id="calibration-confidence-card"' in html
+
+    scoring_js = (STATIC_DIR / "js" / "views" / "scoring.js").read_text(encoding="utf-8")
+    assert "tb-stacked-bar" in scoring_js
+    assert "tb-stacked-seg" in scoring_js
+    assert "tb-delta" in scoring_js
+    assert "tb-series-" in scoring_js
+
+    print_js = (STATIC_DIR / "js" / "views" / "print_record.js").read_text(encoding="utf-8")
+    assert "printSection" in print_js
+
+    dialogs_js = (STATIC_DIR / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
+    assert "createQueryEpoch" in dialogs_js
+    assert "token.isCurrent()" in dialogs_js

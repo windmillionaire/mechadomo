@@ -34,8 +34,10 @@ import {
 } from "./guided_steps.js";
 import { renderCalibrationTab, renderDecisionsList } from "./list_calibration.js";
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
+import { renderDecisionPrintSheet } from "./print_record.js";
 import { renderQuickCompareStep } from "./quick_compare.js";
 import { renderDeepScoreStep } from "./scoring.js";
+import { renderWorriesJarTray, syncWorriesJarHeader } from "./worries_jar.js";
 
 let _lastWorkbenchStepKey = "";
 let _saveFrameTimer = null;
@@ -288,6 +290,14 @@ export function renderWorkbench() {
 
   if (!dec) {
     _lastWorkbenchStepKey = "";
+    syncWorriesJarHeader(null);
+    const jarSlot = $("worries-jar-slot");
+    if (jarSlot) {
+      jarSlot.hidden = true;
+      jarSlot.replaceChildren();
+    }
+    const printSlot = $("decision-print-sheet");
+    if (printSlot) printSlot.replaceChildren();
     swapPanel(tabWork, () => {
       startView.hidden = false;
       activeView.hidden = true;
@@ -378,6 +388,10 @@ export function renderWorkbench() {
         } else {
           rail.scrollLeft = prevRailScrollLeft;
         }
+
+        // Inline Worries Jar Parking Lot Tray & 1-Page Print Sheet
+        renderWorriesJarTray($("worries-jar-slot"), dec);
+        renderDecisionPrintSheet($("decision-print-sheet"), dec, state.currentAnalysis);
 
         // Render active step content (ONE step at a time!)
         const surface = $("step-surface");

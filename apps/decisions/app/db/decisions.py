@@ -224,7 +224,7 @@ class DecisionsMixin(BaseDecisionsDB):
                 SELECT decision_id, id, outcome_rating, worry_happened, reviewed_at
                   FROM decision_outcomes
                  WHERE user_id = ? AND decision_id IN ({placeholders})
-                 ORDER BY reviewed_at DESC
+                 ORDER BY reviewed_at DESC, rowid DESC
                 """,
                 [user_id, *dec_ids],
             ).fetchall()
@@ -311,7 +311,7 @@ class DecisionsMixin(BaseDecisionsDB):
                     """
                     SELECT * FROM decision_outcomes
                      WHERE decision_id = ? AND user_id = ?
-                     ORDER BY reviewed_at DESC
+                     ORDER BY reviewed_at DESC, rowid DESC
                     """,
                     (decision_id, user_id),
                 ).fetchall()

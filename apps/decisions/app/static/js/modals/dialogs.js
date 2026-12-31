@@ -1,12 +1,13 @@
 /* Decisions — Pairwise Priority Check, Outcome Check-In & New Decision Dialogs */
 
-import { attachAutofillPane, closeDialog, flashAutofilled, openDialog, showToast } from "toolbox-ui";
+import { attachAutofillPane, closeDialog, createQueryEpoch, flashAutofilled, openDialog, showToast } from "toolbox-ui";
 import { api, refreshDecisions, setCurrentBundle } from "../api.js";
-import { $, setBtnLoading } from "../dom.js";
+import { $, formatShortDate, setBtnLoading } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 let _extractedGoodEnoughBar = "";
 let _newDecisionAutofill = null;
+const _outcomeCapsuleEpoch = createQueryEpoch();
 
 // ── Pairwise Priority Check Dialog ───────────────────────────────────────────
 
@@ -89,11 +90,143 @@ export function renderPairwiseStep() {
   body.append(tieWrap);
 }
 
-// ── Outcome Check-In Dialog ──────────────────────────────────────────────────
+// ── Outcome Check-In Dialog (with Sealed Time-Capsule Context) ───────────────
+
+/**
+ * Render the read-only sealed Time-Capsule panel inside `#outcome-dialog`.
+ * @param {any} dec
+ */
+export function renderOutcomeCapsule(dec) {
+  const capsuleEl = $("outcome-capsule");
+  if (!capsuleEl) return;
+  capsuleEl.replaceChildren();
+  if (!dec) {
+    capsuleEl.hidden = true;
+    return;
+  }
+
+  const chosenTitle =
+    (Array.isArray(dec.options)
+      ? dec.options.find((o) => o.id === dec.chosen_option_id)?.title
+      : "") ||
+    dec.chosen_option_title ||
+    "";
+  const reason = String(dec.decision_reason || "").trim();
+  const pivot = String(dec.pivot_trigger || "").trim();
+  const confidence = dec.confidence !== null && dec.confidence !== undefined ? Number(dec.confidence) : null;
+  const stress = dec.stress_test || {};
+  const premortem = String(stress.premortem || "").trim();
+  const parked = Array.isArray(dec.parked) ? dec.parked : [];
+  const openWorries = parked.filter((p) => !p.resolved && p.kind === "worry");
+  const fallbackWorries = openWorries.length > 0 ? openWorries : parked.filter((p) => !p.resolved);
+  const allWorries = fallbackWorries.length > 0 ? fallbackWorries : parked;
+  const primaryWorry = premortem || (allWorries[0]?.text ? String(allWorries[0].text).trim() : "");
+  const extraWorries = premortem
+    ? allWorries.slice(0, 2).map((p) => String(p.text || "").trim()).filter(Boolean)
+    : allWorries.slice(1, 3).map((p) => String(p.text || "").trim()).filter(Boolean);
+
+  if (!chosenTitle && !reason && !pivot && confidence === null && !primaryWorry) {
+    capsuleEl.hidden = true;
+    return;
+  }
+
+  capsuleEl.hidden = false;
+
+  const head = document.createElement("div");
+  head.className = "capsule-head";
+  const eyebrow = document.createElement("span");
+  eyebrow.className = "eyebrow capsule-eyebrow";
+  const decidedDate = formatShortDate(dec.decided_at);
+  eyebrow.textContent = decidedDate
+    ? `What You Recorded on ${decidedDate} (Sealed)`
+    : "What You Recorded Then (Sealed)";
+  head.append(eyebrow);
+
+  if (confidence !== null && Number.isFinite(confidence)) {
+    const confBadge = document.createElement("span");
+    confBadge.className = "badge badge-accent num";
+    confBadge.textContent = `Confidence ${confidence} / 5`;
+    head.append(confBadge);
+  }
+  capsuleEl.append(head);
+
+  if (chosenTitle || pivot) {
+    const grid = document.createElement("div");
+    grid.className = "capsule-grid";
+    if (chosenTitle) {
+      const f = document.createElement("div");
+      f.className = "capsule-field";
+      const lbl = document.createElement("span");
+      lbl.className = "tiny muted";
+      lbl.textContent = "Choice made";
+      const val = document.createElement("strong");
+      val.textContent = chosenTitle;
+      f.append(lbl, val);
+      grid.append(f);
+    }
+    if (pivot) {
+      const f = document.createElement("div");
+      f.className = "capsule-field";
+      const lbl = document.createElement("span");
+      lbl.className = "tiny muted";
+      lbl.textContent = "Reconsider trigger";
+      const val = document.createElement("span");
+      val.className = "tiny";
+      val.textContent = pivot;
+      f.append(lbl, val);
+      grid.append(f);
+    }
+    capsuleEl.append(grid);
+  }
+
+  if (reason) {
+    if (reason.length > 260) {
+      const det = document.createElement("details");
+      det.className = "tb-disclosure capsule-memo-disclosure";
+      const sum = document.createElement("summary");
+      sum.textContent = "Future-Me Memo";
+      const p = document.createElement("p");
+      p.className = "tiny capsule-memo-body";
+      p.textContent = reason;
+      det.append(sum, p);
+      capsuleEl.append(det);
+    } else {
+      const f = document.createElement("div");
+      f.className = "capsule-field";
+      const lbl = document.createElement("span");
+      lbl.className = "tiny muted";
+      lbl.textContent = "Future-Me Memo";
+      const val = document.createElement("span");
+      val.className = "tiny";
+      val.textContent = reason;
+      f.append(lbl, val);
+      capsuleEl.append(f);
+    }
+  }
+
+  if (primaryWorry) {
+    const worryBox = document.createElement("div");
+    worryBox.className = "capsule-worry";
+    const strong = document.createElement("strong");
+    strong.textContent = "Main worry recorded then: ";
+    worryBox.append(strong, document.createTextNode(primaryWorry));
+    if (extraWorries.length > 0) {
+      const more = document.createElement("p");
+      more.className = "muted tiny capsule-extra-worries";
+      more.textContent = `Also parked: ${extraWorries.join(" · ")}`;
+      worryBox.append(more);
+    }
+    capsuleEl.append(worryBox);
+  }
+}
 
 export function openOutcomeDialog(dec) {
+  const token = _outcomeCapsuleEpoch.next();
   $("outcome-decision-id").value = dec.id;
-  $("outcome-decision-subtitle").textContent = dec.title;
+  const decidedDate = formatShortDate(dec.decided_at);
+  $("outcome-decision-subtitle").textContent = decidedDate
+    ? `${dec.title} · Decided ${decidedDate}`
+    : dec.title;
   $("outcome-takeaway").value = "";
   for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-outcome-rating]"))) {
     b.setAttribute("aria-pressed", String(b.dataset.outcomeRating === "glad"));
@@ -101,7 +234,31 @@ export function openOutcomeDialog(dec) {
   for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-worry-happened]"))) {
     b.setAttribute("aria-pressed", String(b.dataset.worryHappened === "no"));
   }
-  openDialog($("outcome-dialog"), { initialFocus: "#outcome-cancel-btn" });
+
+  const cachedFull = state.currentDecision?.id === dec.id ? state.currentDecision : null;
+  const initialSource = cachedFull || dec;
+  renderOutcomeCapsule(initialSource);
+
+  const dlg = $("outcome-dialog");
+  openDialog(dlg, { initialFocus: "#outcome-cancel-btn" });
+
+  // Hydrate full bundle (including parked worries & options) when opened from Decisions List / Calibration
+  if (!Array.isArray(initialSource.parked)) {
+    api(`/api/decisions/${encodeURIComponent(dec.id)}`)
+      .then((data) => {
+        if (!token.isCurrent() || !dlg?.open) return;
+        if (data?.decision) {
+          renderOutcomeCapsule(data.decision);
+        }
+      })
+      .catch(() => {
+        // Keep partial summary capsule cleanly without disrupting check-in
+      });
+  }
+}
+
+export function invalidateOutcomeCapsule() {
+  _outcomeCapsuleEpoch.next();
 }
 
 // ── New Decision Dialog (Shared 🤖 Autofill | Manual) ────────────────────────

@@ -120,6 +120,14 @@ export const state = {
   checkGridOpen: false,
   commitChosenManually: false,
   criterionClarify: new Map(),
+  worriesJarOpen: false,
+  worriesJarFilter: "open", // "open" | "worry" | "unknown" | "constraint" | "settled"
+  worriesJarKind: "worry", // "worry" | "unknown" | "constraint"
+  standingsHighlightCriterionId: "",
+  whatIfOpen: false,
+  whatIfWeights: null, // Record<string, number> | null
+  whatIfSavedSig: "",
+  rankCyclesByDec: new Map(), // Map<string, string[][]>
 };
 
 export const runtime = {

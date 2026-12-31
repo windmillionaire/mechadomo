@@ -236,7 +236,7 @@ def create_decisions_app(
             "exports": [
                 {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"},
             ],
-            "print": False,
+            "print": True,
             "sample": None,
             "reset": None,
         },

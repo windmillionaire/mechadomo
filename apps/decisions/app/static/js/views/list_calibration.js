@@ -1,10 +1,16 @@
-/* Decisions — Decisions List, Calibration Journal & Settings Tab Views */
+/* Decisions — Decisions List, Calibration Journal & Confidence Ledger Views */
 
-import { flushPendingUndoCommits, showUndoToast } from "toolbox-ui";
-import { openDecision, refreshDecisions } from "../api.js";
+import { flushPendingUndoCommits, showToast, showUndoToast } from "toolbox-ui";
+import { api, openDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import { $, formatShortDate } from "../dom.js";
 import { openOutcomeDialog } from "../modals/dialogs.js";
 import { appHooks, modeLabel, state, stepsForMode } from "../state.js";
+
+const OUTCOME_BADGE_META = {
+  glad: { label: "Outcome: Glad", cls: "badge-ok" },
+  mixed: { label: "Outcome: Mixed", cls: "" },
+  regret: { label: "Outcome: Regret", cls: "badge-danger" },
+};
 
 // ── Tab 2: Decisions List ────────────────────────────────────────────────────
 
@@ -53,11 +59,29 @@ export function renderDecisionsList() {
     sBadge.className = `badge ${d.status === "decided" ? "badge-ok" : ""}`;
     sBadge.textContent = d.status[0].toUpperCase() + d.status.slice(1);
     meta.append(mBadge, sBadge);
+
     if (dueIds.has(d.id)) {
       const dueB = document.createElement("span");
       dueB.className = "badge badge-warm";
       dueB.textContent = "Revisit Due";
       meta.append(dueB);
+    }
+
+    if (d.latest_outcome?.outcome_rating) {
+      const oMeta = OUTCOME_BADGE_META[d.latest_outcome.outcome_rating];
+      if (oMeta) {
+        const outB = document.createElement("span");
+        outB.className = `badge ${oMeta.cls}`;
+        outB.textContent = oMeta.label;
+        meta.append(outB);
+      }
+    }
+
+    if ((d.status === "decided" || d.status === "archived") && d.confidence !== null && d.confidence !== undefined) {
+      const confB = document.createElement("span");
+      confB.className = "badge num";
+      confB.textContent = `Conf ${d.confidence}/5`;
+      meta.append(confB);
     }
 
     const title = document.createElement("h3");
@@ -66,12 +90,15 @@ export function renderDecisionsList() {
     const sub = document.createElement("p");
     sub.className = "muted tiny";
     const bits = [];
-    if (d.status === "decided" && d.chosen_option_title) {
+    if ((d.status === "decided" || d.status === "archived") && d.chosen_option_title) {
       bits.push(`Chose: ${d.chosen_option_title}`);
     } else {
       bits.push(`Step ${d.current_step}/${stepsForMode(d.mode).length}`);
     }
     if (d.option_count) bits.push(`${d.option_count} options`);
+    if (d.status === "active" && d.open_worries_count > 0) {
+      bits.push(`${d.open_worries_count} parked ${d.open_worries_count === 1 ? "thought" : "thoughts"}`);
+    }
     if (d.revisit_date) bits.push(`Revisit ${d.revisit_date}`);
     bits.push(`Updated ${formatShortDate(d.updated_at)}`);
     sub.textContent = bits.join(" · ");
@@ -83,7 +110,9 @@ export function renderDecisionsList() {
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className = "btn btn-secondary btn-sm";
-    openBtn.textContent = "Open";
+    const openSpan = document.createElement("span");
+    openSpan.textContent = "Open";
+    openBtn.append(openSpan);
     openBtn.addEventListener("click", () => openDecision(d.id));
     acts.append(openBtn);
 
@@ -91,15 +120,50 @@ export function renderDecisionsList() {
       const revBtn = document.createElement("button");
       revBtn.type = "button";
       revBtn.className = "btn btn-ghost btn-sm";
-      revBtn.textContent = "Check In";
+      const revSpan = document.createElement("span");
+      revSpan.textContent = "Check In";
+      revBtn.append(revSpan);
       revBtn.addEventListener("click", () => openOutcomeDialog(d));
       acts.append(revBtn);
+    }
+
+    if (d.status === "decided" || d.status === "archived") {
+      const isArch = d.status === "archived";
+      const archBtn = document.createElement("button");
+      archBtn.type = "button";
+      archBtn.className = isArch ? "btn btn-secondary btn-sm" : "btn btn-ghost btn-sm";
+      const archSpan = document.createElement("span");
+      archSpan.textContent = isArch ? "Unarchive" : "Archive";
+      archBtn.append(archSpan);
+      archBtn.addEventListener("click", async () => {
+        archBtn.disabled = true;
+        const nextStatus = isArch ? "decided" : "archived";
+        try {
+          const data = await api(`/api/decisions/${encodeURIComponent(d.id)}`, {
+            method: "PATCH",
+            body: { status: nextStatus },
+          });
+          if (state.currentDecision?.id === d.id) {
+            setCurrentBundle(data.decision, data.analysis);
+            appHooks.renderWorkbench();
+          }
+          await refreshDecisions();
+          renderDecisionsList();
+          showToast(isArch ? "Decision restored to Decided." : "Decision archived.");
+        } catch (err) {
+          archBtn.disabled = false;
+          showToast(err.message || "Could not update decision.");
+        }
+      });
+      acts.append(archBtn);
     }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn btn-danger-ghost btn-sm";
-    delBtn.textContent = "Delete";
+    const delSpan = document.createElement("span");
+    delSpan.textContent = "Delete";
+    delBtn.append(delSpan);
     delBtn.addEventListener("click", () => scheduleDeleteDecision(d));
     acts.append(delBtn);
 
@@ -150,6 +214,12 @@ export function renderCalibrationTab() {
     ["Active Loops", String(cal.counts.active)],
     ["Closed Decisions", String(cal.counts.decided)],
     [
+      "Avg Confidence",
+      cal.metrics.avg_confidence !== null && cal.metrics.avg_confidence !== undefined
+        ? `${cal.metrics.avg_confidence} / 5`
+        : "—",
+    ],
+    [
       "Top Worry Didn't Happen",
       cal.metrics.worry_false_alarm_pct !== null ? `${cal.metrics.worry_false_alarm_pct}%` : "—",
     ],
@@ -169,6 +239,49 @@ export function renderCalibrationTab() {
     v.textContent = value;
     c.append(l, v);
     statsEl.append(c);
+  }
+
+  // Confidence-vs-Outcome Calibration Ledger
+  const confCard = $("calibration-confidence-card");
+  const bucketsEl = $("calibration-buckets");
+  if (confCard && bucketsEl) {
+    bucketsEl.replaceChildren();
+    const buckets = Array.isArray(cal.confidence_buckets) ? cal.confidence_buckets : [];
+    const hasBucketData = buckets.some((b) => Number(b.reviewed || 0) > 0);
+    confCard.hidden = !hasBucketData;
+    if (hasBucketData) {
+      for (const b of buckets) {
+        const reviewed = Number(b.reviewed || 0);
+        const glad = Number(b.glad || 0);
+        const pct = b.glad_rate_pct !== null && b.glad_rate_pct !== undefined ? Number(b.glad_rate_pct) : 0;
+
+        const row = document.createElement("div");
+        row.className = "cal-bucket-row";
+
+        const labelEl = document.createElement("span");
+        labelEl.className = "cal-bucket-label tiny";
+        labelEl.textContent = b.label;
+
+        const barTrack = document.createElement("div");
+        barTrack.className = "tb-progress cal-bucket-track";
+        barTrack.setAttribute("role", "img");
+        barTrack.setAttribute(
+          "aria-label",
+          reviewed > 0 ? `${b.label}: ${glad} of ${reviewed} glad (${pct}%)` : `${b.label}: no check-ins`,
+        );
+        const fill = document.createElement("span");
+        fill.className = "tb-progress-fill";
+        fill.style.setProperty("--progress", String(reviewed > 0 ? Math.max(0, Math.min(1, pct / 100)) : 0));
+        barTrack.append(fill);
+
+        const countEl = document.createElement("span");
+        countEl.className = "cal-bucket-count num tiny muted";
+        countEl.textContent = reviewed > 0 ? `${glad}/${reviewed} glad (${pct}%)` : "No check-ins";
+
+        row.append(labelEl, barTrack, countEl);
+        bucketsEl.append(row);
+      }
+    }
   }
 
   const dueEl = $("revisit-due-list");
@@ -193,7 +306,9 @@ export function renderCalibrationTab() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-primary btn-sm";
-      btn.textContent = "Log Check-In";
+      const sp = document.createElement("span");
+      sp.textContent = "Log Check-In";
+      btn.append(sp);
       btn.addEventListener("click", () => openOutcomeDialog(d));
       row.append(info, btn);
       dueEl.append(row);
@@ -222,7 +337,9 @@ export function renderCalibrationTab() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-ghost btn-sm";
-      btn.textContent = "Open";
+      const sp = document.createElement("span");
+      sp.textContent = "Open";
+      btn.append(sp);
       btn.addEventListener("click", () => openDecision(d.id));
       row.append(info, btn);
       upEl.append(row);

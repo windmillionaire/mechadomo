@@ -353,12 +353,18 @@ export async function applyGuidedRank(dec, questions) {
         method: "POST",
         body: { answers: payload },
       });
+      const cycles = Array.isArray(data.intransitive_cycles) ? data.intransitive_cycles : [];
+      state.rankCyclesByDec.set(dec.id, cycles);
       if (state.currentDecision?.id === dec.id) {
         const keepStep = state.currentDecision.current_step;
         setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
         if (currentGuidedStepKey(state.currentDecision) === "rank") appHooks.renderWorkbench();
       }
-      ariaNotify("Priority order updated from your choices.");
+      ariaNotify(
+        data.has_intransitive_cycle || cycles.length > 0
+          ? "Preference loop detected in your priority choices."
+          : "Priority order updated from your choices.",
+      );
     } catch (err) {
       showToast(err.message || "Could not apply your choices.");
     } finally {

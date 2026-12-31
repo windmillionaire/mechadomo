@@ -56,6 +56,14 @@ export function showAuthGate() {
   state.commitChosenManually = false;
   state.addingNoteFor = null;
   state.criterionClarify.clear();
+  state.worriesJarOpen = false;
+  state.worriesJarFilter = "open";
+  state.worriesJarKind = "worry";
+  state.standingsHighlightCriterionId = "";
+  state.whatIfOpen = false;
+  state.whatIfWeights = null;
+  state.whatIfSavedSig = "";
+  state.rankCyclesByDec.clear();
   if (runtime.guidedSaveTimer) {
     clearTimeout(runtime.guidedSaveTimer);
     runtime.guidedSaveTimer = null;

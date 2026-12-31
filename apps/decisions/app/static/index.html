@@ -215,7 +215,7 @@
 
           <div id="work-active-view" class="work-container" hidden>
             <!-- Pinned Decision Context Header -->
-            <header class="decision-header card">
+            <header class="decision-header card tb-no-print">
               <div class="decision-header-top">
                 <div class="decision-title-wrap">
                   <div class="decision-meta-row">
@@ -228,7 +228,21 @@
                   <p id="dec-pinned-question" class="pinned-question muted"></p>
                 </div>
                 <div class="decision-header-actions no-print">
+                  <button
+                    type="button"
+                    id="dec-worries-jar-btn"
+                    class="btn btn-ghost btn-sm"
+                    aria-expanded="false"
+                    aria-controls="worries-jar-slot"
+                  >
+                    <tb-icon name="bookmark" size="sm"></tb-icon>
+                    <span>Worries Jar</span>
+                    <span id="dec-worries-count" class="tb-count tb-count-warm" hidden><span>0</span></span>
+                  </button>
                   <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden><span>Upgrade to Deep</span></button>
+                  <button type="button" id="dec-print-btn" class="btn btn-ghost btn-sm" title="Print 1-page decision record">
+                    <span>Print</span>
+                  </button>
                   <button type="button" id="dec-export-md-btn" class="btn btn-ghost btn-sm" title="Download Markdown summary">
                     <tb-icon name="download" size="sm"></tb-icon>
                     <span>Export .md</span>
@@ -244,11 +258,17 @@
               <nav id="step-rail" class="step-rail no-print" aria-label="Decision steps"></nav>
             </header>
 
+            <!-- Inline Worries Jar Parking Lot Tray (Toggleable from any step) -->
+            <section id="worries-jar-slot" class="worries-jar-slot no-print tb-no-print" aria-label="Worries Jar parking lot" hidden></section>
+
             <!-- Active Step Surface (One Step at a Time!) -->
-            <div id="step-surface" class="step-surface"></div>
+            <div id="step-surface" class="step-surface tb-no-print"></div>
+
+            <!-- 1-Page Printable Decision Record (CORE-1 print-only dossier) -->
+            <article id="decision-print-sheet" class="tb-print-sheet tb-print-only decision-print-sheet" aria-label="Printable decision record"></article>
 
             <!-- Step Footer Navigation -->
-            <div id="step-nav-footer" class="step-nav-footer no-print">
+            <div id="step-nav-footer" class="step-nav-footer no-print tb-no-print">
               <button type="button" id="step-prev-btn" class="btn btn-secondary">
                 <tb-icon name="arrow-left"></tb-icon>
                 <span>Back</span>
@@ -303,6 +323,16 @@
               <p id="calibration-insight" class="muted"></p>
             </div>
             <div id="calibration-stats" class="stats-grid"></div>
+
+            <div id="calibration-confidence-card" class="card" hidden>
+              <div class="card-head">
+                <div>
+                  <h3>Confidence vs. Outcome</h3>
+                  <p class="muted tiny">Glad rate grouped by confidence recorded at commit.</p>
+                </div>
+              </div>
+              <div id="calibration-buckets" class="cal-buckets"></div>
+            </div>
 
             <div class="card">
               <div class="card-head">
@@ -597,6 +627,7 @@
       </div>
       <div class="tb-dialog-body stack-md">
         <input type="hidden" id="outcome-decision-id" value="">
+        <div id="outcome-capsule" class="time-capsule" hidden></div>
         <div class="field">
           <span class="field-label">Looking back, how does this choice feel?</span>
           <div class="tb-segmented tb-segmented-full" role="group" aria-label="Outcome rating">

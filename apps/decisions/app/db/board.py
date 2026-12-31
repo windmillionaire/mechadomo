@@ -463,10 +463,7 @@ class BoardMixin(BaseDecisionsDB):
                 (parked_id, decision_id, user_id),
             )
             if cur.rowcount > 0:
-                conn.execute(
-                    "UPDATE decisions SET pairwise_completed_at = '', updated_at = ? WHERE id = ? AND user_id = ?",
-                    (utc_now_iso(), decision_id, user_id),
-                )
+                self._touch_decision(conn, user_id, decision_id)
                 return True
             return False
 
@@ -515,7 +512,7 @@ class BoardMixin(BaseDecisionsDB):
                   FROM decision_outcomes o
                   JOIN decisions d ON d.id = o.decision_id
                  WHERE o.user_id = ?
-                 ORDER BY o.reviewed_at DESC
+                 ORDER BY o.reviewed_at DESC, o.rowid DESC
                 """,
                 (user_id,),
             ).fetchall()

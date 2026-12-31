@@ -1,6 +1,6 @@
 /* Decisions — Shared Scoring, Standings, Gut-Check Widgets & Deep Step 4 */
 
-import { tbIcon } from "toolbox-ui";
+import { ariaNotify, showToast, tbIcon } from "toolbox-ui";
 import { api, generateScoresForDecision, setCurrentBundle } from "../api.js";
 import {
   makeGeneratingCard,
@@ -10,15 +10,49 @@ import {
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { appHooks, state } from "../state.js";
+import {
+  clampWeight,
+  evaluateWhatIf,
+  findTippingPoint,
+  seriesIndexForCriterion,
+  weightsSignature,
+} from "./sensitivity.js";
 
 let _saveStressTimer = null;
 
-// ── Shared Standings Widget ──────────────────────────────────────────────────
+// ── Shared Standings Widget (Stacked Breakdown + Live What-If Sensitivity) ───
 
 export function renderStandingsCard(container, dec, analysis) {
   if (!analysis || !analysis.rankings || analysis.rankings.length === 0) return;
+
+  const criteria = Array.isArray(dec.criteria) ? dec.criteria : [];
+  /** @type {Record<string, number>} */
+  const savedWeights = {};
+  for (const c of criteria) {
+    savedWeights[c.id] = clampWeight(c.weight);
+  }
+  const savedSig = weightsSignature(criteria);
+  if (state.whatIfSavedSig !== savedSig) {
+    state.whatIfWeights = null;
+    state.whatIfSavedSig = savedSig;
+  }
+
+  /** @returns {Record<string, number>} */
+  const getWorkingWeights = () => {
+    if (!state.whatIfWeights) return { ...savedWeights };
+    /** @type {Record<string, number>} */
+    const out = {};
+    for (const c of criteria) {
+      out[c.id] = clampWeight(state.whatIfWeights[c.id] ?? savedWeights[c.id]);
+    }
+    return out;
+  };
+
+  /** @param {Record<string, number>} wMap */
+  const isDirtyWeights = (wMap) => criteria.some((c) => wMap[c.id] !== savedWeights[c.id]);
+
   const card = document.createElement("div");
-  card.className = "card";
+  card.className = "card standings-card";
 
   const head = document.createElement("div");
   head.className = "card-head";
@@ -27,80 +61,399 @@ export function renderStandingsCard(container, dec, analysis) {
   h3.textContent = "Current Picture";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
+  const hasAnyScore = analysis.rankings.some((r) => r.weighted_score !== null);
   sub.textContent =
     analysis.criteria_count > 0
-      ? `${analysis.coverage_pct}% rated across ${analysis.criteria_count} factor${analysis.criteria_count === 1 ? "" : "s"}`
+      ? `${analysis.coverage_pct}% rated across ${analysis.criteria_count} factor${analysis.criteria_count === 1 ? "" : "s"}${hasAnyScore ? " · Tap a factor to isolate it" : ""}`
       : "Add a couple of key factors to compare cleanly.";
   titleWrap.append(h3, sub);
 
-  const closenessMap = {
-    clear_lead: ["Clear Lead", "badge-ok"],
-    moderate_lead: ["Slight Lead", "badge-accent"],
-    close_call: ["Close Call", "badge-warm"],
-    unscored: ["Unscored", ""],
-    single: ["1 Option", ""],
-    none: ["Draft", ""],
-  };
-  const [cLabel, cCls] = closenessMap[analysis.closeness] || ["Draft", ""];
-  const badge = document.createElement("span");
-  badge.className = `badge ${cCls}`;
-  badge.textContent = cLabel;
-  head.append(titleWrap, badge);
+  const closenessBadge = document.createElement("span");
+  closenessBadge.className = "badge";
+  head.append(titleWrap, closenessBadge);
   card.append(head);
+
+  const legendBar = document.createElement("div");
+  legendBar.className = "tb-stacked-legend tb-chip-bar";
+  legendBar.setAttribute("role", "group");
+  legendBar.setAttribute("aria-label", "Highlight criterion contribution");
+  card.append(legendBar);
 
   const list = document.createElement("div");
   list.className = "standings-list";
-  for (const r of analysis.rankings) {
-    const row = document.createElement("div");
-    row.className = "standing-row";
-    const rHead = document.createElement("div");
-    rHead.className = "standing-head";
-
-    const left = document.createElement("div");
-    left.className = "inline-row";
-    const name = document.createElement("strong");
-    name.textContent = r.title;
-    left.append(name);
-    if (r.dealbreaker_failed) {
-      const db = document.createElement("span");
-      db.className = "badge badge-danger";
-      db.textContent = "Fails Must-Have";
-      db.title = "Marked as failing a Must-Have requirement";
-      left.append(db);
-    }
-    if (r.gut_reaction) {
-      const gut = document.createElement("span");
-      gut.className = `badge ${r.gut_reaction === "relief" ? "badge-ok" : r.gut_reaction === "dread" ? "badge-danger" : ""}`;
-      gut.textContent = `Gut: ${r.gut_reaction[0].toUpperCase() + r.gut_reaction.slice(1)}`;
-      left.append(gut);
-    }
-
-    const scoreTxt = document.createElement("span");
-    scoreTxt.className = "num tiny muted";
-    scoreTxt.textContent = r.weighted_score !== null ? `${r.weighted_score} / 100` : "Not rated";
-
-    rHead.append(left, scoreTxt);
-
-    const track = document.createElement("div");
-    track.className = "standing-bar-track";
-    const fill = document.createElement("div");
-    fill.className = `standing-bar-fill${r.dealbreaker_failed ? " failed" : ""}`;
-    const barPct = r.weighted_score !== null ? Math.max(4, Math.min(100, r.weighted_score)) : 0;
-    fill.style.setProperty("--bar-scale", String(barPct / 100));
-    track.append(fill);
-
-    row.append(rHead, track);
-    list.append(row);
-  }
   card.append(list);
 
-  if (analysis.readiness_hints?.length) {
-    const callout = document.createElement("div");
-    callout.className = "hint-callout";
-    callout.textContent = analysis.readiness_hints[0];
-    card.append(callout);
+  const calloutsWrap = document.createElement("div");
+  calloutsWrap.className = "stack-sm";
+  card.append(calloutsWrap);
+
+  // What-If Sandbox refs (created if >= 2 criteria and >= 2 scored options)
+  const scoredEligibleCount = analysis.rankings.filter(
+    (r) => !r.dealbreaker_failed && r.weighted_score !== null,
+  ).length;
+  const showWhatIf = criteria.length >= 2 && scoredEligibleCount >= 2;
+
+  /** @type {HTMLElement | null} */
+  let tippingEl = null;
+  /** @type {HTMLElement | null} */
+  let sandboxStatusEl = null;
+  /** @type {HTMLButtonElement | null} */
+  let resetBtn = null;
+  /** @type {HTMLButtonElement | null} */
+  let applyBtn = null;
+  /** @type {Map<string, { input: HTMLInputElement, readout: HTMLElement }>} */
+  const sliderRefs = new Map();
+
+  const paintStandings = () => {
+    const wMap = getWorkingWeights();
+    const dirty = isDirtyWeights(wMap);
+    const evalRes = evaluateWhatIf(analysis.rankings, criteria, wMap);
+    const highlighted = state.standingsHighlightCriterionId;
+
+    // Closeness badge
+    /** @type {Record<string, [string, string]>} */
+    const closenessMap = {
+      clear_lead: ["Clear Lead", "badge-ok"],
+      moderate_lead: ["Slight Lead", "badge-accent"],
+      close_call: ["Close Call", "badge-warm"],
+      unscored: ["Unscored", ""],
+      single: ["1 Option", ""],
+      none: ["Draft", ""],
+    };
+    const [baseLabel, cCls] = closenessMap[evalRes.closeness] || ["Draft", ""];
+    closenessBadge.className = `badge ${cCls} num`;
+    closenessBadge.textContent =
+      evalRes.gapPoints !== null && ["clear_lead", "moderate_lead", "close_call"].includes(evalRes.closeness)
+        ? `${baseLabel} (+${evalRes.gapPoints.toFixed(1)})`
+        : baseLabel;
+
+    // Tap-to-isolate criterion legend
+    legendBar.replaceChildren();
+    legendBar.hidden = !(criteria.length > 0 && hasAnyScore);
+    if (!legendBar.hidden) {
+      criteria.forEach((c, cIdx) => {
+        const seriesIdx = seriesIndexForCriterion(cIdx);
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "tb-chip";
+        chip.setAttribute("aria-pressed", String(highlighted === c.id));
+        const dot = document.createElement("span");
+        dot.className = "swatch-dot";
+        dot.style.background = `var(--tb-series-${seriesIdx})`;
+        dot.setAttribute("aria-hidden", "true");
+        const lbl = document.createElement("span");
+        lbl.textContent = `${c.name} (${wMap[c.id]}/5)`;
+        chip.append(dot, lbl);
+        chip.addEventListener("click", () => {
+          state.standingsHighlightCriterionId = state.standingsHighlightCriterionId === c.id ? "" : c.id;
+          paintStandings();
+        });
+        legendBar.append(chip);
+      });
+    }
+
+    // Ranked option rows with CORE-4 stacked contribution bars & delta badges
+    list.replaceChildren();
+    evalRes.rankings.forEach((r, idx) => {
+      const isLeader = idx === 0 && !r.dealbreaker_failed && r.weighted_score !== null;
+      const row = document.createElement("div");
+      row.className = `standing-row${isLeader ? " leader" : ""}`;
+
+      const rHead = document.createElement("div");
+      rHead.className = "standing-head";
+
+      const left = document.createElement("div");
+      left.className = "standing-title-row";
+      const rankNum = document.createElement("span");
+      rankNum.className = "rank-index num";
+      rankNum.textContent = String(idx + 1);
+      const name = document.createElement("strong");
+      name.textContent = r.title;
+      left.append(rankNum, name);
+
+      if (r.dealbreaker_failed) {
+        const db = document.createElement("span");
+        db.className = "badge badge-danger";
+        db.textContent = "Fails Must-Have";
+        db.title = "Marked as failing a Must-Have requirement";
+        left.append(db);
+      }
+      if (r.gut_reaction) {
+        const gut = document.createElement("span");
+        gut.className = `badge ${r.gut_reaction === "relief" ? "badge-ok" : r.gut_reaction === "dread" ? "badge-danger" : ""}`;
+        gut.textContent = `Gut: ${r.gut_reaction[0].toUpperCase() + r.gut_reaction.slice(1)}`;
+        left.append(gut);
+      }
+
+      const right = document.createElement("div");
+      right.className = "standing-score-wrap";
+      if (dirty && r.weighted_score !== null && Math.abs(r.delta) >= 0.1) {
+        const dPill = document.createElement("span");
+        dPill.className = `tb-delta ${r.delta > 0 ? "tb-delta-pos" : "tb-delta-neg"}`;
+        dPill.textContent = `${r.delta > 0 ? "+" : ""}${r.delta.toFixed(1)}`;
+        right.append(dPill);
+      }
+      const scoreTxt = document.createElement("span");
+      scoreTxt.className = "num tiny standing-score-val";
+      scoreTxt.textContent = r.weighted_score !== null ? `${r.weighted_score.toFixed(1)} / 100` : "Not rated";
+      right.append(scoreTxt);
+
+      rHead.append(left, right);
+
+      // CORE-4 stacked bar
+      const track = document.createElement("div");
+      track.className = `tb-stacked-bar standing-stacked-bar${r.dealbreaker_failed ? " is-failed" : ""}`;
+      track.setAttribute("role", "img");
+      track.setAttribute(
+        "aria-label",
+        r.weighted_score !== null
+          ? `${r.title} weighted breakdown totaling ${r.weighted_score.toFixed(1)} out of 100`
+          : `${r.title} not yet rated`,
+      );
+
+      if (r.weighted_score !== null && criteria.length > 0) {
+        criteria.forEach((c, cIdx) => {
+          const contrib = r.contributions[c.id];
+          if (!contrib || contrib.points <= 0) return;
+          const seg = document.createElement("span");
+          seg.className = "tb-stacked-seg";
+          seg.dataset.series = String(seriesIndexForCriterion(cIdx));
+          if (highlighted && highlighted !== c.id) {
+            seg.dataset.dim = "true";
+          }
+          seg.style.setProperty("--seg", `${Math.max(0, Math.min(100, contrib.points)).toFixed(2)}%`);
+          seg.title = `${c.name}: +${contrib.points.toFixed(1)} pts (rated ${contrib.score}/5, weight ${contrib.weight}/5)`;
+          track.append(seg);
+        });
+      }
+
+      row.append(rHead, track);
+
+      // Numeric contribution breakdown (ensures color is never the sole cue)
+      if (r.weighted_score !== null && criteria.length > 0) {
+        const ratedCrits = criteria.filter((c) => Boolean(r.contributions[c.id]));
+        if (ratedCrits.length > 0) {
+          const breakdown = document.createElement("div");
+          breakdown.className = "seg-breakdown num";
+          for (const c of ratedCrits) {
+            const contrib = r.contributions[c.id];
+            const part = document.createElement("span");
+            if (highlighted === c.id) part.className = "hi";
+            part.textContent = `${c.name}: +${contrib.points.toFixed(1)}`;
+            breakdown.append(part);
+          }
+          row.append(breakdown);
+        }
+      }
+
+      list.append(row);
+    });
+
+    // Key driver + ALL readiness hints (never dropping dealbreaker warnings)
+    calloutsWrap.replaceChildren();
+    const activeKeyDriver = evalRes.keyDriver || (!dirty ? analysis.key_driver : null);
+    if (activeKeyDriver) {
+      const kdBox = document.createElement("div");
+      kdBox.className = "hint-callout key-driver-callout";
+      const kdTitle = document.createElement("strong");
+      kdTitle.textContent = `Primary swing factor: ${activeKeyDriver.criterion_name}`;
+      const kdDesc = document.createElement("span");
+      kdDesc.textContent = `Swings the gap between #1 and #2 by ${Number(activeKeyDriver.swing_points).toFixed(1)} pts in favor of ${activeKeyDriver.favors_title}.`;
+      kdBox.append(kdTitle, kdDesc);
+      calloutsWrap.append(kdBox);
+    }
+
+    const hints = Array.isArray(analysis.readiness_hints) ? analysis.readiness_hints : [];
+    for (const hintText of hints) {
+      if (!hintText) continue;
+      // Skip stale lead copy while previewing dirty what-if weights, but ALWAYS keep dealbreaker warnings
+      const isDealbreakerHint = /^dealbreaker/i.test(hintText);
+      if (dirty && !isDealbreakerHint) continue;
+      const callout = document.createElement("div");
+      callout.className = isDealbreakerHint ? "hint-callout hint-callout-danger" : "hint-callout";
+      callout.textContent = hintText;
+      calloutsWrap.append(callout);
+    }
+
+    // Update tipping point & sandbox controls if mounted
+    if (showWhatIf && tippingEl && sandboxStatusEl && resetBtn && applyBtn) {
+      const tip = findTippingPoint(analysis.rankings, criteria, wMap);
+      tippingEl.replaceChildren();
+      if (!tip && evalRes.leader) {
+        tippingEl.className = "hint-callout hint-callout-ok";
+        const strong = document.createElement("strong");
+        strong.textContent = "Robust lead";
+        const span = document.createElement("span");
+        span.textContent = `${evalRes.leader.title} stays #1 across any single priority weight shift (1–5).`;
+        tippingEl.append(strong, span);
+      } else if (tip) {
+        tippingEl.className = "hint-callout hint-callout-warm";
+        const dir = tip.toWeight > tip.fromWeight ? "Raising" : "Lowering";
+        const strong = document.createElement("strong");
+        strong.textContent = `Sensitive to ${tip.criterionName}`;
+        const span = document.createElement("span");
+        span.textContent = `${dir} ${tip.criterionName} from ${tip.fromWeight}/5 to ${tip.toWeight}/5 flips #1 to ${tip.newLeaderTitle} (+${tip.newGap.toFixed(1)} pts).`;
+        tippingEl.append(strong, span);
+      }
+
+      resetBtn.disabled = !dirty;
+      applyBtn.disabled = !dirty;
+      sandboxStatusEl.textContent = dirty
+        ? "Previewing what-if weights (saved weights untouched)"
+        : "Matches saved weights";
+    }
+  };
+
+  if (showWhatIf) {
+    const det = document.createElement("details");
+    det.className = "tb-disclosure whatif-disclosure";
+    det.open = Boolean(state.whatIfOpen);
+    det.addEventListener("toggle", () => {
+      state.whatIfOpen = det.open;
+    });
+
+    const sum = document.createElement("summary");
+    sum.textContent = "What-if weight sensitivity · test if the lead holds";
+
+    const body = document.createElement("div");
+    body.className = "whatif-body";
+
+    tippingEl = document.createElement("div");
+    tippingEl.className = "hint-callout";
+    body.append(tippingEl);
+
+    const slidersWrap = document.createElement("div");
+    slidersWrap.className = "whatif-sliders";
+
+    const syncSliderVisual = (slider, val) => {
+      slider.style.setProperty("--attr-min", slider.min || "1");
+      slider.style.setProperty("--attr-max", slider.max || "5");
+      slider.style.setProperty("--control-value", String(val));
+      slider.setAttribute("aria-valuetext", `${val} out of 5`);
+    };
+
+    const initWeights = getWorkingWeights();
+    criteria.forEach((c, cIdx) => {
+      const seriesIdx = seriesIndexForCriterion(cIdx);
+      const curW = initWeights[c.id];
+      const row = document.createElement("div");
+      row.className = "whatif-slider-row";
+
+      const sliderId = `whatif-range-${dec.id}-${c.id}`;
+      const lbl = document.createElement("label");
+      lbl.className = "whatif-slider-label";
+      lbl.htmlFor = sliderId;
+      const dot = document.createElement("span");
+      dot.className = "swatch-dot";
+      dot.style.background = `var(--tb-series-${seriesIdx})`;
+      dot.setAttribute("aria-hidden", "true");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = c.name;
+      lbl.append(dot, nameSpan);
+
+      const inp = makeInput("range");
+      inp.id = sliderId;
+      inp.className = "tb-range";
+      inp.min = "1";
+      inp.max = "5";
+      inp.step = "1";
+      inp.value = String(curW);
+      inp.style.setProperty("--slider-fill-color", `var(--tb-series-${seriesIdx})`);
+      syncSliderVisual(inp, curW);
+
+      const readout = document.createElement("span");
+      readout.className = "whatif-slider-val num tiny muted";
+      readout.textContent =
+        curW !== savedWeights[c.id] ? `${curW}/5 (was ${savedWeights[c.id]})` : `${curW} / 5`;
+
+      inp.addEventListener("input", () => {
+        const nextVal = clampWeight(inp.value);
+        syncSliderVisual(inp, nextVal);
+        const nextMap = getWorkingWeights();
+        nextMap[c.id] = nextVal;
+        state.whatIfWeights = isDirtyWeights(nextMap) ? nextMap : null;
+        readout.textContent =
+          nextVal !== savedWeights[c.id] ? `${nextVal}/5 (was ${savedWeights[c.id]})` : `${nextVal} / 5`;
+        paintStandings();
+      });
+
+      sliderRefs.set(c.id, { input: inp, readout });
+      row.append(lbl, inp, readout);
+      slidersWrap.append(row);
+    });
+    body.append(slidersWrap);
+
+    const foot = document.createElement("div");
+    foot.className = "whatif-foot";
+    sandboxStatusEl = document.createElement("span");
+    sandboxStatusEl.className = "muted tiny";
+
+    const footBtns = document.createElement("div");
+    footBtns.className = "action-row";
+
+    resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "btn btn-secondary btn-sm";
+    const resetSpan = document.createElement("span");
+    resetSpan.textContent = "Reset to saved";
+    resetBtn.append(resetSpan);
+    resetBtn.addEventListener("click", () => {
+      state.whatIfWeights = null;
+      for (const c of criteria) {
+        const ref = sliderRefs.get(c.id);
+        if (!ref) continue;
+        const sw = savedWeights[c.id];
+        ref.input.value = String(sw);
+        syncSliderVisual(ref.input, sw);
+        ref.readout.textContent = `${sw} / 5`;
+      }
+      paintStandings();
+      ariaNotify("Reset what-if weights to saved values.");
+    });
+
+    applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "btn btn-primary btn-sm";
+    const applySpan = document.createElement("span");
+    applySpan.textContent = "Apply weights";
+    applyBtn.append(applySpan);
+    applyBtn.addEventListener("click", async () => {
+      const wMap = getWorkingWeights();
+      const changed = criteria.filter((c) => wMap[c.id] !== savedWeights[c.id]);
+      if (changed.length === 0) return;
+      if (applyBtn) applyBtn.disabled = true;
+      if (resetBtn) resetBtn.disabled = true;
+      try {
+        let lastResp = null;
+        for (const c of changed) {
+          lastResp = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`,
+            { method: "PATCH", body: { weight: wMap[c.id] } },
+          );
+        }
+        state.whatIfWeights = null;
+        if (lastResp && state.currentDecision?.id === dec.id) {
+          const keepStep = state.currentDecision.current_step;
+          setCurrentBundle({ ...lastResp.decision, current_step: keepStep }, lastResp.analysis);
+        }
+        appHooks.renderWorkbench();
+        showToast("Priority weights updated.");
+      } catch (err) {
+        if (applyBtn) applyBtn.disabled = false;
+        if (resetBtn) resetBtn.disabled = false;
+        showToast(err.message || "Could not save weights.");
+      }
+    });
+
+    footBtns.append(resetBtn, applyBtn);
+    foot.append(sandboxStatusEl, footBtns);
+    body.append(foot);
+
+    det.append(sum, body);
+    card.append(det);
   }
 
+  paintStandings();
   container.append(card);
 }
 

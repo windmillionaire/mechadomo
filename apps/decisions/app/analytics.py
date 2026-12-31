@@ -295,8 +295,51 @@ def build_calibration_summary(
     glad_rate_pct = round((glad_count / reviewed_count) * 100) if reviewed_count else None
     worry_false_alarm_pct = round((worry_no / reviewed_count) * 100) if reviewed_count else None
 
-    confidences = [int(d["confidence"]) for d in decided if d.get("confidence") is not None]
+    confidences = [
+        int(d["confidence"])
+        for d in decisions
+        if d.get("status") in {"decided", "archived"} and d.get("confidence") is not None
+    ]
     avg_confidence = round(sum(confidences) / len(confidences), 1) if confidences else None
+
+    dec_by_id = {d["id"]: d for d in decisions}
+    bucket_defs: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+        ("high", "High (4–5)", (4, 5)),
+        ("mid", "Medium (3)", (3,)),
+        ("low", "Low (1–2)", (1, 2)),
+    )
+    confidence_buckets: list[dict[str, Any]] = []
+    for b_key, b_label, b_vals in bucket_defs:
+        matched: list[dict[str, Any]] = []
+        for o in unique_outcomes:
+            parent = dec_by_id.get(o["decision_id"])
+            if parent is None or parent.get("confidence") is None:
+                continue
+            try:
+                conf_val = int(parent["confidence"])
+            except (TypeError, ValueError):
+                continue
+            if conf_val in b_vals:
+                matched.append(o)
+        b_reviewed = len(matched)
+        b_glad = sum(1 for o in matched if o.get("outcome_rating") == "glad")
+        b_mixed = sum(1 for o in matched if o.get("outcome_rating") == "mixed")
+        b_regret = sum(1 for o in matched if o.get("outcome_rating") == "regret")
+        b_worry_no = sum(1 for o in matched if o.get("worry_happened") == "no")
+        confidence_buckets.append(
+            {
+                "key": b_key,
+                "label": b_label,
+                "min_confidence": min(b_vals),
+                "max_confidence": max(b_vals),
+                "reviewed": b_reviewed,
+                "glad": b_glad,
+                "mixed": b_mixed,
+                "regret": b_regret,
+                "glad_rate_pct": round((b_glad / b_reviewed) * 100) if b_reviewed else None,
+                "worry_false_alarm_pct": round((b_worry_no / b_reviewed) * 100) if b_reviewed else None,
+            }
+        )
 
     if reviewed_count == 0:
         insight_line = (
@@ -331,6 +374,7 @@ def build_calibration_summary(
             "worry_false_alarm_pct": worry_false_alarm_pct,
             "avg_confidence": avg_confidence,
         },
+        "confidence_buckets": confidence_buckets,
         "insight_line": insight_line,
         "revisit_due": revisit_due,
         "revisit_upcoming": revisit_upcoming[:10],
@@ -412,7 +456,7 @@ def render_decision_markdown(bundle: dict[str, Any], analysis: dict[str, Any]) -
             lines.append(f"- [{mark}] ({p['kind']}) {p['text']}")
         lines.append("")
 
-    if bundle.get("status") == "decided" or bundle.get("decision_reason"):
+    if bundle.get("status") in {"decided", "archived"} or bundle.get("decision_reason"):
         chosen_title = next(
             (o["title"] for o in options if o["id"] == bundle.get("chosen_option_id")),
             "Not selected",

@@ -1,6 +1,6 @@
 /* Decisions — Guided Mode Step Renderers (Frame, Options, Priorities, Rank, Check, Decide) */
 
-import { showToast } from "toolbox-ui";
+import { showToast, tbIcon } from "toolbox-ui";
 import { api, patchDecisionQuiet, setCurrentBundle } from "../api.js";
 import {
   composeFrameAnswer,
@@ -27,6 +27,8 @@ import {
 } from "./guided_core.js";
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
 import { renderGutCheckCard, renderOneCriterionScorer, renderStandingsCard } from "./scoring.js";
+import { detectPreferenceCycles, orderCycleChain } from "./sensitivity.js";
+import { PARKED_KIND_META, parkThoughtFromGuide } from "./worries_jar.js";
 
 let _guidedQuestionInput = null;
 
@@ -342,6 +344,50 @@ export function renderGuidedRankStep(container, dec) {
           }
         });
 
+        // Intransitive preference cycle alert (surfaces backend intransitive_cycles)
+        const savedRankAnswers = Array.isArray(cur.guided?.rank_answers) ? cur.guided.rank_answers : [];
+        const critIds = (cur.criteria || []).map((c) => c.id);
+        const activeCycles = state.rankCyclesByDec.has(cur.id)
+          ? state.rankCyclesByDec.get(cur.id) || []
+          : detectPreferenceCycles(critIds, savedRankAnswers);
+
+        if (activeCycles.length > 0) {
+          const cycleBox = document.createElement("div");
+          cycleBox.className = "cycle-alert";
+          cycleBox.setAttribute("role", "status");
+
+          const cHead = document.createElement("div");
+          cHead.className = "cycle-alert-head";
+          const cEyebrow = document.createElement("span");
+          cEyebrow.className = "eyebrow";
+          cEyebrow.textContent = "Preference loop detected";
+          cHead.append(tbIcon("alert", "sm"), cEyebrow);
+
+          const cMsg = document.createElement("p");
+          cMsg.className = "tiny muted";
+          cMsg.textContent =
+            "These priorities form a cycle, so their inferred order is tied. Flip any pair above to break the loop.";
+          cycleBox.append(cHead, cMsg);
+
+          for (const comp of activeCycles) {
+            const chain = orderCycleChain(comp, savedRankAnswers);
+            const chainEl = document.createElement("div");
+            chainEl.className = "cycle-chain";
+            chain.forEach((cid, i) => {
+              const badge = document.createElement("span");
+              badge.className = "badge badge-warm";
+              badge.textContent = critById.get(cid)?.name || cid;
+              chainEl.append(badge);
+              if (i < chain.length - 1) {
+                chainEl.append(tbIcon("chevron-right", "sm"));
+              }
+            });
+            cycleBox.append(chainEl);
+          }
+
+          slot.append(cycleBox);
+        }
+
         // Resulting order with interactive 1-5 sliders to fine-tune weights directly
         if (qs.length === 0 || rankQuestionsComplete(cur)) {
           const res = document.createElement("div");
@@ -553,21 +599,62 @@ export function renderGuidedCheckStep(container, dec, analysis) {
 
 // Step 6 · Decide
 export function renderGuidedDecideStep(container, dec, analysis) {
-  if (dec.status !== "decided") {
+  if (dec.status !== "decided" && dec.status !== "archived") {
     ensureGuide(dec, "decide");
     container.append(
       buildGuideCard(
         dec,
         "decide",
-        (slot, data) => {
+        (slot, data, cur) => {
           const items = data.considerations || [];
           if (items.length > 0) {
-            const list = document.createElement("ul");
-            list.className = "guide-considerations";
+            const existingTexts = new Set(
+              (cur.parked || []).map((p) => String(p.text || "").trim().toLowerCase()),
+            );
+            const list = document.createElement("div");
+            list.className = "guide-considerations-list";
             for (const c of items) {
-              const li = document.createElement("li");
-              li.textContent = c.text;
-              list.append(li);
+              const kind = PARKED_KIND_META[c.kind] ? c.kind : "worry";
+              const meta = PARKED_KIND_META[kind];
+              const alreadyParked = existingTexts.has(String(c.text || "").trim().toLowerCase());
+
+              const row = document.createElement("div");
+              row.className = "consideration-row";
+
+              const copy = document.createElement("div");
+              copy.className = "consideration-copy";
+              const badge = document.createElement("span");
+              badge.className = `badge ${meta.badgeClass}`;
+              const dot = document.createElement("span");
+              dot.className = "badge-dot";
+              dot.setAttribute("aria-hidden", "true");
+              const bTxt = document.createElement("span");
+              bTxt.textContent = meta.label;
+              badge.append(dot, bTxt);
+              const textP = document.createElement("p");
+              textP.textContent = c.text;
+              copy.append(badge, textP);
+
+              const parkBtn = document.createElement("button");
+              parkBtn.type = "button";
+              parkBtn.className = alreadyParked ? "btn btn-ghost btn-sm" : "btn btn-secondary btn-sm";
+              parkBtn.disabled = alreadyParked;
+              if (alreadyParked) {
+                const lbl = document.createElement("span");
+                lbl.textContent = "Parked";
+                parkBtn.append(tbIcon("check", "sm"), lbl);
+              } else {
+                const lbl = document.createElement("span");
+                lbl.textContent = `+ Park as ${meta.label}`;
+                parkBtn.append(lbl);
+                parkBtn.addEventListener("click", () => {
+                  parkBtn.disabled = true;
+                  parkThoughtFromGuide(cur, { kind, text: c.text });
+                });
+              }
+
+              row.append(copy, parkBtn);
+              list.append(row);
             }
             slot.append(list);
           }

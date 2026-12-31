@@ -5,9 +5,15 @@ import { initAdvisorControllers, renderAdvisorQuickChips } from "./advisor.js";
 import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
 import { $ } from "./dom.js";
-import { initNewDecisionDialog, openNewDecisionDialog, renderPairwiseStep } from "./modals/dialogs.js";
+import {
+  initNewDecisionDialog,
+  invalidateOutcomeCapsule,
+  openNewDecisionDialog,
+  renderPairwiseStep,
+} from "./modals/dialogs.js";
 import { state } from "./state.js";
 import { renderCalibrationTab, renderDecisionsList } from "./views/list_calibration.js";
+import { printDecisionRecord } from "./views/print_record.js";
 import {
   applyUrlHash,
   goToStep,
@@ -16,6 +22,7 @@ import {
   setActiveTab,
   syncUrlHash,
 } from "./views/workbench.js";
+import { renderWorriesJarTray } from "./views/worries_jar.js";
 
 let _shortcutsCtrl = null;
 
@@ -109,6 +116,15 @@ export function bindEvents() {
   });
 
   // Active decision header buttons
+  $("dec-worries-jar-btn")?.addEventListener("click", () => {
+    if (!state.currentDecision) return;
+    state.worriesJarOpen = !state.worriesJarOpen;
+    renderWorriesJarTray($("worries-jar-slot"), state.currentDecision);
+  });
+  $("dec-print-btn")?.addEventListener("click", () => {
+    if (!state.currentDecision) return;
+    printDecisionRecord(state.currentDecision, state.currentAnalysis);
+  });
   $("dec-close-btn").addEventListener("click", () => {
     state.currentDecision = null;
     state.currentAnalysis = null;
@@ -192,6 +208,9 @@ export function bindEvents() {
   });
 
   // Outcome check-in dialog
+  $("outcome-dialog")?.addEventListener("close", () => {
+    invalidateOutcomeCapsule();
+  });
   document.querySelectorAll("[data-outcome-rating]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-outcome-rating]").forEach((b) => {
@@ -226,6 +245,7 @@ export function bindEvents() {
       });
       if (state.currentDecision?.id === decId) {
         setCurrentBundle(data.decision, data.analysis);
+        renderWorkbench();
       }
       state.calibration = data.calibration;
       closeDialog($("outcome-dialog"), "ok");

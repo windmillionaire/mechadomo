@@ -49,6 +49,7 @@ export async function api(path, opts = {}) {
 
 export function setCurrentBundle(decision, analysis) {
   const sameDecision = state.currentDecision?.id === decision.id;
+  const savedSig = (decision.criteria || []).map((c) => `${c.id}:${Number(c.weight) || 3}`).join(",");
   if (!sameDecision) {
     state.editingOptionId = "";
     state.addingNoteFor = null;
@@ -56,6 +57,22 @@ export function setCurrentBundle(decision, analysis) {
     state.checkGridOpen = false;
     state.commitChosenManually = false;
     state.criterionClarify.clear();
+    state.worriesJarOpen = false;
+    state.worriesJarFilter = "open";
+    state.worriesJarKind = "worry";
+    state.standingsHighlightCriterionId = "";
+    state.whatIfOpen = false;
+    state.whatIfWeights = null;
+    state.whatIfSavedSig = savedSig;
+  } else if (state.whatIfSavedSig !== savedSig) {
+    state.whatIfWeights = null;
+    state.whatIfSavedSig = savedSig;
+    if (
+      state.standingsHighlightCriterionId &&
+      !(decision.criteria || []).some((c) => c.id === state.standingsHighlightCriterionId)
+    ) {
+      state.standingsHighlightCriterionId = "";
+    }
   }
   state.currentDecision = decision;
   state.currentAnalysis = analysis;

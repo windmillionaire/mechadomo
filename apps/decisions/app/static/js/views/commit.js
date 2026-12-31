@@ -1,9 +1,10 @@
-/* Decisions — Final Step: Commit & Close the Loop View */
+/* Decisions — Final Step: Commit, Sealed Decision Record & Guided Premortem */
 
 import { showToast } from "toolbox-ui";
 import { api, draftCommitForDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   addDaysIso,
+  formatShortDate,
   makeForm,
   makeGeneratingCard,
   makeInput,
@@ -11,39 +12,75 @@ import {
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { openOutcomeDialog } from "../modals/dialogs.js";
-import { appHooks, state, stepsForMode } from "../state.js";
+import { appHooks, REVERSIBILITY_META, state, stepsForMode } from "../state.js";
+import { printDecisionRecord } from "./print_record.js";
+
+let _guidedStressTimer = null;
+
+const OUTCOME_RATING_LABELS = {
+  glad: "Glad I chose it",
+  mixed: "Mixed",
+  regret: "Would pick differently",
+};
+
+const WORRY_OUTCOME_LABELS = {
+  no: "Worry didn't happen",
+  partly: "Worry partly happened",
+  yes: "Worry happened",
+};
 
 export function renderCommitStep(container, dec, analysis) {
   const activeOpts = (dec.options || []).filter((o) => o.status === "active");
   const rankMap = new Map((analysis?.rankings || []).map((r) => [r.option_id, r]));
 
-  if (dec.status === "decided") {
+  if (dec.status === "decided" || dec.status === "archived") {
+    const isArchived = dec.status === "archived";
     const lockedCard = document.createElement("div");
     lockedCard.className = "card";
+
     const banner = document.createElement("div");
     banner.className = "locked-banner";
+
+    const bannerHead = document.createElement("div");
+    bannerHead.className = "card-head";
     const bh = document.createElement("h3");
     const chosenTitle =
       (dec.options || []).find((o) => o.id === dec.chosen_option_id)?.title || "Decision Committed";
     bh.textContent = `Loop Closed · ${chosenTitle}`;
-    const bp = document.createElement("p");
-    bp.textContent = dec.revisit_date
-      ? `Decision recorded. Scheduled for review on ${dec.revisit_date}.`
-      : "Decision recorded.";
-    banner.append(bh, bp);
-    lockedCard.append(banner);
 
-    if (dec.decision_reason) {
-      const rBox = document.createElement("div");
-      rBox.className = "stack-sm";
-      const rl = document.createElement("span");
-      rl.className = "eyebrow";
-      rl.textContent = "Future-Me Memo (Why I Chose This)";
-      const rp = document.createElement("p");
-      rp.textContent = dec.decision_reason;
-      rBox.append(rl, rp);
-      lockedCard.append(rBox);
+    const bannerBadges = document.createElement("div");
+    bannerBadges.className = "inline-row";
+    const chosenRank = rankMap.get(dec.chosen_option_id);
+    if (chosenRank?.weighted_score !== null && chosenRank?.weighted_score !== undefined) {
+      const sb = document.createElement("span");
+      sb.className = "badge badge-accent num";
+      sb.textContent = `${Number(chosenRank.weighted_score).toFixed(1)} / 100`;
+      bannerBadges.append(sb);
     }
+    if (dec.confidence !== null && dec.confidence !== undefined) {
+      const cb = document.createElement("span");
+      cb.className = "badge badge-ok num";
+      cb.textContent = `Confidence ${dec.confidence} / 5`;
+      bannerBadges.append(cb);
+    }
+    if (isArchived) {
+      const ab = document.createElement("span");
+      ab.className = "badge";
+      ab.textContent = "Archived";
+      bannerBadges.append(ab);
+    }
+    bannerHead.append(bh, bannerBadges);
+
+    const revMeta = REVERSIBILITY_META[dec.reversibility] || REVERSIBILITY_META.two_way;
+    const metaBits = [];
+    if (dec.decided_at) metaBits.push(`Decided ${formatShortDate(dec.decided_at)}`);
+    metaBits.push(revMeta.label);
+    if (dec.revisit_date) metaBits.push(`Revisit ${dec.revisit_date}`);
+    const bp = document.createElement("p");
+    bp.className = "tiny";
+    bp.textContent = metaBits.join(" · ");
+    banner.append(bannerHead, bp);
+    lockedCard.append(banner);
 
     if (dec.first_step) {
       const stepLbl = document.createElement("label");
@@ -65,25 +102,154 @@ export function renderCommitStep(container, dec, analysis) {
       lockedCard.append(stepLbl);
     }
 
-    if (dec.pivot_trigger) {
-      const pMeta = document.createElement("p");
-      pMeta.className = "muted tiny";
-      pMeta.textContent = `Reconsider trigger: ${dec.pivot_trigger}`;
-      lockedCard.append(pMeta);
+    // Two-column record summary cards (Future-Me Memo + Premortem & Safeguard)
+    const stress = dec.stress_test || {};
+    const hasStress = Boolean(stress.premortem || stress.mitigation || stress.info_check);
+    if (dec.decision_reason || hasStress || dec.pivot_trigger) {
+      const metaGrid = document.createElement("div");
+      metaGrid.className = "record-meta-grid";
+
+      if (dec.decision_reason || dec.pivot_trigger) {
+        const memoCard = document.createElement("div");
+        memoCard.className = "card-subtle stack-sm";
+        if (dec.decision_reason) {
+          const rl = document.createElement("span");
+          rl.className = "eyebrow";
+          rl.textContent = "Future-Me Memo";
+          const rp = document.createElement("p");
+          rp.className = "tiny";
+          rp.textContent = dec.decision_reason;
+          memoCard.append(rl, rp);
+        }
+        if (dec.pivot_trigger) {
+          const pMeta = document.createElement("p");
+          pMeta.className = "muted tiny";
+          pMeta.textContent = `Reconsider trigger: ${dec.pivot_trigger}`;
+          memoCard.append(pMeta);
+        }
+        metaGrid.append(memoCard);
+      }
+
+      if (hasStress) {
+        const stressCard = document.createElement("div");
+        stressCard.className = "card-subtle stack-sm";
+        const sl = document.createElement("span");
+        sl.className = "eyebrow";
+        sl.textContent = "Premortem & Safeguard";
+        stressCard.append(sl);
+        if (stress.premortem) {
+          const p = document.createElement("p");
+          p.className = "tiny";
+          const strong = document.createElement("strong");
+          strong.textContent = "Risk: ";
+          p.append(strong, document.createTextNode(stress.premortem));
+          stressCard.append(p);
+        }
+        if (stress.mitigation) {
+          const p = document.createElement("p");
+          p.className = "tiny";
+          const strong = document.createElement("strong");
+          strong.textContent = "Guard: ";
+          p.append(strong, document.createTextNode(stress.mitigation));
+          stressCard.append(p);
+        }
+        if (stress.info_check) {
+          const p = document.createElement("p");
+          p.className = "muted tiny";
+          p.textContent = `15-min check ${stress.info_check_done ? "[Done]" : "[Open]"}: ${stress.info_check}`;
+          stressCard.append(p);
+        }
+        metaGrid.append(stressCard);
+      }
+
+      lockedCard.append(metaGrid);
+    }
+
+    // Logged Outcome Check-Ins timeline
+    const outcomes = Array.isArray(dec.outcomes) ? dec.outcomes : [];
+    if (outcomes.length > 0) {
+      const outBox = document.createElement("div");
+      outBox.className = "card-subtle stack-sm";
+      const ol = document.createElement("span");
+      ol.className = "eyebrow";
+      ol.textContent = `Logged Outcome Check-Ins (${outcomes.length})`;
+      outBox.append(ol);
+      for (const o of outcomes) {
+        const oRow = document.createElement("div");
+        oRow.className = "record-outcome-row";
+        const oHead = document.createElement("div");
+        oHead.className = "inline-row";
+        const dt = document.createElement("strong");
+        dt.className = "tiny num";
+        dt.textContent = formatShortDate(o.reviewed_at);
+        const rb = document.createElement("span");
+        rb.className = `badge ${o.outcome_rating === "glad" ? "badge-ok" : o.outcome_rating === "regret" ? "badge-danger" : ""}`;
+        rb.textContent = OUTCOME_RATING_LABELS[o.outcome_rating] || o.outcome_rating;
+        const wb = document.createElement("span");
+        wb.className = `badge ${o.worry_happened === "no" ? "badge-ok" : o.worry_happened === "yes" ? "badge-warm" : ""}`;
+        wb.textContent = WORRY_OUTCOME_LABELS[o.worry_happened] || o.worry_happened;
+        oHead.append(dt, rb, wb);
+        oRow.append(oHead);
+        if (o.takeaway) {
+          const tp = document.createElement("p");
+          tp.className = "muted tiny";
+          tp.textContent = o.takeaway;
+          oRow.append(tp);
+        }
+        outBox.append(oRow);
+      }
+      lockedCard.append(outBox);
     }
 
     const actions = document.createElement("div");
     actions.className = "action-row no-print";
+
     const checkInBtn = document.createElement("button");
     checkInBtn.type = "button";
     checkInBtn.className = "btn btn-primary";
-    checkInBtn.textContent = "Log 30-Second Outcome Check-In";
+    const ciSpan = document.createElement("span");
+    ciSpan.textContent = "Log 30-Second Outcome Check-In";
+    checkInBtn.append(ciSpan);
     checkInBtn.addEventListener("click", () => openOutcomeDialog(dec));
+
+    const printBtn = document.createElement("button");
+    printBtn.type = "button";
+    printBtn.className = "btn btn-secondary";
+    const prSpan = document.createElement("span");
+    prSpan.textContent = "Print Record";
+    printBtn.append(prSpan);
+    printBtn.addEventListener("click", () => printDecisionRecord(dec, analysis));
+
+    const archiveBtn = document.createElement("button");
+    archiveBtn.type = "button";
+    archiveBtn.className = "btn btn-secondary";
+    const arSpan = document.createElement("span");
+    arSpan.textContent = isArchived ? "Unarchive" : "Archive";
+    archiveBtn.append(arSpan);
+    archiveBtn.addEventListener("click", async () => {
+      archiveBtn.disabled = true;
+      const nextStatus = isArchived ? "decided" : "archived";
+      try {
+        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
+          method: "PATCH",
+          body: { status: nextStatus },
+        });
+        setCurrentBundle(data.decision, data.analysis);
+        await refreshDecisions();
+        appHooks.renderWorkbench();
+        showToast(isArchived ? "Decision restored to Decided." : "Decision archived.");
+      } catch (err) {
+        archiveBtn.disabled = false;
+        showToast(err.message || "Could not update archive status.");
+      }
+    });
 
     const reopenBtn = document.createElement("button");
     reopenBtn.type = "button";
-    reopenBtn.className = "btn btn-secondary";
-    reopenBtn.textContent = "Reopen & Adjust";
+    reopenBtn.className = "btn btn-ghost";
+    const reSpan = document.createElement("span");
+    reSpan.textContent = "Reopen & Adjust";
+    reopenBtn.append(reSpan);
     reopenBtn.addEventListener("click", async () => {
       state.commitChosenManually = false;
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/reopen`, { method: "POST" });
@@ -91,7 +257,8 @@ export function renderCommitStep(container, dec, analysis) {
       await refreshDecisions();
       appHooks.renderWorkbench();
     });
-    actions.append(checkInBtn, reopenBtn);
+
+    actions.append(checkInBtn, printBtn, archiveBtn, reopenBtn);
     lockedCard.append(actions);
     container.append(lockedCard);
     return;
@@ -262,7 +429,7 @@ export function renderCommitStep(container, dec, analysis) {
 
   // Optional collapsed safety net (pivot trigger, confidence, custom date)
   const optDetails = document.createElement("details");
-  optDetails.className = "disclosure-card";
+  optDetails.className = "tb-disclosure";
   const optSum = document.createElement("summary");
   optSum.textContent = "Optional · reconsider trigger, confidence & exact date";
   const optBody = document.createElement("div");
@@ -316,12 +483,108 @@ export function renderCommitStep(container, dec, analysis) {
   optBody.append(pivField, confField, customDateField);
   optDetails.append(optSum, optBody);
 
+  // Collapsed-by-default Premortem / 15-min Info Check in Guided mode (parity with Deep mode)
+  /** @type {HTMLDetailsElement | null} */
+  let guidedStressDet = null;
+  let guidedStressDirty = false;
+  const guidedStress = { ...dec.stress_test };
+  const flushGuidedStress = async () => {
+    if (_guidedStressTimer) {
+      clearTimeout(_guidedStressTimer);
+      _guidedStressTimer = null;
+    }
+    if (!guidedStressDirty) return;
+    guidedStressDirty = false;
+    try {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
+        method: "PATCH",
+        body: { stress_test: guidedStress },
+      });
+      if (state.currentDecision?.id === dec.id) {
+        const keepStep = state.currentDecision.current_step;
+        setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+  const queueGuidedStressSave = () => {
+    guidedStressDirty = true;
+    dec.stress_test = { ...guidedStress };
+    if (_guidedStressTimer) clearTimeout(_guidedStressTimer);
+    _guidedStressTimer = window.setTimeout(() => {
+      flushGuidedStress();
+    }, 450);
+  };
+
+  if (dec.mode === "guided") {
+    guidedStressDet = document.createElement("details");
+    guidedStressDet.className = "tb-disclosure";
+    const sSum = document.createElement("summary");
+    sSum.textContent = "Optional stress-test · premortem & 15-min info check";
+    const sBody = document.createElement("div");
+    sBody.className = "disclosure-body";
+
+    const pmField = document.createElement("div");
+    pmField.className = "field";
+    const pmLbl = document.createElement("label");
+    pmLbl.textContent = "Premortem · if this goes poorly in 6 months, why?";
+    const pmTa = makeTextarea("Most likely way this could fail...", 2);
+    pmTa.value = guidedStress.premortem || "";
+    pmTa.addEventListener("input", () => {
+      guidedStress.premortem = pmTa.value;
+      queueGuidedStressSave();
+    });
+    pmField.append(pmLbl, pmTa);
+
+    const mitField = document.createElement("div");
+    mitField.className = "field";
+    const mitLbl = document.createElement("label");
+    mitLbl.textContent = "Safeguard or exit plan";
+    const mitIn = makeInput("text", "e.g. 14-day return window");
+    mitIn.value = guidedStress.mitigation || "";
+    mitIn.addEventListener("input", () => {
+      guidedStress.mitigation = mitIn.value;
+      queueGuidedStressSave();
+    });
+    mitField.append(mitLbl, mitIn);
+
+    const infoField = document.createElement("div");
+    infoField.className = "field";
+    const infoLbl = document.createElement("label");
+    infoLbl.textContent = "Bounded 15-minute info check";
+    const infoIn = makeInput("text", "One fact to verify in 15 min");
+    infoIn.value = guidedStress.info_check || "";
+    infoIn.addEventListener("input", () => {
+      guidedStress.info_check = infoIn.value;
+      queueGuidedStressSave();
+    });
+    const doneLbl = document.createElement("label");
+    doneLbl.className = "checkbox-row";
+    const doneChk = makeInput("checkbox");
+    doneChk.setAttribute("role", "switch");
+    doneChk.checked = Boolean(guidedStress.info_check_done);
+    doneChk.addEventListener("change", () => {
+      guidedStress.info_check_done = doneChk.checked;
+      queueGuidedStressSave();
+    });
+    const doneTxt = document.createElement("span");
+    doneTxt.textContent = "Info check complete";
+    doneLbl.append(doneChk, doneTxt);
+    infoField.append(infoLbl, infoIn, doneLbl);
+
+    sBody.append(pmField, mitField, infoField);
+    guidedStressDet.append(sSum, sBody);
+  }
+
   const submitRow = document.createElement("div");
   submitRow.className = "action-row";
   const commitBtn = document.createElement("button");
   commitBtn.type = "submit";
   commitBtn.className = "btn btn-primary";
-  commitBtn.textContent = "Commit & Close Loop";
+  const commitSpan = document.createElement("span");
+  commitSpan.textContent = "Commit & Close Loop";
+  commitBtn.append(commitSpan);
   const draftAiBtn = document.createElement("button");
   draftAiBtn.type = "button";
   draftAiBtn.className = "btn btn-ai";
@@ -337,10 +600,15 @@ export function renderCommitStep(container, dec, analysis) {
   draftAiBtn.addEventListener("click", () => draftCommitForDecision(dec));
   submitRow.append(commitBtn, draftAiBtn);
 
-  form.append(reasonField, stepField, revField, optDetails, submitRow);
+  if (guidedStressDet) {
+    form.append(reasonField, stepField, revField, optDetails, guidedStressDet, submitRow);
+  } else {
+    form.append(reasonField, stepField, revField, optDetails, submitRow);
+  }
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      await flushGuidedStress();
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/commit`, {
         method: "POST",
         body: {
