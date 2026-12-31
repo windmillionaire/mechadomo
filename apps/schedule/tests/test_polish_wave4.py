@@ -42,8 +42,14 @@ def test_polish_1_settings_print_enabled_and_focus_card_markup(tmp_path: Path) -
     assert "#today-print-card" in print_js
 
     assert "@media print" in css
+    assert 'body:not([data-tb-printing-section="true"]) .tab-panel' in css
     assert '.focus-card-sheet[data-card-size="half-page"]' in css
     assert '.focus-card-sheet[data-card-size="index-3x5"]' in css
+    # #today-print-card must live outside #tab-today so Ctrl+P / Settings->Print works from any tab
+    today_panel_match = re.search(r'<section id="tab-today"[\s\S]*?</section>\s*<!-- Tab 2:', html)
+    assert today_panel_match is not None
+    assert 'id="today-print-card"' not in today_panel_match.group(0)
+    assert re.search(r'<article id="today-print-card"[\s\S]*?</article>\s*</main>', html) is not None
 
 
 def test_polish_3_today_slot_reassignment_over_reorder(tmp_path: Path) -> None:
@@ -263,6 +269,7 @@ def test_polish_wave4_frontend_helpers_via_node() -> None:
     print_path = STATIC_DIR / "js" / "views" / "print_card.js"
     tasks_path = STATIC_DIR / "js" / "tasks.js"
     chunks_path = STATIC_DIR / "js" / "chunks.js"
+    dialogs_path = STATIC_DIR / "js" / "modals" / "dialogs.js"
     state_path = STATIC_DIR / "js" / "state.js"
 
     script = f"""
@@ -276,6 +283,7 @@ registerHooks({{
     if (specifier === "toolbox-ui") {{
       return {{ shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
         export function ariaNotify() {{}}
+        export function attachAutofillPane() {{ return {{ reset() {{}}, setMode() {{}} }}; }}
         export function closeDialog() {{}}
         export function openDialog() {{}}
         export function showToast() {{}}
@@ -321,14 +329,37 @@ class MiniNode {{
     this.tagName = tag.toUpperCase();
     this.className = "";
     this.textContent = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
     this.dataset = {{}};
     this.attrs = new Map();
+    this.listeners = new Map();
     this.children = [];
     this.hidden = false;
     this.open = false;
   }}
   setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
   getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  removeAttribute(k) {{ this.attrs.delete(k); }}
+  focus() {{}}
+  addEventListener(type, fn) {{
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }}
+  dispatch(type, extra = {{}}) {{
+    let defaultPrevented = false;
+    const ev = {{
+      type,
+      target: this,
+      isComposing: false,
+      preventDefault() {{ defaultPrevented = true; }},
+      get defaultPrevented() {{ return defaultPrevented; }},
+      ...extra,
+    }};
+    for (const fn of this.listeners.get(type) || []) fn(ev);
+    return ev;
+  }}
   append(...nodes) {{
     for (const n of nodes) {{
       if (n !== null && n !== undefined) this.children.push(n);
@@ -374,8 +405,9 @@ const planMod = await import(pathToFileURL({json.dumps(str(plan_path))}).href);
 const printMod = await import(pathToFileURL({json.dumps(str(print_path))}).href);
 const tasksMod = await import(pathToFileURL({json.dumps(str(tasks_path))}).href);
 const chunksMod = await import(pathToFileURL({json.dumps(str(chunks_path))}).href);
+const dialogsMod = await import(pathToFileURL({json.dumps(str(dialogs_path))}).href);
 
-const {{ state }} = stateMod;
+const {{ state, appHooks }} = stateMod;
 
 // 1. POLISH-SCHEDULE-1: calcTimeBubbles, buildFocusCardModel, renderFocusCardMarkup & printSection()
 assert.deepEqual(printMod.calcTimeBubbles(15), {{ count: 1, overflow: 0, totalBlocks: 1 }});
@@ -509,7 +541,7 @@ assert.deepEqual(
   {{ scheduled_date: "2026-12-30", time_slot: "evening", ordered_ids: ["t1"] }},
 );
 
-// 4. POLISH-SCHEDULE-4: chunk rollup formatting & summary math
+// 4. POLISH-SCHEDULE-4: chunk rollup formatting, summary math, Enter key handling & td-date/slot sync
 assert.equal(chunksMod.formatChunkProgressLabel({{ done: 2, total: 4 }}), "2/4 chunks done");
 assert.equal(chunksMod.formatChunkProgressLabel({{ done: 1, total: 1 }}), "1/1 chunk done");
 assert.deepEqual(
@@ -520,6 +552,98 @@ assert.deepEqual(
   ]),
   {{ done: 2, total: 3, done_mins: 65, total_mins: 100, pct: 67 }},
 );
+
+// Verify applyTaskSplitPanel syncs #td-date & #td-slot when keepParent parks parent in Backlog,
+// and Enter inside split / add-subchunk inputs prevents accidental #task-dialog-form submission.
+const fetchCalls = [];
+globalThis.fetch = async (url, init) => {{
+  fetchCalls.push({{ url: String(url), method: init?.method || "GET", body: init?.body ? JSON.parse(init.body) : null }});
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => "application/json" }},
+    json: async () => ({{ ok: true, tasks: [] }}),
+  }};
+}};
+
+for (const id of [
+  "task-dialog", "task-dialog-title", "td-id", "td-title", "td-tier", "td-mins",
+  "td-date", "td-slot", "td-effort", "td-due", "td-notes",
+  "td-delete-btn", "td-split-ai-btn", "td-split-btn", "td-parent-banner",
+  "td-chunks-section", "td-split-panel", "td-split-rows", "td-split-keep-parent", "td-split-apply-btn",
+]) {{
+  elementsById.set(id, new MiniNode("div"));
+}}
+const parentTask = {{
+  id: "tsk_parent",
+  title: "History Paper",
+  tier: "must",
+  tag: "School",
+  effort: "deep",
+  est_minutes: 90,
+  due_date: "",
+  scheduled_date: "2026-12-30",
+  time_slot: "morning",
+  status: "todo",
+}};
+state.todayDay = {{ date: "2026-12-30", tasks: [parentTask] }};
+state.days = [state.todayDay];
+state.backlog = [];
+state.taskParents = {{}};
+
+appHooks.loadBoard = async () => {{
+  const parked = {{
+    ...parentTask,
+    scheduled_date: "",
+    time_slot: "anytime",
+    chunk_progress: {{ done: 0, total: 2, done_mins: 0, total_mins: 90, pct: 0 }},
+    subtasks: [
+      {{ id: "c1", title: "History Paper: part 1", status: "todo", est_minutes: 35, scheduled_date: "2026-12-30", time_slot: "morning", tier: "must" }},
+      {{ id: "c2", title: "History Paper: part 2", status: "todo", est_minutes: 55, scheduled_date: "2026-12-31", time_slot: "anytime", tier: "must" }},
+    ],
+  }};
+  state.todayDay = {{ date: "2026-12-30", tasks: [] }};
+  state.days = [state.todayDay];
+  state.backlog = [parked];
+  state.taskParents = {{ [parked.id]: parked }};
+}};
+
+dialogsMod.openTaskDialog(parentTask);
+assert.equal(elementsById.get("td-date").value, "2026-12-30");
+assert.equal(elementsById.get("td-slot").value, "morning");
+
+dialogsMod.openTaskSplitPanel();
+const splitInputs = elementsById.get("td-split-rows").findAll((n) => n.className.includes("td-split-title-input"));
+assert.equal(splitInputs.length, 2);
+
+// IME composing Enter is ignored
+const imeSplitEv = splitInputs[0].dispatch("keydown", {{ key: "Enter", isComposing: true }});
+assert.equal(imeSplitEv.defaultPrevented, false);
+assert.equal(fetchCalls.length, 0);
+
+// Non-composing Enter prevents form submit and triggers split
+const enterSplitEv = splitInputs[0].dispatch("keydown", {{ key: "Enter", isComposing: false }});
+assert.equal(enterSplitEv.defaultPrevented, true);
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(fetchCalls.length, 1);
+assert.equal(fetchCalls[0].url, "/api/tasks/tsk_parent/split");
+assert.equal(fetchCalls[0].body.replace_original, false);
+
+// #td-date and #td-slot synced to parked parent's Backlog state so Save won't double-count!
+assert.equal(elementsById.get("td-date").value, "");
+assert.equal(elementsById.get("td-slot").value, "anytime");
+
+// Enter inside inline Add sub-chunk input prevents form submit and POSTs child task
+const addInputs = elementsById.get("td-chunks-section").findAll((n) => n.className.includes("td-split-title-input"));
+assert.equal(addInputs.length, 1);
+addInputs[0].value = "Final proofread";
+const enterAddEv = addInputs[0].dispatch("keydown", {{ key: "Enter", isComposing: false }});
+assert.equal(enterAddEv.defaultPrevented, true);
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(fetchCalls.length, 2);
+assert.equal(fetchCalls[1].url, "/api/tasks");
+assert.equal(fetchCalls[1].body.parent_id, "tsk_parent");
+assert.equal(fetchCalls[1].body.title, "Final proofread");
 """
     res = subprocess.run(
         ["node", "--input-type=module", "-e", script],

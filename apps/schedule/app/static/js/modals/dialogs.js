@@ -144,16 +144,25 @@ function renderTaskSplitRows() {
     const line = document.createElement("div");
     line.className = "td-split-row";
 
+    const onSplitKeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        void applyTaskSplitPanel();
+      }
+    };
+
     const titleInp = disableAutofill(document.createElement("input"));
     titleInp.type = "text";
     titleInp.className = "tb-input td-split-title-input";
     titleInp.value = row.title;
     titleInp.placeholder = "Chunk title";
     titleInp.maxLength = 240;
+    titleInp.setAttribute("enterkeyhint", "done");
     titleInp.setAttribute("aria-label", `Chunk ${idx + 1} title`);
     titleInp.addEventListener("input", () => {
       row.title = titleInp.value;
     });
+    titleInp.addEventListener("keydown", onSplitKeydown);
 
     const minsInp = disableAutofill(document.createElement("input"));
     minsInp.type = "number";
@@ -166,6 +175,7 @@ function renderTaskSplitRows() {
     minsInp.addEventListener("input", () => {
       row.est_minutes = Math.max(5, Math.min(240, Number(minsInp.value) || 20));
     });
+    minsInp.addEventListener("keydown", onSplitKeydown);
 
     const daySel = document.createElement("select");
     daySel.className = "compact-select td-split-day-select";
@@ -241,6 +251,8 @@ export function addTaskSplitRow() {
 }
 
 export async function applyTaskSplitPanel() {
+  const applyBtn = $("td-split-apply-btn");
+  if (applyBtn?.disabled) return;
   const id = splitDraft.taskId || $("td-id").value.trim();
   const task = allLoadedTasks().get(id);
   if (!task) return;
@@ -262,7 +274,6 @@ export async function applyTaskSplitPanel() {
     return;
   }
 
-  const applyBtn = $("td-split-apply-btn");
   setButtonLoading(applyBtn, true);
   try {
     await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/split`, {
@@ -278,6 +289,8 @@ export async function applyTaskSplitPanel() {
     if (keepParent) {
       const refreshedParent = resolveParentTask(task.id) || allLoadedTasks().get(task.id);
       if (refreshedParent) {
+        if ($("td-date")) $("td-date").value = refreshedParent.scheduled_date || "";
+        if ($("td-slot")) $("td-slot").value = refreshedParent.time_slot || "anytime";
         renderTaskDialogChunkSections(refreshedParent);
       }
       showToast(`Created ${chunks.length} linked chunks under "${task.title}".`, { tone: "ok" });
@@ -407,6 +420,7 @@ function renderTaskDialogChunkSections(task) {
       addTitle.className = "tb-input td-split-title-input";
       addTitle.placeholder = "Add sub-chunk...";
       addTitle.maxLength = 240;
+      addTitle.setAttribute("enterkeyhint", "done");
       addTitle.setAttribute("aria-label", "New sub-chunk title");
 
       const addMins = disableAutofill(document.createElement("input"));
@@ -424,12 +438,15 @@ function renderTaskDialogChunkSections(task) {
       const addSpan = document.createElement("span");
       addSpan.textContent = "Add";
       addBtn.append(tbIcon("plus", "sm"), addSpan);
-      addBtn.addEventListener("click", async () => {
+
+      const submitAddSubChunk = async () => {
+        if (addBtn.disabled) return;
         const cleanTitle = addTitle.value.trim();
         if (!cleanTitle) {
           addTitle.focus();
           return;
         }
+        addBtn.disabled = true;
         try {
           await apiFetch("/api/tasks", {
             method: "POST",
@@ -451,7 +468,21 @@ function renderTaskDialogChunkSections(task) {
           showToast(`Added chunk "${cleanTitle}".`, { tone: "ok" });
         } catch (err) {
           showToast(err.message || "Could not add sub-chunk.", { tone: "danger" });
+        } finally {
+          addBtn.disabled = false;
         }
+      };
+
+      const onAddChunkKeydown = (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          void submitAddSubChunk();
+        }
+      };
+      addTitle.addEventListener("keydown", onAddChunkKeydown);
+      addMins.addEventListener("keydown", onAddChunkKeydown);
+      addBtn.addEventListener("click", () => {
+        void submitAddSubChunk();
       });
 
       addRow.append(addTitle, addMins, addBtn);

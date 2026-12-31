@@ -3287,6 +3287,10 @@
       display: none !important;
     }
 
+    body:not([data-tb-printing-section="true"]) .tab-panel {
+      display: none !important;
+    }
+
     .focus-card-sheet {
       color-scheme: light;
       background: #ffffff;
