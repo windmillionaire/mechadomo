@@ -1,0 +1,30 @@
+# Cloud Run (`portal/`) source upload filter for `gcloud run deploy --source .`.
+# Allowlists only the exact files copied by Dockerfile — including optional
+# gitignored `catalog.local.json` (so Wake Hub picks up local app accents and
+# `sample_workspace` flags) while excluding `.git/`, `.env*`, `.setup/`,
+# `apps/`, `apps-local/`, `data/`, and all caches/tests.
+
+*
+
+!Dockerfile
+!catalog.json
+!catalog.local.json
+
+!portal/
+!portal/**
+!packages/
+!packages/toolbox-core/
+!packages/toolbox-core/**
+
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.egg-info/
+**/.pytest_cache/
+**/.ruff_cache/
+packages/toolbox-core/tests/
+packages/toolbox-core/tests/**
+portal/.env
+portal/.env.*
+portal/data/
+portal/data/**
