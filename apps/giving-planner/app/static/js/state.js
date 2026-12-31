@@ -51,6 +51,7 @@ export const state = {
   orgSort: { key: "", direction: "none" },
   compareOrgIds: [],
   compareCauseFilter: "",
+  compareViewOpen: false,
   includeDraftSlateProForma: false,
   slateChannelById: {},
   slateDateById: {},
@@ -97,6 +98,6 @@ export const appHooks = {
   openGrantModal: () => {},
   openContribModal: () => {},
   openSlateModal: () => {},
-  openCompareModal: () => {},
+  openCompareView: () => {},
   addOrgToDraftSlate: () => {},
 };

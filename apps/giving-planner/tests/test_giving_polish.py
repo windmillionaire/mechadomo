@@ -407,7 +407,9 @@ for (const id of [
   "set-daf-provider", "set-annual-target", "set-target-pct-portfolio", "set-review-cadence",
   "set-marginal-rate", "set-ltcg-rate", "set-thesis-notes", "thesis-suite-rates-bar",
   "thesis-suite-rates-note", "apply-suite-rates-btn", "cause-target-sum-note",
-  "causes-editor-list", "grants-tbody", "contributions-tbody", "checkpoints-tbody",
+  "causes-editor-list", "settings-form", "add-cause-btn", "cause-modal", "cause-form",
+  "cs-name", "cs-target-pct", "cs-color", "cs-description",
+  "grants-tbody", "contributions-tbody", "checkpoints-tbody",
   "ledger-scope-note", "panel-ledger", "grant-modal", "grant-modal-title", "grant-form",
   "gr-org-name", "gr-date", "gr-paid-date", "gr-paid-lag-hint", "gr-amount", "gr-channel",
   "gr-status", "gr-recurring", "gr-designation", "gr-memo", "grant-autofill-text",
@@ -419,6 +421,8 @@ ensureEl("import-history-count").append(new FakeEl("span"));
 
 const apiCalls = [];
 const toasts = [];
+const openedDialogs = [];
+const closedDialogs = [];
 const ctx = {
   Intl,
   Date,
@@ -448,8 +452,8 @@ const ctx = {
     return el;
   },
   confirmDialog: async () => true,
-  openDialog: () => {},
-  closeDialog: () => {},
+  openDialog: (dlg) => { openedDialogs.push(dlg); },
+  closeDialog: (dlg) => { closedDialogs.push(dlg); },
   attachAutofillPane: () => ({ reset() {}, setMode() {}, setStatus() {}, runExtract() {} }),
   flashAutofilled: () => {},
   tbShowToast: (m) => toasts.push(m),
@@ -644,6 +648,28 @@ vm.runInContext(process.env.ENTRY_MODALS_SRC, ctx);
   assert.equal(patchCall.opts.method, "PATCH");
   assert.equal(patchCall.opts.body.color, "#11645c");
   assert.equal(patchCall.opts.body.description, "Evidence-backed global health");
+
+  // Clicking + Add Cause opens the Cause modal instead of eagerly POSTing a blank row
+  ctx.wireThesisEvents();
+  const prevApiCount = apiCalls.length;
+  for (const fn of domById["add-cause-btn"].listeners.click || []) await fn();
+  assert.equal(apiCalls.length, prevApiCount);
+  assert.equal(openedDialogs.at(-1), domById["cause-modal"]);
+
+  domById["cs-name"].value = "Climate Policy";
+  domById["cs-target-pct"].value = "15";
+  domById["cs-color"].value = "#11645c";
+  domById["cs-description"].value = "High-leverage climate mitigation";
+  for (const fn of domById["cause-form"].listeners.submit || []) {
+    await fn({ preventDefault() {} });
+  }
+  const createCauseCall = apiCalls.find((c) => c.url === "/api/causes" && c.opts?.method === "POST");
+  assert.ok(createCauseCall);
+  assert.equal(createCauseCall.opts.body.name, "Climate Policy");
+  assert.equal(createCauseCall.opts.body.target_pct, 15);
+  assert.equal(createCauseCall.opts.body.color, "#11645c");
+  assert.equal(createCauseCall.opts.body.description, "High-leverage climate mitigation");
+  assert.equal(closedDialogs.at(-1), domById["cause-modal"]);
 
   // 4. Test POLISH-GIVING-3: Ledger renders recurring badge & paid_date settlement lag + search filter
   ctx.state.grants = [

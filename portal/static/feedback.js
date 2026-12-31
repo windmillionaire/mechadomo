@@ -468,35 +468,37 @@ function populateAppFilter() {
   state.filters.app = els.filterApp.value;
 }
 
-function populateIssueAppSelect(preferredKey = "") {
-  if (!els.issueApp) return;
+function getAppChoices(includeKey = "") {
   const appKeys = new Set([
     ...Object.keys(state.appNames),
     ...Object.keys(accents.map),
     ...state.items.map((i) => i.app_key),
   ]);
+  if (includeKey) appKeys.add(includeKey);
   appKeys.delete("suite");
   appKeys.delete("wake-hub");
   const sortedApps = [...appKeys].sort((a, b) => appDisplayName(a).localeCompare(appDisplayName(b)));
+  return [
+    ["suite", SPECIAL_APP_NAMES.suite],
+    ["wake-hub", SPECIAL_APP_NAMES["wake-hub"]],
+    ...sortedApps.map((key) => [key, appDisplayName(key)]),
+  ];
+}
+
+function populateIssueAppSelect(preferredKey = "") {
+  if (!els.issueApp) return;
+  const choices = getAppChoices(preferredKey);
+  const validKeys = new Set(choices.map(([k]) => k));
 
   els.issueApp.textContent = "";
-  const addOpt = (value, label) => {
+  for (const [value, label] of choices) {
     const opt = document.createElement("option");
     opt.value = value;
     opt.textContent = label;
     els.issueApp.append(opt);
-  };
-
-  addOpt("suite", SPECIAL_APP_NAMES.suite);
-  addOpt("wake-hub", SPECIAL_APP_NAMES["wake-hub"]);
-  for (const key of sortedApps) {
-    addOpt(key, appDisplayName(key));
   }
 
-  const target = preferredKey && (preferredKey === "suite" || preferredKey === "wake-hub" || appKeys.has(preferredKey))
-    ? preferredKey
-    : "suite";
-  els.issueApp.value = target;
+  els.issueApp.value = preferredKey && validKeys.has(preferredKey) ? preferredKey : "suite";
 }
 
 function showAddIssueError(msg) {
@@ -1029,6 +1031,18 @@ function buildFeedbackRow(item, { hideAppTag = false } = {}) {
   };
 
   triageGrid.append(
+    makeSelectField(
+      "App",
+      `fb-app-${item.id}`,
+      Object.fromEntries(getAppChoices(item.app_key)),
+      item.app_key,
+      async (v) => {
+        const updated = await patchItem(item.id, { app_key: v });
+        if (updated) {
+          showToast(`Moved to ${appDisplayName(v)}.`, { tone: "ok", durationMs: 2200 });
+        }
+      },
+    ),
     makeSelectField("Status", `fb-status-${item.id}`, STATUS_LABELS, item.status, (v) => {
       patchItem(item.id, { status: v });
     }),
@@ -1409,8 +1423,8 @@ els.addIssueForm?.addEventListener("submit", async (e) => {
 
   showAddIssueError("");
   const appKey = String(els.issueApp?.value || "suite").trim().toLowerCase();
-  const category = String(els.issueCategory?.value || "bug_or_parser").trim();
-  const severity = String(els.issueSeverity?.value || "medium").trim();
+  const category = String(els.issueCategory?.value || "ux_friction").trim();
+  const severity = String(els.issueSeverity?.value || "low").trim();
   const detail = String(els.issueDetail?.value || "").trim();
   const title = String(els.issueTitle?.value || "").trim();
 

@@ -165,6 +165,7 @@ class InternalFeedbackIngestRequest(BaseModel):
 
 
 class FeedbackPatchRequest(BaseModel):
+    app_key: str | None = None
     status: str | None = None
     severity: str | None = None
     category: str | None = None
@@ -178,8 +179,8 @@ class FeedbackAttachmentUpload(BaseModel):
 
 class FeedbackCreateRequest(BaseModel):
     app_key: str = "suite"
-    category: str = "bug_or_parser"
-    severity: str = "medium"
+    category: str = "ux_friction"
+    severity: str = "low"
     title: str = ""
     detail: str = ""
     admin_notes: str = ""
@@ -840,6 +841,7 @@ def create_app(
         try:
             updated = fb_store.update_item(
                 item_id,
+                app_key=body.app_key,
                 status=body.status,
                 severity=body.severity,
                 category=body.category,

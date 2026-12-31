@@ -20,7 +20,7 @@ import { apiFetch } from "./js/api.js";
 import { onAuthenticated, showAuthGate, wireAuthEvents } from "./js/auth.js";
 import { $, confirmAction, showToast } from "./js/dom.js";
 import { clearPendingImport, renderImportHistory, wireCsvDropzoneEvents } from "./js/import_csv.js";
-import { openCompareModal, wireCompareModalEvents } from "./js/modals/compare_modal.js";
+import { openCompareView, renderCompareView, wireCompareViewEvents } from "./js/modals/compare_modal.js";
 import {
   addOrgToDraftSlate,
   openContribModal,
@@ -140,6 +140,9 @@ async function refreshAll() {
   if (state.selectedOrgId) {
     await loadAndRenderOrgDossier(state.selectedOrgId);
   }
+  if (state.compareViewOpen) {
+    renderCompareView();
+  }
 }
 
 Object.assign(appHooks, {
@@ -161,7 +164,7 @@ Object.assign(appHooks, {
   openGrantModal,
   openContribModal,
   openSlateModal,
-  openCompareModal,
+  openCompareView,
   addOrgToDraftSlate,
 });
 
@@ -224,7 +227,7 @@ function wireEvents() {
   wireOrgsEvents();
   wireDossierEvents();
   wireOrgModalEvents();
-  wireCompareModalEvents();
+  wireCompareViewEvents();
   wireEntryModalEvents();
   wireLedgerEvents();
   wireCsvDropzoneEvents();
@@ -350,7 +353,7 @@ function wireEvents() {
       }
     } else if (e.key === "/") {
       e.preventDefault();
-      if (state.activeTab === "orgs" && !state.selectedOrgId) $("org-search-input")?.focus();
+      if (state.activeTab === "orgs" && !state.selectedOrgId && !state.compareViewOpen) $("org-search-input")?.focus();
       else if (state.activeTab === "ledger") $("ledger-search-input")?.focus();
       else {
         switchTab("orgs", { pushHistory: true });

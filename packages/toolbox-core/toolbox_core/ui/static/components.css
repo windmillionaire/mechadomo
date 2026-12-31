@@ -591,13 +591,24 @@
     position: relative;
     display: inline-flex;
     align-items: stretch;
+    flex-shrink: 0;
     gap: 2px;
     padding: 3px;
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: inline proximity;
+    overscroll-behavior-x: contain;
     background: var(--surface-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     anchor-scope: --tb-seg;
     isolation: isolate;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .tb-segmented::-webkit-scrollbar {
+    display: none;
   }
 
   .tb-segmented > button,
@@ -605,6 +616,8 @@
   .tb-seg-item {
     position: relative;
     z-index: 1;
+    flex-shrink: 0;
+    scroll-snap-align: start;
     appearance: none;
     border: 1px solid transparent;
     background: transparent;
@@ -621,6 +634,8 @@
     font-weight: 600;
     line-height: 1.2;
     white-space: nowrap;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
     cursor: pointer;
     transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
   }
@@ -629,6 +644,10 @@
     .tb-segmented > button:hover:where(:not([aria-pressed="true"]):not(:disabled)) {
       color: var(--text);
     }
+  }
+
+  .tb-segmented > button:active:where(:not([aria-pressed="true"]):not(:disabled)) {
+    color: var(--text);
   }
 
   .tb-segmented > button[aria-pressed="true"] {
@@ -2309,6 +2328,7 @@
     vertical-align: top;
     text-align: start;
     min-inline-size: 0;
+    overflow-wrap: break-word;
   }
 
   .tb-compare-matrix tr > :is(th, td):last-child {

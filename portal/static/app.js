@@ -234,6 +234,9 @@ function renderAppList() {
       }
     });
 
+    const buttons = document.createElement("div");
+    buttons.className = "app-row-buttons";
+
     actions.append(badge);
     if (supportsSampleWorkspace(app.key)) {
       const sampleBtn = document.createElement("button");
@@ -263,9 +266,10 @@ function renderAppList() {
           });
         }
       });
-      actions.append(sampleBtn);
+      buttons.append(sampleBtn);
     }
-    actions.append(actionBtn);
+    buttons.append(actionBtn);
+    actions.append(buttons);
     li.append(main, actions);
     els.appList.append(li);
   }

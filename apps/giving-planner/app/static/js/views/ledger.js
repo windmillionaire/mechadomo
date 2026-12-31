@@ -122,7 +122,7 @@ function _renderLedgerTablesInner() {
   if (!filteredGrants.length) {
     const tr = document.createElement("tr");
     const tdEmpty = document.createElement("td");
-    tdEmpty.colSpan = 6;
+    tdEmpty.colSpan = 5;
     tdEmpty.className = "muted";
     const ov = state.overview;
     tdEmpty.textContent = ov
@@ -194,40 +194,7 @@ function _renderLedgerTablesInner() {
       tdAmt.className = "num strong";
       tdAmt.textContent = fmtExactUsd(g.amount_usd);
 
-      const tdAct = document.createElement("td");
-      tdAct.dataset.label = "Actions";
-      tdAct.className = "num";
-      const acts = document.createElement("div");
-      acts.className = "row-actions";
-      const edBtn = document.createElement("button");
-      edBtn.type = "button";
-      edBtn.className = "btn btn-sm";
-      edBtn.textContent = "Edit";
-      edBtn.addEventListener("click", () => appHooks.openGrantModal(g));
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-      delBtn.setAttribute("aria-label", `Delete grant to ${g.org_name}`);
-      delBtn.append(tbIcon("close"));
-      delBtn.addEventListener("click", () => {
-        const snapshot = [...state.grants];
-        scheduleUndoableDelete(`grant:${g.id}`, {
-          label: `${fmtUsd(g.amount_usd)} grant to ${g.org_name}`,
-          url: `/api/grants/${g.id}`,
-          onOptimisticRemove: () => {
-            state.grants = state.grants.filter((x) => x.id !== g.id);
-            renderLedgerTables();
-          },
-          onRestore: () => {
-            state.grants = snapshot;
-            renderLedgerTables();
-          },
-        });
-      });
-      acts.append(edBtn, delBtn);
-      tdAct.append(acts);
-
-      tr.append(th, tdOrg, tdCause, tdCh, tdAmt, tdAct);
+      tr.append(th, tdOrg, tdCause, tdCh, tdAmt);
       gBody.append(tr);
     }
   }
@@ -1562,7 +1529,7 @@ export function renderTaxSheet() {
       tdOrg.dataset.label = "Recipient & EIN";
       tdOrg.append(createOrgLink(g.org_id, g.org_name));
       const einSub = document.createElement("div");
-      einSub.className = "meta-inline num";
+      einSub.className = "meta-inline tnum";
       einSub.textContent = g.org_ein_formatted ? `EIN ${g.org_ein_formatted}` : "No EIN linked";
       tdOrg.append(einSub);
 

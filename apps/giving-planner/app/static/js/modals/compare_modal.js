@@ -1,17 +1,17 @@
-/* Giving Planner — Side-by-Side Charity Due-Diligence Matrix Modal (GIVING-2) */
+/* Giving Planner — Side-by-Side Charity Due-Diligence Matrix View (GIVING-2) */
 
-import { closeDialog, tbIcon } from "toolbox-ui";
+import { tbIcon } from "toolbox-ui";
 import { fmtCompactUsd, fmtUsd } from "../../charts.js";
 import {
   $,
   computeAuditAverage,
   formatExternalRatingKey,
-  openModal,
   scoreToneClass,
   showToast,
   verdictLabel,
   verdictPillClass,
 } from "../dom.js";
+import { switchTab } from "../routing.js";
 import { appHooks, SCORE_AXES, state } from "../state.js";
 
 const MAX_COMPARE_ORGS = 4;
@@ -121,13 +121,20 @@ function _renderComparePickers() {
         state.compareOrgIds = [...state.compareOrgIds, o.id];
       }
       _ensureValidSelection(state.compareOrgIds);
-      renderCompareModal();
+      renderCompareView();
       appHooks.renderOrgsTable();
     });
     host.append(chip);
   }
 
-  $("compare-count-lbl").textContent = `${state.compareOrgIds.length} of ${MAX_COMPARE_ORGS} max selected`;
+  $("compare-count-lbl").textContent = `${state.compareOrgIds.length} of ${MAX_COMPARE_ORGS} selected`;
+  const summaryNames = $("compare-picker-summary-names");
+  if (summaryNames) {
+    summaryNames.textContent = state.compareOrgIds
+      .map((id) => _getOrgById(id)?.name)
+      .filter(Boolean)
+      .join(" · ");
+  }
 
   // Mobile head-to-head pair pickers (all orgs selectable; choosing swaps into active selection)
   const selA = $("compare-mobile-a");
@@ -181,7 +188,7 @@ function _renderCompareMatrix() {
     nameBtn.className = "compare-org-link";
     nameBtn.textContent = o.name;
     nameBtn.addEventListener("click", () => {
-      closeDialog($("compare-modal"));
+      state.compareViewOpen = false;
       appHooks.openOrgDossier(o.id, { pushHistory: true });
     });
 
@@ -470,15 +477,16 @@ function _renderCompareMatrix() {
         const wrap = document.createElement("div");
         wrap.className = "compare-ratings-wrap";
         for (const [k, v] of entries) {
-          const item = document.createElement("span");
-          item.className = "external-rating-item";
-          const kEl = document.createElement("span");
-          kEl.className = "external-rating-key";
-          kEl.textContent = `${formatExternalRatingKey(k)}:`;
-          const vEl = document.createElement("span");
+          const card = document.createElement("div");
+          card.className = "compare-rating-card";
+          const kEl = document.createElement("div");
+          kEl.className = "compare-rating-source";
+          kEl.textContent = formatExternalRatingKey(k);
+          const vEl = document.createElement("div");
+          vEl.className = "compare-rating-detail";
           vEl.textContent = String(v);
-          item.append(kEl, vEl);
-          wrap.append(item);
+          card.append(kEl, vEl);
+          wrap.append(card);
         }
         td.append(wrap);
       }
@@ -528,7 +536,6 @@ function _renderCompareMatrix() {
           : "btn btn-primary btn-sm";
       slateBtn.textContent = "+ Add to Slate";
       slateBtn.addEventListener("click", () => {
-        closeDialog($("compare-modal"));
         appHooks.addOrgToDraftSlate(o);
       });
 
@@ -537,7 +544,7 @@ function _renderCompareMatrix() {
       dossierBtn.className = "btn btn-sm";
       dossierBtn.textContent = "Open Dossier";
       dossierBtn.addEventListener("click", () => {
-        closeDialog($("compare-modal"));
+        state.compareViewOpen = false;
         appHooks.openOrgDossier(o.id, { pushHistory: true });
       });
 
@@ -549,24 +556,39 @@ function _renderCompareMatrix() {
   }
 }
 
-export function renderCompareModal() {
+export function renderCompareView() {
+  if (!state.compareViewOpen) return;
+  _ensureValidSelection(state.compareOrgIds);
   _renderComparePickers();
   _renderCompareMatrix();
 }
 
-export function openCompareModal(initialIds = null) {
+export function openCompareView(initialIds = null) {
   const all = _allOrgs();
   if (all.length < MIN_COMPARE_ORGS) {
     showToast({ message: "Add at least 2 organizations before comparing.", tone: "warm" });
     return;
   }
   state.compareCauseFilter = "";
+  state.selectedOrgId = "";
+  state.selectedOrgDetail = null;
+  state.compareViewOpen = true;
   _ensureValidSelection(initialIds);
-  renderCompareModal();
-  openModal($("compare-modal"));
+  const picker = /** @type {HTMLDetailsElement | null} */ ($("compare-picker-disclosure"));
+  if (picker) picker.open = false;
+  switchTab("orgs", { updateHash: true, clearOrg: true, clearCompare: false });
+  renderCompareView();
+  const mainPane = $("workspace-main");
+  if (mainPane) mainPane.scrollTop = 0;
 }
 
-export function wireCompareModalEvents() {
+export function wireCompareViewEvents() {
+  $("compare-back-btn").addEventListener("click", () => {
+    state.compareViewOpen = false;
+    switchTab("orgs", { updateHash: false, clearCompare: true });
+    appHooks.renderOrgsTable();
+  });
+
   $("compare-cause-filter").addEventListener("change", (e) => {
     state.compareCauseFilter = e.target.value;
     _renderComparePickers();
@@ -577,7 +599,7 @@ export function wireCompareModalEvents() {
     const otherIdx = 1 - slotIdx;
     if (newId === _mobilePair[otherIdx]) {
       _mobilePair = [_mobilePair[1], _mobilePair[0]];
-      renderCompareModal();
+      renderCompareView();
       return;
     }
     _mobilePair[slotIdx] = newId;
@@ -591,7 +613,7 @@ export function wireCompareModalEvents() {
         state.compareOrgIds = next;
       }
     }
-    renderCompareModal();
+    renderCompareView();
     appHooks.renderOrgsTable();
   };
 
@@ -604,7 +626,6 @@ export function wireCompareModalEvents() {
     const summaryList = cols
       .map((o) => `**${o.name}** (org_id: \`${o.id}\`${o.ein_formatted ? `, EIN ${o.ein_formatted}` : ""})`)
       .join(" vs. ");
-    closeDialog($("compare-modal"));
     appHooks.openAdvisorWithPrompt(
       `Compare these organizations side-by-side: ${summaryList}. Weigh their 5-axis effectiveness scores, Form 990 reserve runways, officer compensation %, external evaluations, and recommend how to allocate or rotate my recurring grants among them.`,
       { compare_org_ids: cols.map((o) => o.id) },

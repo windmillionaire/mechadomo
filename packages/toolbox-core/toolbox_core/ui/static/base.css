@@ -24,6 +24,10 @@
     touch-action: manipulation;
   }
 
+  :where(button, summary, select, option, [role="button"], [role="tab"], [role="switch"]) {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     margin: 0;
     font-family: var(--font-sans);
@@ -193,6 +197,236 @@
   @media (pointer: fine) {
     .select-sm {
       font-size: 0.8125rem;
+    }
+  }
+
+  /* Customizable <select> (Progressive Enhancement — Chrome 135+, Edge 135+, Safari 27+) */
+  @supports (appearance: base-select) {
+    :where(select),
+    select::picker(select) {
+      appearance: base-select;
+    }
+
+    :where(select) {
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.45rem;
+      text-align: start;
+      cursor: pointer;
+      corner-shape: squircle;
+      transition:
+        border-color var(--dur-fast) ease,
+        background-color var(--dur-fast) ease,
+        color var(--dur-fast) ease;
+    }
+
+    .select-sm {
+      min-inline-size: 5.5rem;
+    }
+
+    @media (hover: hover) {
+      :where(select):hover:not(:disabled, :open) {
+        border-color: color-mix(in oklab, var(--text) 28%, var(--border));
+        background: color-mix(in oklab, var(--surface-2) 45%, var(--surface));
+      }
+
+      :where(select):hover:not(:disabled)::picker-icon {
+        color: var(--text);
+      }
+    }
+
+    :where(select):active:not(:disabled) {
+      background: var(--surface-2);
+    }
+
+    :where(select):focus:not(:focus-visible) {
+      outline: none;
+    }
+
+    :where(select):open {
+      border-color: var(--accent-border);
+      background: var(--surface);
+    }
+
+    select::picker-icon {
+      content: "";
+      display: inline-block;
+      inline-size: 14px;
+      block-size: 14px;
+      flex-shrink: 0;
+      margin-inline-start: auto;
+      color: var(--muted);
+      background-color: currentColor;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E")
+        center / contain no-repeat;
+    }
+
+    select:open::picker-icon {
+      color: var(--text);
+      rotate: 180deg;
+    }
+
+    select::picker(select) {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      corner-shape: squircle;
+      box-shadow: var(--shadow-overlay);
+      padding: 0.25rem;
+      margin-block: 4px;
+      min-inline-size: anchor-size(width);
+      max-inline-size: min(calc(100dvw - 16px), 26rem);
+      max-block-size: min(20rem, calc(var(--tb-vv-height, 100dvh) - 6rem));
+      overflow: auto;
+      overscroll-behavior: contain;
+      -webkit-tap-highlight-color: transparent;
+      opacity: 0;
+      transition-property: opacity, transform, display, overlay;
+      transition-duration: var(--dur-exit);
+      transition-timing-function: var(--ease-exit);
+      transition-behavior: allow-discrete;
+    }
+
+    select:open::picker(select) {
+      opacity: 1;
+      transition-duration: var(--dur-fast);
+      transition-timing-function: var(--ease-standard);
+    }
+
+    @starting-style {
+      select:open::picker(select) {
+        opacity: 0;
+      }
+    }
+
+    select option {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.44rem 0.62rem;
+      border-radius: calc(var(--radius-sm) - 3px);
+      color: var(--text);
+      background: transparent;
+      line-height: 1.35;
+      white-space: normal;
+      cursor: pointer;
+      transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    select option + option {
+      margin-block-start: 2px;
+    }
+
+    @media (pointer: coarse) {
+      select option {
+        min-block-size: 40px;
+        padding: 0.52rem 0.7rem;
+      }
+    }
+
+    @media (hover: hover) {
+      select option:hover:not(:disabled) {
+        background: var(--surface-2);
+      }
+
+      select option:checked:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--accent) 18%, var(--surface));
+      }
+    }
+
+    select option:active:not(:disabled) {
+      background: var(--surface-2);
+    }
+
+    select option:focus:not(:focus-visible) {
+      outline: none;
+    }
+
+    select option:focus-visible {
+      background: var(--surface-2);
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+
+    select option:checked {
+      font-weight: 600;
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+
+    select option:checked:is(:active, :focus-visible):not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 18%, var(--surface));
+    }
+
+    select option:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    select option::checkmark {
+      content: "";
+      order: 1;
+      margin-inline-start: auto;
+      flex-shrink: 0;
+      inline-size: 14px;
+      block-size: 14px;
+      color: var(--accent);
+      background-color: currentColor;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.2 8.5l3 3 6.6-6.6'/%3E%3C/svg%3E")
+        center / contain no-repeat;
+    }
+
+    select option:not(:checked)::checkmark {
+      visibility: hidden;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      select::picker-icon {
+        transition: rotate var(--dur-med) var(--ease-standard), color var(--dur-fast) ease;
+      }
+
+      select::picker(select) {
+        transform: translateY(-4px) scale(0.985);
+        transform-origin: top center;
+      }
+
+      select:open::picker(select) {
+        transform: translateY(0) scale(1);
+      }
+
+      @starting-style {
+        select:open::picker(select) {
+          transform: translateY(-4px) scale(0.985);
+        }
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      select::picker(select) {
+        transition-duration: var(--dur-reduced);
+      }
+    }
+
+    @media (forced-colors: active) {
+      select::picker-icon {
+        forced-color-adjust: none;
+        background-color: ButtonText;
+      }
+
+      select option::checkmark {
+        forced-color-adjust: none;
+        background-color: Highlight;
+      }
+
+      select option:checked {
+        background: Highlight;
+        color: HighlightText;
+      }
+
+      select option:checked::checkmark {
+        background-color: HighlightText;
+      }
     }
   }
 

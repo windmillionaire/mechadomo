@@ -155,7 +155,7 @@ function _renderOrgsTableInner() {
     th.dataset.sortValue = o.name || "";
     const nmLink = createOrgLink(o.id, o.name);
     const sub = document.createElement("div");
-    sub.className = "meta-inline num";
+    sub.className = "meta-inline tnum";
     const loc = [o.city, o.state].filter(Boolean).join(", ");
     sub.textContent = [o.ein_formatted ? `EIN ${o.ein_formatted}` : "No EIN", loc].filter(Boolean).join(" · ");
     th.append(nmLink, sub);
@@ -201,13 +201,16 @@ function _renderOrgsTableInner() {
     const cadMain = document.createElement("div");
     cadMain.textContent = o.cadence_label || "—";
     const cadSub = document.createElement("div");
-    cadSub.className = "meta-inline num";
+    cadSub.className = "meta-inline tnum";
     cadSub.textContent = o.last_grant_date ? `Last ${o.last_grant_date}` : "No grants yet";
     tdCad.append(cadMain, cadSub);
 
     // 990 Snapshot
     const td990 = document.createElement("td");
     td990.dataset.label = "Form 990";
+    td990.className = "num";
+    const cell990 = document.createElement("div");
+    cell990.className = "org-990-cell";
     if (o.latest_990) {
       const f = o.latest_990;
       if (f.months_reserves !== null && f.months_reserves !== undefined) {
@@ -229,13 +232,13 @@ function _renderOrgsTableInner() {
         parts.push(`${o.officer_comp_pct}% comp`);
       }
       line2.textContent = parts.join(" · ") || `Form ${f.form_type}`;
-      td990.append(line1, line2);
+      cell990.append(line1, line2);
       if (f.months_reserves !== null && Number(f.months_reserves) >= 36) {
         const flag = document.createElement("span");
         flag.className = "pill pill-warn";
-        flag.style.marginTop = "0.2rem";
+        flag.style.marginTop = "0.14rem";
         flag.textContent = "High Reserves";
-        td990.append(flag);
+        cell990.append(flag);
       }
     } else {
       const eBtn = document.createElement("button");
@@ -243,8 +246,9 @@ function _renderOrgsTableInner() {
       eBtn.className = "btn btn-sm";
       eBtn.textContent = "Lookup 990";
       eBtn.addEventListener("click", () => enrichSingleOrg(o.id, eBtn));
-      td990.append(eBtn);
+      cell990.append(eBtn);
     }
+    td990.append(cell990);
 
     // Verdict & Audit
     const tdAud = document.createElement("td");
@@ -282,19 +286,15 @@ function _renderOrgsTableInner() {
     tdAct.className = "num";
     const acts = document.createElement("div");
     acts.className = "row-actions";
-    const reviewLink = createOrgLink(o.id, "Review", {
-      className: "btn btn-sm",
-      ariaLabel: `Review ${o.name}`,
-    });
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
     aiBtn.className = "btn btn-ai btn-sm";
     const aiLbl = document.createElement("span");
-    aiLbl.textContent = "AI Check";
+    aiLbl.textContent = "Audit";
     aiBtn.append(tbIcon("robot"), aiLbl);
-    aiBtn.setAttribute("aria-label", `AI Check ${o.name}`);
+    aiBtn.setAttribute("aria-label", `Audit ${o.name}`);
     aiBtn.addEventListener("click", () => appHooks.promptOrgAiAudit(o));
-    acts.append(reviewLink, aiBtn);
+    acts.append(aiBtn);
     tdAct.append(acts);
 
     tr.append(tdCmp, th, tdCause, tdAmt, tdCad, td990, tdAud, tdAct);
@@ -325,7 +325,7 @@ export function wireOrgsEvents() {
     renderOrgsTable();
   });
   $("org-compare-open-btn").addEventListener("click", () => {
-    appHooks.openCompareModal(state.compareOrgIds);
+    appHooks.openCompareView(state.compareOrgIds);
   });
 
   $("org-search-input").addEventListener("input", (e) => {
@@ -358,17 +358,21 @@ export function wireOrgsEvents() {
       banner.hidden = false;
       const parts = [];
       if (res.enriched?.length) {
-        parts.push(`Synced Form 990s for ${res.enriched.length} org(s): ${res.enriched.join(", ")}.`);
+        const n = res.enriched.length;
+        const names = res.enriched.join(", ");
+        const tail = names.endsWith(".") ? "" : ".";
+        parts.push(`Synced Form 990s for ${n} org${n === 1 ? "" : "s"}: ${names}${tail}`);
       }
       if (res.needs_review?.length) {
-        parts.push(`${res.needs_review.length} org(s) had multiple ProPublica matches — click Inspect to pick the exact EIN.`);
+        const n = res.needs_review.length;
+        parts.push(`${n} org${n === 1 ? "" : "s"} had multiple ProPublica matches — open the org to pick the exact EIN.`);
       }
       if (!parts.length) parts.push("All active organizations already have cached 990 filings.");
       banner.replaceChildren();
       const row = document.createElement("div");
-      row.className = "row-inline";
-      row.style.justifyContent = "space-between";
+      row.className = "enrich-banner-row";
       const msgSpan = document.createElement("span");
+      msgSpan.className = "enrich-banner-msg";
       msgSpan.textContent = parts.join(" ");
       const disBtn = document.createElement("button");
       disBtn.type = "button";

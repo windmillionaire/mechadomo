@@ -984,12 +984,18 @@ class FeedbackStore:
         self,
         item_id: str,
         *,
+        app_key: str | None = None,
         status: str | None = None,
         severity: str | None = None,
         category: str | None = None,
         admin_notes: str | None = None,
         max_notes_len: int = 2000,
     ) -> dict[str, Any] | None:
+        clean_app: str | None = None
+        if app_key is not None:
+            clean_app = str(app_key).strip().lower()
+            if not APP_KEY_RE.match(clean_app):
+                raise FeedbackValidationError(f"Invalid app_key: {app_key!r}")
         if status is not None and status not in VALID_STATUSES:
             raise FeedbackValidationError(f"Invalid status: {status!r}")
         if severity is not None and severity not in VALID_SEVERITIES:
@@ -1004,6 +1010,12 @@ class FeedbackStore:
                 if item["id"] != item_id:
                     continue
                 changed = False
+                if clean_app is not None and item["app_key"] != clean_app:
+                    item["app_key"] = clean_app
+                    item["fingerprint"] = compute_fingerprint(
+                        clean_app, item["category"], item["title"]
+                    )
+                    changed = True
                 if status is not None and item["status"] != status:
                     item["status"] = status
                     changed = True
@@ -1051,8 +1063,8 @@ class FeedbackStore:
         self,
         *,
         app_key: str = "suite",
-        category: str = "bug_or_parser",
-        severity: str = "medium",
+        category: str = "ux_friction",
+        severity: str = "low",
         title: str = "",
         detail: str = "",
         admin_notes: str = "",
@@ -1062,11 +1074,11 @@ class FeedbackStore:
         if not APP_KEY_RE.match(clean_app):
             raise FeedbackValidationError(f"Invalid app_key: {clean_app!r}")
 
-        clean_cat = str(category or "bug_or_parser").strip().lower()
+        clean_cat = str(category or "ux_friction").strip().lower()
         if clean_cat not in VALID_CATEGORIES:
             raise FeedbackValidationError(f"Invalid category: {clean_cat!r}")
 
-        clean_sev = str(severity or "medium").strip().lower()
+        clean_sev = str(severity or "low").strip().lower()
         if clean_sev not in VALID_SEVERITIES:
             raise FeedbackValidationError(f"Invalid severity: {clean_sev!r}")
 

@@ -1060,6 +1060,24 @@ def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     assert "::-moz-color-swatch" in base_css
     assert "calc(var(--radius-sm) - 3px)" in base_css
 
+    # Customizable <select> progressive enhancement in base.css
+    assert "@supports (appearance: base-select)" in base_css
+    assert "select::picker(select)" in base_css
+    assert "select::picker-icon" in base_css
+    assert "select option::checkmark" in base_css
+    assert "transition-behavior: allow-discrete;" in base_css
+    assert "min-inline-size: anchor-size(width);" in base_css
+
+    # Mobile tap-highlight suppression and horizontally scrollable, non-shrinking .tb-segmented controls
+    assert "-webkit-tap-highlight-color: transparent;" in base_css
+    assert "-webkit-tap-highlight-color: transparent;" in components_css
+    seg_match = re.search(r"\.tb-segmented\s*\{([^}]+)\}", components_css)
+    assert seg_match is not None
+    seg_body = seg_match.group(1)
+    assert "flex-shrink: 0;" in seg_body
+    assert "overflow-x: auto;" in seg_body
+    assert "max-inline-size: 100%;" in seg_body
+
     # D2 <progress class="tb-spinner"> must clear each vendor pseudo-element in its OWN
     # standalone rule (grouping ::-webkit-* with ::-moz-* invalidates the entire rule in Chromium/Firefox)
     components_no_comments = re.sub(r"/\*[\s\S]*?\*/", "", components_css)
@@ -1131,6 +1149,76 @@ def test_all_static_js_files_pass_node_check_and_toolbox_hygiene() -> None:
     assert audit_dark_mode_google_signin(UI_STATIC_DIR) == []
     assert audit_no_native_popups(UI_STATIC_DIR) == []
     assert audit_close_button_glyphs(UI_STATIC_DIR) == []
+
+
+def test_dialog_return_value_survives_microtask_checkpoint_between_close_listeners() -> None:
+    dialog_uri = (UI_STATIC_DIR / "dialog.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+globalThis.window = {{
+  matchMedia: () => ({{ matches: false, addEventListener() {{}} }}),
+  addEventListener() {{}},
+  removeEventListener() {{}},
+  innerHeight: 900,
+}};
+globalThis.document = {{
+  documentElement: {{
+    style: {{ setProperty() {{}}, removeProperty() {{}} }},
+    setAttribute() {{}},
+    removeAttribute() {{}},
+  }},
+  addEventListener() {{}},
+  querySelectorAll: () => [],
+  getElementById: () => null,
+}};
+globalThis.HTMLDialogElement = class HTMLDialogElement {{}};
+globalThis.HTMLButtonElement = class HTMLButtonElement {{}};
+globalThis.CSS = {{ supports: () => true }};
+
+const {{ attachBackdropDismiss }} = await import({json.dumps(dialog_uri)});
+
+const listeners = new Map();
+const dialog = {{
+  open: false,
+  returnValue: "",
+  removeAttribute() {{}},
+  hasAttribute: () => true,
+  setAttribute() {{}},
+  addEventListener(type, fn) {{
+    (listeners.get(type) || listeners.set(type, []).get(type)).push(fn);
+  }},
+  close(val = "") {{
+    this.open = false;
+    this.returnValue = val;
+  }},
+}};
+
+// Register attachBackdropDismiss FIRST (as wirePortalDialogs() / openDialog() does)
+attachBackdropDismiss(dialog);
+
+// Register caller's close handler SECOND (as feedback.js / admin.js / 2nd confirmDialog() does)
+let observedReturnValue = null;
+dialog.addEventListener("close", () => {{
+  observedReturnValue = dialog.returnValue;
+}});
+
+// Simulate browser native close dispatch: HTML spec runs a microtask checkpoint after EACH listener
+dialog.open = true;
+dialog.close("delete");
+for (const fn of listeners.get("close") || []) {{
+  fn();
+  await Promise.resolve();
+}}
+
+assert.equal(observedReturnValue, "delete");
+
+// After macrotask drains, stale returnValue is cleared when dialog stays closed
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(dialog.returnValue, "");
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"dialog returnValue regression test failed:\n{res.stderr}\n{res.stdout}"
 
 
 def test_render_proposal_card_historical_undo_expiry_guard() -> None:

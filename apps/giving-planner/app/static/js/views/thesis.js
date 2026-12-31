@@ -1,8 +1,8 @@
 /* Giving Planner — Giving Thesis, Cause Bucket Editor & Workspace Settings View */
 
-import { tbIcon } from "toolbox-ui";
+import { closeDialog, tbIcon } from "toolbox-ui";
 import { apiFetch } from "../api.js";
-import { $, applyNoAutofill, confirmAction, normalizeHexColor, showToast } from "../dom.js";
+import { $, applyNoAutofill, confirmAction, normalizeHexColor, openModal, showToast } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 const _NEW_CAUSE_PALETTE = [
@@ -15,6 +15,18 @@ const _NEW_CAUSE_PALETTE = [
   "#4a3b96",
   "#8f510c",
 ];
+
+export function openCauseModal() {
+  const existing = state.overview?.causes || [];
+  const nextColor = _NEW_CAUSE_PALETTE[existing.length % _NEW_CAUSE_PALETTE.length];
+  const currentSum = existing.reduce((acc, c) => acc + Number(c.target_pct || 0), 0);
+  const remaining = Math.max(0, Number((100 - currentSum).toFixed(1)));
+  if ($("cs-name")) $("cs-name").value = "";
+  if ($("cs-target-pct")) $("cs-target-pct").value = String(remaining);
+  if ($("cs-color")) $("cs-color").value = nextColor;
+  if ($("cs-description")) $("cs-description").value = "";
+  openModal($("cause-modal"), { initialFocus: $("cs-name") });
+}
 
 export function renderThesisSettings() {
   const s = state.overview?.settings;
@@ -81,19 +93,22 @@ export function renderThesisSettings() {
     nameIn.placeholder = "Cause bucket name";
     nameIn.setAttribute("aria-label", `Cause name for ${c.name}`);
 
+    const pctGroup = document.createElement("div");
+    pctGroup.className = "cause-pct-group";
+
     const pctIn = applyNoAutofill(document.createElement("input"));
     pctIn.type = "number";
     pctIn.min = "0";
     pctIn.max = "100";
-    pctIn.step = "1";
+    pctIn.step = "0.1";
     pctIn.value = String(c.target_pct ?? 0);
     pctIn.className = "cause-pct-in num";
-    pctIn.style.textAlign = "right";
     pctIn.setAttribute("aria-label", `Target percent for ${c.name}`);
 
     const pctLbl = document.createElement("span");
     pctLbl.className = "muted";
     pctLbl.textContent = "%";
+    pctGroup.append(pctIn, pctLbl);
 
     const descIn = applyNoAutofill(document.createElement("input"));
     descIn.type = "text";
@@ -102,6 +117,9 @@ export function renderThesisSettings() {
     descIn.value = c.description || "";
     descIn.placeholder = "Cause focus & criteria…";
     descIn.setAttribute("aria-label", `Description for ${c.name}`);
+
+    const actionsGroup = document.createElement("div");
+    actionsGroup.className = "cause-row-actions";
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
@@ -161,7 +179,8 @@ export function renderThesisSettings() {
       await appHooks.refreshAll();
     });
 
-    row.append(colorIn, nameIn, pctIn, pctLbl, saveBtn, delBtn);
+    actionsGroup.append(saveBtn, delBtn);
+    row.append(colorIn, nameIn, pctGroup, actionsGroup);
     item.append(row, descIn);
     host.append(item);
   }
@@ -193,13 +212,27 @@ export function wireThesisEvents() {
     showToast({ message: "Synced tax rates from Suite Finance Defaults." });
     await appHooks.refreshAll();
   });
-  $("add-cause-btn").addEventListener("click", async () => {
-    const existing = state.overview?.causes || [];
-    const nextColor = _NEW_CAUSE_PALETTE[existing.length % _NEW_CAUSE_PALETTE.length];
+  $("add-cause-btn")?.addEventListener("click", () => {
+    openCauseModal();
+  });
+  $("cause-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("cs-name").value.trim();
+    if (!name) {
+      showToast({ message: "Cause name is required.", tone: "danger" });
+      return;
+    }
     await apiFetch("/api/causes", {
       method: "POST",
-      body: { name: "New Cause Bucket", target_pct: 0, color: nextColor, description: "" },
+      body: {
+        name,
+        target_pct: Number($("cs-target-pct").value || 0),
+        color: normalizeHexColor($("cs-color").value, "#4a6318"),
+        description: $("cs-description").value.trim(),
+      },
     });
+    closeDialog($("cause-modal"));
+    showToast({ message: `Added cause "${name}".` });
     await appHooks.refreshAll();
   });
 }

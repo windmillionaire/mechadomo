@@ -1070,7 +1070,7 @@ def test_manual_issue_create_attachments_security_and_cleanup(tmp_path: Path) ->
     assert not att1_file.exists()
     assert att2_file.exists()
 
-    # Screenshot-only issue works cleanly with auto-generated title & detail
+    # Screenshot-only issue works cleanly with auto-generated title & detail and UX Friction / Low defaults
     shot_only = client.post(
         "/api/admin/feedback",
         json={
@@ -1083,7 +1083,51 @@ def test_manual_issue_create_attachments_security_and_cleanup(tmp_path: Path) ->
     shot_item = shot_only.json()["item"]
     assert shot_item["title"] == "Screenshot issue"
     assert shot_item["detail"] == "See attached screenshot."
+    assert shot_item["category"] == "ux_friction"
+    assert shot_item["severity"] == "low"
     assert len(shot_item["attachments"]) == 1
+
+    # Reclassify an existing item to another app via PATCH /api/admin/feedback/{id}
+    reclass = client.patch(
+        f"/api/admin/feedback/{shot_item['id']}",
+        json={"app_key": "giving"},
+        headers=CSRF_HEADERS,
+    )
+    assert reclass.status_code == 200
+    reclass_body = reclass.json()
+    assert reclass_body["item"]["app_key"] == "giving"
+    assert reclass_body["item"]["fingerprint"] != shot_item["fingerprint"]
+    assert reclass_body["counts"]["open_by_app"].get("giving") == 1
+    assert "suite" not in reclass_body["counts"]["open_by_app"]
+
+    # Invalid app_key rejected on PATCH; internal endpoint still forbids app_key edits
+    assert (
+        client.patch(
+            f"/api/admin/feedback/{shot_item['id']}",
+            json={"app_key": "BAD KEY!"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 400
+    )
+    assert (
+        client.patch(
+            f"/internal/feedback/{shot_item['id']}",
+            json={"app_key": "spending"},
+            headers=auth_h,
+        ).status_code
+        == 422
+    )
+
+    # UI contract: feedback.html defaults to ux_friction + low, feedback.js exposes App reclassification,
+    # and chooser mobile layout groups buttons separately from the status badge
+    portal_static = Path(__file__).resolve().parent.parent / "portal" / "static"
+    fb_html = (portal_static / "feedback.html").read_text(encoding="utf-8")
+    fb_js = (portal_static / "feedback.js").read_text(encoding="utf-8")
+    portal_css = (portal_static / "styles.css").read_text(encoding="utf-8")
+    assert '<option value="ux_friction" selected>' in fb_html
+    assert '<option value="low" selected>' in fb_html
+    assert "patchItem(item.id, { app_key: v })" in fb_js
+    assert ".app-row-buttons" in portal_css
 
     # Deleting the issue cleans up all its remaining attachment files on disk
     del_item = client.delete(f"/api/admin/feedback/{created['id']}", headers=CSRF_HEADERS)

@@ -85,9 +85,12 @@ export function attachBackdropDismiss(dialog) {
   dialog.addEventListener("close", () => {
     dialog.removeAttribute("data-kb-open");
     dialog.removeAttribute("data-closing");
-    queueMicrotask(() => {
-      dialog.returnValue = "";
-    });
+    // Reset stale returnValue in a macrotask (never queueMicrotask): browsers run a
+    // microtask checkpoint between native event listeners, which would wipe returnValue
+    // before subsequent `close` listeners (e.g., confirm/delete handlers) read it.
+    setTimeout(() => {
+      if (!dialog.open) dialog.returnValue = "";
+    }, 0);
   });
 
   dialog.addEventListener("cancel", (e) => {

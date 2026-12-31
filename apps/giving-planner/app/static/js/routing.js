@@ -59,12 +59,15 @@ export function updateChannelButtons() {
   });
 }
 
-export function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHistory = false } = {}) {
+export function switchTab(tabKey, { updateHash = true, clearOrg = true, clearCompare = true, pushHistory = false } = {}) {
   const wasViewingOrg = Boolean(state.selectedOrgId);
   if (clearOrg && state.selectedOrgId) {
     state.selectedOrgId = "";
     state.selectedOrgDetail = null;
     document.title = "Giving Planner";
+  }
+  if (clearCompare && state.compareViewOpen) {
+    state.compareViewOpen = false;
   }
   state.activeTab = tabKey;
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
@@ -75,15 +78,17 @@ export function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHist
     }
   });
   const showDossier = Boolean(state.selectedOrgId);
+  const showCompare = !showDossier && state.compareViewOpen && tabKey === "orgs";
   swapPanel(document.querySelector(".workspace-main, .main-pane"), () => {
     ["overview", "orgs", "ledger", "thesis"].forEach((k) => {
-      $(`panel-${k}`).hidden = showDossier || k !== tabKey;
+      $(`panel-${k}`).hidden = showDossier || showCompare || k !== tabKey;
     });
     $("panel-org-detail").hidden = !showDossier;
+    $("panel-org-compare").hidden = !showCompare;
   });
   const scopeBar = $("scope-filter-bar");
   if (scopeBar) {
-    scopeBar.hidden = showDossier || !(tabKey === "overview" || tabKey === "ledger");
+    scopeBar.hidden = showDossier || showCompare || !(tabKey === "overview" || tabKey === "ledger");
   }
   if (updateHash) syncHashState({ push: pushHistory || wasViewingOrg });
 }
@@ -93,11 +98,21 @@ export function switchLedgerSubview(subKey, { updateHash = true } = {}) {
   const nextSub = valid.includes(subKey) ? subKey : "grants";
   state.ledgerSubview = nextSub;
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-subview-segmented button")).forEach((b) => {
-    b.setAttribute("aria-pressed", b.dataset.subview === nextSub ? "true" : "false");
+    const active = b.dataset.subview === nextSub;
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+    if (active) {
+      scrollIntoViewSafe(b, { inline: "nearest", block: "nearest", behavior: "smooth" });
+    }
   });
   valid.forEach((k) => {
     $(`subview-${k}`).hidden = k !== nextSub;
   });
+  const addGrantBtn = $("add-grant-btn");
+  if (addGrantBtn) addGrantBtn.hidden = nextSub !== "grants";
+  const addContribBtn = $("add-contrib-btn");
+  if (addContribBtn) addContribBtn.hidden = nextSub !== "contributions";
+  const addCheckpointBtn = $("add-checkpoint-btn");
+  if (addCheckpointBtn) addCheckpointBtn.hidden = nextSub !== "checkpoints";
   $("new-slate-btn").hidden = nextSub !== "slates";
   $("ledger-search-input").hidden = nextSub === "tax" || nextSub === "slates";
   const scopeNote = $("ledger-scope-note");
@@ -127,6 +142,7 @@ export function applyHashState({ resetDefaults = true } = {}) {
     state.channel = "all";
     state.selectedOrgId = "";
     state.selectedOrgDetail = null;
+    state.compareViewOpen = false;
   }
 
   const t = params.get("tab");

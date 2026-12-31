@@ -1,6 +1,6 @@
 /* Giving Planner — Charity Dossier Full-Page View (/orgs/<org_id>) */
 
-import { copyText, renderMarkdown, tbIcon } from "toolbox-ui";
+import { renderMarkdown, tbIcon } from "toolbox-ui";
 import { fmtCompactUsd, fmtExactUsd, fmtUsd, renderOrg990MiniChart } from "../../charts.js";
 import { apiFetch } from "../api.js";
 import {
@@ -10,7 +10,7 @@ import {
   formatSettlementLag,
   isModifiedLinkClick,
   safeExternalUrl,
-  showToast,
+  scheduleUndoableDelete,
   verdictLabel,
   verdictPillClass,
 } from "../dom.js";
@@ -38,10 +38,11 @@ export function stepOrgDossier(delta) {
 export async function openOrgDossier(orgId, { pushHistory = true } = {}) {
   if (!orgId) return;
   const sameOrg = state.selectedOrgId === orgId;
+  state.compareViewOpen = false;
   state.selectedOrgId = orgId;
   state.activeOrgId = orgId;
   state.activeTab = "orgs";
-  switchTab("orgs", { updateHash: false, clearOrg: false });
+  switchTab("orgs", { updateHash: false, clearOrg: false, clearCompare: true });
   syncHashState({ push: pushHistory && !sameOrg });
   const mainPane = $("workspace-main");
   if (mainPane) mainPane.scrollTop = 0;
@@ -207,7 +208,7 @@ function renderOrgGrantsTable(container, org) {
     ["Date", false],
     ["Channel & Notes", false],
     ["Amount", true],
-    ["Edit", true],
+    ["Actions", true],
   ];
   for (const [label, isNum] of grantCols) {
     const thCol = document.createElement("th");
@@ -272,15 +273,49 @@ function renderOrgGrantsTable(container, org) {
     tdAmt.textContent = fmtExactUsd(g.amount_usd);
 
     const tdAct = document.createElement("td");
-    tdAct.dataset.label = "Edit";
+    tdAct.dataset.label = "Actions";
     tdAct.className = "num";
+    const acts = document.createElement("div");
+    acts.className = "row-actions";
     const edBtn = document.createElement("button");
     edBtn.type = "button";
     edBtn.className = "btn btn-sm";
     edBtn.textContent = "Edit";
     edBtn.setAttribute("aria-label", `Edit ${g.grant_date} grant`);
     edBtn.addEventListener("click", () => appHooks.openGrantModal({ ...g, org_name: org.name }));
-    tdAct.append(edBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    delBtn.setAttribute("aria-label", `Delete ${g.grant_date} grant to ${org.name}`);
+    delBtn.append(tbIcon("close"));
+    delBtn.addEventListener("click", () => {
+      const orgGrantsSnap = [...(org.grants || [])];
+      const allGrantsSnap = [...state.grants];
+      scheduleUndoableDelete(`grant:${g.id}`, {
+        label: `${fmtUsd(g.amount_usd)} grant to ${org.name}`,
+        url: `/api/grants/${g.id}`,
+        onOptimisticRemove: () => {
+          org.grants = (org.grants || []).filter((x) => x.id !== g.id);
+          if (state.selectedOrgDetail && state.selectedOrgDetail.id === org.id) {
+            state.selectedOrgDetail.grants = org.grants;
+          }
+          state.grants = state.grants.filter((x) => x.id !== g.id);
+          renderOrgGrantsTable(container, org);
+        },
+        onRestore: () => {
+          org.grants = orgGrantsSnap;
+          if (state.selectedOrgDetail && state.selectedOrgDetail.id === org.id) {
+            state.selectedOrgDetail.grants = orgGrantsSnap;
+          }
+          state.grants = allGrantsSnap;
+          renderOrgGrantsTable(container, org);
+        },
+      });
+    });
+
+    acts.append(edBtn, delBtn);
+    tdAct.append(acts);
 
     tr.append(th, tdInfo, tdAmt, tdAct);
     tbody.append(tr);
@@ -314,21 +349,6 @@ export function renderOrgDossier(org) {
   const backHref = `/${buildFilterHashParams({ includeTab: true }) ? `#${buildFilterHashParams({ includeTab: true })}` : "#tab=orgs"}`;
   $("dossier-back-btn").href = backHref;
   $("dossier-not-found-back").href = backHref;
-
-  // Compare in Cause action button
-  const allOrgs = state.overview?.organizations || [];
-  const cmpBtn = $("dossier-compare-btn");
-  if (cmpBtn) {
-    if (allOrgs.length >= 2) {
-      const causePeers = merged.cause_bucket_id
-        ? allOrgs.filter((o) => o.id !== merged.id && o.cause_bucket_id === merged.cause_bucket_id)
-        : [];
-      cmpBtn.hidden = false;
-      cmpBtn.textContent = causePeers.length ? "Compare in Cause" : "Compare";
-    } else {
-      cmpBtn.hidden = true;
-    }
-  }
 
   // Hero Header
   $("dossier-org-name").textContent = merged.name;
@@ -565,7 +585,7 @@ export function renderOrgDossier(org) {
     aiBtn.type = "button";
     aiBtn.className = "btn btn-ai btn-sm";
     const aiLbl = document.createElement("span");
-    aiLbl.textContent = "Audit with AI";
+    aiLbl.textContent = "Audit";
     aiBtn.append(tbIcon("robot"), aiLbl);
     aiBtn.addEventListener("click", () => appHooks.promptOrgAiAudit(merged));
     const manBtn = document.createElement("button");
@@ -641,36 +661,10 @@ export function wireDossierEvents() {
   $("dossier-org-jump").addEventListener("change", (e) => {
     if (e.target.value) openOrgDossier(e.target.value, { pushHistory: true });
   });
-  $("dossier-compare-btn").addEventListener("click", () => {
-    const org =
-      state.selectedOrgDetail || (state.overview?.organizations || []).find((o) => o.id === state.selectedOrgId);
-    if (!org) return;
-    const allOrgs = state.overview?.organizations || [];
-    const peers = org.cause_bucket_id
-      ? allOrgs.filter((o) => o.id !== org.id && o.cause_bucket_id === org.cause_bucket_id)
-      : [];
-    const fallbackPeers = allOrgs.filter((o) => o.id !== org.id && !peers.some((p) => p.id === o.id));
-    const chosen = [org.id, ...peers.map((p) => p.id), ...fallbackPeers.map((p) => p.id)].slice(0, 4);
-    appHooks.openCompareModal(chosen);
-  });
-  $("dossier-copy-link-btn").addEventListener("click", async () => {
-    if (!state.selectedOrgId) return;
-    const url = `${window.location.origin}/orgs/${encodeURIComponent(state.selectedOrgId)}`;
-    const btn = $("dossier-copy-link-btn");
-    await copyText(url);
-    btn.textContent = "Copied";
-    window.setTimeout(() => {
-      btn.textContent = "Copy Link";
-    }, 1600);
-    showToast("Copied charity link to clipboard.", { tone: "ok" });
-  });
   $("dossier-ai-audit-btn").addEventListener("click", () => {
     const org =
       state.selectedOrgDetail || (state.overview?.organizations || []).find((o) => o.id === state.selectedOrgId);
     if (org) appHooks.promptOrgAiAudit(org);
-  });
-  $("dossier-edit-btn").addEventListener("click", () => {
-    if (state.selectedOrgId) appHooks.openOrgModal(state.selectedOrgId, { tab: "profile" });
   });
   $("dossier-record-audit-btn").addEventListener("click", () => {
     if (state.selectedOrgId) appHooks.openOrgModal(state.selectedOrgId, { tab: "scorecard" });

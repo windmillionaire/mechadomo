@@ -296,20 +296,29 @@ def test_giving2_audit_parity_yoy_revenue_and_compare_matrix_contract(tmp_path: 
     assert o_row["program_expense_pct"] == 88.5
     assert o_row["latest_audit"]["external_ratings"]["givewell"] == "Top Charity"
 
-    # Contract check: GIVING-2 uses CORE-4 compare matrix & CORE-2 sortable headers & manual audit parity fields
+    # Contract check: GIVING-2 uses CORE-4 inline compare matrix & CORE-2 sortable headers & manual audit parity fields
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     js = read_all_static_js()
     for token in (
-        'id="compare-modal"',
-        'class="tb-compare-matrix"',
+        'id="panel-org-compare"',
+        'id="compare-back-btn"',
+        'class="tb-compare-matrix compare-page-matrix"',
         'class="tb-compare-pair-bar"',
         'id="org-compare-bar"',
-        'id="dossier-compare-btn"',
         'id="audit-reviewed-at"',
         'id="audit-external-ratings-host"',
         'class="tb-sort-btn"',
     ):
         assert token in html, f"Missing GIVING-2 markup: {token}"
+    for removed in (
+        'id="compare-modal"',
+        'id="dossier-compare-btn"',
+        'id="dossier-copy-link-btn"',
+        'id="dossier-edit-btn"',
+        "Audit with AI",
+    ):
+        assert removed not in html, f"Removed markup still present: {removed}"
+    assert "Audit with AI" not in js
     assert "wireSortableTable" in js
     assert "tb-compare-section" in js
     assert "tb-compare-leader" in js
