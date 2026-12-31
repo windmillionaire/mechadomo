@@ -1065,23 +1065,28 @@ PRACTICE_TEST_CSS = r"""    :root {
       }
 
       body[data-print-mode="worksheet"] .q-card[hidden],
-      body[data-print-mode="worksheet-key"] .q-card[hidden] {
+      body[data-print-mode="worksheet-key"] .q-card[hidden],
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .q-card[hidden] {
         display: flex !important;
       }
 
       body[data-print-mode="worksheet"] .q-card,
       body[data-print-mode="worksheet-key"] .q-card,
       body[data-test-status="ready"]:not([data-print-mode="graded"]) .q-card {
-        border: 1px solid #c8c8c8;
-        border-left: 1px solid #c8c8c8;
-        background: #ffffff;
+        border: 1px solid #c8c8c8 !important;
+        border-left: 1px solid #c8c8c8 !important;
+        background: #ffffff !important;
       }
 
       body[data-print-mode="worksheet"] .choice-option,
+      body[data-print-mode="worksheet"] .choice-option:not(.readonly):has(input:checked),
       body[data-print-mode="worksheet-key"] .choice-option,
-      body[data-test-status="ready"]:not([data-print-mode="graded"]) .choice-option {
-        border: 1px solid #d4d4d4;
-        background: #ffffff;
+      body[data-print-mode="worksheet-key"] .choice-option:not(.readonly):has(input:checked),
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .choice-option,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .choice-option:not(.readonly):has(input:checked) {
+        border: 1px solid #d4d4d4 !important;
+        border-color: #d4d4d4 !important;
+        background: #ffffff !important;
         padding: 0.36rem 0.6rem;
         gap: 0.55rem;
       }

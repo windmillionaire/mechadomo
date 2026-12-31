@@ -151,6 +151,10 @@ def test_polish_study1_answer_key_endpoint_isolation_and_ready_html_key_hiding(t
     assert "mc-print-bubble" in ready_html.text
     assert "worksheet-work-area" in ready_html.text
     assert "break-before: page;" in ready_html.text
+    assert 'body[data-test-status="ready"]:not([data-print-mode="graded"]) .q-card[hidden]' in ready_html.text
+    assert 'body[data-print-mode="worksheet"] .choice-option:not(.readonly):has(input:checked)' in ready_html.text
+    assert "border-color: #d4d4d4 !important;" in ready_html.text
+    assert "background: #ffffff !important;" in ready_html.text
     assert "border-radius: 999px;" not in ready_html.text
 
     # Auth, ownership, and slug safety on /answer-key
@@ -735,3 +739,11 @@ def test_polish_study3_topic_user_notes_crud_marker_preservation_and_security(tm
     assert sym_put.status_code == 400
     assert "TOP_SECRET_LEAK" in outside_secret.read_text(encoding="utf-8")
     assert "overwrite attempt" not in outside_secret.read_text(encoding="utf-8")
+
+    # Verify resetTopicNotesEditor always re-enables Clear button after topic switch
+    topics_src = (Path(__file__).resolve().parents[1] / "app" / "static" / "js" / "topics.js").read_text(
+        encoding="utf-8"
+    )
+    reset_fn = topics_src.split("export function resetTopicNotesEditor", 1)[1].split("async function loadActiveTopicNotes", 1)[0]
+    assert "els.topicNotesClearBtn.disabled = false;" in reset_fn
+    assert "els.topicNotesSaveBtn.disabled = false;" in reset_fn

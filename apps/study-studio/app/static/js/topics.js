@@ -405,6 +405,9 @@ export function resetTopicNotesEditor({ hasNotes = false } = {}) {
   if (els.topicNotesSaveBtn) {
     els.topicNotesSaveBtn.disabled = false;
   }
+  if (els.topicNotesClearBtn) {
+    els.topicNotesClearBtn.disabled = false;
+  }
   syncTopicNotesBadge(hasNotes);
 }
 
