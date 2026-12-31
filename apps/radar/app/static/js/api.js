@@ -41,6 +41,9 @@ export async function loadTasteSummary() {
   try {
     state.tasteSummary = await apiJson("/api/taste");
     appHooks.renderDiscoverHome();
+    if (state.placesView === "neighborhoods" && state.tab === "saved" && state.mode === "place") {
+      appHooks.renderNeighborhoodsView();
+    }
   } catch {
     // ignore transient error
   }
@@ -75,6 +78,7 @@ export async function loadGazetteerPlaces() {
   if (f.neighborhood) params.set("neighborhood", f.neighborhood);
   if (f.category) params.set("category", f.category);
   if (f.tag) params.set("tag", f.tag);
+  if (f.recommended_by) params.set("recommended_by", f.recommended_by);
   if (f.q.trim()) params.set("q", f.q.trim());
   if (state.nearMe.lat !== null && state.nearMe.lng !== null) {
     params.set("lat", String(state.nearMe.lat));
@@ -104,6 +108,7 @@ export async function loadPlaces() {
   if (f.category) params.set("category", f.category);
   if (f.rating) params.set("rating", f.rating);
   if (f.tag) params.set("tag", f.tag);
+  if (f.recommended_by) params.set("recommended_by", f.recommended_by);
   if (f.q.trim()) params.set("q", f.q.trim());
   if (state.nearMe.lat !== null && state.nearMe.lng !== null) {
     params.set("lat", String(state.nearMe.lat));
@@ -133,23 +138,35 @@ function _isDefaultActiveEventFilter(f) {
     (f.window || "active") === "active" &&
     !f.city &&
     !f.area &&
+    !f.neighborhood &&
     !f.category &&
     (!f.status || f.status === "all") &&
+    !f.rating &&
+    !f.tag &&
+    !f.recommended_by &&
     !String(f.q || "").trim()
   );
 }
 
 export async function loadEvents() {
   const f = state.eventFilters;
+  const curWindow = f.window || "active";
+  const expandWindowForAttr =
+    Boolean(f.rating || f.recommended_by) && curWindow !== "archive";
+  const effWindow = f.month ? "all" : expandWindowForAttr ? "all" : curWindow;
   const params = new URLSearchParams({
     today: localTodayIso(),
-    window: f.month ? "all" : f.window || "active",
+    window: effWindow,
   });
   if (f.month) params.set("month", f.month);
   if (f.city) params.set("city", f.city);
   if (f.area) params.set("area", f.area);
+  if (f.neighborhood) params.set("neighborhood", f.neighborhood);
   if (f.category) params.set("category", f.category);
   if (f.status && f.status !== "all") params.set("status", f.status);
+  if (f.rating) params.set("rating", f.rating);
+  if (f.tag) params.set("tag", f.tag);
+  if (f.recommended_by) params.set("recommended_by", f.recommended_by);
   if (f.q.trim()) params.set("q", f.q.trim());
   if (state.nearMe.lat !== null && state.nearMe.lng !== null) {
     params.set("lat", String(state.nearMe.lat));

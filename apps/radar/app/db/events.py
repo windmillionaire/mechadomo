@@ -571,6 +571,7 @@ class EventsMixin(PlacesMixin):
         category: str = "",
         tag: str = "",
         rating: str = "",
+        recommended_by: str = "",
         place_id: str = "",
         q: str = "",
         lat: float | None = None,
@@ -595,6 +596,7 @@ class EventsMixin(PlacesMixin):
         cat_norm = category.strip().lower()
         tag_norm = tag.strip().casefold()
         rating_norm = rating.strip().lower()
+        rec_norm = normalize_key(recommended_by)
         q_norm = q.strip().casefold()
         c_lat = clean_coord(lat, min_val=-90.0, max_val=90.0)
         c_lng = clean_coord(lng, min_val=-180.0, max_val=180.0)
@@ -634,6 +636,8 @@ class EventsMixin(PlacesMixin):
             if cat_norm and ev["category"].lower() != cat_norm:
                 continue
             if rating_norm and ev["rating"].lower() != rating_norm:
+                continue
+            if rec_norm and normalize_key(ev["recommended_by"]) != rec_norm:
                 continue
             if tag_norm and not any(t.casefold() == tag_norm for t in ev["tags"]):
                 continue

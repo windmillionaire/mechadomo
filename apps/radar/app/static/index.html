@@ -342,6 +342,7 @@
                     <button type="button" id="places-clear-filters-btn" class="btn btn-ghost btn-sm"><span>Clear filters</span></button>
                   </div>
                 </div>
+                <div id="places-active-source-bar" class="active-source-bar" hidden></div>
               </div>
 
               <div id="places-map-wrap" class="places-map-workspace" hidden>
@@ -406,6 +407,8 @@
                     </button>
                   </div>
                 </div>
+
+                <div id="nb-sources-strip" class="nb-sources-strip tb-no-print" hidden></div>
 
                 <div id="neighborhoods-index-pane" class="neighborhoods-index-pane"></div>
 
@@ -510,6 +513,7 @@
                 </div>
 
                 <div id="events-filters-drawer" class="card-well shelf-filters-drawer tb-panel-swap" hidden>
+                  <div id="events-rating-pills" class="shelf-rating-pills" role="group" aria-label="Filter events by rating"></div>
                   <div class="drawer-select-grid">
                     <input
                       id="events-month-input"
@@ -524,6 +528,7 @@
                     >
                     <select id="events-city-select" class="tb-select select-sm" aria-label="Filter events by city"><option value="">All cities</option></select>
                     <select id="events-area-select" class="tb-select select-sm" aria-label="Filter events by area"><option value="">All areas</option></select>
+                    <select id="events-neighborhood-select" class="tb-select select-sm" aria-label="Filter events by neighborhood"><option value="">All neighborhoods</option></select>
                     <select id="events-category-select" class="tb-select select-sm" aria-label="Filter events by category"><option value="">All categories</option></select>
                     <select id="events-status-select" class="tb-select select-sm" aria-label="Filter events by status">
                       <option value="all">Any status</option>
@@ -534,10 +539,12 @@
                       <option value="passed">Passed</option>
                     </select>
                   </div>
+                  <div id="events-tag-chips" class="tb-chip-bar shelf-genre-pills" role="group" aria-label="Filter events by tag" hidden></div>
                   <div id="events-filters-footer" class="shelf-filters-footer" hidden>
                     <button type="button" id="events-clear-filters-btn" class="btn btn-ghost btn-sm"><span>Clear filters</span></button>
                   </div>
                 </div>
+                <div id="events-active-source-bar" class="active-source-bar" hidden></div>
               </div>
 
               <div id="events-timeline" class="events-timeline"></div>
@@ -628,6 +635,51 @@
                 </div>
                 <div id="discover-favorites-chips" class="tb-chip-bar favorites-seed-chips"></div>
               </section>
+
+              <!-- Recommended-By Source Hit-Rate Index (POLISH-RADAR-3) -->
+              <section id="discover-sources-index-section" class="sources-index-section" hidden aria-labelledby="discover-sources-index-title">
+                <div class="section-bar sources-index-head">
+                  <div class="sources-index-title-wrap">
+                    <h2 id="discover-sources-index-title">Recommended-By Hit Rate</h2>
+                    <span id="discover-sources-index-meta" class="muted tiny num"></span>
+                  </div>
+                  <div id="discover-sources-filter-bar" class="tb-chip-bar" role="group" aria-label="Filter sources">
+                    <button type="button" class="tb-chip" data-source-filter="all" aria-pressed="true"><span>All</span></button>
+                    <button type="button" class="tb-chip" data-source-filter="rated" aria-pressed="false"><span>Rated</span></button>
+                    <button type="button" class="tb-chip" data-source-filter="place" aria-pressed="false"><span>Places</span></button>
+                    <button type="button" class="tb-chip" data-source-filter="event" aria-pressed="false"><span>Events</span></button>
+                  </div>
+                </div>
+                <div
+                  id="discover-sources-table-wrap"
+                  class="tb-table-wrapper stackable"
+                  tabindex="0"
+                  role="region"
+                  aria-labelledby="discover-sources-index-title"
+                >
+                  <table id="discover-sources-table">
+                    <caption class="visually-hidden">Recommended-by source hit rates across rated places and events</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col" data-sort-key="source" data-sort-type="text">
+                          <button type="button" class="tb-sort-btn" commandfor="discover-sources-table" command="--sort"><span>Source</span></button>
+                        </th>
+                        <th scope="col" class="num" data-sort-key="hit_rate" data-sort-type="number" data-sort-default="descending">
+                          <button type="button" class="tb-sort-btn" commandfor="discover-sources-table" command="--sort"><span>Hit Rate</span></button>
+                        </th>
+                        <th scope="col" data-sort-key="great_count" data-sort-type="number" data-sort-default="descending">
+                          <button type="button" class="tb-sort-btn" commandfor="discover-sources-table" command="--sort"><span>Outcomes</span></button>
+                        </th>
+                        <th scope="col" class="num" data-sort-key="rated_count" data-sort-type="number" data-sort-default="descending">
+                          <button type="button" class="tb-sort-btn" commandfor="discover-sources-table" command="--sort"><span>Rated</span></button>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody id="discover-sources-tbody"></tbody>
+                  </table>
+                </div>
+                <div id="discover-sources-empty" class="empty-state sources-empty" hidden></div>
+              </section>
             </div>
 
             <!-- Semantic Loading Skeleton State -->
@@ -704,9 +756,9 @@
     </div>
   </div>
 
-  <!-- Add to Radar Dialog (One-Step AI Research & Add Matching Picks + Mobile My Location) -->
+  <!-- Add to Radar Dialog (AI Autofill + Direct Google Places Search / Manual + Mobile Nearby) -->
   <dialog id="add-dialog" class="tb-dialog" closedby="any" aria-labelledby="add-dialog-title">
-    <form id="add-form" class="tb-dialog-shell" autocomplete="off">
+    <form id="add-form" class="tb-dialog-shell" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="add-dialog-title" class="tb-dialog-title">Add to Radar</h2>
         <button type="button" id="add-dialog-close" class="btn-icon" commandfor="add-dialog" command="close" aria-label="Close dialog">
@@ -719,22 +771,31 @@
         <input type="hidden" id="add-kind-input" value="auto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         <input type="hidden" id="add-status-input" value="want" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         <input type="hidden" id="add-rating-input" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-manual-kind-input" value="place" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-manual-google-place-id" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-manual-lat" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-manual-lng" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-manual-business-status" value="unknown" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-manual-rating" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
 
-        <!-- Mobile-only top switch: Autofill | My Location -->
-        <div id="add-source-toggle" class="tb-segmented tb-segmented-full mobile-only-segmented" role="group" aria-label="Add method">
+        <!-- Top method switch: Autofill | Manual (+ Nearby on mobile/touch) -->
+        <div id="add-source-toggle" class="tb-segmented tb-segmented-full add-source-toggle" role="group" aria-label="Add method">
           <button type="button" data-add-source="autofill" data-ai aria-pressed="true">
             <tb-icon name="robot"></tb-icon>
             <span>Autofill</span>
           </button>
-          <button type="button" data-add-source="location" aria-pressed="false">
-            <tb-icon name="pin"></tb-icon>
-            <span>My Location</span>
+          <button type="button" data-add-source="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+          <button type="button" class="mobile-only-seg-btn" data-add-source="location" aria-pressed="false">
+            <tb-icon name="pin" size="sm"></tb-icon>
+            <span>Nearby</span>
           </button>
         </div>
 
         <p id="add-status" class="autofill-status" role="status" hidden></p>
 
-        <!-- Pane 1: One-Step AI Autofill (Matches Picks Add Modal) -->
+        <!-- Pane 1: AI Autofill (One-Step Quick-Add or Extract & Review via /api/extract) -->
         <div id="add-autofill-pane" class="tb-modal-pane">
           <div id="add-kind-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Place or Event hint">
             <button type="button" data-add-kind="auto" aria-pressed="true"><span>Auto</span></button>
@@ -782,7 +843,241 @@
           <div id="add-rating-picker" class="item-rating-picker" role="group" aria-label="Rating" hidden></div>
         </div>
 
-        <!-- Pane 2: Mobile Precise My Location Chooser -->
+        <!-- Pane 2: Direct Google Places / OSM Autocomplete & Manual Entry (POLISH-RADAR-1) -->
+        <div id="add-manual-pane" class="tb-modal-pane form-stack" hidden>
+          <div id="add-manual-kind-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Manual item type">
+            <button type="button" data-manual-kind="place" aria-pressed="true"><span>Place</span></button>
+            <button type="button" data-manual-kind="event" aria-pressed="false"><span>Event</span></button>
+          </div>
+
+          <div id="add-place-ac-wrap" class="places-ac-wrap">
+            <label class="tb-field" for="add-place-search-input">
+              <span id="add-place-search-label">Find a Place</span>
+              <div class="places-ac-input-wrap">
+                <tb-icon name="search" size="sm" class="places-ac-icon"></tb-icon>
+                <input
+                  id="add-place-search-input"
+                  class="tb-input"
+                  type="search"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="add-place-suggestions"
+                  aria-activedescendant=""
+                  aria-describedby="add-place-search-hint"
+                  placeholder="Search name or address"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <progress id="add-place-ac-spinner" class="tb-spinner tb-spinner-sm places-ac-spinner" aria-label="Searching places" hidden></progress>
+                <button type="button" id="add-place-search-clear" class="btn-icon places-ac-clear" aria-label="Clear search" hidden>
+                  <tb-icon name="close" size="sm"></tb-icon>
+                </button>
+              </div>
+            </label>
+            <div id="add-place-search-hint" class="muted tiny places-ac-hint" hidden></div>
+            <div id="add-place-suggestions" class="places-ac-list" role="listbox" aria-label="Place suggestions" hidden></div>
+          </div>
+
+          <label class="tb-field" for="add-manual-name">
+            <span id="add-manual-name-label">Place Name</span>
+            <input
+              id="add-manual-name"
+              class="tb-input"
+              type="text"
+              placeholder="Place name"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </label>
+
+          <div class="form-grid-2">
+            <label class="tb-field" for="add-manual-category">
+              <span>Category</span>
+              <select id="add-manual-category" class="tb-select"></select>
+            </label>
+            <label class="tb-field" for="add-manual-status">
+              <span>Status</span>
+              <select id="add-manual-status" class="tb-select"></select>
+            </label>
+          </div>
+
+          <div id="add-manual-rating-wrap" class="form-stack" hidden>
+            <span class="field-label-inline">Rating</span>
+            <div id="add-manual-rating-picker" class="rating-strip" role="group" aria-label="Rating"></div>
+          </div>
+
+          <label id="add-manual-pass-reason-wrap" class="tb-field" for="add-manual-pass-reason" hidden>
+            <span>Pass Reason</span>
+            <input
+              id="add-manual-pass-reason"
+              class="tb-input"
+              type="text"
+              placeholder="Why did you pass?"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </label>
+
+          <label id="add-manual-last-visited-wrap" class="tb-field" for="add-manual-last-visited" hidden>
+            <span>Last Visited</span>
+            <input
+              id="add-manual-last-visited"
+              class="tb-input"
+              type="date"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </label>
+
+          <div id="add-manual-event-venue-block" class="form-stack" hidden>
+            <div class="form-grid-2">
+              <label class="tb-field" for="add-manual-venue">
+                <span>Venue Name</span>
+                <input id="add-manual-venue" class="tb-input" type="text" placeholder="Brooklyn Museum" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="tb-field" for="add-manual-place-link">
+                <span>Link Saved Place</span>
+                <select id="add-manual-place-link" class="tb-select">
+                  <option value="">Standalone venue</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div id="add-manual-event-dates-block" class="form-stack" hidden>
+            <div class="form-grid-2">
+              <label class="tb-field" for="add-manual-start-date">
+                <span>Start Date</span>
+                <input id="add-manual-start-date" class="tb-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="tb-field" for="add-manual-end-date">
+                <span>End Date</span>
+                <input id="add-manual-end-date" class="tb-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+            </div>
+            <div class="form-grid-2">
+              <label class="tb-field" for="add-manual-start-time">
+                <span>Start Time</span>
+                <input id="add-manual-start-time" class="tb-input" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="tb-field" for="add-manual-end-time">
+                <span>End Time</span>
+                <input id="add-manual-end-time" class="tb-input" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+            </div>
+            <div class="form-grid-2">
+              <label class="tb-field" for="add-manual-ticket-deadline">
+                <span>RSVP / Ticket Deadline</span>
+                <input id="add-manual-ticket-deadline" class="tb-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="tb-field" for="add-manual-cost">
+                <span>Cost</span>
+                <input id="add-manual-cost" class="tb-input" type="text" placeholder="Free, $25..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+            </div>
+            <label class="tb-field" for="add-manual-recurrence">
+              <span>Schedule / Recurrence</span>
+              <input id="add-manual-recurrence" class="tb-input" type="text" placeholder="Sundays Apr-Oct" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+
+          <div class="form-grid-3">
+            <label class="tb-field" for="add-manual-city">
+              <span>City</span>
+              <input id="add-manual-city" class="tb-input" type="text" placeholder="New York" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="add-manual-area">
+              <span>Area / Borough</span>
+              <input id="add-manual-area" class="tb-input" type="text" placeholder="Brooklyn" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="add-manual-neighborhood">
+              <span>Neighborhood</span>
+              <input id="add-manual-neighborhood" class="tb-input" type="text" placeholder="Flatbush" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+
+          <label class="tb-field" for="add-manual-address">
+            <span>Address</span>
+            <input id="add-manual-address" class="tb-input" type="text" placeholder="Street address" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+
+          <div class="form-grid-2">
+            <label class="tb-field" for="add-manual-tags">
+              <span>Tags</span>
+              <input id="add-manual-tags" class="tb-input" type="text" placeholder="Jamaican, Casual" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="add-manual-rec-by">
+              <span>Recommended By</span>
+              <input id="add-manual-rec-by" class="tb-input" type="text" placeholder="Friend, Eater..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+
+          <label class="tb-field" for="add-manual-notes">
+            <span>Personal Notes</span>
+            <textarea id="add-manual-notes" class="tb-textarea" rows="2" placeholder="Personal notes or tips..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          </label>
+
+          <details id="add-manual-more-details" class="tb-disclosure add-more-details">
+            <summary>More details (price, links, description)</summary>
+            <div class="add-more-body form-stack">
+              <div id="add-manual-place-extra-block" class="form-stack">
+                <div class="form-grid-2">
+                  <label class="tb-field" for="add-manual-price">
+                    <span>Price Level</span>
+                    <select id="add-manual-price" class="tb-select">
+                      <option value="">Unspecified</option>
+                      <option value="$">$</option>
+                      <option value="$$">$$</option>
+                      <option value="$$$">$$$</option>
+                      <option value="$$$$">$$$$</option>
+                    </select>
+                  </label>
+                  <label class="tb-field" for="add-manual-website">
+                    <span>Website URL</span>
+                    <input id="add-manual-website" class="tb-input" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </label>
+                </div>
+                <label class="tb-field" for="add-manual-maps-url">
+                  <span>Google Maps URL</span>
+                  <input id="add-manual-maps-url" class="tb-input" type="url" placeholder="https://maps.google.com/..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </label>
+              </div>
+
+              <div id="add-manual-event-links-block" class="form-stack" hidden>
+                <div class="form-grid-2">
+                  <label class="tb-field" for="add-manual-ticket-url">
+                    <span>Ticket / RSVP URL</span>
+                    <input id="add-manual-ticket-url" class="tb-input" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </label>
+                  <label class="tb-field" for="add-manual-info-url">
+                    <span>Event Info URL</span>
+                    <input id="add-manual-info-url" class="tb-input" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </label>
+                </div>
+              </div>
+
+              <label class="tb-field" for="add-manual-description">
+                <span>Description</span>
+                <textarea id="add-manual-description" class="tb-textarea" rows="2" placeholder="Short overview..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <!-- Pane 3: Mobile Precise My Location Chooser -->
         <div id="add-location-pane" class="tb-modal-pane" hidden>
           <div id="nearby-chooser-sub" class="muted tiny">Finding spots near you...</div>
           <div class="nearby-chooser-controls">
@@ -810,15 +1105,23 @@
         </div>
       </div>
 
-      <div class="tb-dialog-foot">
+      <div class="tb-dialog-foot add-dialog-foot">
         <button type="button" id="add-cancel-btn" class="btn btn-ghost" commandfor="add-dialog" command="close"><span>Cancel</span></button>
-        <button type="submit" id="add-submit-btn" class="btn btn-primary btn-loadable" data-loading="false">
-          <span class="btn-content">
-            <tb-icon name="robot"></tb-icon>
-            <span>Research &amp; Add</span>
-          </span>
-          <progress class="tb-spinner tb-spinner-sm" aria-label="Researching and adding"></progress>
-        </button>
+        <div class="add-foot-actions">
+          <button type="button" id="add-extract-btn" class="btn btn-secondary btn-loadable" data-loading="false">
+            <span class="btn-content">
+              <span>Extract &amp; Review</span>
+            </span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting details"></progress>
+          </button>
+          <button type="submit" id="add-submit-btn" class="btn btn-primary btn-loadable" data-loading="false">
+            <span class="btn-content">
+              <tb-icon id="add-submit-icon" name="robot"></tb-icon>
+              <span id="add-submit-label">Research &amp; Add</span>
+            </span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Saving"></progress>
+          </button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -866,6 +1169,36 @@
           <label class="tb-field" for="edit-status-select">
             <span>Status</span>
             <select id="edit-status-select" class="tb-select"></select>
+          </label>
+        </div>
+
+        <div id="edit-place-status-meta" class="form-grid-2" hidden>
+          <label id="edit-pass-reason-wrap" class="tb-field" for="edit-pass-reason-input" hidden>
+            <span>Pass Reason</span>
+            <input
+              id="edit-pass-reason-input"
+              class="tb-input"
+              type="text"
+              placeholder="Why did you pass?"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </label>
+          <label id="edit-last-visited-wrap" class="tb-field" for="edit-last-visited-input" hidden>
+            <span>Last Visited</span>
+            <input
+              id="edit-last-visited-input"
+              class="tb-input"
+              type="date"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
           </label>
         </div>
 
@@ -1044,6 +1377,25 @@
             <button type="button" data-detail-status="passed" aria-pressed="false"><span>Passed</span></button>
           </div>
           <div id="place-detail-rating-row" class="rating-strip" role="group" aria-label="Rate this place"></div>
+          <form id="place-pass-reason-form" class="detail-inline-form place-pass-reason-form" autocomplete="off" hidden>
+            <label class="tb-field" for="place-pass-reason-input">
+              <span>Pass Reason</span>
+              <div class="pass-reason-inline-row">
+                <input
+                  id="place-pass-reason-input"
+                  class="tb-input"
+                  type="text"
+                  placeholder="Why did you pass?"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <button type="submit" id="place-pass-reason-save-btn" class="btn btn-secondary btn-sm"><span>Save</span></button>
+              </div>
+            </label>
+          </form>
         </div>
 
         <div id="place-detail-notes-section" class="detail-section">

@@ -9,7 +9,7 @@ import {
   tbIcon,
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { formatEventDateLabel, getEventDeadlineInfo } from "../dates.js";
+import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo } from "../dates.js";
 import {
   $,
   formatDistanceShort,
@@ -233,17 +233,28 @@ export function buildPlaceCard(place) {
   const body = document.createElement("div");
   body.className = "shelf-item-body";
 
+  const lastVisitedLabel = place.last_visited_at
+    ? `Last visited ${formatPlainDate(place.last_visited_at, { includeYear: true }) || place.last_visited_at}`
+    : "";
   const metaParts = [
     place.category,
     place.price_level,
     formatLocationLabel(place),
     typeof place.distance_miles === "number" ? formatDistanceShort({ distance_miles: place.distance_miles }) : "",
+    lastVisitedLabel,
     ...(place.tags || []).slice(0, 3),
   ].filter(Boolean);
   const meta = document.createElement("div");
   meta.className = "muted tiny";
   meta.textContent = metaParts.join(" · ");
   body.append(meta);
+
+  if (place.pass_reason) {
+    const passEl = document.createElement("div");
+    passEl.className = "place-pass-reason muted tiny";
+    passEl.textContent = `Pass reason: ${place.pass_reason}`;
+    body.append(passEl);
+  }
 
   const blurb = place.description || place.notes;
   if (blurb) {
@@ -255,7 +266,15 @@ export function buildPlaceCard(place) {
   if (place.recommended_by) {
     const rec = document.createElement("div");
     rec.className = "muted tiny";
-    rec.textContent = `Via ${place.recommended_by}`;
+    const viaPrefix = document.createTextNode("Via ");
+    const viaBtn = document.createElement("button");
+    viaBtn.type = "button";
+    viaBtn.className = "inline-icon-link inline-link-btn via-source-btn";
+    viaBtn.textContent = place.recommended_by;
+    viaBtn.addEventListener("click", () => {
+      appHooks.filterByRecommendedSource(place.recommended_by, { preferredMode: "place" });
+    });
+    rec.append(viaPrefix, viaBtn);
     body.append(rec);
   }
 

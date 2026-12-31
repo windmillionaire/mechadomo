@@ -255,10 +255,19 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
     meta.append(desc);
   }
   if (ev.recommended_by) {
-    const r = document.createElement("div");
-    r.className = "muted tiny";
-    r.textContent = `Recommended by: ${ev.recommended_by}`;
-    meta.append(r);
+    const rWrap = document.createElement("div");
+    rWrap.className = "muted tiny";
+    const rPrefix = document.createTextNode("Recommended by: ");
+    const rBtn = document.createElement("button");
+    rBtn.type = "button";
+    rBtn.className = "inline-icon-link inline-link-btn";
+    rBtn.textContent = ev.recommended_by;
+    rBtn.addEventListener("click", () => {
+      closeDialog($("event-detail-dialog"));
+      appHooks.filterByRecommendedSource(ev.recommended_by, { preferredMode: "event" });
+    });
+    rWrap.append(rPrefix, rBtn);
+    meta.append(rWrap);
   }
   if (ev.tags?.length) {
     const tRow = document.createElement("div");

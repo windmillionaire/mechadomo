@@ -23,7 +23,10 @@ import { appHooks, state } from "../state.js";
 
 function renderPlaceDetail(place, linkedEvents) {
   $("place-detail-title").textContent = place.name;
-  $("place-detail-sub").textContent = [place.category, place.price_level, formatLocationLabel(place)]
+  const lastVisitedLabel = place.last_visited_at
+    ? `Last visited ${formatPlainDate(place.last_visited_at, { includeYear: true }) || place.last_visited_at}`
+    : "";
+  $("place-detail-sub").textContent = [place.category, place.price_level, formatLocationLabel(place), lastVisitedLabel]
     .filter(Boolean)
     .join(" · ");
 
@@ -46,6 +49,12 @@ function renderPlaceDetail(place, linkedEvents) {
     w.textContent = "Google Places reports this location as Temporarily Closed.";
     meta.append(w);
   }
+  if (place.pass_reason) {
+    const pr = document.createElement("div");
+    pr.className = "badge badge-quiet place-pass-reason-badge";
+    pr.textContent = `Pass reason: ${place.pass_reason}`;
+    meta.append(pr);
+  }
   if (place.description) {
     const d = document.createElement("p");
     d.className = "detail-description";
@@ -53,10 +62,19 @@ function renderPlaceDetail(place, linkedEvents) {
     meta.append(d);
   }
   if (place.recommended_by) {
-    const r = document.createElement("div");
-    r.className = "muted tiny";
-    r.textContent = `Recommended by: ${place.recommended_by}`;
-    meta.append(r);
+    const rWrap = document.createElement("div");
+    rWrap.className = "muted tiny";
+    const rPrefix = document.createTextNode("Recommended by: ");
+    const rBtn = document.createElement("button");
+    rBtn.type = "button";
+    rBtn.className = "inline-icon-link inline-link-btn";
+    rBtn.textContent = place.recommended_by;
+    rBtn.addEventListener("click", () => {
+      closeDialog($("place-detail-dialog"));
+      appHooks.filterByRecommendedSource(place.recommended_by, { preferredMode: "place" });
+    });
+    rWrap.append(rPrefix, rBtn);
+    meta.append(rWrap);
   }
   if (place.tags?.length) {
     const tRow = document.createElement("div");
@@ -112,6 +130,15 @@ function renderPlaceDetail(place, linkedEvents) {
     await appHooks.refreshAllData();
   });
 
+  // Inline Pass Reason editor (shown when status is "passed" or pass_reason is set)
+  const passForm = $("place-pass-reason-form");
+  const passInput = $("place-pass-reason-input");
+  if (passForm && passInput) {
+    const showPassForm = place.status === "passed" || Boolean(place.pass_reason);
+    passForm.hidden = !showPassForm;
+    passInput.value = place.pass_reason || "";
+  }
+
   // Personal notes (collapsible + Add Notes / Edit Notes)
   const notesDisplay = $("place-notes-display");
   const notesForm = $("place-notes-form");
@@ -160,8 +187,13 @@ function renderPlaceDetail(place, linkedEvents) {
   const visits = place.visits || [];
   const visitCount = visits.length || place.visit_count || 0;
   const countBadge = $("place-detail-visit-count");
-  countBadge.textContent = `${visitCount} visit${visitCount === 1 ? "" : "s"}`;
-  countBadge.hidden = visitCount === 0;
+  const visitMetaParts = [];
+  if (visitCount > 0) visitMetaParts.push(`${visitCount} visit${visitCount === 1 ? "" : "s"}`);
+  if (place.last_visited_at) {
+    visitMetaParts.push(`Last ${formatPlainDate(place.last_visited_at, { includeYear: true }) || place.last_visited_at}`);
+  }
+  countBadge.textContent = visitMetaParts.join(" · ");
+  countBadge.hidden = visitMetaParts.length === 0;
   $("place-visit-form").hidden = true;
   $("visit-date-input").value = localTodayIso();
   $("visit-notes-input").value = "";
@@ -256,8 +288,24 @@ export function initPlaceDetailDialog() {
       });
       const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
       renderPlaceDetail(detail.place, detail.events || []);
+      if (nextStatus === "passed" && $("place-pass-reason-input")) {
+        focusIfFinePointer($("place-pass-reason-input"));
+      }
       await appHooks.refreshAllData();
     });
+  });
+
+  $("place-pass-reason-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.activeDetailPlaceId) return;
+    await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pass_reason: $("place-pass-reason-input").value.trim() }),
+    });
+    const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
+    renderPlaceDetail(detail.place, detail.events || []);
+    showToast("Saved pass reason.", { tone: "ok" });
+    await appHooks.refreshAllData();
   });
 
   $("place-detail-verify-btn").addEventListener("click", async () => {

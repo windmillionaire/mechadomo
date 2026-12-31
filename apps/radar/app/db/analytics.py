@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -15,6 +16,31 @@ from app.db.schema import (
     today_iso_utc,
     utc_now,
 )
+
+
+@dataclass
+class _SourceBucket:
+    source_key: str
+    first_label: str
+    label_counts: Counter[str] = field(default_factory=Counter)
+    total_saved: int = 0
+    places_count: int = 0
+    events_count: int = 0
+    want_count: int = 0
+    passed_count: int = 0
+    great_count: int = 0
+    good_count: int = 0
+    meh_count: int = 0
+    bad_count: int = 0
+    places_great: int = 0
+    places_good: int = 0
+    places_meh: int = 0
+    places_bad: int = 0
+    events_great: int = 0
+    events_good: int = 0
+    events_meh: int = 0
+    events_bad: int = 0
+    hit_samples: list[tuple[int, str]] = field(default_factory=list)
 
 
 class AnalyticsMixin(EventsMixin):
@@ -169,6 +195,154 @@ class AnalyticsMixin(EventsMixin):
             "event_tags": [t for t, _ in event_tag_counts.most_common(40)],
         }
 
+    def get_source_hit_rates(
+        self,
+        user_email: str,
+        *,
+        places: list[dict[str, Any]] | None = None,
+        events: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Aggregate Great/Good/Meh/Bad outcomes by recommended_by source across places and events."""
+        email = user_email.strip().lower()
+        all_places = places if places is not None else self.list_places(email)
+        all_events = events if events is not None else self.list_events(email, window="all")
+
+        buckets: dict[str, _SourceBucket] = {}
+
+        def _ensure_bucket(raw_source: str) -> _SourceBucket | None:
+            clean = str(raw_source or "").strip()
+            if not clean:
+                return None
+            key = normalize_key(clean)
+            if not key:
+                return None
+            entry = buckets.get(key)
+            if entry is None:
+                entry = _SourceBucket(source_key=key, first_label=clean)
+                buckets[key] = entry
+            entry.label_counts[clean] += 1
+            return entry
+
+        for p in all_places:
+            b = _ensure_bucket(str(p.get("recommended_by") or ""))
+            if b is None:
+                continue
+            b.total_saved += 1
+            b.places_count += 1
+            if p.get("status") == "want":
+                b.want_count += 1
+            elif p.get("status") == "passed":
+                b.passed_count += 1
+            rating = str(p.get("rating") or "")
+            if rating == "Great":
+                b.great_count += 1
+                b.places_great += 1
+                b.hit_samples.append((0, str(p.get("name") or "")))
+            elif rating == "Good":
+                b.good_count += 1
+                b.places_good += 1
+                b.hit_samples.append((1, str(p.get("name") or "")))
+            elif rating == "Meh":
+                b.meh_count += 1
+                b.places_meh += 1
+            elif rating == "Bad":
+                b.bad_count += 1
+                b.places_bad += 1
+
+        for ev in all_events:
+            b = _ensure_bucket(str(ev.get("recommended_by") or ""))
+            if b is None:
+                continue
+            b.total_saved += 1
+            b.events_count += 1
+            if ev.get("status") in {"want", "ticketed"} and not ev.get("is_past"):
+                b.want_count += 1
+            elif ev.get("status") == "passed":
+                b.passed_count += 1
+            rating = str(ev.get("rating") or "")
+            if rating == "Great":
+                b.great_count += 1
+                b.events_great += 1
+                b.hit_samples.append((0, str(ev.get("title") or "")))
+            elif rating == "Good":
+                b.good_count += 1
+                b.events_good += 1
+                b.hit_samples.append((1, str(ev.get("title") or "")))
+            elif rating == "Meh":
+                b.meh_count += 1
+                b.events_meh += 1
+            elif rating == "Bad":
+                b.bad_count += 1
+                b.events_bad += 1
+
+        rows: list[dict[str, Any]] = []
+        for b in buckets.values():
+            top_label = b.first_label
+            if b.label_counts:
+                top_label = max(
+                    b.label_counts.items(),
+                    key=lambda kv: (kv[1], kv[0] == b.first_label),
+                )[0]
+            rated_count = b.great_count + b.good_count + b.meh_count + b.bad_count
+            hit_count = b.great_count + b.good_count
+            hit_rate_pct = round((hit_count / rated_count) * 100) if rated_count > 0 else None
+            great_rate_pct = round((b.great_count / rated_count) * 100) if rated_count > 0 else None
+
+            seen_samples: set[str] = set()
+            sample_hits: list[str] = []
+            for _rank, title in sorted(b.hit_samples, key=lambda t: (t[0], t[1].casefold())):
+                clean_t = str(title or "").strip()
+                t_key = clean_t.casefold()
+                if clean_t and t_key not in seen_samples:
+                    seen_samples.add(t_key)
+                    sample_hits.append(clean_t)
+                    if len(sample_hits) >= 3:
+                        break
+
+            rows.append(
+                {
+                    "source": top_label,
+                    "source_key": b.source_key,
+                    "total_saved": b.total_saved,
+                    "places_count": b.places_count,
+                    "events_count": b.events_count,
+                    "want_count": b.want_count,
+                    "passed_count": b.passed_count,
+                    "rated_count": rated_count,
+                    "great_count": b.great_count,
+                    "good_count": b.good_count,
+                    "meh_count": b.meh_count,
+                    "bad_count": b.bad_count,
+                    "hit_count": hit_count,
+                    "hit_rate_pct": hit_rate_pct,
+                    "great_rate_pct": great_rate_pct,
+                    "sample_hits": sample_hits,
+                    "places_rated": b.places_great + b.places_good + b.places_meh + b.places_bad,
+                    "places_great": b.places_great,
+                    "places_good": b.places_good,
+                    "places_meh": b.places_meh,
+                    "places_bad": b.places_bad,
+                    "events_rated": b.events_great + b.events_good + b.events_meh + b.events_bad,
+                    "events_great": b.events_great,
+                    "events_good": b.events_good,
+                    "events_meh": b.events_meh,
+                    "events_bad": b.events_bad,
+                }
+            )
+
+        rows.sort(
+            key=lambda r: (
+                0 if r["rated_count"] > 0 else 1,
+                -(r["hit_rate_pct"] if r["hit_rate_pct"] is not None else -1),
+                -(r["great_rate_pct"] if r["great_rate_pct"] is not None else -1),
+                -r["great_count"],
+                -r["rated_count"],
+                -r["total_saved"],
+                r["source"].casefold(),
+            )
+        )
+        return rows
+
     def build_taste_summary(self, user_email: str) -> dict[str, Any]:
         email = user_email.strip().lower()
         prefs = self.get_preferences(email)
@@ -186,7 +360,10 @@ class AnalyticsMixin(EventsMixin):
                 "neighborhood": p["neighborhood"],
                 "rating": p["rating"],
                 "status": p["status"],
+                "pass_reason": p["pass_reason"],
                 "visit_count": p["visit_count"],
+                "last_visited_at": p["last_visited_at"],
+                "recommended_by": p["recommended_by"],
                 "price_level": p["price_level"],
                 "notes": p["notes"][:160],
             }
@@ -205,6 +382,7 @@ class AnalyticsMixin(EventsMixin):
                 "end_date": e["end_date"],
                 "status": e["status"],
                 "rating": e["rating"],
+                "recommended_by": e["recommended_by"],
                 "notes": e["notes"][:160],
             }
 
@@ -248,6 +426,7 @@ class AnalyticsMixin(EventsMixin):
             "upcoming_events": upcoming_events,
             "favorite_tags": [t for t, _ in fav_tags.most_common(12)],
             "favorite_categories": [c for c, _ in fav_cats.most_common(6)],
+            "source_hit_rates": self.get_source_hit_rates(email, places=places, events=events),
             "counts": {
                 "total_places": len(places),
                 "want_places": sum(1 for p in places if p["status"] == "want"),

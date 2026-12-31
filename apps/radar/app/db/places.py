@@ -656,6 +656,7 @@ class PlacesMixin(BaseRadarDB):
         category: str = "",
         tag: str = "",
         rating: str = "",
+        recommended_by: str = "",
         q: str = "",
         lat: float | None = None,
         lng: float | None = None,
@@ -709,6 +710,7 @@ class PlacesMixin(BaseRadarDB):
                     )
 
         tag_norm = tag.strip().casefold()
+        rec_norm = normalize_key(recommended_by)
         q_norm = q.strip().casefold()
         c_lat = clean_coord(lat, min_val=-90.0, max_val=90.0)
         c_lng = clean_coord(lng, min_val=-180.0, max_val=180.0)
@@ -717,6 +719,8 @@ class PlacesMixin(BaseRadarDB):
         for row in rows:
             tags = _json_loads(row["tags_json"], [])
             if tag_norm and not any(t.casefold() == tag_norm for t in tags):
+                continue
+            if rec_norm and normalize_key(row["recommended_by"]) != rec_norm:
                 continue
             if q_norm:
                 haystack = " ".join(
@@ -729,6 +733,7 @@ class PlacesMixin(BaseRadarDB):
                         row["neighborhood"],
                         row["address"],
                         row["recommended_by"],
+                        row["pass_reason"],
                         row["notes"],
                     ]
                 ).casefold()

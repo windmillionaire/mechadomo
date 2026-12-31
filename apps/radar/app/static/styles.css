@@ -220,15 +220,326 @@
     background: var(--accent-tint);
   }
 
-  /* Mobile-only Autofill | My Location segmented toggle inside Add Modal */
-  .mobile-only-segmented {
+  /* Mobile-only Nearby option inside Add Modal segmented toggle */
+  .mobile-only-seg-btn {
     display: none;
   }
 
   @media (pointer: coarse), (max-width: 768px) {
-    .mobile-only-segmented {
-      display: grid;
+    .mobile-only-seg-btn {
+      display: inline-flex;
     }
+  }
+
+  .add-dialog-foot {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .add-foot-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-inline-start: auto;
+    flex-wrap: wrap;
+  }
+
+  /* ===== POLISH-RADAR-1: Direct Google Places / OSM Autocomplete Combobox ===== */
+  .places-ac-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .places-ac-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .places-ac-icon {
+    position: absolute;
+    inset-inline-start: 0.72rem;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  .places-ac-input-wrap .tb-input {
+    inline-size: 100%;
+    padding-inline-start: 2.15rem;
+    padding-inline-end: 2.6rem;
+    min-inline-size: 0;
+  }
+
+  .places-ac-spinner {
+    position: absolute;
+    inset-inline-end: 2.25rem;
+    pointer-events: none;
+  }
+
+  .places-ac-clear {
+    position: absolute;
+    inset-inline-end: 0.25rem;
+    min-inline-size: max(32px, var(--target-size));
+    min-block-size: max(32px, var(--target-size));
+  }
+
+  .places-ac-hint {
+    margin: 0;
+  }
+
+  .places-ac-list {
+    position: absolute;
+    inset-block-start: calc(100% + 4px);
+    inset-inline: 0;
+    z-index: 30;
+    max-block-size: 270px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-overlay);
+    padding: 0.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .places-ac-list[hidden] {
+    display: none;
+  }
+
+  .places-ac-option {
+    appearance: none;
+    inline-size: 100%;
+    min-block-size: max(44px, var(--target-size));
+    padding: 0.45rem 0.65rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    text-align: start;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.55rem;
+    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  }
+
+  .places-ac-option.is-active,
+  .places-ac-option[aria-selected="true"] {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  @media (hover: hover) {
+    .places-ac-option:hover {
+      background: var(--surface-2);
+    }
+
+    .places-ac-option.is-active:hover,
+    .places-ac-option[aria-selected="true"]:hover {
+      background: var(--accent-tint);
+    }
+  }
+
+  .places-ac-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .places-ac-main {
+    font-size: 0.88rem;
+    font-weight: 650;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .places-ac-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .places-ac-source {
+    flex-shrink: 0;
+  }
+
+  .places-ac-empty {
+    padding: 0.65rem 0.75rem;
+  }
+
+  .add-more-body {
+    padding: 0.25rem 0.8rem 0.85rem;
+  }
+
+  /* ===== POLISH-RADAR-2: Pass Reason & Active Recommended-By Filter Chip ===== */
+  .place-pass-reason {
+    font-style: italic;
+  }
+
+  .place-pass-reason-badge {
+    align-self: flex-start;
+  }
+
+  .pass-reason-inline-row {
+    display: flex;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+
+  .pass-reason-inline-row .tb-input {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .active-source-bar:not([hidden]) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .active-source-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.22rem 0.35rem 0.22rem 0.65rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .via-source-btn {
+    font-size: inherit;
+    font-weight: 600;
+  }
+
+  /* ===== POLISH-RADAR-3: Recommended-By Source Hit-Rate Index ===== */
+  .sources-index-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .sources-index-head {
+    flex-wrap: wrap;
+    margin-bottom: 0;
+  }
+
+  .sources-index-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+  }
+
+  .source-cell-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.14rem;
+    min-inline-size: 0;
+  }
+
+  .source-name-btn {
+    appearance: none;
+    background: none;
+    border: 0;
+    padding: 0;
+    min-block-size: max(28px, var(--target-size));
+    display: inline-flex;
+    align-items: center;
+    text-align: start;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 650;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  @media (hover: hover) {
+    .source-name-btn:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+  }
+
+  .source-sample-hits {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-inline-size: 32ch;
+  }
+
+  .source-outcomes-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-inline-size: 132px;
+  }
+
+  .source-outcomes-text {
+    font-size: 0.8rem;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .source-outcome-bar {
+    --tb-bar-h: 7px;
+    inline-size: 100%;
+    min-inline-size: 112px;
+    max-inline-size: 180px;
+  }
+
+  .source-seg.is-great {
+    --seg-color: var(--ok);
+  }
+
+  .source-seg.is-good {
+    --seg-color: var(--tb-series-1);
+  }
+
+  .source-seg.is-meh {
+    --seg-color: var(--warm);
+  }
+
+  .source-seg.is-bad {
+    --seg-color: var(--danger);
+  }
+
+  .sources-empty {
+    padding: 1.15rem;
+    font-size: 0.86rem;
+  }
+
+  .nb-sources-strip:not([hidden]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    padding: 0.55rem 0.8rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .nb-sources-chips {
+    flex: 1 1 auto;
+    min-inline-size: 0;
   }
 
   /* ===== Picks Library Controls & Collapsible Filter Drawer ===== */
@@ -2182,6 +2493,11 @@
 
     .paper-sheet {
       padding: 0.9rem;
+    }
+
+    .add-foot-actions {
+      flex: 1 1 auto;
+      justify-content: flex-end;
     }
   }
 

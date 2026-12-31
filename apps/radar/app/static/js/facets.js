@@ -1,6 +1,6 @@
 /* Radar — Saved Places & Events Facet Dropdowns, Filter Drawers & Tag Chips */
 
-import { swapPanel } from "toolbox-ui";
+import { swapPanel, tbIcon } from "toolbox-ui";
 import { $, createRatingBtn, populateSelect, setCountBadge } from "./dom.js";
 import {
   EVENT_CATEGORIES,
@@ -9,6 +9,30 @@ import {
   appHooks,
   state,
 } from "./state.js";
+
+function _renderActiveSourceBar(containerId, sourceLabel, onClear) {
+  const bar = $(containerId);
+  if (!bar) return;
+  bar.replaceChildren();
+  const clean = String(sourceLabel || "").trim();
+  if (!clean) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const chip = document.createElement("span");
+  chip.className = "active-source-chip";
+  const lbl = document.createElement("span");
+  lbl.textContent = `Via: ${clean}`;
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn-chip-close";
+  closeBtn.setAttribute("aria-label", `Clear source filter ${clean}`);
+  closeBtn.append(tbIcon("close", "sm"));
+  closeBtn.addEventListener("click", onClear);
+  chip.append(lbl, closeBtn);
+  bar.append(chip);
+}
 
 export function renderFacetSelects() {
   const f = state.facets || {};
@@ -31,7 +55,58 @@ export function renderFacetSelects() {
   const eAreas = eCity ? f.areas_by_city?.[eCity] || [] : uniquePAreas;
   populateSelect($("events-city-select"), cities, "All cities", eCity);
   populateSelect($("events-area-select"), [...new Set(eAreas)], "All areas", state.eventFilters.area);
+  const eScopeKey = `${(eCity || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}|${(state.eventFilters.area || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}`;
+  let eNbs = f.neighborhoods_by_scope?.[eScopeKey] || [];
+  if (!eCity) {
+    eNbs = [...new Set(Object.values(f.neighborhoods_by_scope || {}).flat())].sort((a, b) => a.localeCompare(b));
+  }
+  populateSelect($("events-neighborhood-select"), eNbs, "All neighborhoods", state.eventFilters.neighborhood);
   populateSelect($("events-category-select"), EVENT_CATEGORIES, "All categories", state.eventFilters.category);
+
+  // Event rating pills inside collapsible Filters drawer (POLISH-RADAR-2)
+  const eRatingWrap = $("events-rating-pills");
+  if (eRatingWrap) {
+    eRatingWrap.replaceChildren();
+    for (const tier of RATING_TIERS) {
+      const btn = createRatingBtn(tier, {
+        className: "shelf-rating-chip",
+        pressed: state.eventFilters.rating === tier.value,
+      });
+      btn.addEventListener("click", () => {
+        state.eventFilters.rating = state.eventFilters.rating === tier.value ? "" : tier.value;
+        renderFacetSelects();
+        appHooks.loadEvents();
+      });
+      eRatingWrap.append(btn);
+    }
+  }
+
+  // Event tag filter chips (POLISH-RADAR-2)
+  const evChipsWrap = $("events-tag-chips");
+  if (evChipsWrap) {
+    const evTags = (f.event_tags || []).slice(0, 18);
+    evChipsWrap.replaceChildren();
+    if (evTags.length) {
+      evChipsWrap.hidden = false;
+      for (const t of evTags) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tb-chip";
+        btn.setAttribute("aria-pressed", String(state.eventFilters.tag === t));
+        const span = document.createElement("span");
+        span.textContent = t;
+        btn.append(span);
+        btn.addEventListener("click", () => {
+          state.eventFilters.tag = state.eventFilters.tag === t ? "" : t;
+          renderFacetSelects();
+          appHooks.loadEvents();
+        });
+        evChipsWrap.append(btn);
+      }
+    } else {
+      evChipsWrap.hidden = true;
+    }
+  }
 
   // Place rating pills inside collapsible Filters drawer (Matches Picks)
   const pRatingWrap = $("places-rating-pills");
@@ -88,6 +163,7 @@ export function renderFacetSelects() {
     state.placeFilters.category,
     state.placeFilters.rating,
     state.placeFilters.tag,
+    state.placeFilters.recommended_by,
   ].filter(Boolean).length;
   const pToggleBtn = $("places-filters-toggle-btn");
   const pBadge = $("places-filters-badge");
@@ -99,12 +175,22 @@ export function renderFacetSelects() {
   }
   if (pFooter) pFooter.hidden = pActiveCount === 0 && !state.placeFilters.q.trim();
 
+  _renderActiveSourceBar("places-active-source-bar", state.placeFilters.recommended_by, () => {
+    state.placeFilters.recommended_by = "";
+    renderFacetSelects();
+    appHooks.loadPlaces();
+  });
+
   const eActiveCount = [
     state.eventFilters.month,
     state.eventFilters.city,
     state.eventFilters.area,
+    state.eventFilters.neighborhood,
     state.eventFilters.category,
     state.eventFilters.status && state.eventFilters.status !== "all" ? state.eventFilters.status : "",
+    state.eventFilters.rating,
+    state.eventFilters.tag,
+    state.eventFilters.recommended_by,
   ].filter(Boolean).length;
   const eToggleBtn = $("events-filters-toggle-btn");
   const eBadge = $("events-filters-badge");
@@ -115,6 +201,12 @@ export function renderFacetSelects() {
     eBadge.hidden = eActiveCount === 0;
   }
   if (eFooter) eFooter.hidden = eActiveCount === 0 && !state.eventFilters.q.trim();
+
+  _renderActiveSourceBar("events-active-source-bar", state.eventFilters.recommended_by, () => {
+    state.eventFilters.recommended_by = "";
+    renderFacetSelects();
+    appHooks.loadEvents();
+  });
 }
 
 export function wireFacetEvents() {
@@ -184,6 +276,7 @@ export function wireFacetEvents() {
       category: "",
       rating: "",
       tag: "",
+      recommended_by: "",
       q: "",
     };
     $("places-search-input").value = "";
@@ -234,11 +327,18 @@ export function wireFacetEvents() {
   $("events-city-select").addEventListener("change", (e) => {
     state.eventFilters.city = e.target.value;
     state.eventFilters.area = "";
+    state.eventFilters.neighborhood = "";
     renderFacetSelects();
     appHooks.loadEvents();
   });
   $("events-area-select").addEventListener("change", (e) => {
     state.eventFilters.area = e.target.value;
+    state.eventFilters.neighborhood = "";
+    renderFacetSelects();
+    appHooks.loadEvents();
+  });
+  $("events-neighborhood-select")?.addEventListener("change", (e) => {
+    state.eventFilters.neighborhood = e.target.value;
     renderFacetSelects();
     appHooks.loadEvents();
   });
@@ -258,8 +358,12 @@ export function wireFacetEvents() {
       month: "",
       city: "",
       area: "",
+      neighborhood: "",
       category: "",
       status: "all",
+      rating: "",
+      tag: "",
+      recommended_by: "",
       q: "",
     };
     $("events-search-input").value = "";

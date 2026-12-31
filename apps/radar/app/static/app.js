@@ -64,6 +64,11 @@ import {
   setPlacesView,
   wirePlacesViewEvents,
 } from "./js/views/places.js";
+import {
+  filterByRecommendedSource,
+  initSourceHitRateTable,
+  renderSourceHitRateIndex,
+} from "./js/views/sources.js";
 
 let _shortcutsCtrl = null;
 
@@ -223,6 +228,8 @@ Object.assign(appHooks, {
   renderPlacesList,
   renderPlacesMap,
   renderNeighborhoodsView,
+  renderSourceHitRateIndex,
+  filterByRecommendedSource,
   setPlacesView,
   requestNowNearbyPlaces,
   destroyLeafletMap,
@@ -257,7 +264,7 @@ function wireGlobalEvents() {
   });
 
   $("topbar-add-btn").addEventListener("click", () => {
-    openAddDialog({ source: "autofill", kindHint: "auto" });
+    openAddDialog({ kindHint: "auto" });
   });
 
   /** @type {NodeListOf<HTMLElement>} */ (
@@ -293,7 +300,7 @@ function wireGlobalEvents() {
     if (editable || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "n" && !$("app-shell").hidden) {
       e.preventDefault();
-      openAddDialog({ source: "autofill", kindHint: "auto" });
+      openAddDialog({ kindHint: "auto" });
     }
   });
 
@@ -361,6 +368,7 @@ async function init() {
   wireNeighborhoodsViewEvents();
   wireFacetEvents();
   wireDiscoverViewEvents();
+  initSourceHitRateTable();
   initAddDialog();
   initEditDialog();
   initPlaceDetailDialog();

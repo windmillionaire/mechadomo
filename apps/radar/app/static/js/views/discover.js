@@ -395,6 +395,8 @@ export function renderDiscoverHome() {
       favSec.hidden = true;
     }
   }
+
+  appHooks.renderSourceHitRateIndex();
 }
 
 export async function loadDiscoverHistory() {

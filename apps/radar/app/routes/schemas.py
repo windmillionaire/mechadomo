@@ -23,6 +23,7 @@ class PlaceCreateRequest(BaseModel):
     status: str = "want"
     rating: str = ""
     pass_reason: str = ""
+    last_visited_at: str = ""
     recommended_by: str = ""
     source: str = "manual"
     description: str = ""

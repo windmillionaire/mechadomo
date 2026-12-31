@@ -4,6 +4,7 @@ import { printSection } from "toolbox-ui";
 import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo, localTodayIso } from "../dates.js";
 import { $, formatShortCost } from "../dom.js";
 import { appHooks, state } from "../state.js";
+import { renderGazetteerSourceStrip } from "./sources.js";
 
 function _normKey(val) {
   return String(val || "")
@@ -393,6 +394,7 @@ export function renderNeighborhoodsView() {
 
   indexPane.hidden = state.gazetteer.sheetOpen;
   pocketPane.hidden = !state.gazetteer.sheetOpen;
+  renderGazetteerSourceStrip();
 
   indexPane.replaceChildren();
   if (!areaGroups.length) {

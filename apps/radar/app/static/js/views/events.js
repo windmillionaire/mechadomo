@@ -121,6 +121,20 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
     desc.textContent = evBlurb.length > 220 ? `${evBlurb.slice(0, 218)}...` : evBlurb;
     body.append(desc);
   }
+  if (ev.recommended_by) {
+    const rec = document.createElement("div");
+    rec.className = "muted tiny";
+    const viaPrefix = document.createTextNode("Via ");
+    const viaBtn = document.createElement("button");
+    viaBtn.type = "button";
+    viaBtn.className = "inline-icon-link inline-link-btn via-source-btn";
+    viaBtn.textContent = ev.recommended_by;
+    viaBtn.addEventListener("click", () => {
+      appHooks.filterByRecommendedSource(ev.recommended_by, { preferredMode: "event" });
+    });
+    rec.append(viaPrefix, viaBtn);
+    body.append(rec);
+  }
 
   const actions = document.createElement("div");
   actions.className = "shelf-item-actions";
@@ -220,7 +234,12 @@ export function renderEventsTimeline() {
         return;
       }
 
-      if (state.eventFilters.window === "archive" || state.eventFilters.month) {
+      if (
+        state.eventFilters.window === "archive" ||
+        state.eventFilters.month ||
+        state.eventFilters.rating ||
+        state.eventFilters.recommended_by
+      ) {
         const list = document.createElement("div");
         list.className = "shelf-list";
         for (const ev of state.events) list.append(buildEventCard(ev));

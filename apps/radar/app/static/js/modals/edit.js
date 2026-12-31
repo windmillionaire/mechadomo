@@ -5,6 +5,21 @@ import { apiJson } from "../api.js";
 import { $, populateSelect, renderRatingPicker, setBtnLoading } from "../dom.js";
 import { EVENT_CATEGORIES, PLACE_CATEGORIES, appHooks, state } from "../state.js";
 
+function syncEditPlaceStatusMeta() {
+  const isPlace = $("edit-entity-type").value !== "event";
+  const status = $("edit-status-select").value || "want";
+  const passWrap = $("edit-pass-reason-wrap");
+  const lastWrap = $("edit-last-visited-wrap");
+  const metaRow = $("edit-place-status-meta");
+  if (!passWrap || !lastWrap || !metaRow) return;
+
+  const showPass = isPlace && (status === "passed" || Boolean($("edit-pass-reason-input")?.value.trim()));
+  const showLast = isPlace && (status === "visited" || Boolean($("edit-last-visited-input")?.value.trim()));
+  passWrap.hidden = !showPass;
+  lastWrap.hidden = !showLast;
+  metaRow.hidden = !showPass && !showLast;
+}
+
 function syncEditEntityUi() {
   const kind = $("edit-entity-type").value === "event" ? "event" : "place";
   const isEvent = kind === "event";
@@ -61,6 +76,8 @@ function syncEditEntityUi() {
     linkSel.value = curLink;
   }
 
+  syncEditPlaceStatusMeta();
+
   renderRatingPicker($("edit-rating-picker"), $("edit-rating").value, (next) => {
     $("edit-rating").value = next;
     syncEditEntityUi();
@@ -89,6 +106,8 @@ export function openEditDialog({ editPlace = null, editEvent = null } = {}) {
     $("edit-lng").value = editPlace.lng ?? "";
     $("edit-business-status").value = editPlace.business_status || "unknown";
     $("edit-rating").value = editPlace.rating || "";
+    if ($("edit-pass-reason-input")) $("edit-pass-reason-input").value = editPlace.pass_reason || "";
+    if ($("edit-last-visited-input")) $("edit-last-visited-input").value = editPlace.last_visited_at || "";
     $("edit-tags-input").value = (editPlace.tags || []).join(", ");
     $("edit-rec-by-input").value = editPlace.recommended_by || "";
     $("edit-description-input").value = editPlace.description || "";
@@ -133,6 +152,10 @@ export function openEditDialog({ editPlace = null, editEvent = null } = {}) {
 }
 
 export function initEditDialog() {
+  $("edit-status-select")?.addEventListener("change", () => {
+    syncEditPlaceStatusMeta();
+  });
+
   $("edit-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const editId = $("edit-id").value.trim();
@@ -172,6 +195,8 @@ export function initEditDialog() {
             price_level: $("edit-price-select").value,
             business_status: $("edit-business-status").value || "unknown",
             rating: $("edit-rating").value,
+            pass_reason: $("edit-pass-reason-input")?.value.trim() || "",
+            last_visited_at: $("edit-last-visited-input")?.value || "",
             tags: $("edit-tags-input").value.trim(),
             recommended_by: $("edit-rec-by-input").value.trim(),
             description: $("edit-description-input").value.trim(),
