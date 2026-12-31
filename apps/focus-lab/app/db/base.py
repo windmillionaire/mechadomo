@@ -93,11 +93,36 @@ def _migrate_v4_capture_stamps(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v5_reminders(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS reminders (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            target_type TEXT NOT NULL DEFAULT 'custom',
+            target_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            time_hhmm TEXT NOT NULL,
+            days_of_week_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            skip_if_done INTEGER NOT NULL DEFAULT 1,
+            url TEXT NOT NULL DEFAULT '/#tab=habits',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_reminders_user
+            ON reminders(user_id, enabled DESC, time_hhmm ASC, created_at ASC);
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "push_reminders_tables", _migrate_v2_push_tables),
     Migration(3, "medication_changes_table", _migrate_v3_medication_changes),
     Migration(4, "capture_stamps_table", _migrate_v4_capture_stamps),
+    Migration(5, "reminders_table", _migrate_v5_reminders),
 )
 
 

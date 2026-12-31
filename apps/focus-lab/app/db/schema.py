@@ -249,6 +249,24 @@ CREATE TABLE IF NOT EXISTS capture_stamps (
 );
 CREATE INDEX IF NOT EXISTS idx_capture_stamps_user
     ON capture_stamps(user_id, sort_order ASC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS reminders (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL DEFAULT 'custom',
+    target_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    time_hhmm TEXT NOT NULL,
+    days_of_week_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    skip_if_done INTEGER NOT NULL DEFAULT 1,
+    url TEXT NOT NULL DEFAULT '/#tab=habits',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_user
+    ON reminders(user_id, enabled DESC, time_hhmm ASC, created_at ASC);
 """
 
 DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [
@@ -329,6 +347,7 @@ VALID_EXP_STATUS = {"active", "playbook", "shelved", "archived"}
 VALID_CHECKIN_STATUS = {"done", "partial", "skipped"}
 VALID_HELPED = {"", "helped", "meh", "worse"}
 VALID_EFFORT = {"", "easy", "medium", "too_hard"}
+VALID_REMINDER_TARGET_TYPES = {"habit", "experiment", "medication", "checkin", "custom"}
 
 
 def default_facet_config() -> dict[str, Any]:

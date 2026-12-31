@@ -6,7 +6,13 @@ import {
   initPaneResizer,
 } from "toolbox-ui";
 import { $, showToast } from "./dom.js";
-import { FACET_SLOTS, effortDisplay, localDateIso, tzHeaders } from "./format.js";
+import {
+  FACET_SLOTS,
+  effortDisplay,
+  formatReminderSchedule,
+  localDateIso,
+  tzHeaders,
+} from "./format.js";
 import { actions, facetSpec, refs, state, tagLabelFor } from "./state.js";
 
 /** @type {ReturnType<typeof createAdvisorController> | null} */
@@ -140,6 +146,30 @@ function buildProposalPreview(pr) {
           : "Archived";
     rows.push(["Status", nextStatus]);
     if (p.verdict_note) rows.push(["Note", p.verdict_note]);
+  } else if (action === "manage_reminders") {
+    const upserts = Array.isArray(p.upsert)
+      ? p.upsert
+      : Array.isArray(p.reminders)
+        ? p.reminders
+        : [];
+    for (const item of upserts) {
+      if (!item || typeof item !== "object") continue;
+      const sched = formatReminderSchedule(item);
+      const label = item.title || pr.title || "Reminder";
+      const extras = [];
+      if (item.enabled === false) extras.push("paused");
+      if (item.skip_if_done !== false) extras.push("skips if done");
+      rows.push([label, extras.length ? `${sched} (${extras.join(", ")})` : sched]);
+    }
+    const removes = Array.isArray(p.remove) ? p.remove : [];
+    if (removes.length) {
+      const remLabels = removes.map((r) => {
+        const rid = typeof r === "string" ? r : r?.id || r?.target_id || "";
+        const found = (state.reminders || []).find((x) => x.id === rid || x.target_id === rid);
+        return found ? found.title : rid;
+      }).filter(Boolean);
+      if (remLabels.length) rows.push(["Remove", remLabels.join(", ")]);
+    }
   }
 
   const wrap = document.createElement("div");
@@ -185,6 +215,7 @@ function proposalActionLabel(actionType) {
   if (actionType === "graduate_experiment") return "Move to Habits";
   if (actionType === "shelve_experiment") return "Pause for later";
   if (actionType === "archive_experiment") return "Archive";
+  if (actionType === "manage_reminders") return "Save reminder plan";
   return "Apply";
 }
 
@@ -243,16 +274,38 @@ export async function sendAdvisorMessage(rawText) {
   await _advisorCtrl.send(rawText);
 }
 
-export function openAdvisorWithPrompt(promptText) {
+export async function openAdvisorWithPrompt(
+  promptText,
+  { newThread = true, autoSend = true } = {},
+) {
   if (state.config.advisor_enabled === false) {
     showToast("AI Advisor is not enabled.", { tone: "warm" });
     return;
   }
   const clean = String(promptText || "").trim();
-  if (!clean) return;
+  if (!clean || !_advisorCtrl) return;
   setAdvisorOpenSafe(true);
-  _advisorCtrl?.prefill(clean, { focus: true, flash: true });
-  showToast("Prompt ready in AI Advisor — press Enter to send", { tone: "accent", durationMs: 3200 });
+  await _advisorCtrl.ensureLoaded();
+  if (_advisorCtrl.isStreaming()) {
+    _advisorCtrl.prefill(clean, { focus: true, flash: true });
+    showToast("Advisor is still replying — prompt is ready below.", {
+      tone: "warm",
+      durationMs: 3200,
+    });
+    return;
+  }
+  if (newThread && (_advisorCtrl.getMessages() || []).length > 0) {
+    await _advisorCtrl.createThread();
+  }
+  if (autoSend) {
+    await _advisorCtrl.send(clean);
+    return;
+  }
+  _advisorCtrl.prefill(clean, { focus: true, flash: true });
+  showToast("Prompt ready in AI Advisor — press Enter to send", {
+    tone: "accent",
+    durationMs: 3200,
+  });
 }
 
 export function buildMoodWatchPrompt() {
@@ -303,7 +356,7 @@ export function wireAdvisorEvents() {
       state.advisorOpen = true;
       document.documentElement.classList.toggle("advisor-drawer-open", window.innerWidth <= 960);
       if (state.user && !state.activeThreadId) {
-        loadAdvisorThreads();
+        _advisorCtrl?.ensureLoaded();
       }
     },
     onClose: () => {

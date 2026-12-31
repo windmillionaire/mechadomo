@@ -58,6 +58,7 @@ def reset_focus_sample(db: FocusDB, cfg: Settings, user: dict[str, Any]) -> dict
             "medication_changes",
             "catalog_ideas",
             "dismissed_tag_suggestions",
+            "reminders",
         ):
             cur = conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
             removed[table] = cur.rowcount

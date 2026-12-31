@@ -145,32 +145,21 @@ def test_capture_stamps_crud_normalization_cap_export_and_isolation(tmp_path: Pa
     assert len(client.get("/api/stamps").json()["stamps"]) == 11
 
 
-def test_capture_stamps_ui_markup_no_dead_localstorage_and_coarse_touch_targets(tmp_path: Path) -> None:
+def test_capture_stamps_no_dead_localstorage_and_clean_log_surface(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     app = create_focus_app(cfg)
     client = TestClient(app)
 
     html = client.get("/").text
-    assert 'id="quick-presets-bar"' in html
-    assert 'id="quick-presets-row"' in html
-    assert 'id="pulse-save-stamp-btn"' in html
-    assert 'id="save-stamp-dialog"' in html
-    assert 'id="save-stamp-form"' in html
-    assert 'id="save-stamp-name"' in html
-    assert 'placeholder="e.g. Morning med + protein"' in html
+    assert 'id="pulse-form"' in html
+    assert 'id="meds-card"' in html
+    assert 'id="open-daily-checkin-btn"' in html
+    assert 'id="daily-checkin-dialog"' in html
+    assert 'id="quick-presets-bar"' not in html
+    assert 'id="pulse-save-stamp-btn"' not in html
 
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     for js_file in static_dir.rglob("*.js"):
         src = js_file.read_text(encoding="utf-8")
         assert "focus.quickPresets" not in src, f"Stale localStorage preset key in {js_file}"
         assert "loadQuickPresetsFromStorage" not in src, f"Dead preset storage helper in {js_file}"
-
-    css = (static_dir / "styles.css").read_text(encoding="utf-8")
-    assert ".preset-run-btn" in css
-    assert ".preset-del-btn" in css
-    # Coarse pointer >=44px touch targets
-    coarse_idx = css.index("@media (pointer: coarse)")
-    coarse_block = css[coarse_idx:]
-    assert ".preset-run-btn" in coarse_block
-    assert ".preset-del-btn" in coarse_block
-    assert "var(--target-size)" in coarse_block

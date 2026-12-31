@@ -422,4 +422,146 @@ def test_focus_shell_contains_day_arc_titration_and_core1_flowsheet_markup(tmp_p
     assert "tb-table-wrapper stackable" in html
     assert 'id="flowsheet-include-notes-toggle"' in html
     assert 'id="flowsheet-visit-questions"' in html
+    # Feedback batch UI contracts:
+    # - Patterns medication filter & slim banner present
+    assert 'id="patterns-med-select"' in html
+    assert 'id="patterns-med-filter-banner"' in html
+    # - Prescriber Sheet removes CSV, JSON, and Copy Markdown
+    assert 'id="summary-export-csv-btn"' not in html
+    assert 'id="summary-export-json-btn"' not in html
+    assert 'id="copy-summary-btn"' not in html
+    # - Customize removes Doctor Summary card and Add Habit button, adds Daily Check-In reminder button
+    assert 'id="setup-doctor-card"' not in html
+    assert 'id="open-add-habit-btn"' not in html
+    assert 'id="open-checkin-reminder-btn"' in html
+    # - Back-to-today context bar sits at top of Log panel (outside collapsed Today's entries)
+    assert html.index('id="timeline-context-bar"') < html.index('id="timeline-disclosure"')
+
+
+def test_patterns_med_filter_scopes_analytics_per_medication(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    app = create_focus_app(cfg, coach_runner=FakeCoachRunner("ok"))
+    client = TestClient(app)
+    login_as(client, cfg, "admin@example.com")
+
+    med_a = client.post(
+        "/api/medications",
+        json={"name": "Methylphenidate ER", "dose": "27 mg", "med_type": "stimulant", "effective_date": "2026-10-01"},
+    ).json()["medication"]
+    med_b = client.post(
+        "/api/medications",
+        json={"name": "L-Theanine", "dose": "200 mg", "med_type": "supplement", "effective_date": "2026-10-01"},
+    ).json()["medication"]
+
+    # Days 1-3: Med A taken at 08:00, wearing off at 14:00 (+6.0h), focus=3, smooth
+    for d in ("2026-10-02", "2026-10-03", "2026-10-04"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:00:00+00:00",
+                "time_label": "08:00",
+                "focus": 3,
+                "mood": 3,
+                "energy": 2,
+                "med_events": [{"med_id": med_a["id"], "event": "took_med"}],
+                "tags": ["smooth"],
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T14:00:00+00:00",
+                "time_label": "14:00",
+                "focus": 2,
+                "mood": 2,
+                "energy": 1,
+                "med_events": [{"med_id": med_a["id"], "event": "wearing_off"}],
+            },
+        ).status_code == 200
+
+    # Days 5-6: Med B ONLY taken at 09:00, focus=1, wired, no wear-off
+    for d in ("2026-10-06", "2026-10-07"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T09:00:00+00:00",
+                "time_label": "09:00",
+                "focus": 1,
+                "mood": 2,
+                "energy": 3,
+                "med_events": [{"med_id": med_b["id"], "event": "took_med"}],
+                "tags": ["wired"],
+            },
+        ).status_code == 200
+
+    unfiltered = client.get("/api/dashboard?today=2026-10-08&window_days=14").json()["analytics"]
+    assert unfiltered["active_med_filter"] is None
+    assert unfiltered["med_comparison"]["multi_med"] is True
+    assert len(unfiltered["med_comparison"]["by_medication"]) == 2
+
+    # Filter to Med A
+    filt_a = client.get(
+        f"/api/dashboard?today=2026-10-08&window_days=14&med_id={med_a['id']}"
+    ).json()["analytics"]
+    assert filt_a["active_med_filter"]["id"] == med_a["id"]
+    assert filt_a["med_comparison"]["med"]["days"] == 3
+    assert filt_a["med_comparison"]["no_med"]["days"] == 2
+    assert filt_a["med_comparison"]["avg_hours_to_drop"] == 6.0
+    assert [t["tag"] for t in filt_a["med_comparison"]["top_feel_tags"]] == ["smooth"]
+    # Full medication list remains populated for UI switching
+    assert len(filt_a["med_comparison"]["by_medication"]) == 2
+    # Time of day & titration milestones scoped only to Med A
+    assert filt_a["time_of_day"]["morning"]["count"] == 3
+    assert filt_a["time_of_day"]["afternoon"]["count"] == 3
+    assert all(tc["med_id"] == med_a["id"] for tc in filt_a["titration_comparisons"])
+    # Series med_status / wear-off markers only mark Med A days
+    by_date_a = {pt["date"]: pt for pt in filt_a["series"]}
+    assert by_date_a["2026-10-02"]["med_status"] == "taken"
+    assert by_date_a["2026-10-02"]["has_wear_off"] is True
+    assert by_date_a["2026-10-06"]["med_status"] == ""
+
+    # Filter to Med B
+    filt_b = client.get(
+        f"/api/dashboard?today=2026-10-08&window_days=14&med_id={med_b['id']}"
+    ).json()["analytics"]
+    assert filt_b["active_med_filter"]["id"] == med_b["id"]
+    assert filt_b["med_comparison"]["med"]["days"] == 2
+    assert filt_b["med_comparison"]["no_med"]["days"] == 3
+    assert filt_b["med_comparison"]["avg_hours_to_drop"] is None
+    assert [t["tag"] for t in filt_b["med_comparison"]["top_feel_tags"]] == ["wired"]
+    assert filt_b["crash_fingerprint"]["has_signal"] is False
+    assert filt_b["time_of_day"]["afternoon"]["count"] == 0
+
+
+def test_charts_energy_defaults_drop_legends_adherence_and_card_header_css() -> None:
+    root = Path(__file__).resolve().parents[3]
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    patterns_js = (static_dir / "js" / "views" / "patterns.js").read_text(encoding="utf-8")
+    state_js = (static_dir / "js" / "state.js").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    core_css = (root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "components.css").read_text(
+        encoding="utf-8"
+    )
+
+    # Energy plotted by default in Patterns and always included in Prescriber Flowsheet
+    assert "showEnergySeries: true" in state_js
+    assert "const plotEnergy = !fOn && !mOn && eOn;" not in charts_js
+    assert "const plotEnergy = eOn;" in charts_js
+    # Patterns trend & post-dose charts use proportional 780px viewBox
+    assert charts_js.count("const width = 780;") == 2
+    # Wear-off (orange) vs Crash (red) legends separated everywhere
+    assert ".swatch-wearoff" in styles_css
+    assert '["swatch-wearoff", "Wear-off"]' in charts_js
+    assert '["swatch-crash", "Crash"]' in charts_js
+    assert '["swatch-wearoff", "Wear-off"]' in patterns_js
+    # Adherence strips are non-clickable spans, not buttons
+    assert "click any day" not in patterns_js
+    assert 'document.createElement("span")' in patterns_js
+    # Suite card headers reset <p> margins cleanly without double gaps
+    assert ":is(.card-head, .card-header, .tb-card-head, .tb-dialog-head) p" in core_css
+
 

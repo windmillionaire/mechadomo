@@ -6,6 +6,7 @@ from app.db.advisor import AdvisorUsageMixin
 from app.db.base import FocusDBBase
 from app.db.experiments import ExperimentsMixin
 from app.db.logs import LogsPulsesMixin
+from app.db.reminders import RemindersMixin
 from app.db.schema import (
     DEFAULT_FACETS,
     DEFAULT_USER_TAGS,
@@ -23,6 +24,7 @@ from app.db.schema import (
     VALID_MED_SLOTS,
     VALID_MED_STATUS,
     VALID_MED_TYPES,
+    VALID_REMINDER_TARGET_TYPES,
     VALID_SCALES,
     VALID_TAG_CATEGORIES,
     default_facet_config,
@@ -40,6 +42,7 @@ class FocusDB(
     LogsPulsesMixin,
     TagsMedsMixin,
     ExperimentsMixin,
+    RemindersMixin,
     AdvisorUsageMixin,
     PushStoreMixin,
     FocusDBBase,
@@ -66,6 +69,7 @@ __all__ = [
     "VALID_MED_SLOTS",
     "VALID_MED_STATUS",
     "VALID_MED_TYPES",
+    "VALID_REMINDER_TARGET_TYPES",
     "VALID_SCALES",
     "VALID_TAG_CATEGORIES",
     "FocusDB",

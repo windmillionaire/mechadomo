@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
+import html as html_lib
 from collections.abc import Callable, Iterable
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -15,6 +17,9 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from toolbox_core.csp import CSPPolicy, build_csp_header
 
 DEFAULT_SESSION_MAX_AGE = 14 * 86400
+GOOGLE_REDIRECT_AUTH_PATH = "/api/auth/google/redirect"
+_GOOGLE_ACCOUNTS_ORIGIN: tuple[str, str] = ("https", "accounts.google.com")
+_MAX_GOOGLE_REDIRECT_BODY_BYTES = 65536
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
@@ -213,6 +218,88 @@ def _normalize_origin_pair(raw: str) -> tuple[str, str] | None:
     return parsed.scheme.lower(), parsed.netloc.lower()
 
 
+async def parse_google_redirect_credential(
+    request: Request,
+    *,
+    allowed_origins: Iterable[str] = (),
+) -> str:
+    """Validate and extract ``credential`` from a Google Identity Services redirect form POST.
+
+    Enforces:
+    1. ``Origin`` / ``Referer`` allowlist (``https://accounts.google.com``, configured app origin,
+       or same host when present — blocking arbitrary third-party cross-site POSTs).
+    2. Strict body size cap (64 KiB) and ``application/x-www-form-urlencoded`` decoding.
+    3. Google's mandatory double-submit CSRF verification (``g_csrf_token`` cookie matches body).
+    """
+    raw_origin = request.headers.get("origin")
+    raw_referer = request.headers.get("referer")
+    source_header = raw_origin if raw_origin is not None and raw_origin != "" else raw_referer
+    if source_header:
+        pair = _normalize_origin_pair(source_header)
+        if pair is None:
+            raise AuthError("Cross-origin sign-in request rejected.")
+        allowed_pairs: set[tuple[str, str]] = {_GOOGLE_ACCOUNTS_ORIGIN}
+        for item in allowed_origins or ():
+            norm = _normalize_origin_pair(str(item))
+            if norm is not None:
+                allowed_pairs.add(norm)
+        req_host = (request.headers.get("host") or "").strip().lower()
+        same_host = bool(req_host) and pair[1] == req_host
+        if pair not in allowed_pairs and not same_host:
+            raise AuthError("Cross-origin sign-in request rejected.")
+
+    raw_body = await request.body()
+    if len(raw_body) > _MAX_GOOGLE_REDIRECT_BODY_BYTES:
+        raise AuthError("Sign-in request payload is too large.")
+    try:
+        decoded = raw_body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AuthError("Invalid sign-in form encoding.") from exc
+
+    form = parse_qs(decoded, keep_blank_values=False)
+    cookie_csrf = (request.cookies.get("g_csrf_token") or "").strip()
+    body_csrf = (form.get("g_csrf_token") or [""])[0].strip()
+    if not cookie_csrf or not body_csrf:
+        raise AuthError("Missing Google Sign-In CSRF token. Please try signing in again.")
+    if not hmac.compare_digest(cookie_csrf, body_csrf):
+        raise AuthError("Google Sign-In CSRF verification failed. Please try signing in again.")
+
+    credential = (form.get("credential") or [""])[0].strip()
+    if not credential:
+        raise AuthError("Missing Google Sign-In credential.")
+    return credential
+
+
+def render_auth_redirect_error_html(
+    detail: str,
+    *,
+    status_code: int = 403,
+    back_href: str = "/",
+    retry_after: int | None = None,
+) -> HTMLResponse:
+    """Render a calm, dark-mode-aware error card for failed Google Sign-In redirect callbacks."""
+    safe_msg = html_lib.escape(detail or "Sign-in failed.")
+    safe_href = html_lib.escape(back_href or "/")
+    doc = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+        "<meta name='color-scheme' content='light dark'>"
+        "<title>Sign-In Error</title>"
+        "<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100svh;"
+        "display:grid;place-items:center;padding:1.5rem;background:Canvas;color:CanvasText}"
+        "main{max-width:26rem;width:100%;padding:1.5rem;border:1px solid color-mix(in oklab,CanvasText 16%,transparent);"
+        "border-radius:12px}h1{margin:0 0 .5rem;font-size:1.15rem}p{margin:0 0 1.25rem;opacity:.85;line-height:1.45}"
+        "a{color:LinkText;font-weight:600;text-decoration:none}a:hover{text-decoration:underline}</style>"
+        "</head><body><main>"
+        f"<h1>Could not sign in</h1><p>{safe_msg}</p>"
+        f"<a href='{safe_href}'>Return to sign in</a></main></body></html>"
+    )
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    if retry_after is not None and retry_after > 0:
+        headers["Retry-After"] = str(int(retry_after))
+    return HTMLResponse(content=doc, status_code=int(status_code), headers=headers)
+
+
 def install_origin_csrf_middleware(
     app: FastAPI,
     *,
@@ -242,7 +329,8 @@ def install_origin_csrf_middleware(
     @app.middleware("http")
     async def origin_csrf_and_security_headers(request: Request, call_next: Any) -> Response:
         path = request.url.path
-        is_exempt = any(path.startswith(prefix) for prefix in exempt_prefixes)
+        is_google_redirect = request.method == "POST" and path == GOOGLE_REDIRECT_AUTH_PATH
+        is_exempt = is_google_redirect or any(path.startswith(prefix) for prefix in exempt_prefixes)
         if request.method in _MUTATING_METHODS and not is_exempt:
             allowed_pairs = _resolve_allowed()
             sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()

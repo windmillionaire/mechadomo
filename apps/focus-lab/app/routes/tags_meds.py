@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.analytics import suggest_tags_from_history
 from app.routes.deps import check_usage_limits, get_current_user, get_runtime, parse_extract_request, user_tz
+from app.routes.reminders import resync_user_push_safe
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.tz import today_iso_in_tz
 
@@ -334,6 +335,8 @@ def delete_medication(
     rt = get_runtime(request)
     if not rt.db.delete_medication(user["id"], med_id):
         raise HTTPException(status_code=404, detail="Medication not found.")
+    if rt.db.delete_reminders_for_target(user["id"], med_id) > 0:
+        resync_user_push_safe(request, user)
     return {"ok": True}
 
 

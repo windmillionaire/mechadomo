@@ -194,10 +194,16 @@ async function requestJson(apiFetch, url, opts = {}) {
  * @param {string} vapidPublicKey
  * @param {PushSubscription | null} [existingSub=null]
  * @param {PushApiFetchFn | null} [apiFetch=null]
+ * @param {ServiceWorkerRegistration | null} [swReg=null]
  * @returns {Promise<PushSubscription>}
  */
-async function subscribeFreshPushEndpoint(vapidPublicKey, existingSub = null, apiFetch = null) {
-  const reg = await navigator.serviceWorker.ready;
+async function subscribeFreshPushEndpoint(
+  vapidPublicKey,
+  existingSub = null,
+  apiFetch = null,
+  swReg = null,
+) {
+  const reg = swReg || (await navigator.serviceWorker.ready);
   if (existingSub) {
     try {
       await existingSub.unsubscribe();
@@ -483,6 +489,15 @@ export function renderPushSettingsSection(
   /** @type {PushSettingsPayload | null} */
   let currentCfg = pushData;
   let subscribedOnThisDevice = false;
+  /** @type {ServiceWorkerRegistration | null} */
+  let cachedSwReg = null;
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        cachedSwReg = reg;
+      })
+      .catch(() => {});
+  }
 
   const section = document.createElement("section");
   section.className = "tb-settings-section";
@@ -793,7 +808,8 @@ export function renderPushSettingsSection(
         renderState();
         return;
       }
-      const reg = await navigator.serviceWorker.ready;
+      const reg = cachedSwReg || (await navigator.serviceWorker.ready);
+      cachedSwReg = reg;
       const existingSub = await reg.pushManager.getSubscription();
       const existingSubId = existingSub?.endpoint ? await subIdForEndpoint(existingSub.endpoint) : "";
       const serverSubIds = new Set((currentCfg?.devices || []).map((d) => String(d.sub_id || "")));
@@ -802,6 +818,7 @@ export function renderPushSettingsSection(
           String(currentCfg.vapid_public_key),
           existingSub,
           apiFetch,
+          reg,
         );
       } else {
         const json = existingSub.toJSON();

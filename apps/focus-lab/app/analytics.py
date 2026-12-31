@@ -503,6 +503,7 @@ def build_analytics_bundle(
     medication_changes: list[dict[str, Any]] | None = None,
     facet_config: dict[str, Any] | None = None,
     tz_name: str = "UTC",
+    filter_med_id: str = "",
 ) -> dict[str, Any]:
     today = date.fromisoformat(today_str[:10])
     since_7 = (today - timedelta(days=6)).isoformat()
@@ -517,27 +518,20 @@ def build_analytics_bundle(
     meds_by_id = {str(m["id"]): m for m in meds_list if m.get("id")}
     meds_by_name = {_med_display(m).lower(): m for m in meds_list if _med_display(m)}
 
-    day_map = _effective_day_map(daily_logs, pulses, medications=meds_list, cutoffs=slot_cuts)
+    clean_filter_med_id = str(filter_med_id or "").strip()
+    filter_med = meds_by_id.get(clean_filter_med_id) if clean_filter_med_id else None
+    filter_mkey = f"id:{filter_med['id']}" if filter_med else ""
+    active_med_filter = (
+        {
+            "id": str(filter_med["id"]),
+            "name": _med_display(filter_med),
+            "med_type": str(filter_med.get("med_type") or "other").strip().lower(),
+        }
+        if filter_med
+        else None
+    )
 
-    series: list[dict[str, Any]] = []
-    for offset in range(window_days - 1, -1, -1):
-        d_str = (today - timedelta(days=offset)).isoformat()
-        rec = day_map.get(d_str)
-        series.append(
-            {
-                "date": d_str,
-                "focus": rec["focus"] if rec else None,
-                "mood": rec["mood"] if rec else None,
-                "energy": rec["energy"] if rec else None,
-                "med_status": rec["med_status"] if rec else "",
-                "med_names_taken": list(rec["med_names"]) if rec else [],
-                "skipped_med_names": list(rec["skipped_med_names"]) if rec else [],
-                "has_crash": bool(rec["any_crash_event"]) if rec else False,
-                "has_wear_off": bool(rec["any_wear_off_event"]) if rec else False,
-                "crash_count": int(rec["crash_count"]) if rec else 0,
-                "pulse_count": rec["pulse_count"] if rec else 0,
-            }
-        )
+    day_map = _effective_day_map(daily_logs, pulses, medications=meds_list, cutoffs=slot_cuts)
 
     logged_7 = sum(1 for d, r in day_map.items() if d >= since_7 and r["has_signal"])
     logged_14 = sum(1 for d, r in day_map.items() if d >= since_14 and r["has_signal"])
@@ -545,13 +539,114 @@ def build_analytics_bundle(
     pulses_win = [p for p in pulses if str(p["local_date"])[:10] >= since_win]
     pulses_7 = sum(1 for p in pulses if str(p["local_date"])[:10] >= since_7)
 
-    # Med vs. No-Med comparison
-    med_days = [r for r in logged_win if r["med_status"] in {"taken", "half"}]
-    nomed_days = [r for r in logged_win if r["med_status"] == "none"]
-    med_feel_counts = Counter()
-    for r in med_days:
-        for t in r["med_feel_tags"]:
-            med_feel_counts[t] += 1
+    pulses_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for p in pulses_win:
+        pulses_by_day[str(p["local_date"])[:10]].append(p)
+
+    def _pulse_drop_flags(p: dict[str, Any], day_rec: dict[str, Any] | None) -> tuple[bool, bool]:
+        p_evs = _pulse_med_events(p)
+        if not filter_mkey:
+            is_c = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
+            is_w = any(ev["event"] == "wearing_off" for ev in p_evs)
+            return is_c, is_w
+        ev_keys = [
+            (ev["event"], _canonical_med_key(ev, meds_by_id, meds_by_name)[0])
+            for ev in p_evs
+        ]
+        is_c = any(e == "crash" and mk == filter_mkey for e, mk in ev_keys)
+        is_w = any(e == "wearing_off" and mk == filter_mkey for e, mk in ev_keys)
+        other_claimed_drop = any(
+            e in {"crash", "wearing_off"} and mk and mk != filter_mkey for e, mk in ev_keys
+        )
+        day_took_filter = bool(day_rec and filter_mkey in day_rec.get("taken_med_keys", set()))
+        if not other_claimed_drop and day_took_filter:
+            if not is_c and (
+                "crash" in (p.get("tags") or [])
+                or any(e == "crash" and not mk for e, mk in ev_keys)
+            ):
+                is_c = True
+            if not is_w and any(e == "wearing_off" and not mk for e, mk in ev_keys):
+                is_w = True
+        return is_c, is_w
+
+    series: list[dict[str, Any]] = []
+    for offset in range(window_days - 1, -1, -1):
+        d_str = (today - timedelta(days=offset)).isoformat()
+        rec = day_map.get(d_str)
+        if filter_mkey and rec:
+            is_taken_f = filter_mkey in rec["taken_med_keys"]
+            is_skip_f = filter_mkey in rec["skipped_med_keys"]
+            s_med_status = "taken" if is_taken_f else ("none" if is_skip_f else "")
+            day_ps = pulses_by_day.get(d_str) or []
+            s_crash_cnt = 0
+            s_has_wear = False
+            for dp in day_ps:
+                dp_c, dp_w = _pulse_drop_flags(dp, rec)
+                if dp_c:
+                    s_crash_cnt += 1
+                if dp_w:
+                    s_has_wear = True
+            s_has_crash = s_crash_cnt > 0
+        else:
+            s_med_status = rec["med_status"] if rec else ""
+            s_has_crash = bool(rec["any_crash_event"]) if rec else False
+            s_has_wear = bool(rec["any_wear_off_event"]) if rec else False
+            s_crash_cnt = int(rec["crash_count"]) if rec else 0
+
+        series.append(
+            {
+                "date": d_str,
+                "focus": rec["focus"] if rec else None,
+                "mood": rec["mood"] if rec else None,
+                "energy": rec["energy"] if rec else None,
+                "med_status": s_med_status,
+                "med_names_taken": list(rec["med_names"]) if rec else [],
+                "skipped_med_names": list(rec["skipped_med_names"]) if rec else [],
+                "has_crash": s_has_crash,
+                "has_wear_off": s_has_wear,
+                "crash_count": s_crash_cnt,
+                "pulse_count": rec["pulse_count"] if rec else 0,
+            }
+        )
+
+    # Med vs. No-Med comparison (scoped when filter_med_id is selected)
+    if filter_mkey:
+        med_logged_days_all = [r for r in logged_win if r["med_status"]]
+        med_days = [r for r in logged_win if filter_mkey in r["taken_med_keys"]]
+        nomed_days = [r for r in med_logged_days_all if filter_mkey not in r["taken_med_keys"]]
+        scoped_day_set = {r["local_date"] for r in med_days}
+        scoped_logged_win = med_days
+        scoped_pulses_win = [p for p in pulses_win if str(p["local_date"])[:10] in scoped_day_set]
+        med_feel_counts: Counter[str] = Counter()
+        for r in med_days:
+            day_feel: set[str] = set()
+            day_ps = pulses_by_day.get(r["local_date"]) or []
+            for p in day_ps:
+                p_evs = _pulse_med_events(p)
+                ev_mkeys = {_canonical_med_key(ev, meds_by_id, meds_by_name)[0] for ev in p_evs}
+                ev_mkeys.discard("")
+                if ev_mkeys and filter_mkey not in ev_mkeys:
+                    continue
+                for t in p.get("tags") or []:
+                    if t in MED_FEEL_LABELS:
+                        day_feel.add(t)
+                dp_c, _dp_w = _pulse_drop_flags(p, r)
+                if dp_c:
+                    day_feel.add("crash")
+            for t in (r["med_feel_tags"] or []):
+                if t != "crash" and t in MED_FEEL_LABELS and not day_ps:
+                    day_feel.add(t)
+            for t in day_feel:
+                med_feel_counts[t] += 1
+    else:
+        med_days = [r for r in logged_win if r["med_status"] in {"taken", "half"}]
+        nomed_days = [r for r in logged_win if r["med_status"] == "none"]
+        scoped_logged_win = logged_win
+        scoped_pulses_win = pulses_win
+        med_feel_counts = Counter()
+        for r in med_days:
+            for t in r["med_feel_tags"]:
+                med_feel_counts[t] += 1
 
     med_with_protein = [r for r in med_days if "ate_protein" in r["context_tags"]]
     med_no_protein = [r for r in med_days if "ate_protein" not in r["context_tags"]]
@@ -562,9 +657,6 @@ def build_analytics_bundle(
     # plus 2-hour post-dose response curve & crash-window fingerprint (F2)
     med_lag_hours: list[float] = []
     med_lag_by_key: dict[str, list[float]] = defaultdict(list)
-    pulses_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in pulses_win:
-        pulses_by_day[str(p["local_date"])[:10]].append(p)
 
     post_dose_bucket_defs: list[tuple[str, str, float, float]] = [
         ("0_2", "0–2h", 0.0, 2.0),
@@ -635,6 +727,7 @@ def build_analytics_bundle(
         return best
 
     for day_str, day_ps in pulses_by_day.items():
+        day_rec = day_map.get(day_str)
         took_by_key: dict[str, list[datetime]] = defaultdict(list)
         drop_by_key: dict[str, list[datetime]] = defaultdict(list)
         stim_took: list[datetime] = []
@@ -642,8 +735,7 @@ def build_analytics_bundle(
         all_drop: list[datetime] = []
         for p in day_ps:
             p_evs = _pulse_med_events(p)
-            p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
-            p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
+            p_is_crash, p_is_wear = _pulse_drop_flags(p, day_rec)
             if p_is_crash or p_is_wear:
                 drop_pulses_fp += 1
                 if p_is_crash:
@@ -675,34 +767,42 @@ def build_analytics_bundle(
                 diff_h = (min(drops) - min(tooks)).total_seconds() / 3600.0
                 if 0.5 <= diff_h <= 18.0:
                     med_lag_by_key[mkey].append(round(diff_h, 1))
-                    med_lag_hours.append(round(diff_h, 1))
+                    if not filter_mkey or mkey == filter_mkey:
+                        med_lag_hours.append(round(diff_h, 1))
                     matched_specific = True
-        if not matched_specific and all_took and all_drop:
+        if not filter_mkey and not matched_specific and all_took and all_drop:
             diff_h = (min(all_drop) - min(all_took)).total_seconds() / 3600.0
             if 0.5 <= diff_h <= 18.0:
                 med_lag_hours.append(round(diff_h, 1))
 
         # Populate post-dose 2h response curve buckets for this day (falling back to prior 18h dose across midnight/travel)
-        base_took = min(stim_took) if stim_took else (min(all_took) if all_took else None)
+        if filter_mkey:
+            base_took = min(took_by_key[filter_mkey]) if took_by_key.get(filter_mkey) else None
+        else:
+            base_took = min(stim_took) if stim_took else (min(all_took) if all_took else None)
         for p in day_ps:
             dt = _parse_iso(str(p.get("occurred_at") or ""))
             if not dt:
                 continue
             p_evs = _pulse_med_events(p)
             ref_took = base_took
-            for ev in p_evs:
-                if ev["event"] in {"wearing_off", "crash"}:
-                    mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
-                    if mkey and took_by_key.get(mkey):
-                        ref_took = min(took_by_key[mkey])
-                        break
-                    if mkey:
-                        prior_specific = _prior_took_instant(dt, mkey=mkey)
-                        if prior_specific is not None:
-                            ref_took = prior_specific
+            if filter_mkey:
+                if ref_took is None:
+                    ref_took = _prior_took_instant(dt, mkey=filter_mkey)
+            else:
+                for ev in p_evs:
+                    if ev["event"] in {"wearing_off", "crash"}:
+                        mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+                        if mkey and took_by_key.get(mkey):
+                            ref_took = min(took_by_key[mkey])
                             break
-            if ref_took is None:
-                ref_took = _prior_took_instant(dt, prefer_stimulant=True) or _prior_took_instant(dt)
+                        if mkey:
+                            prior_specific = _prior_took_instant(dt, mkey=mkey)
+                            if prior_specific is not None:
+                                ref_took = prior_specific
+                                break
+                if ref_took is None:
+                    ref_took = _prior_took_instant(dt, prefer_stimulant=True) or _prior_took_instant(dt)
             if ref_took is None:
                 continue
             diff_h = (dt - ref_took).total_seconds() / 3600.0
@@ -723,8 +823,7 @@ def build_analytics_bundle(
                 b["mood_vals"].append(p["mood"])
             if p.get("energy") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["energy"]):
                 b["energy_vals"].append(p["energy"])
-            p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
-            p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
+            p_is_crash, p_is_wear = _pulse_drop_flags(p, day_rec)
             if p_is_crash:
                 b["crash_count"] += 1
             if p_is_wear:
@@ -948,6 +1047,9 @@ def build_analytics_bundle(
         key=lambda x: (0 if x["is_current"] else 1, -int(x["last_date"].replace("-", "")), -x["days_taken"])
     )
 
+    if filter_mkey:
+        dose_eras = [e for e in dose_eras if str(e.get("med_id") or "") == clean_filter_med_id]
+
     # Titration milestones & Before/After comparison windows (±7d and ±14d)
     all_changes = sorted(
         [c for c in (medication_changes or []) if isinstance(c, dict) and str(c.get("effective_date") or "").strip()],
@@ -956,6 +1058,8 @@ def build_analytics_bundle(
     window_changes = [
         c for c in all_changes if since_win <= str(c.get("effective_date") or "")[:10] <= today_str[:10]
     ]
+    if filter_mkey:
+        window_changes = [c for c in window_changes if str(c.get("med_id") or "") == clean_filter_med_id]
 
     pulses_all_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in pulses:
@@ -1108,18 +1212,18 @@ def build_analytics_bundle(
         },
     }
 
-    # Within-day time-of-day breakdown
+    # Within-day time-of-day breakdown (scoped to filter_med days when filtered)
     buckets: dict[str, list[dict[str, Any]]] = {"morning": [], "afternoon": [], "evening": []}
     crash_pulses = 0
-    for p in pulses_win:
+    for p in scoped_pulses_win:
         b = _time_bucket(
             str(p.get("time_label") or ""),
             str(p.get("occurred_at") or ""),
             str(p.get("tz") or tz_name or "UTC"),
         )
         buckets[b].append(p)
-        p_med_evs = _pulse_med_events(p)
-        if any(e["event"] == "crash" for e in p_med_evs) or "crash" in (p.get("tags") or []):
+        p_is_c, _p_is_w = _pulse_drop_flags(p, day_map.get(str(p["local_date"])[:10]))
+        if p_is_c:
             crash_pulses += 1
 
     time_of_day = {
@@ -1134,7 +1238,7 @@ def build_analytics_bundle(
 
     # Activity signals (grouped by normalized activity label when logged >=2 times)
     act_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in pulses_win:
+    for p in scoped_pulses_win:
         act = str(p.get("activity") or "").strip().lower()
         if act:
             act_groups[act].append(p)
@@ -1156,15 +1260,16 @@ def build_analytics_bundle(
     tag_label_map: dict[str, str] = {**CONTEXT_TAG_LABELS, **MED_FEEL_LABELS}
     for ut in user_tags or []:
         tag_label_map[str(ut["slug"])] = str(ut["label"])
-    observed_tags = {t for r in logged_win for t in r["context_tags"]}
+    observed_tags = {t for r in scoped_logged_win for t in r["context_tags"]}
     for t in observed_tags:
         tag_label_map.setdefault(t, t.replace("_", " ").capitalize())
 
+    min_sig_days = 2 if (filter_mkey and len(scoped_logged_win) < 12) else 4
     context_signals: list[dict[str, Any]] = []
     for tag, label in tag_label_map.items():
-        with_t = [r for r in logged_win if tag in r["context_tags"]]
-        without_t = [r for r in logged_win if tag not in r["context_tags"]]
-        if len(with_t) >= 4 and len(without_t) >= 4:
+        with_t = [r for r in scoped_logged_win if tag in r["context_tags"]]
+        without_t = [r for r in scoped_logged_win if tag not in r["context_tags"]]
+        if len(with_t) >= min_sig_days and len(without_t) >= min_sig_days:
             f_with = _avg([r["focus"] for r in with_t if r["focus"] is not None])
             f_out = _avg([r["focus"] for r in without_t if r["focus"] is not None])
             m_with = _avg([r["mood"] for r in with_t if r["mood"] is not None])
@@ -1507,16 +1612,18 @@ def build_analytics_bundle(
     return {
         "today": today_str[:10],
         "window_days": window_days,
+        "active_med_filter": active_med_filter,
         "facets": resolved_facets,
         "coverage": {
             "logged_7": logged_7,
             "logged_14": logged_14,
             "logged_window": len(logged_win),
+            "scoped_logged_days": len(scoped_logged_win),
             "pulses_7": pulses_7,
             "total_pulses_window": len(pulses_win),
             "crash_pulses_window": crash_pulses,
         },
-        "averages_window": _summary_metrics(logged_win),
+        "averages_window": _summary_metrics(scoped_logged_win),
         "series": series,
         "med_comparison": med_comparison,
         "medication_changes": window_changes,

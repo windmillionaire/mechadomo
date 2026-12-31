@@ -22,13 +22,26 @@ def test_health_pwa_and_unauth_guards(tmp_path: Path) -> None:
     assert 'type="importmap"' in index_resp.text
     assert "/static/v/" in index_resp.text
     assert "?v=" not in index_resp.text
+    assert 'name="apple-mobile-web-app-capable" content="yes"' in index_resp.text
+    assert 'rel="apple-touch-icon"' in index_resp.text
 
-    assert client.get("/manifest.json").status_code == 200
+    manifest_resp = client.get("/manifest.json")
+    assert manifest_resp.status_code == 200
+    manifest_data = manifest_resp.json()
+    icon_srcs = [item["src"] for item in manifest_data.get("icons", [])]
+    assert any(src.endswith("/icon-192.png") for src in icon_srcs)
+    assert any(src.endswith("/icon-512.png") for src in icon_srcs)
+    for src in icon_srcs:
+        icon_resp = client.get(src)
+        assert icon_resp.status_code == 200
+
     sw = client.get("/sw.js")
     assert sw.status_code == 200
     assert sw.headers.get("service-worker-allowed") == "/"
     assert "530" in sw.text or "sw-runtime.js" in sw.text
     assert "X-Focus-Offline-Cache" in sw.text
+    assert "/static/icon-192.png" in sw.text
+    assert "/static/icon-512.png" in sw.text
 
     for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
         r = client.get(endpoint)

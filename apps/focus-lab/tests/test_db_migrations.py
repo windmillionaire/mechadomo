@@ -26,9 +26,15 @@ def test_focus_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 5
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"push_preferences", "push_subscriptions", "medication_changes", "capture_stamps"} <= tables
+        assert {
+            "push_preferences",
+            "push_subscriptions",
+            "medication_changes",
+            "capture_stamps",
+            "reminders",
+        } <= tables
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -136,9 +142,15 @@ def test_focus_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) 
     assert "est_usd" in _table_cols(db, "usage_events")
 
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 5
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"push_preferences", "push_subscriptions", "medication_changes", "capture_stamps"} <= tables
+        assert {
+            "push_preferences",
+            "push_subscriptions",
+            "medication_changes",
+            "capture_stamps",
+            "reminders",
+        } <= tables
 
     # Re-instantiating hits fast-path and preserves legacy data intact.
     db2 = FocusDB(db_path)
@@ -163,9 +175,9 @@ def test_focus_v2_to_v3_medication_changes_migration_idempotent(tmp_path: Path) 
 
     upgraded = FocusDB(db_path)
     with upgraded._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 5
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert {"medication_changes", "capture_stamps"} <= tables
+        assert {"medication_changes", "capture_stamps", "reminders"} <= tables
 
     # Existing medication row preserved intact, and re-opening is idempotent
     meds = upgraded.list_medications(uid)
@@ -196,9 +208,9 @@ def test_focus_v3_to_v4_capture_stamps_migration_idempotent(tmp_path: Path) -> N
 
     upgraded = FocusDB(db_path)
     with upgraded._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 5
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert "capture_stamps" in tables
+        assert {"capture_stamps", "reminders"} <= tables
 
     assert upgraded.get_pulse(uid, pulse["id"]) is not None
     assert upgraded.list_capture_stamps(uid) == []

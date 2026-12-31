@@ -11,7 +11,6 @@ import {
   isStimulantMed,
   localDateIso,
   localTimeHHMM,
-  medDisplayName,
   medEventBadgeClass,
   prettyShortDate,
   pulseMedEventsList,
@@ -36,112 +35,6 @@ export function hasActiveTimelineFilters() {
       f.tag ||
       f.activity,
   );
-}
-
-export function setTimelineFilterOpen(open, { fetch = true } = {}) {
-  state.timelineFilterOpen = Boolean(open);
-  const bar = $("timeline-filter-bar");
-  const toggleBtn = $("timeline-filter-toggle-btn");
-  if (bar) bar.hidden = !state.timelineFilterOpen;
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(state.timelineFilterOpen));
-    toggleBtn.setAttribute("aria-pressed", String(state.timelineFilterOpen || hasActiveTimelineFilters()));
-  }
-  if (state.timelineFilterOpen) {
-    populateTimelineFilterOptions();
-    if (fetch) ensureTimelineRangePulses();
-  }
-}
-
-export function syncTimelineFilterUi() {
-  const f = state.timelineFilter;
-  const searchEl = $("timeline-search-input");
-  if (searchEl && document.activeElement !== searchEl) searchEl.value = f.query;
-  const rangeEl = $("timeline-range-select");
-  if (rangeEl) rangeEl.value = String(f.days);
-  const medEl = $("timeline-med-filter");
-  if (medEl) medEl.value = f.medKey;
-  const tagEl = $("timeline-tag-filter");
-  if (tagEl) tagEl.value = f.tag;
-
-  const chipState = {
-    crash: f.crash,
-    low_focus: f.lowFocus,
-    low_mood: f.lowMood,
-    morning: f.timeOfDay === "morning",
-    afternoon: f.timeOfDay === "afternoon",
-    evening: f.timeOfDay === "evening",
-  };
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#timeline-quick-filters [data-tfilter]"))) {
-    btn.setAttribute("aria-pressed", String(Boolean(chipState[btn.dataset.tfilter])));
-  }
-
-  const active = hasActiveTimelineFilters();
-  const clearBtn = $("timeline-filter-clear-btn");
-  if (clearBtn) clearBtn.hidden = !active;
-  const toggleBtn = $("timeline-filter-toggle-btn");
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-pressed", String(state.timelineFilterOpen || active));
-    toggleBtn.textContent = active ? "Search & filter •" : "Search & filter";
-  }
-}
-
-export function populateTimelineFilterOptions() {
-  const medSel = $("timeline-med-filter");
-  if (medSel) {
-    const curVal = state.timelineFilter.medKey;
-    medSel.replaceChildren();
-    const defOpt = document.createElement("option");
-    defOpt.value = "";
-    defOpt.textContent = "All medications";
-    medSel.append(defOpt);
-    const seen = new Set();
-    for (const m of state.medications || []) {
-      const val = `id:${m.id}`;
-      if (seen.has(val)) continue;
-      seen.add(val);
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = medDisplayName(m) + (Number(m.active) === 1 ? "" : " (paused)");
-      medSel.append(opt);
-    }
-    for (const bm of state.dashboard?.analytics?.med_comparison?.by_medication || []) {
-      const val = bm.med_id ? `id:${bm.med_id}` : `name:${String(bm.med_name || "").toLowerCase()}`;
-      if (!bm.med_name || seen.has(val)) continue;
-      seen.add(val);
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = bm.med_name;
-      medSel.append(opt);
-    }
-    medSel.value = seen.has(curVal) ? curVal : "";
-  }
-
-  const tagSel = $("timeline-tag-filter");
-  if (tagSel) {
-    const curTag = state.timelineFilter.tag;
-    tagSel.replaceChildren();
-    const defOpt = document.createElement("option");
-    defOpt.value = "";
-    defOpt.textContent = "All tags";
-    tagSel.append(defOpt);
-    const seen = new Set();
-    for (const t of state.userTags || []) {
-      if (seen.has(t.slug)) continue;
-      seen.add(t.slug);
-      const opt = document.createElement("option");
-      opt.value = t.slug;
-      opt.textContent = t.label;
-      tagSel.append(opt);
-    }
-    if (curTag && !seen.has(curTag)) {
-      const opt = document.createElement("option");
-      opt.value = curTag;
-      opt.textContent = tagLabelFor(curTag);
-      tagSel.append(opt);
-    }
-    tagSel.value = curTag || "";
-  }
 }
 
 export async function ensureTimelineRangePulses(force = false) {
@@ -177,7 +70,7 @@ export async function ensureTimelineRangePulses(force = false) {
   }
 }
 
-export function clearTimelineFilters({ closeBar = false } = {}) {
+export function clearTimelineFilters() {
   state.timelineFilter = {
     query: "",
     days: state.timelineFilter.days || 30,
@@ -189,8 +82,6 @@ export function clearTimelineFilters({ closeBar = false } = {}) {
     tag: "",
     activity: "",
   };
-  if (closeBar) setTimelineFilterOpen(false);
-  syncTimelineFilterUi();
   renderTodayMoments();
 }
 
@@ -198,7 +89,7 @@ export async function jumpToDateOnLog(isoDate) {
   if (!isoDate) return;
   state.selectedDate = isoDate;
   if (hasActiveTimelineFilters()) {
-    clearTimelineFilters({ closeBar: false });
+    clearTimelineFilters();
   }
   actions.switchTab("log");
   const disc = $("timeline-disclosure");
@@ -231,9 +122,6 @@ export async function drillDownTimelineFromPatterns(patch = {}) {
   actions.switchTab("log");
   const disc = $("timeline-disclosure");
   if (disc) disc.open = true;
-  setTimelineFilterOpen(true, { fetch: false });
-  populateTimelineFilterOptions();
-  syncTimelineFilterUi();
   scrollIntoViewSafe($("timeline-disclosure"), { behavior: "smooth", block: "start" });
   state.timelineRangePulses = null;
   const fetchPromise = ensureTimelineRangePulses(true);
@@ -413,6 +301,7 @@ export function renderDayArc() {
     avgHoursToDrop: analytics.med_comparison?.avg_hours_to_drop ?? null,
     facetLabels: state.facetConfig?.facets,
     medications: state.medications || [],
+    hiddenSeries: state.arcHiddenSeries,
     selectedPulseId: state.selectedArcPulseId,
     selectedBackfillHour: state.selectedArcBackfillHour,
     onSelectPulse: (pid) => {
@@ -466,12 +355,12 @@ export function renderDayArc() {
     tm.className = "num";
     tm.textContent = fmtArcHour12(state.selectedArcBackfillHour);
     const msg = document.createElement("span");
-    msg.textContent = "Backfill slot selected — tap ratings above and press Log.";
+    msg.textContent = "Backfill slot selected — tap ratings above and press Record.";
     left.append(tm, msg);
 
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
-    cancelBtn.className = "inline-link-btn";
+    cancelBtn.className = "inline-link-btn arc-inspector-action";
     cancelBtn.textContent = "Cancel backfill";
     cancelBtn.addEventListener("click", () => actions.cancelArcBackfill());
     inspector.append(left, cancelBtn);
@@ -530,7 +419,7 @@ export function renderDayArc() {
 
       const viewBtn = document.createElement("button");
       viewBtn.type = "button";
-      viewBtn.className = "inline-link-btn";
+      viewBtn.className = "inline-link-btn arc-inspector-action";
       viewBtn.textContent = "Show in entries";
       viewBtn.addEventListener("click", () => {
         const disc = $("timeline-disclosure");
@@ -551,20 +440,43 @@ export function renderDayArc() {
     }
   }
 
-  // Legend
+  // Legend (dimension items are clickable toggles so any line can be soloed or hidden)
   legendEl.replaceChildren();
   const fSpec = facetSpec("focus");
   const mSpec = facetSpec("mood");
   const eSpec = facetSpec("energy");
-  const items = [];
-  if (fSpec.enabled !== false) items.push(["swatch-focus", fSpec.label]);
-  if (mSpec.enabled !== false) items.push(["swatch-mood", mSpec.label]);
-  if (meta.plotEnergy) items.push(["swatch-energy", eSpec.label]);
-  if (meta.hasAnyDrops) items.push(["swatch-crash", "Crash / wear-off"]);
-  if (meta.peakBand) items.push(["swatch-arc-peak", `Observed peak (+${meta.peakBand.relLabel})`]);
-  if (meta.dropBand) items.push(["swatch-arc-drop", `Typical drop (${meta.dropBand.relLabel})`]);
 
-  for (const [cls, text] of items) {
+  const seriesItems = [];
+  if (fSpec.enabled !== false) seriesItems.push(["focus", "swatch-focus", fSpec.label]);
+  if (mSpec.enabled !== false) seriesItems.push(["mood", "swatch-mood", mSpec.label]);
+  if (eSpec.enabled !== false) seriesItems.push(["energy", "swatch-energy", eSpec.label]);
+
+  for (const [key, cls, text] of seriesItems) {
+    const isHidden = state.arcHiddenSeries.has(key);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `legend-item legend-toggle${isHidden ? " is-off" : ""}`;
+    btn.setAttribute("aria-pressed", String(!isHidden));
+    btn.title = isHidden ? `Show ${text} line` : `Hide ${text} line`;
+    const sw = document.createElement("span");
+    sw.className = `legend-swatch ${cls}`;
+    btn.append(sw, document.createTextNode(text));
+    btn.addEventListener("click", () => {
+      if (state.arcHiddenSeries.has(key)) state.arcHiddenSeries.delete(key);
+      else state.arcHiddenSeries.add(key);
+      renderDayArc();
+    });
+    legendEl.append(btn);
+  }
+
+  const staticItems = [];
+  if (meta.hasDose) staticItems.push(["swatch-med", "Med taken"]);
+  if (meta.hasWearOffDrops) staticItems.push(["swatch-wearoff", "Wear-off"]);
+  if (meta.hasCrashDrops) staticItems.push(["swatch-crash", "Crash"]);
+  if (meta.peakBand) staticItems.push(["swatch-arc-peak", `Observed peak (+${meta.peakBand.relLabel})`]);
+  if (meta.dropBand) staticItems.push(["swatch-arc-drop", `Typical drop (${meta.dropBand.relLabel})`]);
+
+  for (const [cls, text] of staticItems) {
     const span = document.createElement("span");
     span.className = "legend-item";
     const sw = document.createElement("span");
@@ -581,12 +493,66 @@ export function renderDayArc() {
   legendEl.append(attr);
 }
 
+function renderTodayCheckinSummary(isFiltered) {
+  const box = $("today-checkin-summary");
+  if (!box) return;
+  box.replaceChildren();
+  if (isFiltered) {
+    box.hidden = true;
+    return;
+  }
+  const log = state.dashboard?.today_log;
+  const matchesSelected = log && String(log.local_date || "").slice(0, 10) === state.selectedDate;
+  const noteText = matchesSelected ? String(log.note || "").trim() : "";
+  const tags = matchesSelected && Array.isArray(log.context_tags) ? log.context_tags : [];
+  if (!noteText && !tags.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  const head = document.createElement("div");
+  head.className = "moment-head";
+  const left = document.createElement("div");
+  left.className = "moment-top";
+  const badge = document.createElement("span");
+  badge.className = "badge badge-accent";
+  badge.textContent = "Daily Check-In";
+  left.append(badge);
+  if (tags.length) {
+    const tagsTxt = document.createElement("span");
+    tagsTxt.className = "muted tiny";
+    tagsTxt.textContent = tags.map(tagLabelFor).join(" · ");
+    left.append(tagsTxt);
+  }
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "btn btn-ghost btn-sm";
+  const editSpan = document.createElement("span");
+  editSpan.textContent = "Edit";
+  editBtn.append(editSpan);
+  editBtn.addEventListener("click", () => actions.openDailyCheckinDialog());
+  head.append(left, editBtn);
+  box.append(head);
+
+  if (noteText) {
+    const p = document.createElement("p");
+    p.className = "moment-note";
+    p.textContent = noteText;
+    box.append(p);
+  }
+}
+
 export function renderTodayMoments() {
   const list = $("today-moments-list");
+  if (!list) return;
   list.replaceChildren();
-  const summaryEl = $("timeline-filter-summary");
+  const ctxBar = $("timeline-context-bar");
+  const ctxLabel = $("timeline-context-label");
   const isFiltered = hasActiveTimelineFilters();
-  syncTimelineFilterUi();
+  const isToday = state.selectedDate === localDateIso();
+
+  renderTodayCheckinSummary(isFiltered);
 
   let allSourcePulses = [];
   if (isFiltered) {
@@ -594,9 +560,12 @@ export function renderTodayMoments() {
     if (state.timelineRangePulses === null || state.timelineRangeLoadedDays !== wantedDays) {
       const loading = document.createElement("p");
       loading.className = "muted small-note";
-      loading.textContent = `Searching last ${wantedDays} days…`;
+      loading.textContent = `Loading last ${wantedDays} days…`;
       list.append(loading);
-      if (summaryEl) summaryEl.hidden = true;
+      if (ctxBar && ctxLabel) {
+        ctxLabel.textContent = `Filtering last ${wantedDays}d…`;
+        ctxBar.hidden = false;
+      }
       ensureTimelineRangePulses();
       return;
     }
@@ -652,7 +621,7 @@ export function renderTodayMoments() {
     setCountPill(countPill, pulses.length);
   }
 
-  if (summaryEl) {
+  if (ctxBar && ctxLabel) {
     if (isFiltered) {
       const f = state.timelineFilter;
       const filterDesc = [];
@@ -660,12 +629,15 @@ export function renderTodayMoments() {
       if (f.lowFocus) filterDesc.push(`${facetSpec("focus").options["1"]} ${facetSpec("focus").label}`);
       if (f.lowMood) filterDesc.push(`${facetSpec("mood").options["1"]} ${facetSpec("mood").label}`);
       if (f.timeOfDay) filterDesc.push(f.timeOfDay);
-      if (f.tag) filterDesc.push(`Tag: ${tagLabelFor(f.tag)}`);
-      if (f.activity) filterDesc.push(`Activity: ${f.activity}`);
-      summaryEl.textContent = `Showing ${pulses.length} matching ${pulses.length === 1 ? "entry" : "entries"} (last ${f.days}d)${filterDesc.length ? ` · ${filterDesc.join(" · ")}` : ""}`;
-      summaryEl.hidden = false;
+      if (f.tag) filterDesc.push(tagLabelFor(f.tag));
+      if (f.activity) filterDesc.push(f.activity);
+      ctxLabel.textContent = `${filterDesc.join(" · ") || "Filtered"} (last ${f.days}d) · ${pulses.length} ${pulses.length === 1 ? "entry" : "entries"}`;
+      ctxBar.hidden = false;
+    } else if (!isToday) {
+      ctxLabel.textContent = `Viewing ${prettyShortDate(state.selectedDate)}`;
+      ctxBar.hidden = false;
     } else {
-      summaryEl.hidden = true;
+      ctxBar.hidden = true;
     }
   }
 
@@ -673,8 +645,10 @@ export function renderTodayMoments() {
     const p = document.createElement("p");
     p.className = "muted small-note";
     p.textContent = isFiltered
-      ? `No entries match these filters in the last ${state.timelineFilter.days} days.`
-      : "No entries logged for this day yet.";
+      ? `No matching entries in the last ${state.timelineFilter.days} days.`
+      : isToday
+        ? "No entries recorded today yet."
+        : "No entries logged for this day.";
     list.append(p);
     return;
   }
@@ -691,8 +665,8 @@ export function renderTodayMoments() {
       .join(" ");
     row.dataset.pulseId = item.id;
 
-    const main = document.createElement("div");
-    main.className = "moment-main";
+    const head = document.createElement("div");
+    head.className = "moment-head";
 
     const top = document.createElement("div");
     top.className = "moment-top";
@@ -702,9 +676,9 @@ export function renderTodayMoments() {
       dateBtn.type = "button";
       dateBtn.className = "moment-date-btn num";
       dateBtn.textContent = prettyShortDate(item.local_date);
-      dateBtn.title = "Open this day's full timeline";
+      dateBtn.title = "Open this day's entries";
       dateBtn.addEventListener("click", () => {
-        clearTimelineFilters({ closeBar: false });
+        clearTimelineFilters();
         jumpToDateOnLog(item.local_date);
       });
       top.append(dateBtn);
@@ -746,58 +720,6 @@ export function renderTodayMoments() {
       b.textContent = formatMedEventPill(mev);
       top.append(b);
     }
-    main.append(top);
-
-    const facetItems = [];
-    const occAt = item.occurred_at || "";
-    if (item.focus) {
-      const sp = facetSpecAt("focus", occAt);
-      facetItems.push([sp.label, sp.options?.[String(item.focus)] || String(item.focus), item.focus]);
-    }
-    if (item.mood) {
-      const sp = facetSpecAt("mood", occAt);
-      facetItems.push([sp.label, sp.options?.[String(item.mood)] || String(item.mood), item.mood]);
-    }
-    if (item.energy) {
-      const sp = facetSpecAt("energy", occAt);
-      facetItems.push([sp.label, sp.options?.[String(item.energy)] || String(item.energy), item.energy]);
-    }
-    if (facetItems.length) {
-      const facetsEl = document.createElement("div");
-      facetsEl.className = "moment-facets";
-      facetItems.forEach(([label, valText, rawScore]) => {
-        const pair = document.createElement("span");
-        pair.className = "moment-facet-pair";
-        const k = document.createElement("span");
-        k.className = "muted";
-        k.textContent = `${label} `;
-        const v = document.createElement("strong");
-        v.className = rawScore === 1 ? "facet-val facet-low" : "facet-val";
-        v.textContent = valText;
-        pair.append(k, v);
-        facetsEl.append(pair);
-      });
-      main.append(facetsEl);
-    }
-
-    const metaPieces = [];
-    if (item.activity) metaPieces.push(item.activity);
-    for (const tag of item.tags || []) {
-      metaPieces.push(tagLabelFor(tag));
-    }
-    if (metaPieces.length) {
-      const metaEl = document.createElement("div");
-      metaEl.className = "moment-meta";
-      metaEl.textContent = metaPieces.join(" · ");
-      main.append(metaEl);
-    }
-
-    if (item.note) {
-      const note = document.createElement("p");
-      note.className = "moment-note";
-      note.textContent = item.note;
-      main.append(note);
-    }
 
     const rowActions = document.createElement("div");
     rowActions.className = "moment-actions";
@@ -806,7 +728,9 @@ export function renderTodayMoments() {
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn btn-ghost btn-sm";
-      editBtn.textContent = "Edit";
+      const editSpan = document.createElement("span");
+      editSpan.textContent = "Edit";
+      editBtn.append(editSpan);
       editBtn.addEventListener("click", () => actions.openEditPulseDialog(item));
       rowActions.append(editBtn);
     }
@@ -859,7 +783,60 @@ export function renderTodayMoments() {
     });
 
     rowActions.append(del);
-    row.append(main, rowActions);
+    head.append(top, rowActions);
+    row.append(head);
+
+    const facetItems = [];
+    const occAt = item.occurred_at || "";
+    if (item.focus) {
+      const sp = facetSpecAt("focus", occAt);
+      facetItems.push([sp.label, sp.options?.[String(item.focus)] || String(item.focus), item.focus]);
+    }
+    if (item.mood) {
+      const sp = facetSpecAt("mood", occAt);
+      facetItems.push([sp.label, sp.options?.[String(item.mood)] || String(item.mood), item.mood]);
+    }
+    if (item.energy) {
+      const sp = facetSpecAt("energy", occAt);
+      facetItems.push([sp.label, sp.options?.[String(item.energy)] || String(item.energy), item.energy]);
+    }
+    if (facetItems.length) {
+      const facetsEl = document.createElement("div");
+      facetsEl.className = "moment-facets";
+      facetItems.forEach(([label, valText, rawScore]) => {
+        const pair = document.createElement("span");
+        pair.className = "moment-facet-pair";
+        const k = document.createElement("span");
+        k.className = "muted";
+        k.textContent = `${label} `;
+        const v = document.createElement("strong");
+        v.className = rawScore === 1 ? "facet-val facet-low" : "facet-val";
+        v.textContent = valText;
+        pair.append(k, v);
+        facetsEl.append(pair);
+      });
+      row.append(facetsEl);
+    }
+
+    const metaPieces = [];
+    if (item.activity) metaPieces.push(item.activity);
+    for (const tag of item.tags || []) {
+      metaPieces.push(tagLabelFor(tag));
+    }
+    if (metaPieces.length) {
+      const metaEl = document.createElement("div");
+      metaEl.className = "moment-meta";
+      metaEl.textContent = metaPieces.join(" · ");
+      row.append(metaEl);
+    }
+
+    if (item.note) {
+      const note = document.createElement("p");
+      note.className = "moment-note";
+      note.textContent = item.note;
+      row.append(note);
+    }
+
     list.append(row);
   }
 }
@@ -870,66 +847,12 @@ export function wireLogTimelineEvents() {
     timelineDisc.open = window.matchMedia("(min-width: 681px)").matches;
   }
 
-  $("prev-day-btn").addEventListener("click", () => {
-    state.selectedDate = shiftDate(state.selectedDate, -1);
-    actions.loadDashboard();
-  });
-  $("next-day-btn").addEventListener("click", () => {
-    if (state.selectedDate >= localDateIso()) return;
-    state.selectedDate = shiftDate(state.selectedDate, 1);
-    actions.loadDashboard();
-  });
-  $("today-jump-btn").addEventListener("click", () => {
+  $("timeline-context-reset-btn")?.addEventListener("click", () => {
+    const wasOtherDate = state.selectedDate !== localDateIso();
     state.selectedDate = localDateIso();
-    actions.loadDashboard();
-  });
-  $("timeline-date-jump").addEventListener("change", (e) => {
-    const val = String(e.target.value || "").slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
-    const today = localDateIso();
-    state.selectedDate = val > today ? today : val;
-    if (hasActiveTimelineFilters()) clearTimelineFilters({ closeBar: false });
-    actions.loadDashboard();
-  });
-  $("timeline-filter-toggle-btn").addEventListener("click", () => {
-    const nextOpen = !state.timelineFilterOpen;
-    setTimelineFilterOpen(nextOpen);
-    if (nextOpen) {
-      $("timeline-search-input")?.focus();
+    clearTimelineFilters();
+    if (wasOtherDate) {
+      actions.loadDashboard();
     }
-  });
-  $("timeline-search-input").addEventListener("input", (e) => {
-    state.timelineFilter.query = e.target.value;
-    state.timelineFilter.activity = "";
-    renderTodayMoments();
-  });
-  $("timeline-range-select").addEventListener("change", (e) => {
-    state.timelineFilter.days = Number(e.target.value) || 30;
-    state.timelineRangePulses = null;
-    ensureTimelineRangePulses(true);
-    renderTodayMoments();
-  });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#timeline-quick-filters [data-tfilter]"))) {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.tfilter;
-      if (key === "crash") state.timelineFilter.crash = !state.timelineFilter.crash;
-      else if (key === "low_focus") state.timelineFilter.lowFocus = !state.timelineFilter.lowFocus;
-      else if (key === "low_mood") state.timelineFilter.lowMood = !state.timelineFilter.lowMood;
-      else if (key === "morning" || key === "afternoon" || key === "evening") {
-        state.timelineFilter.timeOfDay = state.timelineFilter.timeOfDay === key ? "" : key;
-      }
-      renderTodayMoments();
-    });
-  }
-  $("timeline-med-filter").addEventListener("change", (e) => {
-    state.timelineFilter.medKey = e.target.value;
-    renderTodayMoments();
-  });
-  $("timeline-tag-filter").addEventListener("change", (e) => {
-    state.timelineFilter.tag = e.target.value;
-    renderTodayMoments();
-  });
-  $("timeline-filter-clear-btn").addEventListener("click", () => {
-    clearTimelineFilters({ closeBar: false });
   });
 }

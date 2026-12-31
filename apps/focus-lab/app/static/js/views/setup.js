@@ -5,6 +5,7 @@ import {
   FACET_SLOTS,
   MED_TYPE_TEXT,
   defaultFacetConfig,
+  formatReminderSchedule,
   localDateIso,
   medDisplayName,
 } from "../format.js";
@@ -75,6 +76,68 @@ export function renderFacetsEditor() {
   if (medsVis) {
     const pref = state.facetConfig?.show_meds;
     medsVis.value = pref === true ? "show" : pref === false ? "hide" : "auto";
+  }
+}
+
+const SETUP_REMINDER_TYPE_LABELS = {
+  habit: "Habit",
+  experiment: "Experiment",
+  medication: "Medication",
+  checkin: "Daily Check-In",
+  custom: "Custom",
+};
+
+function renderSetupReminders() {
+  const box = $("setup-reminders-list");
+  if (!box) return;
+  box.replaceChildren();
+  const rems = state.reminders || [];
+  if (!rems.length) {
+    const p = document.createElement("p");
+    p.className = "muted small-note";
+    p.textContent = "No custom reminders scheduled yet.";
+    box.append(p);
+    return;
+  }
+
+  for (const rem of rems) {
+    const row = document.createElement("div");
+    row.className = `med-list-row ${rem.enabled ? "" : "inactive"}`.trim();
+
+    const info = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = rem.title;
+    const meta = document.createElement("div");
+    meta.className = "muted tiny num";
+    const typeLbl = SETUP_REMINDER_TYPE_LABELS[rem.target_type] || "Custom";
+    const bits = [
+      formatReminderSchedule(rem),
+      typeLbl,
+      rem.enabled ? "" : "Paused",
+    ].filter(Boolean);
+    meta.textContent = bits.join(" · ");
+    info.append(title, meta);
+
+    const rowActions = document.createElement("div");
+    rowActions.className = "med-list-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () =>
+      actions.openReminderDialog({
+        targetType: rem.target_type || "custom",
+        targetId: rem.target_id || "",
+        title: rem.title || "",
+        body: rem.body || "",
+        url: rem.url || "",
+        existingReminder: rem,
+      }),
+    );
+    rowActions.append(editBtn);
+
+    row.append(info, rowActions);
+    box.append(row);
   }
 }
 
@@ -168,13 +231,11 @@ export function renderSetupTab() {
     x.addEventListener("click", () => {
       state.pendingDeletes.tags.add(tag.slug);
       renderSetupTab();
-      actions.renderPulseTagsRow();
       showToast(`Removed tag "${tag.label}"`, {
         tone: "warm",
         onUndo: () => {
           state.pendingDeletes.tags.delete(tag.slug);
           renderSetupTab();
-          actions.renderPulseTagsRow();
         },
         onCommit: async () => {
           try {
@@ -188,7 +249,6 @@ export function renderSetupTab() {
           } catch (err) {
             state.pendingDeletes.tags.delete(tag.slug);
             renderSetupTab();
-            actions.renderPulseTagsRow();
             showToast(err.message || "Failed to remove tag", { tone: "danger" });
           }
         },
@@ -207,6 +267,8 @@ export function renderSetupTab() {
   }
 
   renderHealthDoseDiffs();
+
+  renderSetupReminders();
 
   const box = $("meds-list");
   box.replaceChildren();
@@ -432,7 +494,6 @@ export function wireSetupEvents() {
     }
   });
 
-  $("open-doctor-summary-btn").addEventListener("click", () => actions.openDoctorFrom("setup"));
   $("doctor-back-btn").addEventListener("click", () =>
     actions.switchTab(state.doctorReturnTab || "patterns"),
   );
@@ -461,6 +522,28 @@ export function wireSetupEvents() {
   });
 
   $("open-add-med-btn")?.addEventListener("click", () => actions.openAddMedDialog());
+  $("open-checkin-reminder-btn")?.addEventListener("click", () => {
+    const existingCheckin = (state.reminders || []).find((r) => r.target_type === "checkin") || null;
+    actions.openReminderDialog({
+      targetType: "checkin",
+      targetId: "daily_checkin",
+      title: "Daily Check-In",
+      body: "Jot how today went and auto-match tags.",
+      url: "/#tab=log&checkin=1",
+      existingReminder: existingCheckin,
+    });
+  });
+  $("open-add-reminder-btn")?.addEventListener("click", () =>
+    actions.openReminderDialog({ targetType: "custom", url: "/#tab=log" }),
+  );
+  $("setup-plan-reminders-btn")?.addEventListener("click", () => {
+    const habits = (state.dashboard?.analytics?.experiments || []).filter((e) => e.status === "playbook");
+    const names = habits.map((h) => h.title).join(", ");
+    const prompt = habits.length
+      ? `Look at my current habits (${names}) and any existing reminders, then propose a light, low-nag reminder plan I can approve with one click.`
+      : "Help me set up a simple, low-nag reminder plan for my daily focus habits and check-ins that I can approve with one click.";
+    actions.openAdvisorWithPrompt(prompt);
+  });
 
   $("import-health-meds-btn")?.addEventListener("click", async () => {
     const btn = $("import-health-meds-btn");

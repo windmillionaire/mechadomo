@@ -163,6 +163,7 @@ def export_user_workspace(
     medications = rt.db.list_medications(user_id)
     medication_changes = rt.db.list_medication_changes(user_id)
     custom_ideas = rt.db.list_custom_ideas(user_id)
+    reminders = rt.db.list_reminders(user_id)
     analytics = build_analytics_bundle(
         daily_logs=daily_logs,
         pulses=pulses,
@@ -197,9 +198,11 @@ def export_user_workspace(
         "user_tags": user_tags,
         "tag_suggestions": tag_suggestions,
         "custom_ideas": custom_ideas,
+        "reminders": reminders,
         "analytics": analytics,
         "entries": pulses[:200],
         "experiment_checkins": checkins[:200],
+        "daily_checkins": daily_logs[:60],
         "legacy_daily_logs": daily_logs[:60],
         "available_catalog_keys": [item["key"] for item in EXPERIMENT_CATALOG] + [i["key"] for i in custom_ideas],
     }

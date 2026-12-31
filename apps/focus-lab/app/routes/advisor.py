@@ -21,6 +21,7 @@ from app.routes.deps import (
     user_tz,
     validate_date,
 )
+from app.routes.reminders import resync_user_push_safe
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
@@ -170,6 +171,7 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
         facet_config = rt.db.get_facet_config(uid)
         user_tags = rt.db.list_user_tags(uid)
         medications = rt.db.list_medications(uid)
+        reminders = rt.db.list_reminders(uid)
         use_shared_runner = isinstance(rt.coach, ToolboxAgentRunner)
         custom_prompt = "" if use_shared_runner else load_custom_prompt(rt.cfg.data_dir)
         msg_text = str(body.message).strip()
@@ -181,6 +183,7 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
             user_tags=user_tags,
             medications=medications,
             facet_config=facet_config,
+            reminders=reminders,
             is_followup=is_followup,
             custom_prompt=custom_prompt,
         )
@@ -193,6 +196,7 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
                 user_tags=user_tags,
                 medications=medications,
                 facet_config=facet_config,
+                reminders=reminders,
                 is_followup=False,
                 custom_prompt=custom_prompt,
             )
@@ -236,6 +240,7 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
             user_id=user["id"],
             db=rt.db,
             today_str=today_iso_in_tz(user_tz(rt, request, user["id"])),
+            on_reminders_changed=lambda: resync_user_push_safe(request, user),
         ),
         default_thread_title="Advisor",
         record_usage=_record_usage,

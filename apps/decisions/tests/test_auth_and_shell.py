@@ -83,6 +83,17 @@ def test_toolbox_ui_assets_importmap_and_sw(tmp_path: Path) -> None:
     app_resp = client.get(app_asset_match.group(0))
     assert app_resp.status_code == 200
     assert "immutable" in (app_resp.headers.get("cache-control") or "")
+    assert "OPEN_URL" in app_resp.text
+    assert 'name="apple-mobile-web-app-capable" content="yes"' in html
+    assert 'rel="apple-touch-icon"' in html
+
+    manifest_resp = client.get("/manifest.json")
+    assert manifest_resp.status_code == 200
+    icon_srcs = [item["src"] for item in manifest_resp.json().get("icons", [])]
+    assert any(src.endswith("/icon-192.png") for src in icon_srcs)
+    assert any(src.endswith("/icon-512.png") for src in icon_srcs)
+    for src in icon_srcs:
+        assert client.get(src).status_code == 200
 
     sw = client.get("/sw.js")
     assert sw.status_code == 200

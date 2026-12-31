@@ -66,7 +66,7 @@ class LogsPulsesMixin(FocusDBBase):
                 else list(cur.get("context_tags") or [])
             )
             note = (
-                str(data["note"] or "").strip()[:500]
+                str(data["note"] or "").strip()[:1500]
                 if "note" in data
                 else str(cur.get("note") or "")
             )

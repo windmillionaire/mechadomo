@@ -1123,6 +1123,10 @@ def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     settings_xml = ET.tostring(settings_sym, encoding="unicode")
     assert "var(--surface" not in settings_xml
 
+    # Optical button-icon sizing keeps icons proportionate to button copy across .btn and .btn-sm
+    assert ".btn:not(.btn-icon) tb-icon," in components_css
+    assert ".btn:not(.btn-icon) tb-icon[name=\"robot\"]," in components_css
+
     # Bounded field-sizing: content auto-grow utility (.tb-autogrow) & shared Advisor composer (.chat-input)
     assert "textarea.tb-autogrow," in components_css
     assert "field-sizing: content;" in components_css
@@ -2562,6 +2566,20 @@ copyCtrl.destroy();
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"Phase 0 ui.js runtime test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_tab_bar_scroll_fades_and_inset_focus_ring() -> None:
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    ui_js = (UI_STATIC_DIR / "ui.js").read_text(encoding="utf-8")
+
+    # Avoid Chromium scroll-timeline freeze on resize; drive edge fades via data attributes
+    assert "animation-timeline: scroll(self inline)" not in comp_css
+    assert '[data-tb-fade-s="true"]' in comp_css
+    assert '[data-tb-fade-e="true"]' in comp_css
+    assert "initTabBarScrollFades" in ui_js
+    # Keep tab :focus-visible outline inset so overflow-x: auto never slices it into vertical bars
+    assert '.tabs-bar [role="tab"]:focus-visible' in comp_css
+    assert "outline-offset: -2px;" in comp_css
 
 
 def test_pyproject_packages_toolbox_core_ui() -> None:

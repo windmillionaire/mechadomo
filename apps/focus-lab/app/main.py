@@ -41,6 +41,7 @@ from toolbox_core.push import (
     PushReminderSlot,
     WorkerPushClient,
     bind_push_dispatcher,
+    build_reminder_rules,
     register_push_routes,
 )
 
@@ -55,7 +56,7 @@ FOCUS_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
         default_time="@suite.evening",
         title="Daily Focus Check-In",
         body="Take 15 seconds to log focus, mood, energy, and tags.",
-        url="/#tab=log",
+        url="/#tab=log&checkin=1",
         tag="focus-evening-checkin",
         supports_skip_if_done=True,
     ),
@@ -73,7 +74,65 @@ FOCUS_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
     ),
 )
 
-__all__ = ["FOCUS_PUSH_SLOTS", "create_focus_app"]
+MAX_WORKER_PUSH_RULES = 8
+
+
+def build_focus_push_rules(
+    db: FocusDB,
+    prefs: dict[str, Any],
+    user: dict[str, Any],
+    suite_prefs: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Merge built-in Focus push slots with per-user custom reminders (capped at Worker's 8-rule limit)."""
+    base_rules = build_reminder_rules(
+        FOCUS_PUSH_SLOTS,
+        prefs,
+        app_key="focus",
+        suite_prefs=suite_prefs,
+    )
+    uid = str(user.get("id") or "").strip()
+    if not uid:
+        return base_rules[:MAX_WORKER_PUSH_RULES]
+
+    custom_rules: list[dict[str, Any]] = []
+    seen_ids = {str(r.get("id") or "").lower() for r in base_rules}
+    for rem in db.list_reminders(uid, enabled_only=True):
+        rid = str(rem.get("id") or "").strip().lower()
+        if not rid or rid in seen_ids:
+            continue
+        seen_ids.add(rid)
+        ttype = str(rem.get("target_type") or "custom").strip().lower()
+        tid = str(rem.get("target_id") or "").strip().lower()
+        if ttype in {"habit", "experiment"} and tid:
+            done_slot = tid
+        elif ttype == "medication":
+            done_slot = "morning"
+        elif ttype == "checkin":
+            done_slot = "evening"
+        else:
+            done_slot = rid
+        title = str(rem.get("title") or "Focus reminder").strip()[:120]
+        body = str(rem.get("body") or "").strip()[:260] or f"Quick check-in: {title}"[:260]
+        rule: dict[str, Any] = {
+            "id": rid,
+            "enabled": True,
+            "time": str(rem.get("time_hhmm") or "08:30"),
+            "title": title,
+            "body": body,
+            "url": str(rem.get("url") or "/#tab=habits"),
+            "tag": f"focus-{rid}"[:60],
+            "skip_if_done": bool(rem.get("skip_if_done", True)),
+            "done_slot": done_slot,
+        }
+        days = rem.get("days_of_week") or []
+        if days:
+            rule["days_of_week"] = [int(d) for d in days]
+        custom_rules.append(rule)
+
+    return (base_rules + custom_rules)[:MAX_WORKER_PUSH_RULES]
+
+
+__all__ = ["FOCUS_PUSH_SLOTS", "build_focus_push_rules", "create_focus_app"]
 
 
 def create_focus_app(
@@ -138,7 +197,13 @@ def create_focus_app(
         settings=cfg,
         static_dir=static_dir,
         include_advisor=True,
-        extra_precache=["/", "/manifest.json", "/static/icon.svg"],
+        extra_precache=[
+            "/",
+            "/manifest.json",
+            "/static/icon.svg",
+            "/static/icon-192.png",
+            "/static/icon-512.png",
+        ],
         sw_cacheable_api_paths=[
             "/api/dashboard",
             "/api/pulses",
@@ -280,6 +345,9 @@ def create_focus_app(
         store=db,
         slots=FOCUS_PUSH_SLOTS,
         resolve_tz=lambda req, u: user_tz(rt, req, u["id"], user=u),
+        build_rules=lambda prefs, user, suite_prefs: build_focus_push_rules(
+            db, prefs, user, suite_prefs
+        ),
         user_key_fn=lambda u: str(u["email"]).strip().lower(),
         suite_prefs_db=suite_prefs_db,
     )

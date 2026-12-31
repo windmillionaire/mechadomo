@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -11,7 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.catalog import CATALOG_BY_KEY, normalize_effort
-from app.db import FocusDB, slugify_tag
+from app.db import VALID_REMINDER_TARGET_TYPES, FocusDB, slugify_tag
 from toolbox_core.proposals import ProposalApplyResult, ProposalEnvelope, ProposalError, ProposalRegistry
 
 PROPOSAL_FENCE_TAG = "focus-proposal"
@@ -37,6 +37,7 @@ class FocusProposalContext:
     today_str: str
     fallback_title: str = ""
     fallback_summary: str = ""
+    on_reminders_changed: Callable[[], Any] | None = None
 
 
 class StartExperimentPayload(BaseModel):
@@ -49,6 +50,7 @@ class StartExperimentPayload(BaseModel):
     goal: str = "custom"
     effort: str = ""
     lift: str = ""
+    status: str = "active"
     start_date: str = ""
     target_days: int = 7
 
@@ -102,6 +104,14 @@ class TransitionExperimentPayload(BaseModel):
     verdict_note: str = ""
 
 
+class ManageRemindersPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    upsert: list[Any] = Field(default_factory=list)
+    reminders: list[Any] = Field(default_factory=list)
+    remove: list[Any] = Field(default_factory=list)
+
+
 def _apply_start_experiment(
     payload: StartExperimentPayload,
     ctx: FocusProposalContext,
@@ -115,6 +125,8 @@ def _apply_start_experiment(
     title = str(payload.title or tpl.get("title") or ctx.fallback_title).strip()
     if not title:
         raise ProposalError("Experiment title is required.", status_code=400)
+    raw_status = str(payload.status or "active").strip().lower()
+    eff_status = "playbook" if raw_status in {"playbook", "habit"} else "active"
     exp = ctx.db.create_experiment(
         uid,
         {
@@ -124,12 +136,18 @@ def _apply_start_experiment(
             "why_it_helps": str(payload.why_it_helps or tpl.get("why_it_helps") or ""),
             "goal": str(payload.goal or tpl.get("goal") or "custom"),
             "effort": normalize_effort(payload.effort or payload.lift or tpl.get("effort") or "low"),
+            "status": eff_status,
             "start_date": _clean_date(payload.start_date, ctx.today_str),
             "target_days": int(payload.target_days or 7),
         },
     )
+    summary_text = (
+        f'Added habit "{exp["title"]}".'
+        if eff_status == "playbook"
+        else f'Started experiment "{exp["title"]}".'
+    )
     return ProposalApplyResult(
-        summary=f'Started experiment "{exp["title"]}".',
+        summary=summary_text,
         undo_payload={"experiment_id": exp["id"], "title": exp["title"]},
         data={"experiment": exp},
         refresh_hints=["dashboard", "experiments", "catalog"],
@@ -462,6 +480,155 @@ def _undo_transition_experiment(
     )
 
 
+def _apply_manage_reminders(
+    payload: ManageRemindersPayload,
+    ctx: FocusProposalContext,
+) -> ProposalApplyResult:
+    uid = ctx.user_id
+    raw = payload.model_dump()
+    snapshot = ctx.db.snapshot_reminders_state(uid)
+
+    exps = ctx.db.list_experiments(uid)
+    exp_by_id = {str(e["id"]): e for e in exps}
+    exp_by_title = {str(e.get("title") or "").strip().lower(): e for e in exps if e.get("title")}
+    meds = ctx.db.list_medications(uid)
+    med_by_id = {str(m["id"]): m for m in meds}
+    med_by_name = {str(m.get("name") or "").strip().lower(): m for m in meds if m.get("name")}
+
+    items = raw.get("upsert") or raw.get("reminders") or []
+    if not isinstance(items, list):
+        items = [items]
+
+    saved: list[dict[str, Any]] = []
+    removed: list[str] = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        rem_id = str(item.get("id") or "").strip()
+        if rem_id and ctx.db.get_reminder(uid, rem_id):
+            updates: dict[str, Any] = {}
+            for key in ("title", "body", "time_hhmm", "time", "days_of_week", "enabled", "skip_if_done", "url"):
+                if key in item and item[key] is not None:
+                    updates[key] = item[key]
+            try:
+                upd = ctx.db.update_reminder(uid, rem_id, updates)
+            except ValueError as exc:
+                raise ProposalError(str(exc), status_code=400) from exc
+            if upd:
+                saved.append(upd)
+            continue
+
+        ttype = str(item.get("target_type") or "custom").strip().lower()
+        if ttype not in VALID_REMINDER_TARGET_TYPES:
+            ttype = "custom"
+        tid = str(item.get("target_id") or "").strip()
+        title = str(item.get("title") or "").strip()
+
+        # Verify ownership or resolve target by title so habit/experiment auto-skip works seamlessly.
+        if ttype in {"habit", "experiment"}:
+            if tid and tid in exp_by_id:
+                exp = exp_by_id[tid]
+                if not title:
+                    title = str(exp.get("title") or "")
+            else:
+                tid = ""
+                match = exp_by_title.get(title.lower()) if title else None
+                if match is not None:
+                    tid = str(match["id"])
+                    ttype = "habit" if match.get("status") == "playbook" else "experiment"
+        elif ttype == "medication":
+            if tid and tid in med_by_id:
+                med = med_by_id[tid]
+                if not title:
+                    title = str(med.get("name") or "")
+            else:
+                tid = ""
+                match_m = med_by_name.get(title.lower()) if title else None
+                if match_m is not None:
+                    tid = str(match_m["id"])
+        else:
+            tid = ""
+
+        if not title:
+            title = str(ctx.fallback_title or "").strip()
+        raw_time = str(item.get("time_hhmm") or item.get("time") or "").strip()
+        if not title or not raw_time:
+            continue
+
+        create_data: dict[str, Any] = {
+            "target_type": ttype,
+            "target_id": tid,
+            "title": title,
+            "body": str(item.get("body") or ""),
+            "time_hhmm": raw_time,
+            "days_of_week": item.get("days_of_week") if isinstance(item.get("days_of_week"), list) else [],
+            "enabled": bool(item.get("enabled", True)),
+            "skip_if_done": bool(item.get("skip_if_done", True)),
+            "url": str(item.get("url") or ""),
+        }
+        try:
+            created = ctx.db.create_reminder(uid, create_data, upsert_by_target=bool(tid))
+        except ValueError as exc:
+            raise ProposalError(str(exc), status_code=400) from exc
+        saved.append(created)
+
+    raw_remove = raw.get("remove") or []
+    if not isinstance(raw_remove, list):
+        raw_remove = [raw_remove]
+    for rem_spec in raw_remove:
+        if isinstance(rem_spec, str):
+            rid = rem_spec.strip()
+            if rid and ctx.db.delete_reminder(uid, rid):
+                removed.append(rid)
+        elif isinstance(rem_spec, dict):
+            rid = str(rem_spec.get("id") or "").strip()
+            tid = str(rem_spec.get("target_id") or "").strip()
+            if rid and ctx.db.delete_reminder(uid, rid):
+                removed.append(rid)
+            elif tid and ctx.db.delete_reminders_for_target(uid, tid) > 0:
+                removed.append(tid)
+
+    if not saved and not removed:
+        raise ProposalError("No valid reminder changes found in proposal.", status_code=400)
+
+    if callable(ctx.on_reminders_changed):
+        ctx.on_reminders_changed()
+
+    parts: list[str] = []
+    if saved:
+        parts.append(f"saved {len(saved)} reminder{'s' if len(saved) != 1 else ''}")
+    if removed:
+        parts.append(f"removed {len(removed)}")
+    return ProposalApplyResult(
+        summary=f"Updated reminders ({', '.join(parts)}).",
+        undo_payload={"snapshot": snapshot},
+        data={
+            "saved": saved,
+            "removed": removed,
+            "reminders": ctx.db.list_reminders(uid),
+        },
+        refresh_hints=["dashboard", "reminders"],
+    )
+
+
+def _undo_manage_reminders(
+    undo_payload: dict[str, Any],
+    ctx: FocusProposalContext,
+) -> ProposalApplyResult:
+    snapshot = undo_payload.get("snapshot")
+    if not isinstance(snapshot, dict):
+        raise ProposalError("Undo snapshot is missing reminders state.", status_code=400)
+    restored = ctx.db.restore_reminders_state(ctx.user_id, snapshot)
+    if callable(ctx.on_reminders_changed):
+        ctx.on_reminders_changed()
+    return ProposalApplyResult(
+        summary="Restored previous reminders.",
+        data={"reminders": restored},
+        refresh_hints=["dashboard", "reminders"],
+    )
+
+
 class FocusProposalRegistry(ProposalRegistry):
     """ProposalRegistry injecting per-proposal title/summary fallbacks and legacy count/result keys."""
 
@@ -483,6 +650,7 @@ class FocusProposalRegistry(ProposalRegistry):
             today_str=context.today_str,
             fallback_title=context.fallback_title or title,
             fallback_summary=context.fallback_summary or summary,
+            on_reminders_changed=context.on_reminders_changed,
         )
 
     def apply_one(
@@ -618,6 +786,15 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
         undo_fn=_undo_transition_experiment,
         risk="low",
         refresh_hints=("dashboard", "experiments"),
+    )
+    registry.register(
+        "manage_reminders",
+        schema=ManageRemindersPayload,
+        description="Create, update, or remove scheduled push reminders for habits, experiments, meds, or custom cues.",
+        apply_fn=_apply_manage_reminders,
+        undo_fn=_undo_manage_reminders,
+        risk="low",
+        refresh_hints=("dashboard", "reminders"),
     )
 
     return registry

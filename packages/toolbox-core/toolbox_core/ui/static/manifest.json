@@ -136,7 +136,7 @@
     "settings.js": ["TbSettingsModalElement", "registerSettingsModalElement", "initSettingsModal", "openSettingsModal"],
     "markdown.js": ["renderMarkdown", "renderInlineMarkdown", "copyText"],
     "url.js": ["safeHttpUrl"],
-    "auth.js": ["initGoogleSignIn", "fetchBootstrap"],
+    "auth.js": ["initGoogleSignIn", "isIosStandalonePwa", "fetchBootstrap"],
     "sample_banner.js": ["TbSampleBannerElement", "registerSampleBannerElement", "syncSampleBanner", "enterSampleWorkspace", "getSampleWorkspaceState"],
     "offline_queue.js": ["createOfflineQueue", "checkServerAwake", "purgeOnSignOut"],
     "sw-runtime.js": ["self.toolboxSw.init", "self.toolboxSw.fetchWithTimeout", "self.toolboxSw.isOriginUnavailable", "self.toolboxSw.clearUserCaches"]

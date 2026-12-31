@@ -1,6 +1,6 @@
 import { attachAutofillPane, closeDialog, focusIfFinePointer, openDialog } from "toolbox-ui";
 import { apiJson, buildTzMultipart } from "../api.js";
-import { $, setBtnLabel, showToast } from "../dom.js";
+import { $, confirmAction, setBtnLabel, showToast } from "../dom.js";
 import {
   FACET_SLOTS,
   buildMedPayloadFromDraft,
@@ -516,30 +516,260 @@ async function submitMedForm(e) {
   }
 }
 
-export function wireModalEvents() {
-  // Quick add tag from Log tab
-  $("quick-tag-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const label = $("quick-tag-label").value.trim();
-    if (!label) return;
-    try {
-      const res = await apiJson("/api/tags", {
-        method: "POST",
-        body: JSON.stringify({ label, category: "context" }),
-      });
-      const createdSlug = res.tag?.slug;
-      closeDialog($("quick-tag-dialog"), "");
-      if (createdSlug && !state.pulseDraft.tags.includes(createdSlug)) {
-        state.pulseDraft.tags.push(createdSlug);
-      }
-      await actions.loadDashboard();
-      actions.syncPulseFormUi();
-      showToast(`Added "${label}"`, { tone: "ok" });
-    } catch (err) {
-      showToast(err.message, { tone: "danger" });
-    }
-  });
+// ── Reusable Scheduled Reminder Modal ────────────────────────────────────────
 
+const REMINDER_TARGET_LABELS = {
+  habit: "Habit",
+  experiment: "Experiment",
+  medication: "Medication",
+  checkin: "Daily Check-In",
+  custom: "Reminder",
+};
+
+function suggestReminderTime(title, body) {
+  const txt = `${title || ""} ${body || ""}`;
+  if (/\b(wake|waking|daylight|morning|breakfast|protein|am)\b/i.test(txt)) return "07:30";
+  if (/\b(lunch|midday|noon)\b/i.test(txt)) return "12:00";
+  if (/\b(afternoon|2pm|2:30|3pm|dip|snack|taper)\b/i.test(txt)) return "14:30";
+  if (/\b(check[\s-]?in|evening|night|bed|sleep|wind\s*down|pm)\b/i.test(txt)) return "20:00";
+  return "08:30";
+}
+
+function normalizedDaysForSave(selectedDays) {
+  const clean = [...new Set((selectedDays || []).map(Number).filter((d) => d >= 0 && d <= 6))].sort(
+    (a, b) => a - b,
+  );
+  if (!clean.length || clean.length >= 7) return [];
+  return clean;
+}
+
+function syncReminderDaysUi() {
+  const raw = state.reminderDraft.daysOfWeek || [];
+  const activeSet = new Set(raw.length === 0 ? [0, 1, 2, 3, 4, 5, 6] : raw);
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#reminder-days-grid .reminder-day-btn")
+  )) {
+    const d = Number(btn.dataset.remDay);
+    btn.setAttribute("aria-pressed", String(activeSet.has(d)));
+  }
+  const sortedKey = [...activeSet].sort((a, b) => a - b).join(",");
+  const activePreset =
+    activeSet.size === 7
+      ? "daily"
+      : sortedKey === "1,2,3,4,5"
+        ? "weekdays"
+        : sortedKey === "0,6"
+          ? "weekends"
+          : "";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#reminder-dialog [data-rem-preset]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.remPreset === activePreset));
+  }
+}
+
+async function refreshReminderPushBanner() {
+  const banner = $("reminder-push-banner");
+  const txt = $("reminder-push-banner-text");
+  const openBtn = $("reminder-open-settings-btn");
+  if (!banner || !txt || !openBtn) return;
+  banner.hidden = true;
+  openBtn.hidden = true;
+  try {
+    const info = await apiJson("/api/push/settings");
+    if (info?.sample_disabled) {
+      txt.textContent = "Saved in Sample Workspace — push notifications are disabled in sample mode.";
+      banner.hidden = false;
+      return;
+    }
+    if (!info?.configured) {
+      txt.textContent = "Saved to your schedule. Server Web Push is not configured yet.";
+      banner.hidden = false;
+      return;
+    }
+    const subs = Array.isArray(info.subscriptions) ? info.subscriptions : [];
+    if (!subs.length) {
+      txt.textContent = "Turn on notifications for this device in Settings so reminders can arrive.";
+      openBtn.hidden = false;
+      banner.hidden = false;
+      return;
+    }
+    if (info.preferences?.enabled === false) {
+      txt.textContent = "Focus Lab notifications are currently paused in Settings.";
+      openBtn.hidden = false;
+      banner.hidden = false;
+    }
+  } catch {
+    // Ignore offline or transient push check failures
+  }
+}
+
+export function openReminderDialog({
+  targetType = "custom",
+  targetId = "",
+  title = "",
+  body = "",
+  url = "",
+  existingReminder = null,
+} = {}) {
+  const existing =
+    existingReminder ||
+    (targetId
+      ? (state.reminders || []).find((r) => r.target_id === targetId && r.target_type === targetType) ||
+        (state.reminders || []).find((r) => r.target_id === targetId) ||
+        null
+      : null);
+
+  const effType = existing?.target_type || targetType || "custom";
+  const effUrl =
+    existing?.url ||
+    url ||
+    (effType === "habit"
+      ? "/#tab=habits"
+      : effType === "experiment"
+        ? "/#tab=lab"
+        : effType === "checkin"
+          ? "/#tab=log&checkin=1"
+          : "/#tab=log");
+
+  state.reminderDraft = {
+    id: existing?.id || "",
+    targetType: effType,
+    targetId: existing?.target_id || targetId || "",
+    targetLabel: title || existing?.title || "",
+    url: effUrl,
+    daysOfWeek: Array.isArray(existing?.days_of_week) ? [...existing.days_of_week] : [],
+  };
+
+  $("reminder-dialog-title").textContent = existing ? "Edit reminder" : "Set reminder";
+  const sub = $("reminder-target-sub");
+  if (sub) {
+    const typeLabel = REMINDER_TARGET_LABELS[effType] || "Reminder";
+    const subLabel = title || existing?.title || "";
+    if (effType !== "custom" && subLabel) {
+      sub.textContent = `${typeLabel} · ${subLabel}`;
+      sub.hidden = false;
+    } else {
+      sub.textContent = "";
+      sub.hidden = true;
+    }
+  }
+
+  $("reminder-title").value = existing?.title || title || "";
+  $("reminder-time").value = existing?.time_hhmm || suggestReminderTime(title, body);
+  $("reminder-body").value = existing?.body ?? (body || "").slice(0, 260);
+  $("reminder-skip-done").checked = existing ? Boolean(existing.skip_if_done) : true;
+
+  const enWrap = $("reminder-enabled-wrap");
+  if (enWrap) enWrap.hidden = !existing;
+  $("reminder-enabled").checked = existing ? Boolean(existing.enabled) : true;
+
+  const delBtn = $("reminder-delete-btn");
+  if (delBtn) delBtn.hidden = !existing;
+
+  setBtnLabel($("reminder-save-btn"), "Save");
+  syncReminderDaysUi();
+  openDialog($("reminder-dialog"));
+  focusIfFinePointer($("reminder-time"));
+  refreshReminderPushBanner();
+}
+
+async function submitReminderForm(e) {
+  e.preventDefault();
+  const title = $("reminder-title").value.trim();
+  const timeHhmm = $("reminder-time").value.trim();
+  if (!title || !timeHhmm) return;
+
+  const draft = state.reminderDraft;
+  const payload = {
+    title,
+    body: $("reminder-body").value.trim(),
+    time_hhmm: timeHhmm,
+    days_of_week: normalizedDaysForSave(draft.daysOfWeek),
+    skip_if_done: $("reminder-skip-done").checked,
+    enabled: draft.id ? $("reminder-enabled").checked : true,
+    url: draft.url || "/#tab=habits",
+  };
+
+  const saveBtn = $("reminder-save-btn");
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    let res;
+    if (draft.id) {
+      res = await apiJson(`/api/reminders/${encodeURIComponent(draft.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+    } else {
+      res = await apiJson("/api/reminders", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          target_type: draft.targetType || "custom",
+          target_id: draft.targetId || "",
+          upsert_by_target: Boolean(draft.targetId),
+        }),
+      });
+    }
+    if (Array.isArray(res?.reminders)) {
+      state.reminders = res.reminders;
+    }
+    closeDialog($("reminder-dialog"), "");
+    showToast(draft.id ? "Reminder updated" : "Reminder saved", { tone: "ok" });
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message || "Could not save reminder", { tone: "danger" });
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+async function deleteActiveReminder() {
+  const rid = state.reminderDraft.id;
+  if (!rid) return;
+  const title = $("reminder-title").value.trim() || "this reminder";
+  const ok = await confirmAction({
+    title: "Delete reminder?",
+    body: `Remove the scheduled reminder for "${title}"?`,
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await apiJson(`/api/reminders/${encodeURIComponent(rid)}`, {
+      method: "DELETE",
+    });
+    if (Array.isArray(res?.reminders)) {
+      state.reminders = res.reminders;
+    }
+    closeDialog($("reminder-dialog"), "");
+    showToast("Reminder removed", { tone: "warm" });
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message || "Could not delete reminder", { tone: "danger" });
+  }
+}
+
+function askAdvisorForReminderPlan() {
+  const draft = state.reminderDraft;
+  const title = $("reminder-title").value.trim() || draft.targetLabel;
+  const body = $("reminder-body").value.trim();
+  const typeWord = (REMINDER_TARGET_LABELS[draft.targetType] || "reminder").toLowerCase();
+  let prompt;
+  if (title && draft.targetType !== "custom") {
+    const detail = body ? ` (${body})` : "";
+    prompt = `Help me set up a good reminder schedule for my ${typeWord} "${title}"${detail}. Suggest a practical time and days, and give me a 1-click reminder plan I can approve.`;
+  } else if (title) {
+    prompt = `Help me schedule a low-nag reminder for "${title}" and propose a 1-click reminder plan I can approve.`;
+  } else {
+    prompt =
+      "Look at my habits, active experiments, and current reminders, then propose a calm, low-nag reminder plan I can approve with one click.";
+  }
+  closeDialog($("reminder-dialog"), "");
+  actions.openAdvisorWithPrompt(prompt);
+}
+
+export function wireModalEvents() {
   // Rename tag from Settings
   $("rename-tag-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -742,7 +972,7 @@ export function wireModalEvents() {
       closeDialog($("custom-exp-dialog"), "");
       showToast(creatingHabit ? `Added habit "${title}"` : `Started "${title}"`, { tone: "ok" });
       await actions.loadDashboard();
-      actions.switchTab(creatingHabit ? "habits" : "log");
+      actions.switchTab(creatingHabit ? "habits" : "lab");
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }
@@ -760,4 +990,42 @@ export function wireModalEvents() {
   }
   $("verdict-form").addEventListener("submit", submitVerdict);
   $("verdict-extend-btn")?.addEventListener("click", handleExtendExperiment);
+
+  // Reusable Scheduled Reminder modal
+  $("reminder-form")?.addEventListener("submit", submitReminderForm);
+  $("reminder-delete-btn")?.addEventListener("click", deleteActiveReminder);
+  $("reminder-ask-ai-btn")?.addEventListener("click", askAdvisorForReminderPlan);
+  $("reminder-open-settings-btn")?.addEventListener("click", () => {
+    closeDialog($("reminder-dialog"), "");
+    actions.openSettingsModal({ tab: "app" });
+  });
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#reminder-dialog [data-rem-preset]")
+  )) {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.remPreset;
+      if (p === "daily") state.reminderDraft.daysOfWeek = [];
+      else if (p === "weekdays") state.reminderDraft.daysOfWeek = [1, 2, 3, 4, 5];
+      else if (p === "weekends") state.reminderDraft.daysOfWeek = [0, 6];
+      syncReminderDaysUi();
+    });
+  }
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#reminder-days-grid .reminder-day-btn")
+  )) {
+    btn.addEventListener("click", () => {
+      const d = Number(btn.dataset.remDay);
+      const cur =
+        state.reminderDraft.daysOfWeek.length === 0
+          ? new Set([0, 1, 2, 3, 4, 5, 6])
+          : new Set(state.reminderDraft.daysOfWeek);
+      if (cur.has(d)) {
+        if (cur.size > 1) cur.delete(d);
+      } else {
+        cur.add(d);
+      }
+      state.reminderDraft.daysOfWeek = cur.size === 7 ? [] : [...cur].sort((a, b) => a - b);
+      syncReminderDaysUi();
+    });
+  }
 }

@@ -35,12 +35,15 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import (
     DEFAULT_SESSION_MAX_AGE,
+    GOOGLE_REDIRECT_AUTH_PATH,
     AuthError,
     TokenSigner,
     healthz_response,
     install_origin_csrf_middleware,
     is_dev_bypass_allowed,
     is_loopback_request,
+    parse_google_redirect_credential,
+    render_auth_redirect_error_html,
     verify_google_id_token,
 )
 from toolbox_core.bootstrap import (
@@ -392,11 +395,14 @@ __all__ = [
     # auth
     "AuthError",
     "DEFAULT_SESSION_MAX_AGE",
+    "GOOGLE_REDIRECT_AUTH_PATH",
     "TokenSigner",
     "healthz_response",
     "install_origin_csrf_middleware",
     "is_dev_bypass_allowed",
     "is_loopback_request",
+    "parse_google_redirect_credential",
+    "render_auth_redirect_error_html",
     "verify_google_id_token",
     # bootstrap
     "build_bootstrap_payload",

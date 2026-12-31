@@ -1306,3 +1306,117 @@ try {{
 }}
 """
     _run_node_module(script, "fetchBootstrap suite_prefs test")
+
+
+def test_init_google_signin_ios_standalone_redirect_and_toggle() -> None:
+    auth_js = UI_STATIC_DIR / "auth.js"
+    script = f"""
+import assert from "node:assert/strict";
+import {{ initGoogleSignIn, isIosStandalonePwa }} from {json.dumps(auth_js.as_uri())};
+
+function makeEl(tag = "div") {{
+  const listeners = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    className: "",
+    type: "",
+    textContent: "",
+    dataset: {{}},
+    children: [],
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    }},
+    click() {{
+      for (const fn of listeners.get("click") || []) fn();
+    }},
+  }};
+  return el;
+}}
+
+function setupEnv({{ ua, standalone, protocol }}) {{
+  const storage = new Map();
+  const initCalls = [];
+  const renderCalls = [];
+  const mqListeners = [];
+  const mq = {{
+    matches: false,
+    addEventListener(_t, fn) {{ mqListeners.push(fn); }},
+    removeEventListener() {{}},
+  }};
+  const nav = {{ userAgent: ua, platform: "iPhone", maxTouchPoints: 5, standalone }};
+  Object.defineProperty(globalThis, "navigator", {{ value: nav, configurable: true }});
+  globalThis.document = {{
+    createElement: (tag) => makeEl(tag),
+  }};
+  globalThis.window = {{
+    navigator: nav,
+    location: {{ protocol, origin: `${{protocol}}//health.example.test` }},
+    sessionStorage: {{
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    }},
+    matchMedia: (q) => (q.includes("standalone") ? {{ matches: standalone }} : mq),
+    google: {{
+      accounts: {{
+        id: {{
+          initialize: (cfg) => initCalls.push(cfg),
+          renderButton: (target, opts) => renderCalls.push({{ target, opts }}),
+        }},
+      }},
+    }},
+  }};
+  return {{ initCalls, renderCalls, storage }};
+}}
+
+// 1. Regular desktop browser -> popup mode, zero wrapper elements
+const desk = setupEnv({{
+  ua: "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0.0.0",
+  standalone: false,
+  protocol: "https:",
+}});
+assert.equal(isIosStandalonePwa(), false);
+const deskSlot = makeEl("div");
+initGoogleSignIn({{ slot: deskSlot, clientId: "cid-1", onCredential: () => {{}} }});
+assert.equal(desk.initCalls.length, 1);
+assert.equal(desk.initCalls[0].ux_mode, undefined);
+assert.equal(typeof desk.initCalls[0].callback, "function");
+assert.equal(desk.renderCalls[0].target, deskSlot);
+
+// 2. iOS Safari regular tab -> popup mode (not standalone)
+const safariTab = setupEnv({{
+  ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+  standalone: false,
+  protocol: "https:",
+}});
+assert.equal(isIosStandalonePwa(), false);
+initGoogleSignIn({{ slot: makeEl("div"), clientId: "cid-2", onCredential: () => {{}} }});
+assert.equal(safariTab.initCalls[0].ux_mode, undefined);
+
+// 3. iOS Home Screen standalone PWA over HTTPS -> redirect mode + one-tap toggle to popup
+const iosPwa = setupEnv({{
+  ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+  standalone: true,
+  protocol: "https:",
+}});
+assert.equal(isIosStandalonePwa(), true);
+const pwaSlot = makeEl("div");
+initGoogleSignIn({{ slot: pwaSlot, clientId: "cid-3", onCredential: () => {{}} }});
+assert.equal(iosPwa.initCalls.length, 1);
+assert.equal(iosPwa.initCalls[0].ux_mode, "redirect");
+assert.equal(iosPwa.initCalls[0].login_uri, "https://health.example.test/api/auth/google/redirect");
+const stack = pwaSlot.children[0];
+assert.equal(stack.className, "tb-gsi-stack");
+const toggleBtn = stack.children[1];
+assert.equal(toggleBtn.dataset.tbGsiModeToggle, "redirect");
+
+// Clicking toggle switches to popup mode and persists choice in sessionStorage
+toggleBtn.click();
+assert.equal(iosPwa.initCalls.length, 2);
+assert.equal(iosPwa.initCalls[1].ux_mode, undefined);
+assert.equal(typeof iosPwa.initCalls[1].callback, "function");
+assert.equal(iosPwa.storage.get("tb_gsi_ux_mode"), "popup");
+"""
+    _run_node_module(script, "initGoogleSignIn iOS standalone redirect test")

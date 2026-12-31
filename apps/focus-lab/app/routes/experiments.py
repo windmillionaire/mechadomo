@@ -11,12 +11,14 @@ from app.analytics import build_analytics_bundle
 from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal_experiments, normalize_effort
 from app.routes.deps import (
     check_usage_limits,
+    fire_focus_push_mark_done,
     get_current_user,
     get_runtime,
     parse_extract_request,
     user_tz,
     validate_date,
 )
+from app.routes.reminders import resync_user_push_safe
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.tz import today_in_tz, today_iso_in_tz
 
@@ -254,6 +256,9 @@ def patch_experiment(
     updated = rt.db.update_experiment(user["id"], experiment_id, updates, today_date=today_dt)
     if not updated:
         raise HTTPException(status_code=404, detail="Experiment not found.")
+    if str(updated.get("status") or "") in {"shelved", "archived"}:
+        if rt.db.disable_reminders_for_target(user["id"], experiment_id) > 0:
+            resync_user_push_safe(request, user)
     return {"experiment": updated}
 
 
@@ -296,6 +301,8 @@ def delete_experiment(
     rt = get_runtime(request)
     if not rt.db.delete_experiment(user["id"], experiment_id):
         raise HTTPException(status_code=404, detail="Experiment not found.")
+    if rt.db.delete_reminders_for_target(user["id"], experiment_id) > 0:
+        resync_user_push_safe(request, user)
     return {"ok": True}
 
 
@@ -312,6 +319,8 @@ def put_experiment_checkin(
     saved = rt.db.upsert_experiment_checkin(user["id"], experiment_id, day, req.status, req.note)
     if not saved:
         raise HTTPException(status_code=404, detail="Experiment not found.")
+    if str(req.status or "").strip().lower() in {"done", "partial", "skipped"}:
+        fire_focus_push_mark_done(rt, user["email"], day, slot=experiment_id.strip().lower())
     return {"checkin": saved}
 
 

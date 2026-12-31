@@ -20,12 +20,24 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     corner-shape: squircle;
-    padding: 1.1rem 1.2rem;
+    padding: 1.05rem 1.2rem;
     box-shadow: none;
     display: flex;
     flex-direction: column;
-    gap: 0.7rem;
+    gap: 0.65rem;
     min-inline-size: 0;
+  }
+
+  :is(.card, .tb-card) > :is(.card-head, .card-header, .tb-card-head) {
+    margin-block-end: 0;
+  }
+
+  :is(.card-head, .card-header, .tb-card-head, .tb-dialog-head) p {
+    margin: 0.2rem 0 0;
+  }
+
+  :is(.card, .tb-card) > p {
+    margin-block: 0;
   }
 
   .card-well,
@@ -392,6 +404,25 @@
     flex-shrink: 0;
   }
 
+  /* Optical button-icon sizing: keep icons inside labeled text buttons proportionate
+     to button copy (even when size="sm" is paired with .btn-sm); icon-only .btn-icon
+     and .btn-chip-close keep their explicit pixel sizes. */
+  .btn:not(.btn-icon) tb-icon,
+  .btn:not(.btn-icon) .ui-icon {
+    inline-size: 1.15em;
+    block-size: 1.15em;
+    width: 1.15em;
+    height: 1.15em;
+  }
+
+  .btn:not(.btn-icon) tb-icon[name="robot"],
+  .btn:not(.btn-icon) .ui-icon.robot-icon {
+    inline-size: 1.3em;
+    block-size: 1.3em;
+    width: 1.3em;
+    height: 1.3em;
+  }
+
   .btn-icon {
     min-inline-size: max(30px, var(--target-size));
     min-block-size: max(30px, var(--target-size));
@@ -745,8 +776,9 @@
     padding-inline: 1rem;
     flex-shrink: 0;
     anchor-scope: --tb-tab;
-    --fade-size: 2.25rem;
+    --fade-size: 2rem;
     scroll-padding-inline: var(--fade-size);
+    transition: --tb-fade-s var(--dur-fast) ease, --tb-fade-e var(--dur-fast) ease;
   }
 
   .tabs-bar::-webkit-scrollbar,
@@ -754,29 +786,22 @@
     display: none;
   }
 
-  @supports (animation-timeline: scroll(self inline)) {
-    .tabs-bar,
-    .tb-tabs {
-      mask:
-        linear-gradient(black, black) no-clip subtract,
-        linear-gradient(to right, black, transparent) 0 0 / var(--tb-fade-s) 100% no-repeat no-clip,
-        linear-gradient(to right, transparent, black) 100% 0 / var(--tb-fade-e) 100% no-repeat no-clip;
-      animation: tb-fade-in-s linear both, tb-fade-out-e linear both;
-      animation-timeline: scroll(self inline);
-      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-    }
+  .tabs-bar[data-tb-fade-s="true"],
+  .tb-tabs[data-tb-fade-s="true"] {
+    --tb-fade-s: var(--fade-size);
   }
 
-  @keyframes tb-fade-in-s {
-    to {
-      --tb-fade-s: var(--fade-size);
-    }
+  .tabs-bar[data-tb-fade-e="true"],
+  .tb-tabs[data-tb-fade-e="true"] {
+    --tb-fade-e: var(--fade-size);
   }
 
-  @keyframes tb-fade-out-e {
-    from {
-      --tb-fade-e: var(--fade-size);
-    }
+  .tabs-bar:is([data-tb-fade-s="true"], [data-tb-fade-e="true"]),
+  .tb-tabs:is([data-tb-fade-s="true"], [data-tb-fade-e="true"]) {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--tb-fade-s) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--tb-fade-e) 100% no-repeat no-clip;
   }
 
   .tab-btn,
@@ -799,6 +824,14 @@
     white-space: nowrap;
     cursor: pointer;
     transition: color var(--dur-fast) ease;
+  }
+
+  .tab-btn:focus-visible,
+  .tabs-bar [role="tab"]:focus-visible,
+  .tb-tabs [role="tab"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: var(--radius-xs);
   }
 
   @media (hover: hover) {

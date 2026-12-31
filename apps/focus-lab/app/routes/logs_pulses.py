@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 from datetime import date, timedelta
 from typing import Any
 
@@ -17,13 +19,16 @@ from app.analytics import (
 )
 from app.catalog import EFFORTS, GOALS
 from app.db import VALID_MED_EVENTS
+from app.extractor import match_checkin_tags_locally
 from app.routes.deps import (
+    check_usage_limits,
     fire_focus_push_mark_done,
     get_current_user,
     get_runtime,
     user_tz,
     validate_date,
 )
+from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.tz import today_iso_in_tz, validate_tz
 
 router = APIRouter()
@@ -38,6 +43,11 @@ class DailyLogRequest(BaseModel):
     med_feel_tags: list[str] = Field(default_factory=list)
     context_tags: list[str] = Field(default_factory=list)
     note: str = ""
+
+
+class DailyCheckinRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1500)
+    local_date: str = ""
 
 
 class PulseMedEvent(BaseModel):
@@ -124,6 +134,7 @@ def get_dashboard(
     request: Request,
     today: str = Query(default=""),
     window_days: int = Query(default=30, ge=7, le=90),
+    med_id: str = Query(default=""),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     rt = get_runtime(request)
@@ -148,6 +159,7 @@ def get_dashboard(
     medications = rt.db.list_medications(uid)
     medication_changes = rt.db.list_medication_changes(uid)
     capture_stamps = rt.db.list_capture_stamps(uid)
+    reminders = rt.db.list_reminders(uid)
     facet_config = rt.db.get_facet_config(uid)
     dismissed_slugs = rt.db.list_dismissed_tag_suggestions(uid)
     tag_suggestions = suggest_tags_from_history(
@@ -167,6 +179,7 @@ def get_dashboard(
         medication_changes=medication_changes,
         facet_config=facet_config,
         tz_name=tz,
+        filter_med_id=med_id,
     )
 
     f_cfg = facet_config["facets"]
@@ -187,6 +200,7 @@ def get_dashboard(
         "medications": medications,
         "medication_changes": medication_changes,
         "capture_stamps": capture_stamps,
+        "reminders": reminders,
         "facet_config": facet_config,
         "analytics": analytics,
         "profile": {**profile, "effective_timezone": tz},
@@ -212,11 +226,173 @@ def put_daily_log(
     rt = get_runtime(request)
     tz = user_tz(rt, request, user["id"], user=user)
     day = validate_date(local_date, fallback=today_iso_in_tz(tz))
-    saved = rt.db.upsert_daily_log(user["id"], day, req.model_dump())
+    saved = rt.db.upsert_daily_log(user["id"], day, req.model_dump(exclude_unset=True))
     fire_focus_push_mark_done(rt, user["email"], day, slot="evening")
     if str(req.med_status or "").strip().lower() in {"taken", "half"}:
         fire_focus_push_mark_done(rt, user["email"], day, slot="morning")
     return {"daily_log": saved}
+
+
+@router.post("/api/daily-checkin")
+async def post_daily_checkin(
+    request: Request,
+    req: DailyCheckinRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Save today's freeform Daily Check-In and auto-match / create tags via fast AI extraction."""
+    rt = get_runtime(request)
+    uid = user["id"]
+    clean_text = str(req.text or "").strip()[:1500]
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Write a quick check-in note first.")
+
+    tz = user_tz(rt, request, uid, user=user)
+    day = validate_date(req.local_date, fallback=today_iso_in_tz(tz))
+
+    def _load_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        tags = rt.db.list_user_tags(uid)
+        rem_targets = {
+            str(r.get("target_id") or "")
+            for r in rt.db.list_reminders(uid, enabled_only=True)
+            if r.get("target_id")
+        }
+        unreminded = [
+            e
+            for e in rt.db.list_experiments(uid)
+            if e.get("status") == "playbook" and str(e.get("id") or "") not in rem_targets
+        ]
+        return tags, unreminded
+
+    active_tags, unreminded_habits = await asyncio.to_thread(_load_context)
+
+    used_ai = False
+    fallback_reason = ""
+    extracted: dict[str, Any] | None = None
+
+    auth_mode = rt.coach.auth_mode_for_role(user["role"])
+    try:
+        await asyncio.to_thread(check_usage_limits, rt, user, auth_mode)
+        extract_fn = rt.extractor.extract_checkin_tags
+        ext_kwargs: dict[str, Any] = {
+            "text": clean_text,
+            "existing_tags": active_tags,
+        }
+        if "habits" in inspect.signature(extract_fn).parameters:
+            ext_kwargs["habits"] = unreminded_habits
+        ai_res = await asyncio.to_thread(extract_fn, **ext_kwargs)
+        extracted = ai_res.get("extracted") or {}
+        used_ai = True
+    except HTTPException as exc:
+        fallback_reason = str(exc.detail or "AI budget limit reached")
+    except ExtractionError as exc:
+        fallback_reason = str(exc)
+    except Exception:
+        fallback_reason = "AI tag matching temporarily unavailable"
+
+    if not extracted:
+        extracted = match_checkin_tags_locally(
+            clean_text,
+            active_tags,
+            habits=unreminded_habits,
+        )
+
+    def _commit() -> dict[str, Any]:
+        created_tags: list[dict[str, Any]] = []
+        matched_slugs = list(extracted.get("matched_slugs") or [])
+        final_slugs: list[str] = []
+        seen: set[str] = set()
+        for slug in matched_slugs:
+            if slug and slug not in seen:
+                seen.add(slug)
+                final_slugs.append(slug)
+
+        if used_ai:
+            for item in (extracted.get("new_tags") or [])[:2]:
+                lbl = str(item.get("label") or "").strip()[:32]
+                cat = str(item.get("category") or "context").strip().lower()
+                if not lbl:
+                    continue
+                try:
+                    created = rt.db.add_user_tag(
+                        uid,
+                        label=lbl,
+                        category=cat,
+                        source="advisor",
+                    )
+                except ValueError:
+                    continue
+                created_tags.append(created)
+                c_slug = str(created.get("slug") or "")
+                if c_slug and c_slug not in seen:
+                    seen.add(c_slug)
+                    final_slugs.append(c_slug)
+
+        refreshed_tags = rt.db.list_user_tags(uid)
+        tag_by_slug = {str(t["slug"]): t for t in refreshed_tags}
+        feel_slugs = [
+            s for s in final_slugs if str((tag_by_slug.get(s) or {}).get("category") or "") == "feel"
+        ]
+        saved_log = rt.db.upsert_daily_log(
+            uid,
+            day,
+            {
+                "note": clean_text,
+                "context_tags": final_slugs,
+                "med_feel_tags": feel_slugs,
+            },
+        )
+        matched_tag_objs = [tag_by_slug[s] for s in final_slugs if s in tag_by_slug]
+
+        unreminded_by_id = {str(h["id"]): h for h in unreminded_habits}
+        existing_day_checkins = {
+            str(c["experiment_id"]): str(c.get("status") or "")
+            for c in rt.db.list_experiment_checkins(uid, since_date=day)
+            if str(c.get("local_date") or "")[:10] == day
+        }
+        completed_habits: list[dict[str, str]] = []
+        for hid in extracted.get("completed_habit_ids") or []:
+            h_obj = unreminded_by_id.get(str(hid))
+            if not h_obj:
+                continue
+            cur_st = existing_day_checkins.get(str(hid), "")
+            if cur_st in {"done", "skipped"}:
+                continue
+            if rt.db.upsert_experiment_checkin(uid, str(hid), day, "done", ""):
+                completed_habits.append({"id": str(hid), "title": str(h_obj.get("title") or "")})
+
+        summary_text = str(extracted.get("summary") or "").strip()
+        if not summary_text:
+            parts: list[str] = []
+            if created_tags:
+                parts.append(
+                    f"Matched {len(matched_tag_objs)} tag{'' if len(matched_tag_objs) == 1 else 's'} "
+                    f"({len(created_tags)} new)"
+                )
+            elif matched_tag_objs:
+                parts.append(
+                    f"Matched {len(matched_tag_objs)} tag{'' if len(matched_tag_objs) == 1 else 's'}"
+                )
+            if completed_habits:
+                parts.append(
+                    f"checked off {len(completed_habits)} habit{'' if len(completed_habits) == 1 else 's'}"
+                )
+            summary_text = f"{', '.join(parts)}." if parts else "Saved check-in note."
+
+        return {
+            "ok": True,
+            "daily_log": saved_log,
+            "matched_tags": matched_tag_objs,
+            "created_tags": created_tags,
+            "completed_habits": completed_habits,
+            "user_tags": refreshed_tags,
+            "used_ai": used_ai,
+            "fallback_reason": fallback_reason,
+            "summary": summary_text,
+        }
+
+    result = await asyncio.to_thread(_commit)
+    fire_focus_push_mark_done(rt, user["email"], day, slot="evening")
+    return result
 
 
 @router.get("/api/pulses")
@@ -403,7 +579,11 @@ def sync_offline(
                 if status == "clear":
                     rt.db.delete_experiment_checkin(uid, eid, day)
                 else:
-                    rt.db.upsert_experiment_checkin(uid, eid, day, status, str(p.get("note") or ""))
+                    saved_ci = rt.db.upsert_experiment_checkin(
+                        uid, eid, day, status, str(p.get("note") or "")
+                    )
+                    if saved_ci and status.strip().lower() in {"done", "partial", "skipped"}:
+                        fire_focus_push_mark_done(rt, user["email"], day, slot=eid.strip().lower())
             synced.append(item.client_id)
         except Exception as exc:
             errors.append({"client_id": item.client_id, "error": str(exc)})

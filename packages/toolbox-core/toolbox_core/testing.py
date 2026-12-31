@@ -1247,6 +1247,7 @@ _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
     "register_auth_routes": (
         "/api/public-config",
         "/api/auth/google",
+        "/api/auth/google/redirect",
         "/api/auth/dev",
         "/api/auth/logout",
         "/api/bootstrap",

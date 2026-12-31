@@ -37,11 +37,14 @@ from toolbox_core.agent_runner import (
     suppress_feedback_scope,
 )
 from toolbox_core.auth import (
+    GOOGLE_REDIRECT_AUTH_PATH,
     AuthError,
     TokenSigner,
     check_queue_owner,
     healthz_response,
     is_dev_bypass_allowed,
+    parse_google_redirect_credential,
+    render_auth_redirect_error_html,
     verify_google_id_token,
 )
 from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
@@ -652,26 +655,24 @@ def register_auth_routes(
     for pub_path in pub_paths:
         app.add_api_route(pub_path, public_config, methods=["GET"])
 
-    @app.post("/api/auth/google")
-    def auth_google(body: _GoogleAuthPayload, request: Request, response: Response) -> dict[str, Any]:
-        if auth_rate_limit is not None:
-            limit, window_sec = auth_rate_limit
-            client_ip = extract_client_ip(request)
-            allowed, retry_after = limiter.check_and_record(
-                f"auth_google:{client_ip}",
-                limit=int(limit),
-                window_sec=float(window_sec),
-            )
-            if not allowed:
-                raise HTTPException(
-                    status_code=429,
-                    detail="Too many sign-in attempts. Please try again shortly.",
-                    headers={"Retry-After": str(retry_after)},
-                )
-        try:
-            profile = verifier(body.credential, settings.google_oauth_client_id)
-        except AuthError as exc:
-            raise HTTPException(status_code=int(auth_error_status_code), detail=str(exc)) from exc
+    def _check_google_rate_limit(request: Request) -> int | None:
+        if auth_rate_limit is None:
+            return None
+        limit, window_sec = auth_rate_limit
+        client_ip = extract_client_ip(request)
+        allowed, retry_after = limiter.check_and_record(
+            f"auth_google:{client_ip}",
+            limit=int(limit),
+            window_sec=float(window_sec),
+        )
+        return None if allowed else int(retry_after)
+
+    def _complete_google_login(
+        credential: str,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
+        profile = verifier(credential, settings.google_oauth_client_id)
         email = str(profile["email"]).strip().lower()
         role = _role_for_email(settings, email)
         if not role:
@@ -692,7 +693,61 @@ def register_auth_routes(
         token = signer.sign_session(uid, email, role, name=session_name)
         signer.set_session_cookie(response, token, secure=settings.secure_cookies)
         touch_activity(settings.activity_file, data_dir=settings.data_dir)
+        return user
+
+    @app.post("/api/auth/google")
+    def auth_google(body: _GoogleAuthPayload, request: Request, response: Response) -> dict[str, Any]:
+        retry_after = _check_google_rate_limit(request)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many sign-in attempts. Please try again shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        try:
+            user = _complete_google_login(body.credential, request, response)
+        except AuthError as exc:
+            raise HTTPException(status_code=int(auth_error_status_code), detail=str(exc)) from exc
         return _build_login_payload(user, request)
+
+    @app.post(GOOGLE_REDIRECT_AUTH_PATH)
+    async def auth_google_redirect(request: Request) -> Response:
+        retry_after = _check_google_rate_limit(request)
+        if retry_after is not None:
+            return render_auth_redirect_error_html(
+                "Too many sign-in attempts. Please try again shortly.",
+                status_code=429,
+                retry_after=retry_after,
+            )
+        configured_origins = [
+            str(getattr(settings, attr, "") or "").strip()
+            for attr in ("origin", "app_origin", "health_origin", "public_origin")
+            if str(getattr(settings, attr, "") or "").strip()
+        ]
+        try:
+            credential = await parse_google_redirect_credential(
+                request,
+                allowed_origins=configured_origins,
+            )
+        except AuthError as exc:
+            return render_auth_redirect_error_html(str(exc), status_code=403)
+
+        redirect_resp = RedirectResponse(
+            url="/",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+        try:
+            _complete_google_login(credential, request, redirect_resp)
+        except AuthError as exc:
+            return render_auth_redirect_error_html(str(exc), status_code=int(auth_error_status_code))
+        except HTTPException as exc:
+            return render_auth_redirect_error_html(
+                str(exc.detail or "Sign-in failed."),
+                status_code=int(exc.status_code),
+            )
+        redirect_resp.delete_cookie("g_csrf_token", path="/")
+        return redirect_resp
 
     if include_dev_login:
 

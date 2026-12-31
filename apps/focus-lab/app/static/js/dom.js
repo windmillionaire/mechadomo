@@ -21,7 +21,7 @@ export function setBtnLabel(btn, text, { icon = "" } = {}) {
   const span = document.createElement("span");
   span.textContent = String(text);
   if (icon) {
-    btn.replaceChildren(tbIcon(icon, "sm"), span);
+    btn.replaceChildren(tbIcon(icon), span);
   } else {
     btn.replaceChildren(span);
   }

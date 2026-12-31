@@ -1394,3 +1394,126 @@ def test_register_shell_routes_head_order_generic_icons_etag_304_and_csp(tmp_pat
     sw = client.get("/sw.js")
     assert static_url("icon.svg") in sw.text
     assert static_url("icon-192.png") in sw.text
+
+
+def test_register_auth_routes_google_redirect_flow_and_csrf_guards(tmp_path: Path) -> None:
+    from toolbox_core.auth import AuthError, install_origin_csrf_middleware
+
+    cfg = _make_demo_settings(tmp_path, dev_bypass_email="")
+    signer = TokenSigner(cfg.app_secret_key, cookie_name="demo_session", salt="demo-redirect-v1")
+    current_user = make_current_user_dependency(cfg, signer, allow_implicit_dev_bypass=False)
+
+    def _verifier(cred: str, _cid: str) -> dict[str, str]:
+        if cred == "valid-admin":
+            return {"email": "admin@example.com", "name": "Admin"}
+        if cred == "valid-outsider":
+            return {"email": "outsider@example.com", "name": "Outsider"}
+        raise AuthError("Invalid token.")
+
+    app = FastAPI()
+    install_origin_csrf_middleware(app, get_allowed_origins=(cfg.origin,))
+    register_auth_routes(
+        app,
+        settings=cfg,
+        signer=signer,
+        get_current_user=current_user,
+        google_verifier=_verifier,
+        auth_rate_limit=(6, 60.0),
+    )
+
+    client = TestClient(app, base_url="http://127.0.0.1:8255")
+
+    # 1. Malicious third-party Origin is blocked even though route is exempt from generic middleware
+    bad_origin = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid-admin", "g_csrf_token": "tok-1"},
+        headers={
+            "Origin": "https://evil.example",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-1",
+        },
+        follow_redirects=False,
+    )
+    assert bad_origin.status_code == 403
+    assert "text/html" in bad_origin.headers["content-type"]
+
+    # 2. Missing or mismatched g_csrf_token double-submit cookie is rejected
+    missing_csrf = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid-admin", "g_csrf_token": "tok-2"},
+        headers={"Origin": "https://accounts.google.com", "Sec-Fetch-Site": "cross-site"},
+        follow_redirects=False,
+    )
+    assert missing_csrf.status_code == 403
+
+    mismatch_csrf = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid-admin", "g_csrf_token": "tok-body"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-cookie",
+        },
+        follow_redirects=False,
+    )
+    assert mismatch_csrf.status_code == 403
+
+    # 3. Valid token for non-allowlisted user renders clean 403 error card
+    outsider = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid-outsider", "g_csrf_token": "tok-3"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-3",
+        },
+        follow_redirects=False,
+    )
+    assert outsider.status_code == 403
+    assert "not on the allowlist" in outsider.text
+
+    # 4. Valid Google redirect POST sets session cookie and redirects 303 to /
+    ok = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid-admin", "g_csrf_token": "tok-ok"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-ok",
+        },
+        follow_redirects=False,
+    )
+    assert ok.status_code == 303
+    assert ok.headers["location"] == "/"
+    assert ok.cookies.get("demo_session")
+
+    boot = client.get("/api/bootstrap")
+    assert boot.status_code == 200
+    assert boot.json()["authenticated"] is True
+    assert boot.json()["user"]["email"] == "admin@example.com"
+
+    # 5. Rate limit applies to redirect endpoint too (6 requests allowed in window; 7th returns 429 HTML)
+    _sixth = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "bad", "g_csrf_token": "tok-6"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-6",
+        },
+        follow_redirects=False,
+    )
+    assert _sixth.status_code == 403
+    throttled = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid-admin", "g_csrf_token": "tok-7"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-7",
+        },
+        follow_redirects=False,
+    )
+    assert throttled.status_code == 429
+    assert int(throttled.headers.get("retry-after", "0")) >= 1
+    assert "text/html" in throttled.headers["content-type"]

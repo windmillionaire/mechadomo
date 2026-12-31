@@ -89,7 +89,9 @@ export function renderTrendChart(
   const expDoneSet = new Set(overlayExperiment?.done_dates || []);
   const expPartialSet = new Set(overlayExperiment?.partial_dates || []);
   const hasOverlay = Boolean(overlayExperiment && expDoneSet.size > 0);
-  const hasAnyDrops = series.some((pt) => Boolean(pt.has_crash || pt.has_wear_off));
+  const hasCrashDrops = series.some((pt) => Boolean(pt.has_crash));
+  const hasWearOffDrops = series.some((pt) => Boolean(pt.has_wear_off && !pt.has_crash));
+  const hasAnyDrops = hasCrashDrops || hasWearOffDrops;
 
   const dateToIdx = new Map();
   series.forEach((pt, idx) => dateToIdx.set(pt.date, idx));
@@ -108,8 +110,8 @@ export function renderTrendChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 560;
-  const height = hasMilestones ? (hasOverlay ? 232 : 220) : hasOverlay ? 214 : 200;
+  const width = 780;
+  const height = hasMilestones ? (hasOverlay ? 228 : 214) : hasOverlay ? 210 : 196;
   const padL = 52;
   const padR = 26;
   const padT = hasMilestones ? (hasAnyDrops ? 44 : 38) : hasAnyDrops ? 28 : 24;
@@ -612,7 +614,8 @@ export function renderTrendChart(
   if (mOn) legendItems.push(["swatch-mood", mLbl]);
   if (showEnergy && eOn) legendItems.push(["swatch-energy", eLbl]);
   legendItems.push(["swatch-med", "Med day"]);
-  if (hasAnyDrops) legendItems.push(["swatch-crash", "Crash / wear-off"]);
+  if (hasWearOffDrops) legendItems.push(["swatch-wearoff", "Wear-off"]);
+  if (hasCrashDrops) legendItems.push(["swatch-crash", "Crash"]);
   if (hasMilestones) legendItems.push(["swatch-pin", "Regimen change"]);
   if (hasOverlay) {
     const shortTitle =
@@ -670,12 +673,12 @@ export function renderPostDoseChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 560;
-  const height = 204;
+  const width = 780;
+  const height = 186;
   const padL = 52;
   const padR = 22;
-  const padT = 28;
-  const padB = 44;
+  const padT = 26;
+  const padB = 42;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
@@ -726,7 +729,8 @@ export function renderPostDoseChart(
   });
   svg.append(guideLine);
 
-  const hasAnyDrops = buckets.some((b) => (b.drop_count || 0) > 0);
+  const hasCrashDrops = buckets.some((b) => (b.crash_count || 0) > 0);
+  const hasWearOffDrops = buckets.some((b) => (b.wear_off_count || 0) > 0 && !(b.crash_count > 0));
 
   // X-axis bucket labels, entry counts, and crash/wear-off markers
   buckets.forEach((b, idx) => {
@@ -982,7 +986,8 @@ export function renderPostDoseChart(
   if (fOn) legendItems.push(["swatch-focus", fLbl]);
   if (mOn) legendItems.push(["swatch-mood", mLbl]);
   if (showEnergy && eOn) legendItems.push(["swatch-energy", eLbl]);
-  if (hasAnyDrops) legendItems.push(["swatch-crash", "Crash / wear-off"]);
+  if (hasWearOffDrops) legendItems.push(["swatch-wearoff", "Wear-off"]);
+  if (hasCrashDrops) legendItems.push(["swatch-crash", "Crash"]);
 
   for (const [cls, label] of legendItems) {
     const item = document.createElement("span");
@@ -1054,14 +1059,6 @@ function fmtHour12Label(hInt) {
   return `${h12}:00 ${ampm}`;
 }
 
-function extractDoseShortLabel(medName) {
-  const clean = String(medName || "").trim();
-  if (!clean) return "Dose";
-  const doseMatch = clean.match(/(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu))/i);
-  if (doseMatch) return doseMatch[1].replace(/\s+/g, "");
-  return clean.length > 10 ? clean.slice(0, 10) : clean;
-}
-
 /**
  * Renders the zero-schema waking-day Day-Arc SVG ribbon on the Log tab.
  * Strictly empirical: peak and wear-off zones render only when derived from
@@ -1078,6 +1075,7 @@ export function renderDayArcRibbon(
     avgHoursToDrop = null,
     facetLabels = null,
     medications = [],
+    hiddenSeries = null,
     selectedPulseId = "",
     selectedBackfillHour = null,
     onSelectPulse = null,
@@ -1085,13 +1083,16 @@ export function renderDayArcRibbon(
   } = {},
 ) {
   container.replaceChildren();
+  const hiddenSet = hiddenSeries instanceof Set ? hiddenSeries : new Set();
   const fLbl = facetLabels?.focus?.label || "Focus";
   const mLbl = facetLabels?.mood?.label || "Mood";
   const eLbl = facetLabels?.energy?.label || "Energy";
-  const fOn = facetLabels?.focus?.enabled !== false;
-  const mOn = facetLabels?.mood?.enabled !== false;
-  const eOn = facetLabels?.energy?.enabled !== false;
-  const plotEnergy = !fOn && !mOn && eOn;
+  const fEnabled = facetLabels?.focus?.enabled !== false;
+  const mEnabled = facetLabels?.mood?.enabled !== false;
+  const eEnabled = facetLabels?.energy?.enabled !== false;
+  const fOn = fEnabled && !hiddenSet.has("focus");
+  const mOn = mEnabled && !hiddenSet.has("mood");
+  const eOn = eEnabled && !hiddenSet.has("energy");
 
   const medById = new Map((medications || []).map((m) => [m.id, m]));
 
@@ -1108,17 +1109,24 @@ export function renderDayArcRibbon(
     const hasCrash =
       mevs.some((e) => e.event === "crash") || (Array.isArray(p.tags) && p.tags.includes("crash"));
     const hasWearOff = mevs.some((e) => e.event === "wearing_off");
-    plotted.push({ pulse: p, hour: hr, mevs, hasCrash, hasWearOff });
+    const tookEvs = mevs.filter((e) => e.event === "took_med");
+    plotted.push({
+      pulse: p,
+      hour: hr,
+      mevs,
+      hasCrash,
+      hasWearOff,
+      hasTookMed: tookEvs.length > 0,
+      tookMedNames: tookEvs.map((e) => e.med_name || "").filter(Boolean),
+    });
 
-    for (const ev of mevs) {
-      if (ev.event !== "took_med") continue;
+    for (const ev of tookEvs) {
       const medObj = ev.med_id ? medById.get(ev.med_id) : null;
       const isStim =
         String(ev.med_type || medObj?.med_type || "").toLowerCase() === "stimulant";
       rawDoseAnchors.push({
         hour: hr,
-        medName: ev.med_name || "",
-        shortDose: extractDoseShortLabel(ev.med_name || medObj?.dose || medObj?.name || ""),
+        medName: ev.med_name || (medObj ? `${medObj.name || ""} ${medObj.dose || ""}`.trim() : ""),
         isStim,
         pulseId: p.id,
       });
@@ -1127,20 +1135,21 @@ export function renderDayArcRibbon(
   plotted.sort((a, b) => a.hour - b.hour);
   rawDoseAnchors.sort((a, b) => a.hour - b.hour);
 
-  // Merge doses taken within 20 minutes into one clean vertical anchor
+  // Merge doses taken within 20 minutes into one clean anchor
   const doseAnchors = [];
   for (const da of rawDoseAnchors) {
     const last = doseAnchors[doseAnchors.length - 1];
     if (last && Math.abs(da.hour - last.hour) <= 0.34) {
       last.count += 1;
       last.isStim = last.isStim || da.isStim;
-      last.label = `${fmtCompactHour(last.hour)} · ${last.count} meds`;
+      if (da.medName) last.medNames.push(da.medName);
     } else {
       doseAnchors.push({
         hour: da.hour,
         count: 1,
         isStim: da.isStim,
-        label: `${fmtCompactHour(da.hour)} · ${da.shortDose}`,
+        pulseId: da.pulseId,
+        medNames: da.medName ? [da.medName] : [],
       });
     }
   }
@@ -1213,16 +1222,45 @@ export function renderDayArcRibbon(
     }
   }
 
-  const W = 680;
-  const H = 128;
-  const padL = 36;
+  const W = 720;
+  const H = 144;
+  const padL = 38;
   const padR = 16;
-  const padT = 24;
-  const padB = 26;
+  const padT = 26;
+  const padB = 30;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
+  const plotPadTop = 14;
+  const plotPadBot = 10;
+  const plotSpanH = innerH - plotPadTop - plotPadBot;
   const xFor = (hr) => padL + ((hr - startH) / Math.max(1, endH - startH)) * innerW;
-  const yFor = (val) => padT + innerH - ((val - 1) / 2) * innerH;
+  const yFor = (val) => padT + plotPadTop + plotSpanH - ((val - 1) / 2) * plotSpanH;
+
+  const placeLaneLabels = (items, minX, maxX, gap = 6) => {
+    const sorted = [...items].sort((a, b) => a.idealX - b.idealX);
+    let cursor = minX;
+    for (const item of sorted) {
+      const floorX = item.minLeft != null ? Math.max(minX, item.minLeft) : minX;
+      let left = Math.max(floorX, Math.min(maxX - item.w, item.idealX - item.w / 2));
+      if (left < cursor) left = cursor;
+      item.left = left;
+      cursor = left + item.w + gap;
+    }
+    if (sorted.length) {
+      const last = sorted[sorted.length - 1];
+      if (last.left + last.w > maxX) {
+        last.left = Math.max(minX, maxX - last.w);
+        for (let i = sorted.length - 2; i >= 0; i -= 1) {
+          const cur = sorted[i];
+          const next = sorted[i + 1];
+          if (cur.left + cur.w + gap > next.left) {
+            cur.left = Math.max(minX, next.left - gap - cur.w);
+          }
+        }
+      }
+    }
+    return sorted;
+  };
 
   const svg = el("svg", {
     viewBox: `0 0 ${W} ${H}`,
@@ -1232,6 +1270,7 @@ export function renderDayArcRibbon(
   });
 
   // Empirical Peak & Drop bands (strictly derived from user's own historical logs)
+  const bandLabelsToPlace = [];
   if (peakBand) {
     const px1 = xFor(peakBand.lo);
     const px2 = xFor(peakBand.hi);
@@ -1245,19 +1284,15 @@ export function renderDayArcRibbon(
         class: "arc-peak-band",
       }),
     );
-    if (px2 - px1 >= 44) {
-      svg.append(
-        el(
-          "text",
-          {
-            x: ((px1 + px2) / 2).toFixed(1),
-            y: padT - 7,
-            "text-anchor": "middle",
-            class: "arc-band-lbl arc-band-lbl-accent",
-          },
-          peakBand.label,
-        ),
-      );
+    if (px2 - px1 >= 28) {
+      const lblText = peakBand.label;
+      bandLabelsToPlace.push({
+        text: lblText,
+        w: Math.max(54, lblText.length * 5.7 + 8),
+        idealX: (px1 + px2) / 2,
+        minLeft: null,
+        cls: "arc-band-lbl arc-band-lbl-accent",
+      });
     }
   }
 
@@ -1274,19 +1309,15 @@ export function renderDayArcRibbon(
         class: "arc-drop-band",
       }),
     );
-    if (dx2 - dx1 >= 44) {
-      svg.append(
-        el(
-          "text",
-          {
-            x: ((dx1 + dx2) / 2).toFixed(1),
-            y: padT - 7,
-            "text-anchor": "middle",
-            class: "arc-band-lbl arc-band-lbl-warm",
-          },
-          dropBand.label,
-        ),
-      );
+    if (dx2 - dx1 >= 28) {
+      const lblText = dropBand.label;
+      bandLabelsToPlace.push({
+        text: lblText,
+        w: Math.max(66, lblText.length * 5.7 + 8),
+        idealX: (dx1 + dx2) / 2,
+        minLeft: null,
+        cls: "arc-band-lbl arc-band-lbl-warm",
+      });
     }
   }
 
@@ -1300,7 +1331,7 @@ export function renderDayArcRibbon(
         y1: y,
         x2: W - padR,
         y2: y,
-        class: lv === 1 ? "arc-baseline" : "arc-grid-line",
+        class: "arc-grid-line",
       }),
     );
     svg.append(
@@ -1316,6 +1347,15 @@ export function renderDayArcRibbon(
       ),
     );
   }
+  svg.append(
+    el("line", {
+      x1: padL,
+      y1: padT + innerH,
+      x2: W - padR,
+      y2: padT + innerH,
+      class: "arc-baseline",
+    }),
+  );
 
   // Clickable 1-hour backfill slots
   for (let h = startH; h < endH; h += 1) {
@@ -1351,47 +1391,78 @@ export function renderDayArcRibbon(
     svg.append(slot);
   }
 
+  // Compute NOW pill bounds first so overlapping 2-hour x-axis labels yield cleanly
+  let nowPillBounds = null;
+  let nowMarkerX = null;
+  if (isToday && nowHour != null && Number.isFinite(nowHour)) {
+    const clampedNow = Math.max(startH, Math.min(endH, nowHour));
+    nowMarkerX = xFor(clampedNow);
+    const pillW = 34;
+    const pillX = Math.max(padL, Math.min(W - padR - pillW, nowMarkerX - pillW / 2));
+    nowPillBounds = { x1: pillX, x2: pillX + pillW, w: pillW };
+  }
+
   // 2-hour x-axis ticks
   for (let h = startH; h <= endH; h += 2) {
     const x = xFor(h);
     const lbl = h === 0 || h === 24 ? "12a" : h === 12 ? "12p" : h < 12 ? `${h}a` : `${h - 12}p`;
     svg.append(el("line", { x1: x, y1: padT + innerH, x2: x, y2: padT + innerH + 4, class: "arc-baseline" }));
-    svg.append(el("text", { x, y: H - 7, "text-anchor": "middle", class: "arc-axis-text" }, lbl));
+    const hidesUnderNow =
+      nowPillBounds && x + 13 >= nowPillBounds.x1 - 2 && x - 13 <= nowPillBounds.x2 + 2;
+    if (!hidesUnderNow) {
+      svg.append(el("text", { x, y: H - 8, "text-anchor": "middle", class: "arc-axis-text" }, lbl));
+    }
   }
 
-  // Dose anchor pin(s)
-  for (const da of doseAnchors) {
-    const dx = xFor(da.hour);
-    svg.append(el("line", { x1: dx.toFixed(1), y1: padT - 4, x2: dx.toFixed(1), y2: padT + innerH, class: "arc-dose-line" }));
-    svg.append(el("circle", { cx: dx.toFixed(1), cy: padT + innerH, r: 4.5, class: "arc-dose-dot" }));
-    const clampedX = Math.max(padL + 34, Math.min(W - padR - 34, dx));
+  // Subtle vertical anchor hairline only for primary stimulant/anchor dose (details show in inspector below)
+  if (primaryDose) {
+    const dx = xFor(primaryDose.hour);
+    svg.append(
+      el("line", {
+        x1: dx.toFixed(1),
+        y1: padT,
+        x2: dx.toFixed(1),
+        y2: padT + innerH,
+        class: "arc-dose-line",
+      }),
+    );
+  }
+
+  // Top header lane: shaded band labels (Peak / Typical drop), collision-avoided
+  const placedBands = placeLaneLabels(bandLabelsToPlace, padL, W - padR, 8);
+  for (const b of placedBands) {
     svg.append(
       el(
         "text",
         {
-          x: clampedX.toFixed(1),
-          y: padT - 8,
+          x: (b.left + b.w / 2).toFixed(1),
+          y: padT - 9,
           "text-anchor": "middle",
-          class: "arc-band-lbl arc-band-lbl-accent",
+          class: b.cls,
         },
-        da.label,
+        b.text,
       ),
     );
   }
 
   // Live "NOW" vertical dashed marker when viewing today
-  if (isToday && nowHour != null && Number.isFinite(nowHour)) {
-    const clampedNow = Math.max(startH, Math.min(endH, nowHour));
-    const nx = xFor(clampedNow);
-    svg.append(el("line", { x1: nx.toFixed(1), y1: padT, x2: nx.toFixed(1), y2: padT + innerH, class: "arc-now-line" }));
-    const pillX = Math.max(padL, Math.min(W - padR - 32, nx - 16));
+  if (nowMarkerX != null && nowPillBounds) {
+    svg.append(
+      el("line", {
+        x1: nowMarkerX.toFixed(1),
+        y1: padT,
+        x2: nowMarkerX.toFixed(1),
+        y2: padT + innerH,
+        class: "arc-now-line",
+      }),
+    );
     svg.append(
       el("rect", {
-        x: pillX.toFixed(1),
-        y: padT + innerH + 2,
-        width: 32,
-        height: 13,
-        rx: 3,
+        x: nowPillBounds.x1.toFixed(1),
+        y: padT + innerH + 4,
+        width: nowPillBounds.w,
+        height: 15,
+        rx: 4,
         class: "arc-now-pill-bg",
       }),
     );
@@ -1399,8 +1470,8 @@ export function renderDayArcRibbon(
       el(
         "text",
         {
-          x: (pillX + 16).toFixed(1),
-          y: padT + innerH + 11.5,
+          x: (nowPillBounds.x1 + nowPillBounds.w / 2).toFixed(1),
+          y: padT + innerH + 14.5,
           "text-anchor": "middle",
           class: "arc-now-pill-text",
         },
@@ -1409,127 +1480,251 @@ export function renderDayArcRibbon(
     );
   }
 
-  // Hairline connecting paths for Focus, Mood (or Energy if both disabled)
-  if (fOn) {
-    const ratedFocus = plotted.filter((item) => item.pulse.focus != null);
-    if (ratedFocus.length >= 2) {
-      const d = ratedFocus
-        .map((item, i) => `${i === 0 ? "M" : "L"}${xFor(item.hour).toFixed(1)},${yFor(item.pulse.focus).toFixed(1)}`)
-        .join(" ");
-      svg.append(el("path", { d, class: "arc-path-focus" }));
+  // Compute clean vertical stagger per pulse when 2-3 dimensions share the same 1..3 score
+  const activeSeriesKeys = [];
+  if (fOn) activeSeriesKeys.push("focus");
+  if (mOn) activeSeriesKeys.push("mood");
+  if (eOn) activeSeriesKeys.push("energy");
+
+  for (const item of plotted) {
+    const p = item.pulse;
+    /** @type {Record<string, number>} */
+    const yByKey = {};
+    /** @type {Map<number, string[]>} */
+    const byScore = new Map();
+    for (const k of activeSeriesKeys) {
+      if (p[k] == null) continue;
+      const sc = Number(p[k]);
+      const arr = byScore.get(sc) || [];
+      arr.push(k);
+      byScore.set(sc, arr);
     }
-  }
-  if (mOn) {
-    const ratedMood = plotted.filter((item) => item.pulse.mood != null);
-    if (ratedMood.length >= 2) {
-      const d = ratedMood
-        .map((item, i) => `${i === 0 ? "M" : "L"}${xFor(item.hour).toFixed(1)},${(yFor(item.pulse.mood) + 3).toFixed(1)}`)
-        .join(" ");
-      svg.append(el("path", { d, class: "arc-path-mood" }));
+    for (const [sc, keys] of byScore.entries()) {
+      const base = yFor(sc);
+      if (keys.length === 1) {
+        yByKey[keys[0]] = base;
+      } else if (keys.length === 2) {
+        yByKey[keys[0]] = base - 4;
+        yByKey[keys[1]] = base + 4;
+      } else {
+        yByKey[keys[0]] = base - 5.5;
+        yByKey[keys[1]] = base;
+        yByKey[keys[2]] = base + 5.5;
+      }
     }
-  }
-  if (plotEnergy) {
-    const ratedEnergy = plotted.filter((item) => item.pulse.energy != null);
-    if (ratedEnergy.length >= 2) {
-      const d = ratedEnergy
-        .map((item, i) => `${i === 0 ? "M" : "L"}${xFor(item.hour).toFixed(1)},${yFor(item.pulse.energy).toFixed(1)}`)
-        .join(" ");
-      svg.append(el("path", { d, class: "arc-path-energy" }));
-    }
+    item.yByKey = yByKey;
   }
 
-  // Plotted pips + crash diamonds + touch-friendly hit circles
+  // Connecting paths for all enabled & visible dimensions (Focus, Mood, Energy)
+  const drawArcSeries = (key, cls) => {
+    const pts = plotted.filter((item) => item.yByKey?.[key] != null);
+    if (pts.length < 2) return;
+    const d = pts
+      .map((item, i) => `${i === 0 ? "M" : "L"}${xFor(item.hour).toFixed(1)},${item.yByKey[key].toFixed(1)}`)
+      .join(" ");
+    svg.append(el("path", { d, class: cls }));
+  };
+
+  if (eOn) drawArcSeries("energy", "arc-path-energy");
+  if (mOn) drawArcSeries("mood", "arc-path-mood");
+  if (fOn) drawArcSeries("focus", "arc-path-focus");
+
+  // Plotted pips + crash diamonds + bottom-rail med dots + touch-friendly hit circles
   let hasAnyDrops = false;
+  let hasCrashDrops = false;
+  let hasWearOffDrops = false;
   for (const item of plotted) {
     const p = item.pulse;
     const px = xFor(item.hour);
     const isSel = p.id === selectedPulseId;
-    const sameFM = fOn && mOn && p.focus != null && p.mood != null && p.focus === p.mood;
-    let anchorY = padT + innerH - 6;
+    let anchorY = null;
 
+    const markerYs = [];
+    const ratingClusters = new Map();
     if (item.hasCrash || item.hasWearOff) {
       hasAnyDrops = true;
-      const dy = padT + 8;
+      if (item.hasCrash) hasCrashDrops = true;
+      else hasWearOffDrops = true;
+      const dy = padT + 5;
       svg.append(
         el("polygon", {
-          points: diamondPoints(px, dy, isSel ? 5.2 : 4.2),
+          points: diamondPoints(px, dy, isSel ? 5.0 : 4.0),
           class: item.hasCrash ? "chart-crash-marker" : "chart-wearoff-marker",
         }),
       );
       anchorY = dy;
+      markerYs.push(dy);
     }
 
-    if (mOn && p.mood != null) {
-      const my = yFor(p.mood) + (sameFM ? 4 : 0);
+    if (eOn && item.yByKey?.energy != null) {
+      const ey = item.yByKey.energy;
+      svg.append(el("circle", { cx: px.toFixed(1), cy: ey.toFixed(1), r: isSel ? 5.5 : 4.5, class: "arc-dot-energy" }));
+      anchorY = ey;
+      markerYs.push(ey);
+      const sc = Number(p.energy);
+      const arr = ratingClusters.get(sc) || [];
+      arr.push(ey);
+      ratingClusters.set(sc, arr);
+    }
+    if (mOn && item.yByKey?.mood != null) {
+      const my = item.yByKey.mood;
       svg.append(el("circle", { cx: px.toFixed(1), cy: my.toFixed(1), r: isSel ? 5.5 : 4.5, class: "arc-dot-mood" }));
       anchorY = my;
+      markerYs.push(my);
+      const sc = Number(p.mood);
+      const arr = ratingClusters.get(sc) || [];
+      arr.push(my);
+      ratingClusters.set(sc, arr);
     }
-    if (fOn && p.focus != null) {
-      const fy = yFor(p.focus) - (sameFM ? 4 : 0);
+    if (fOn && item.yByKey?.focus != null) {
+      const fy = item.yByKey.focus;
       svg.append(el("circle", { cx: px.toFixed(1), cy: fy.toFixed(1), r: isSel ? 6 : 5, class: "arc-dot-focus" }));
       anchorY = fy;
-    } else if (plotEnergy && p.energy != null) {
-      const ey = yFor(p.energy);
-      svg.append(el("circle", { cx: px.toFixed(1), cy: ey.toFixed(1), r: isSel ? 6 : 5, class: "arc-dot-energy" }));
-      anchorY = ey;
+      markerYs.push(fy);
+      const sc = Number(p.focus);
+      const arr = ratingClusters.get(sc) || [];
+      arr.push(fy);
+      ratingClusters.set(sc, arr);
     }
 
-    if (isSel) {
+    if (item.hasTookMed) {
+      const medY = padT + innerH;
       svg.append(
         el("circle", {
           cx: px.toFixed(1),
-          cy: anchorY.toFixed(1),
-          r: 9.5,
-          class: "arc-pip-ring",
+          cy: medY.toFixed(1),
+          r: isSel ? 5.8 : 4.6,
+          class: "arc-dose-dot",
         }),
       );
+      if (anchorY == null) anchorY = medY;
+      markerYs.push(medY);
+    }
+
+    if (anchorY == null) anchorY = padT + innerH - 6;
+
+    if (isSel) {
+      if (markerYs.length >= 2) {
+        const minY = Math.min(...markerYs);
+        const maxY = Math.max(...markerYs);
+        if (maxY - minY > 20) {
+          svg.append(
+            el("line", {
+              x1: px.toFixed(1),
+              y1: (minY + 9).toFixed(1),
+              x2: px.toFixed(1),
+              y2: (maxY - 9).toFixed(1),
+              class: "arc-sel-connector",
+            }),
+          );
+        }
+      }
+      if (ratingClusters.size > 0) {
+        for (const ys of ratingClusters.values()) {
+          const loY = Math.min(...ys);
+          const hiY = Math.max(...ys);
+          if (hiY - loY > 2) {
+            const pad = 9;
+            svg.append(
+              el("rect", {
+                x: (px - pad).toFixed(1),
+                y: (loY - pad).toFixed(1),
+                width: (pad * 2).toFixed(1),
+                height: (hiY - loY + pad * 2).toFixed(1),
+                rx: pad,
+                class: "arc-pip-ring",
+              }),
+            );
+          } else {
+            svg.append(
+              el("circle", {
+                cx: px.toFixed(1),
+                cy: loY.toFixed(1),
+                r: 9.5,
+                class: "arc-pip-ring",
+              }),
+            );
+          }
+        }
+      }
+      if (item.hasTookMed) {
+        svg.append(
+          el("circle", {
+            cx: px.toFixed(1),
+            cy: (padT + innerH).toFixed(1),
+            r: 8.8,
+            class: "arc-pip-ring",
+          }),
+        );
+      } else if (ratingClusters.size === 0) {
+        svg.append(
+          el("circle", {
+            cx: px.toFixed(1),
+            cy: anchorY.toFixed(1),
+            r: 9.5,
+            class: "arc-pip-ring",
+          }),
+        );
+      }
     }
 
     const parts = [fmtCompactHour(item.hour)];
+    if (item.hasTookMed) {
+      parts.push(item.tookMedNames.length ? `Took ${item.tookMedNames.join(" + ")}` : "Med taken");
+    }
     if (fOn && p.focus != null) parts.push(`${fLbl} ${p.focus}`);
     if (mOn && p.mood != null) parts.push(`${mLbl} ${p.mood}`);
-    if (plotEnergy && p.energy != null) parts.push(`${eLbl} ${p.energy}`);
+    if (eOn && p.energy != null) parts.push(`${eLbl} ${p.energy}`);
     if (item.hasCrash) parts.push("Crash");
     else if (item.hasWearOff) parts.push("Wearing off");
 
-    const hit = el("circle", {
-      cx: px.toFixed(1),
-      cy: anchorY.toFixed(1),
-      r: 15,
-      class: "arc-pip-hit",
-      tabindex: "0",
-      role: "button",
-      "aria-pressed": String(isSel),
-      "aria-label": `Inspect entry at ${parts.join(", ")}`,
-    });
-    const activatePip = (ev) => {
-      ev.stopPropagation();
-      if (typeof onSelectPulse === "function") onSelectPulse(p.id);
+    const addHitTarget = (cy) => {
+      const hit = el("circle", {
+        cx: px.toFixed(1),
+        cy: cy.toFixed(1),
+        r: 15,
+        class: "arc-pip-hit",
+        tabindex: "0",
+        role: "button",
+        "aria-pressed": String(isSel),
+        "aria-label": `Inspect entry at ${parts.join(", ")}`,
+      });
+      const activatePip = (ev) => {
+        ev.stopPropagation();
+        if (typeof onSelectPulse === "function") onSelectPulse(p.id);
+      };
+      hit.addEventListener("click", activatePip);
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          activatePip(ev);
+        } else if (ev.key === " ") {
+          ev.preventDefault();
+        }
+      });
+      hit.addEventListener("keyup", (ev) => {
+        if (ev.key === " ") activatePip(ev);
+      });
+      svg.append(hit);
     };
-    hit.addEventListener("click", activatePip);
-    hit.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        activatePip(ev);
-      } else if (ev.key === " ") {
-        ev.preventDefault();
-      }
-    });
-    hit.addEventListener("keyup", (ev) => {
-      if (ev.key === " ") activatePip(ev);
-    });
-    svg.append(hit);
+
+    addHitTarget(anchorY);
+    if (item.hasTookMed && Math.abs(anchorY - (padT + innerH)) > 14) {
+      addHitTarget(padT + innerH);
+    }
   }
 
   container.append(svg);
 
   return {
-    hasDose: Boolean(primaryDose),
+    hasDose: doseAnchors.length > 0,
     primaryDoseHour: primaryDose ? primaryDose.hour : null,
     peakBand,
     dropBand,
     hasAnyDrops,
-    plotEnergy,
+    hasCrashDrops,
+    hasWearOffDrops,
+    plotEnergy: eOn,
     startH,
     endH,
     plottedCount: plotted.length,
@@ -1570,7 +1765,7 @@ export function renderClinicalSmallMultiples(
   const fOn = facetLabels?.focus?.enabled !== false;
   const mOn = facetLabels?.mood?.enabled !== false;
   const eOn = facetLabels?.energy?.enabled !== false;
-  const plotEnergy = !fOn && !mOn && eOn;
+  const plotEnergy = eOn;
 
   const medRails = (Array.isArray(byMedication) ? byMedication : []).slice(0, 4).map((bm, idx) => ({
     kind: /** @type {"med"} */ ("med"),
@@ -1601,7 +1796,7 @@ export function renderClinicalSmallMultiples(
   }
 
   const W = 740;
-  const padL = 104;
+  const padL = 116;
   const padR = 14;
   const innerW = W - padL - padR;
   const yTop = 20;
@@ -1624,9 +1819,7 @@ export function renderClinicalSmallMultiples(
   });
 
   // Top rating panel label & horizontal guides
-  const topTitle = plotEnergy
-    ? eLbl
-    : [fOn ? fLbl : "", mOn ? mLbl : ""].filter(Boolean).join(" / ");
+  const topTitle = [fOn ? fLbl : "", mOn ? mLbl : "", plotEnergy ? eLbl : ""].filter(Boolean).join(" / ");
   svg.append(el("text", { x: 4, y: 38, class: "sm-lbl" }, topTitle || "Ratings"));
   svg.append(el("text", { x: 4, y: 51, class: "sm-axis" }, "(1–3 scale)"));
   for (const lv of [1, 2, 3]) {
@@ -1838,13 +2031,15 @@ export function renderClinicalSmallMultiples(
 export function renderCompactPostDoseChart(container, curveData, { facetLabels = null } = {}) {
   container.replaceChildren();
   const buckets = Array.isArray(curveData?.buckets) ? curveData.buckets : [];
-  const hasAny = buckets.some((b) => b.focus != null || b.mood != null || b.drop_count > 0);
+  const hasAny = buckets.some(
+    (b) => b.focus != null || b.mood != null || b.energy != null || b.drop_count > 0,
+  );
   if (!hasAny) return false;
 
   const fOn = facetLabels?.focus?.enabled !== false;
   const mOn = facetLabels?.mood?.enabled !== false;
   const eOn = facetLabels?.energy?.enabled !== false;
-  const plotEnergy = !fOn && !mOn && eOn;
+  const plotEnergy = eOn;
 
   const W = 340;
   const H = 116;

@@ -60,6 +60,23 @@ async function bootstrap() {
   });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      const msg = event?.data || {};
+      if (msg.type === "OPEN_URL" && typeof msg.url === "string") {
+        try {
+          const target = new URL(msg.url, window.location.origin);
+          if (target.origin === window.location.origin && target.hash) {
+            if (window.location.hash !== target.hash) {
+              window.location.hash = target.hash;
+            } else if (state.user) {
+              void applyUrlHash({ resetDefaults: true });
+            }
+          }
+        } catch {
+          // ignore malformed SW url
+        }
+      }
+    });
   }
   try {
     const pub = await api("/api/public-config", { allowUnauth: true });

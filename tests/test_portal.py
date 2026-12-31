@@ -2372,3 +2372,68 @@ console.log("SW_SHARE_TARGET_OK");
     assert "SW_SHARE_TARGET_OK" in node_res.stdout
 
 
+def test_portal_google_redirect_callback_and_csrf_guards(tmp_path: Path) -> None:
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+
+    # Disallowed third-party Origin rejected
+    bad_origin = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid:super@example.com", "g_csrf_token": "tok-1"},
+        headers={
+            "Origin": "https://evil.example",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-1",
+        },
+        follow_redirects=False,
+    )
+    assert bad_origin.status_code == 403
+
+    # Missing g_csrf_token cookie rejected
+    no_cookie = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid:super@example.com", "g_csrf_token": "tok-2"},
+        headers={"Origin": "https://accounts.google.com", "Sec-Fetch-Site": "cross-site"},
+        follow_redirects=False,
+    )
+    assert no_cookie.status_code == 403
+
+    # Unauthorized account rejected with HTML error page
+    outsider = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid:stranger@example.com", "g_csrf_token": "tok-3"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-3",
+        },
+        follow_redirects=False,
+    )
+    assert outsider.status_code == 403
+    assert "not on the allowlist" in outsider.text
+
+    # Valid Google redirect POST sets portal session cookie and redirects 303 to /
+    ok = client.post(
+        "/api/auth/google/redirect",
+        data={"credential": "valid:super@example.com", "g_csrf_token": "tok-ok"},
+        headers={
+            "Origin": "https://accounts.google.com",
+            "Sec-Fetch-Site": "cross-site",
+            "Cookie": "g_csrf_token=tok-ok",
+        },
+        follow_redirects=False,
+    )
+    assert ok.status_code == 303
+    assert ok.headers["location"] == "/"
+
+    me = client.get("/api/me")
+    assert me.status_code == 200
+    assert me.json()["user"]["email"] == "super@example.com"
+
+

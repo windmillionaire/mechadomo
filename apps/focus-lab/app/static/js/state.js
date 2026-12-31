@@ -15,6 +15,8 @@ export const state = {
   suitePrefs: null,
   activeTab: "log",
   windowDays: 30,
+  patternsMedId: "",
+  pendingOpenCheckin: false,
   selectedDate: localDateIso(),
   dashboard: null,
   facetConfig: defaultFacetConfig(),
@@ -24,9 +26,11 @@ export const state = {
   hasHiddenDefaults: false,
   medications: [],
   medicationChanges: [],
+  reminders: [],
   healthDoseDiffs: [],
   selectedArcPulseId: "",
   selectedArcBackfillHour: null,
+  arcHiddenSeries: new Set(),
   activeMilestoneId: "",
   titrationSpan: 14,
   doctorReturnTab: "patterns",
@@ -37,11 +41,15 @@ export const state = {
     focus: null,
     mood: null,
     energy: null,
-    med_event: "",
-    med_events: {},
-    tags: [],
     noteOpen: false,
     customTimeOpen: false,
+  },
+  dailyCheckin: {
+    date: "",
+    note: "",
+    tags: [],
+    pickerOpen: false,
+    busy: false,
   },
   editPulseId: "",
   editPulseOriginal: null,
@@ -58,6 +66,14 @@ export const state = {
   editExpId: "",
   createAsHabit: false,
   renameTagSlug: "",
+  reminderDraft: {
+    id: "",
+    targetType: "custom",
+    targetId: "",
+    targetLabel: "",
+    url: "/#tab=habits",
+    daysOfWeek: [],
+  },
   labGoal: "all",
   labEffort: "low_medium",
   labExcluded: [],
@@ -76,7 +92,7 @@ export const state = {
   offlineMode: false,
   pendingCount: 0,
   pendingOfflineActions: [],
-  showEnergySeries: false,
+  showEnergySeries: true,
   overlayExperimentId: "",
   showAllActivities: false,
   showAllSignals: false,
@@ -110,6 +126,7 @@ export const state = {
 export const refs = {
   advisorPaneCtl: null,
   advisorResizerCtl: null,
+  settingsCtl: null,
   shortcutsCtl: null,
   googleSignInCtl: null,
   composerCtl: null,
@@ -129,14 +146,16 @@ export const actions = {
   queueOwnerHeaders: (owner = state.user?.id || "") => ({ "X-Toolbox-Queue-Owner": owner }),
   loadDashboard: async () => {},
   switchTab: () => {},
+  updateTabBadges: () => {},
   dealLabCards: async () => {},
   loadFullCatalog: async () => {},
   loadDoctorSummary: async () => {},
   renderLogTab: () => {},
-  renderPulseTagsRow: () => {},
   renderPulseMedControls: () => {},
   syncPulseFormUi: () => {},
-  renderActiveExperiments: () => {},
+  quickLogMedEvent: async () => {},
+  openDailyCheckinDialog: () => {},
+  renderDailyCheckinButton: () => {},
   renderLabActiveExperiments: () => {},
   renderExperimentsList: () => {},
   renderRotateReady: () => {},
@@ -159,6 +178,8 @@ export const actions = {
   openVerdictDialog: () => {},
   openAddMedDialog: () => {},
   openEditMedDialog: () => {},
+  openReminderDialog: () => {},
+  openSettingsModal: () => {},
   setAdvisorOpenSafe: () => {},
   loadAdvisorThreads: async () => {},
   openAdvisorWithPrompt: () => {},
@@ -240,19 +261,14 @@ export function applyFacetConfigToDom() {
     }
   }
 
-  const medFieldset = $("pulse-med-fieldset");
-  if (medFieldset) medFieldset.hidden = !shouldShowMedsOnLog();
+  const medsCard = $("meds-card");
+  if (medsCard) medsCard.hidden = !shouldShowMedsOnLog();
 
   const medChip = $("advisor-chip-meds");
   if (medChip) medChip.hidden = !hasAnyMedActivity();
 
-  const fSpec = facetSpec("focus");
   const mSpec = facetSpec("mood");
   const eSpec = facetSpec("energy");
-  const lowF = $("tfilter-low-focus");
-  if (lowF) lowF.textContent = `${fSpec.options["1"]} ${fSpec.label}`;
-  const lowM = $("tfilter-low-mood");
-  if (lowM) lowM.textContent = `${mSpec.options["1"]} ${mSpec.label}`;
   const mwHead = $("mood-watch-heading");
   if (mwHead) mwHead.textContent = `${mSpec.label} trend (14 days)`;
   const energyToggle = $("chart-energy-toggle");

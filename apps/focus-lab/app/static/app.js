@@ -37,13 +37,18 @@ import {
   openEditExperimentDialog,
   openEditMedDialog,
   openEditPulseDialog,
+  openReminderDialog,
   openVerdictDialog,
   wireModalEvents,
 } from "./js/modals/dialogs.js";
-import { flushOfflineQueue, offlineQueue, updateOfflineBadge } from "./js/offline.js";
+import {
+  buildPendingCheckinMap,
+  flushOfflineQueue,
+  offlineQueue,
+  updateOfflineBadge,
+} from "./js/offline.js";
 import {
   actions,
-  activeMedications,
   applyFacetConfigToDom,
   refs,
   state,
@@ -60,10 +65,10 @@ import {
 import {
   cancelArcBackfill,
   openBackfillForHour,
-  renderActiveExperiments,
+  openDailyCheckinDialog,
+  quickLogMedEvent,
+  renderDailyCheckinButton,
   renderLogTab,
-  renderPulseTagsRow,
-  renderQuickPresetsBar,
   setPulseNoteOpen,
   syncPulseFormUi,
   toggleExperimentCheckin,
@@ -74,7 +79,6 @@ import {
   drillDownTimelineFromPatterns,
   hasActiveTimelineFilters,
   jumpToDateOnLog,
-  populateTimelineFilterOptions,
   renderDayArc,
   renderTodayMoments,
   wireLogTimelineEvents,
@@ -159,6 +163,10 @@ function restoreInitialViewPrefs() {
   if (hash.tab && ALL_PANELS.includes(hash.tab)) {
     state.activeTab = hash.tab;
   }
+  if (hash.checkin === "1") {
+    state.activeTab = "log";
+    state.pendingOpenCheckin = true;
+  }
 }
 
 function applyFromHash() {
@@ -171,9 +179,18 @@ function applyFromHash() {
     try { localStorage.setItem("focus.windowDays", String(nextDays)); } catch { /* ignore */ }
     daysChanged = true;
   }
-  const nextTab = hash.tab && ALL_PANELS.includes(hash.tab) ? hash.tab : "log";
+  const wantsCheckin = hash.checkin === "1";
+  const nextTab = wantsCheckin ? "log" : hash.tab && ALL_PANELS.includes(hash.tab) ? hash.tab : "log";
   if (nextTab !== state.activeTab) {
     switchTab(nextTab, "", { syncHash: false });
+  }
+  if (wantsCheckin) {
+    if (state.dashboard && !daysChanged) {
+      syncViewHash({ replace: true });
+      openDailyCheckinDialog();
+    } else {
+      state.pendingOpenCheckin = true;
+    }
   }
   if (daysChanged && state.user) {
     loadDashboard();
@@ -184,11 +201,26 @@ function applyFromHash() {
 
 function updateTabBadges() {
   const exps = state.dashboard?.analytics?.experiments || [];
-  const reviewCount = exps.filter((e) => e.ready_for_verdict || e.rotate_ready).length;
+  const todayIso = localDateIso();
+  const pendingCheckins = buildPendingCheckinMap();
+  let expAttentionCount = 0;
+  for (const e of exps) {
+    const needsReview = Boolean(e.ready_for_verdict || e.rotate_ready);
+    let needsTodayCheckin = false;
+    if (e.status === "active") {
+      const queued = pendingCheckins.get(`${e.id}:${todayIso}`);
+      const effectiveStatus =
+        queued !== undefined ? (queued === "clear" ? "" : queued) : e.today_status;
+      needsTodayCheckin = !effectiveStatus;
+    }
+    if (needsReview || needsTodayCheckin) {
+      expAttentionCount += 1;
+    }
+  }
   const revEl = $("badge-review");
   if (revEl) {
-    setCountPill(revEl, reviewCount);
-    revEl.hidden = reviewCount === 0;
+    setCountPill(revEl, expAttentionCount);
+    revEl.hidden = expAttentionCount === 0;
   }
 
   const sugCount = state.tagSuggestions.length;
@@ -214,7 +246,7 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
     if (selected) {
-      scrollIntoViewSafe(tab, { block: "nearest", inline: "center" });
+      scrollIntoViewSafe(tab, { block: "nearest", inline: "nearest" });
     }
   }
   swapPanel(/** @type {HTMLElement | null} */ (document.querySelector(".workspace-main")), () => {
@@ -253,9 +285,12 @@ function openDoctorFrom(sourceTab = "patterns") {
 
 async function loadDashboard() {
   const d = state.selectedDate;
+  const medParam = state.patternsMedId
+    ? `&med_id=${encodeURIComponent(state.patternsMedId)}`
+    : "";
   try {
     const data = await apiJson(
-      `/api/dashboard?today=${encodeURIComponent(d)}&window_days=${state.windowDays}`,
+      `/api/dashboard?today=${encodeURIComponent(d)}&window_days=${state.windowDays}${medParam}`,
     );
     state.dashboard = data;
     state.offlineMode = false;
@@ -267,10 +302,12 @@ async function loadDashboard() {
     state.medications = Array.isArray(data.medications) ? data.medications : [];
     state.medicationChanges = Array.isArray(data.medication_changes) ? data.medication_changes : [];
     state.captureStamps = Array.isArray(data.capture_stamps) ? data.capture_stamps : [];
-
-    const activeIds = new Set(activeMedications().map((m) => m.id));
-    for (const key of Object.keys(state.pulseDraft.med_events || {})) {
-      if (!activeIds.has(key)) delete state.pulseDraft.med_events[key];
+    state.reminders = Array.isArray(data.reminders) ? data.reminders : [];
+    if (
+      state.patternsMedId &&
+      !state.medications.some((m) => m.id === state.patternsMedId)
+    ) {
+      state.patternsMedId = "";
     }
 
     await updateOfflineBadge();
@@ -285,10 +322,7 @@ async function loadDashboard() {
           () => {
             updateTabBadges();
             applyFacetConfigToDom();
-            renderQuickPresetsBar();
-            renderPulseTagsRow();
             renderPulseMedControls();
-            populateTimelineFilterOptions();
             if (hasActiveTimelineFilters()) {
               state.timelineRangePulses = null;
             }
@@ -311,6 +345,12 @@ async function loadDashboard() {
       },
       { label: "focus:dashboard" },
     );
+    if (state.pendingOpenCheckin) {
+      state.pendingOpenCheckin = false;
+      if (state.activeTab !== "log") switchTab("log", "", { syncHash: false });
+      syncViewHash({ replace: true });
+      openDailyCheckinDialog();
+    }
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
       showAuthGate("Session expired. Sign in again to continue.");
@@ -331,14 +371,16 @@ function registerActions() {
     queueOwnerHeaders,
     loadDashboard,
     switchTab,
+    updateTabBadges,
     dealLabCards,
     loadFullCatalog,
     loadDoctorSummary,
     renderLogTab,
-    renderPulseTagsRow,
     renderPulseMedControls,
     syncPulseFormUi,
-    renderActiveExperiments,
+    quickLogMedEvent,
+    openDailyCheckinDialog,
+    renderDailyCheckinButton,
     renderLabActiveExperiments,
     renderExperimentsList,
     renderRotateReady,
@@ -361,6 +403,8 @@ function registerActions() {
     openVerdictDialog,
     openAddMedDialog,
     openEditMedDialog,
+    openReminderDialog,
+    openSettingsModal: (opts) => refs.settingsCtl?.open(opts),
     setAdvisorOpenSafe,
     loadAdvisorThreads,
     openAdvisorWithPrompt,
@@ -381,7 +425,7 @@ function wireEvents() {
   wireSetupEvents();
   wireModalEvents();
   wireAuthEvents();
-  initSettingsModal({
+  refs.settingsCtl = initSettingsModal({
     appShell: $("app-shell"),
     onSuiteSaved: (suitePrefs) => {
       state.suitePrefs = suitePrefs || null;

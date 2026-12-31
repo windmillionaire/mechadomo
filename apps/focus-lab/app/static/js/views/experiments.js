@@ -1,4 +1,4 @@
-import { makeUiIcon } from "toolbox-ui";
+import { makeUiIcon, scrollIntoViewSafe } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, confirmAction, setBtnLabel, showToast } from "../dom.js";
 import {
@@ -9,6 +9,8 @@ import {
   experimentStatusLabel,
   fmtDelta,
   fmtScore,
+  formatClock,
+  formatReminderSchedule,
   localDateIso,
   prettyShortDate,
   titleCaseLabel,
@@ -51,16 +53,41 @@ export function renderLabActiveExperiments() {
     const hasAnyQueued = (exp.recent_dates || []).some((d) =>
       pendingCheckinByKey.has(`${exp.id}:${d.date}`),
     );
+    const needsCheckin = !effectiveStatus;
+    const needsAction = needsCheckin || Boolean(exp.ready_for_verdict);
+    const linkedRem = (state.reminders || []).find((r) => r.target_id === exp.id) || null;
 
     const card = document.createElement("article");
-    card.className = "exp-active-card";
+    card.className = needsAction ? "exp-active-card is-needs-action" : "exp-active-card";
 
     const cardHead = document.createElement("div");
     cardHead.className = "exp-card-head";
 
+    const titleRow = document.createElement("div");
+    titleRow.className = "exp-title-row";
+
     const title = document.createElement("h2");
     title.className = "exp-title";
     title.textContent = exp.title;
+    titleRow.append(title);
+
+    if (exp.ready_for_verdict) {
+      const bReview = document.createElement("span");
+      bReview.className = "badge badge-warn";
+      bReview.textContent = "Ready to review";
+      titleRow.append(bReview);
+    } else if (needsCheckin) {
+      const bCheckin = document.createElement("span");
+      bCheckin.className = "badge badge-warn";
+      bCheckin.textContent = "Check in today";
+      titleRow.append(bCheckin);
+    }
+    if (hasAnyQueued) {
+      const bq = document.createElement("span");
+      bq.className = "badge badge-warn";
+      bq.textContent = "Queued Offline";
+      titleRow.append(bq);
+    }
 
     const meta = document.createElement("div");
     meta.className = "exp-meta-row";
@@ -71,20 +98,37 @@ export function renderLabActiveExperiments() {
     b2.className = "badge";
     b2.textContent = effortDisplay(exp.effort || exp.lift);
     meta.append(b1, b2);
-    if (exp.ready_for_verdict) {
-      const b4 = document.createElement("span");
-      b4.className = "badge badge-warn";
-      b4.textContent = "Ready to Review";
-      meta.append(b4);
-    }
-    if (hasAnyQueued) {
-      const bq = document.createElement("span");
-      bq.className = "badge badge-warn";
-      bq.textContent = "Queued Offline";
-      meta.append(bq);
-    }
 
-    cardHead.append(title, meta);
+    const remBtn = document.createElement("button");
+    remBtn.type = "button";
+    if (linkedRem) {
+      remBtn.className = linkedRem.enabled
+        ? "btn btn-reminder-active btn-sm exp-bell-btn"
+        : "btn btn-ghost btn-sm exp-bell-btn";
+      const lbl = linkedRem.enabled
+        ? formatReminderSchedule(linkedRem, { compact: true })
+        : `${formatClock(linkedRem.time_hhmm)} (paused)`;
+      setBtnLabel(remBtn, lbl, { icon: "bell" });
+      remBtn.title = `Edit reminder for ${exp.title}`;
+    } else {
+      remBtn.className = "btn-icon btn-icon-ghost exp-bell-icon-btn";
+      remBtn.setAttribute("aria-label", `Set reminder for ${exp.title}`);
+      remBtn.title = `Set reminder for ${exp.title}`;
+      remBtn.append(makeUiIcon("bell"));
+    }
+    remBtn.addEventListener("click", () =>
+      actions.openReminderDialog({
+        targetType: "experiment",
+        targetId: exp.id,
+        title: exp.title,
+        body: exp.rule_text || "",
+        url: "/#tab=lab",
+        existingReminder: linkedRem,
+      }),
+    );
+    meta.append(remBtn);
+
+    cardHead.append(titleRow, meta);
 
     const rule = document.createElement("p");
     rule.className = "exp-rule";
@@ -143,9 +187,9 @@ export function renderLabActiveExperiments() {
     const partialBtn = document.createElement("button");
     partialBtn.type = "button";
     partialBtn.className =
-      effectiveStatus === "partial" ? "btn btn-warn-active btn-sm" : "btn btn-secondary btn-sm";
+      effectiveStatus === "partial" ? "btn btn-partial-active btn-sm" : "btn btn-secondary btn-sm";
     partialBtn.setAttribute("aria-pressed", String(effectiveStatus === "partial"));
-    setBtnLabel(partialBtn, effectiveStatus === "partial" ? "Partial (done)" : "Partial");
+    setBtnLabel(partialBtn, "Partial", { icon: effectiveStatus === "partial" ? "check" : "" });
     partialBtn.addEventListener("click", () =>
       actions.toggleExperimentCheckin(
         exp.id,
@@ -173,7 +217,7 @@ export function renderLabActiveExperiments() {
     if (exp.ready_for_verdict) {
       const verdictBtn = document.createElement("button");
       verdictBtn.type = "button";
-      verdictBtn.className = "btn btn-primary btn-sm";
+      verdictBtn.className = "btn btn-warm btn-sm";
       setBtnLabel(verdictBtn, "Review");
       verdictBtn.addEventListener("click", () => actions.openVerdictDialog(exp));
       pair.append(verdictBtn);
@@ -286,23 +330,24 @@ export function renderRotateReady() {
 
   for (const exp of ready) {
     const card = document.createElement("div");
-    card.className = "exp-active-card rotate-ready-card";
+    card.className = "exp-active-card rotate-ready-card is-needs-action";
 
     const head = document.createElement("div");
     head.className = "exp-card-head";
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "exp-title-row";
 
     const h = document.createElement("h2");
     h.className = "exp-title";
     h.textContent = exp.title;
 
-    const meta = document.createElement("div");
-    meta.className = "exp-meta-row";
     const b = document.createElement("span");
-    b.className = "badge badge-accent";
-    b.textContent = "Paused · Ready to Retest";
-    meta.append(b);
+    b.className = "badge badge-warn";
+    b.textContent = "Ready to retest";
+    titleRow.append(h, b);
 
-    head.append(h, meta);
+    head.append(titleRow);
 
     const foot = document.createElement("div");
     foot.className = "rotate-ready-foot";
@@ -313,8 +358,8 @@ export function renderRotateReady() {
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn btn-primary btn-sm";
-    btn.textContent = "Run again (7 days)";
+    btn.className = "btn btn-warm btn-sm";
+    setBtnLabel(btn, "Run again (7 days)");
     btn.addEventListener("click", async () => {
       await apiJson(`/api/experiments/${exp.id}`, {
         method: "PATCH",
@@ -322,7 +367,8 @@ export function renderRotateReady() {
       });
       showToast(`Started "${exp.title}"`);
       await actions.loadDashboard();
-      actions.switchTab("log");
+      const box = $("lab-active-exp-container");
+      if (box) scrollIntoViewSafe(box, { behavior: "smooth", block: "start" });
     });
 
     foot.append(p, btn);
@@ -331,16 +377,21 @@ export function renderRotateReady() {
   }
 }
 
-export async function quickUpdateExperiment(expId, updates) {
+export async function quickUpdateExperiment(
+  expId,
+  updates,
+  { toastMessage = "Updated", onSuccess = null } = {},
+) {
   try {
     await apiJson(`/api/experiments/${expId}`, {
       method: "PATCH",
       body: JSON.stringify(updates),
     });
-    showToast("Updated");
+    showToast(toastMessage, { tone: "ok" });
     await actions.loadDashboard();
+    if (typeof onSuccess === "function") onSuccess();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -503,8 +554,8 @@ export function renderHabitsTab() {
   const habits = (analytics?.experiments || []).filter((e) => e.status === "playbook");
 
   if (!habits.length) {
-    const empty = document.createElement("div");
-    empty.className = "stack-sm";
+    const empty = document.createElement("section");
+    empty.className = "card stack-sm";
     const p = document.createElement("p");
     p.className = "muted small-note";
     p.textContent = "No habits yet. Graduated experiments appear here.";
@@ -535,22 +586,22 @@ export function renderHabitsTab() {
           : queuedToday
         : habit.today_status;
 
-    const card = document.createElement("div");
-    card.className = "playbook-item";
+    const linkedRem = (state.reminders || []).find((r) => r.target_id === habit.id) || null;
+
+    const card = document.createElement("article");
+    card.className = "card habit-card";
 
     const head = document.createElement("div");
-    head.className = "playbook-item-head";
-    const title = document.createElement("strong");
+    head.className = "exp-card-head";
+    const title = document.createElement("h2");
+    title.className = "exp-title";
     title.textContent = habit.title;
     const badges = document.createElement("div");
     badges.className = "exp-meta-row";
-    const hb = document.createElement("span");
-    hb.className = "badge badge-ok";
-    hb.textContent = "Habit";
     const eb = document.createElement("span");
     eb.className = "badge";
     eb.textContent = effortDisplay(habit.effort || habit.lift);
-    badges.append(hb, eb);
+    badges.append(eb);
     if ((habit.total_done || 0) > 0) {
       const db = document.createElement("span");
       db.className = "badge num";
@@ -559,8 +610,8 @@ export function renderHabitsTab() {
     }
     head.append(title, badges);
 
-    const rule = document.createElement("div");
-    rule.className = "muted tiny";
+    const rule = document.createElement("p");
+    rule.className = "exp-rule";
     rule.textContent = habit.rule_text;
     card.append(head, rule);
 
@@ -592,11 +643,45 @@ export function renderHabitsTab() {
     );
     rowActions.append(didBtn);
 
+    const remBtn = document.createElement("button");
+    remBtn.type = "button";
+    if (linkedRem) {
+      remBtn.className = linkedRem.enabled
+        ? "btn btn-reminder-active btn-sm"
+        : "btn btn-secondary btn-sm";
+      const schedLbl = linkedRem.enabled
+        ? formatReminderSchedule(linkedRem, { compact: true })
+        : `${formatClock(linkedRem.time_hhmm)} (paused)`;
+      setBtnLabel(remBtn, schedLbl, { icon: "bell" });
+      remBtn.title = `Edit reminder for ${habit.title}`;
+    } else {
+      remBtn.className = "btn btn-secondary btn-sm";
+      setBtnLabel(remBtn, "Remind", { icon: "bell" });
+      remBtn.title = `Set reminder for ${habit.title}`;
+    }
+    remBtn.addEventListener("click", () =>
+      actions.openReminderDialog({
+        targetType: "habit",
+        targetId: habit.id,
+        title: habit.title,
+        body: habit.rule_text || "",
+        url: "/#tab=habits",
+        existingReminder: linkedRem,
+      }),
+    );
+    rowActions.append(remBtn);
+
     const pauseBtn = document.createElement("button");
     pauseBtn.type = "button";
     pauseBtn.className = "btn btn-ghost btn-sm";
     pauseBtn.textContent = "Pause";
-    pauseBtn.addEventListener("click", () => quickUpdateExperiment(habit.id, { status: "shelved" }));
+    pauseBtn.addEventListener("click", () =>
+      quickUpdateExperiment(
+        habit.id,
+        { status: "shelved" },
+        { toastMessage: `Paused "${habit.title}"` },
+      ),
+    );
     rowActions.append(pauseBtn);
 
     const retestBtn = document.createElement("button");
@@ -604,7 +689,18 @@ export function renderHabitsTab() {
     retestBtn.className = "btn btn-ghost btn-sm";
     retestBtn.textContent = "Re-test";
     retestBtn.addEventListener("click", () =>
-      quickUpdateExperiment(habit.id, { status: "active", start_date: todayIso }),
+      quickUpdateExperiment(
+        habit.id,
+        { status: "active", start_date: todayIso },
+        {
+          toastMessage: `Moved "${habit.title}" to Experiments for re-testing`,
+          onSuccess: () => {
+            actions.switchTab("lab");
+            const activeBox = $("lab-active-exp-container");
+            if (activeBox) scrollIntoViewSafe(activeBox, { behavior: "smooth", block: "start" });
+          },
+        },
+      ),
     );
     rowActions.append(retestBtn);
 
@@ -763,7 +859,8 @@ async function startCatalogExperiment(item) {
     state.fullCatalogLoaded = false;
     await actions.loadDashboard();
     await dealLabCards(false);
-    actions.switchTab("log");
+    const box = $("lab-active-exp-container");
+    if (box) scrollIntoViewSafe(box, { behavior: "smooth", block: "start" });
   } catch (err) {
     showToast(err.message);
   }
@@ -884,7 +981,6 @@ export function wireExperimentsEvents() {
   }
   $("deal-more-btn").addEventListener("click", () => dealLabCards(true));
   $("open-custom-exp-btn").addEventListener("click", () => actions.openCreateExperimentDialog());
-  $("open-add-habit-btn").addEventListener("click", () => actions.openCreateHabitDialog());
   $("full-catalog-details").addEventListener("toggle", (e) => {
     if (e.target.open) loadFullCatalog();
   });

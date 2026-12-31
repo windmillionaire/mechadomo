@@ -298,6 +298,29 @@ export function formatClock(hhmm) {
   return `${h12}:${mStr} ${suffix}`;
 }
 
+const SHORT_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export function formatReminderDays(daysOfWeek) {
+  if (!Array.isArray(daysOfWeek) || !daysOfWeek.length || daysOfWeek.length >= 7) {
+    return "Daily";
+  }
+  const norm = [...new Set(daysOfWeek.map((d) => Number(d)).filter((d) => d >= 0 && d <= 6))].sort(
+    (a, b) => a - b,
+  );
+  if (!norm.length || norm.length === 7) return "Daily";
+  if (norm.length === 5 && norm.join(",") === "1,2,3,4,5") return "Weekdays";
+  if (norm.length === 2 && norm.join(",") === "0,6") return "Weekends";
+  return norm.map((d) => SHORT_DAY_NAMES[d]).join(", ");
+}
+
+export function formatReminderSchedule(rem, { compact = false } = {}) {
+  const clock = formatClock(rem?.time_hhmm || rem?.time || "");
+  const days = formatReminderDays(rem?.days_of_week);
+  if (!clock) return days;
+  if (compact && days === "Daily") return clock;
+  return `${clock} · ${days}`;
+}
+
 export function shiftDate(iso, deltaDays) {
   const [y, m, d] = iso.split("-").map(Number);
   const dt = new Date(y, m - 1, d + deltaDays);

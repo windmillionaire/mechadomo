@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from portal.auth import (
@@ -28,6 +28,12 @@ from portal.feedback_store import (
 )
 from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError, _compute_etag
 from portal.vm import GCEVMController, VMController, probe_health_urls
+from toolbox_core.auth import (
+    GOOGLE_REDIRECT_AUTH_PATH,
+    parse_google_redirect_credential,
+    render_auth_redirect_error_html,
+)
+from toolbox_core.auth import AuthError as CoreAuthError
 from toolbox_core.csp import CSPPolicy, build_csp_header
 from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from toolbox_core.runtime import install_gzip_middleware
@@ -549,6 +555,45 @@ def create_app(
         token = signer.sign_session(profile["email"], profile["name"], profile["picture"])
         signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
         return _session_payload(profile, snap)
+
+    @app.post(GOOGLE_REDIRECT_AUTH_PATH)
+    async def auth_google_redirect(request: Request) -> Response:
+        try:
+            _enforce_auth_rate_limits(_request_client_ip(request))
+        except HTTPException as exc:
+            retry_header = (exc.headers or {}).get("Retry-After") if exc.headers else None
+            retry_val = int(retry_header) if retry_header and str(retry_header).isdigit() else None
+            return render_auth_redirect_error_html(
+                str(exc.detail or "Too many requests."),
+                status_code=int(exc.status_code),
+                retry_after=retry_val,
+            )
+
+        try:
+            credential = await parse_google_redirect_credential(
+                request,
+                allowed_origins=(cfg.public_origin,) if cfg.public_origin else (),
+            )
+            profile = verifier(credential, cfg.google_oauth_client_id)
+        except (CoreAuthError, AuthError) as exc:
+            return render_auth_redirect_error_html(str(exc), status_code=403)
+
+        snap = config_store.load(force_refresh=True)
+        if not _is_authorized(profile["email"], snap):
+            return render_auth_redirect_error_html(
+                "This Google account is not on the allowlist.",
+                status_code=403,
+            )
+
+        redirect_resp = RedirectResponse(
+            url="/",
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+        token = signer.sign_session(profile["email"], profile["name"], profile["picture"])
+        signer.set_session_cookie(redirect_resp, token, secure=cfg.secure_cookies)
+        redirect_resp.delete_cookie("g_csrf_token", path="/")
+        return redirect_resp
 
     @app.post("/api/auth/logout", dependencies=[Depends(require_csrf)])
     def auth_logout(response: Response) -> dict[str, bool]:

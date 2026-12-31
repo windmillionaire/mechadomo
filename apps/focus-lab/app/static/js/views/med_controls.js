@@ -1,4 +1,4 @@
-import { $ } from "../dom.js";
+import { $, setBtnLabel } from "../dom.js";
 import {
   MED_TYPE_TEXT,
   formatClock,
@@ -12,7 +12,7 @@ import {
   pulseTimestampMs,
   titleCaseLabel,
 } from "../format.js";
-import { actions, activeMedications, refs, state } from "../state.js";
+import { actions, activeMedications, refs, shouldShowMedsOnLog, state } from "../state.js";
 
 export function avgHoursToDropForMed(med, isSingle = false) {
   const mc = state.dashboard?.analytics?.med_comparison;
@@ -310,35 +310,152 @@ export function pulseSubmitTargetDate() {
     : localDateIso();
 }
 
+function makeQuickMedBtn(label, cls, ariaLabel, onClick) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = cls;
+  btn.setAttribute("aria-label", ariaLabel);
+  setBtnLabel(btn, label);
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await onClick();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return btn;
+}
+
 export function renderPulseMedControls() {
-  const targetDate =
-    state.pulseDraft.customTimeOpen && $("pulse-custom-date")?.value
-      ? $("pulse-custom-date").value
-      : state.selectedDate || localDateIso();
+  const card = $("meds-card");
+  const rowsEl = $("meds-card-rows");
+  const fallbackEl = $("meds-card-fallback");
+  const subEl = $("meds-card-sub");
+  const tookAllBtn = $("took-all-meds-btn");
+  if (!card || !rowsEl || !fallbackEl) return;
+
+  const visible = shouldShowMedsOnLog();
+  card.hidden = !visible;
+  if (!visible) return;
+
+  const targetDate = state.selectedDate || localDateIso();
+  const isToday = targetDate === localDateIso();
   const loggedMap = loggedMedStatusForDate(targetDate);
   const actives = activeMedications();
-  renderMedControls({
-    fallbackEl: $("pulse-med-fallback"),
-    rowsEl: $("pulse-med-rows"),
-    legendLabelEl: $("pulse-med-legend-label"),
-    hintEl: $("active-med-hint"),
-    medsList: actives,
-    draft: state.pulseDraft,
-    onChange: () => actions.syncPulseFormUi(),
-    loggedStatusMap: loggedMap,
-    isToday: targetDate === localDateIso(),
-    idPrefix: "pulse",
-  });
 
-  const tookAllBtn = $("took-all-meds-btn");
+  rowsEl.replaceChildren();
+  fallbackEl.replaceChildren();
+
+  if (!actives.length) {
+    fallbackEl.hidden = false;
+    rowsEl.hidden = true;
+    if (subEl) subEl.textContent = "";
+    if (tookAllBtn) tookAllBtn.hidden = true;
+
+    const fallbackButtons = [
+      ["took_med", "Took med", "btn btn-secondary btn-sm"],
+      ["no_med", "Skipped", "btn btn-ghost btn-sm"],
+      ["wearing_off", "Wearing off", "btn btn-ghost btn-sm"],
+      ["crash", "Crash", "btn btn-ghost btn-sm"],
+    ];
+    for (const [evVal, label, cls] of fallbackButtons) {
+      fallbackEl.append(
+        makeQuickMedBtn(label, cls, `Log ${label}`, () =>
+          actions.quickLogMedEvent(null, evVal),
+        ),
+      );
+    }
+    return;
+  }
+
+  fallbackEl.hidden = true;
+  rowsEl.hidden = false;
+
+  let takenCount = 0;
+  for (const med of actives) {
+    const loggedInfo = lookupLoggedMedStatus(loggedMap, med);
+    const isTaken = loggedInfo?.event === "took_med";
+    const isSkipped = loggedInfo?.event === "no_med";
+    if (isTaken) takenCount += 1;
+
+    const row = document.createElement("div");
+    row.className = `med-quick-row${isTaken ? " is-taken" : isSkipped ? " is-skipped" : ""}`;
+    row.dataset.medId = med.id;
+
+    const info = document.createElement("div");
+    info.className = "med-quick-info";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "med-quick-name";
+    nameEl.textContent = medDisplayName(med);
+    info.append(nameEl);
+
+    const statusBadge = buildMedLoggedBadge(loggedInfo, med, {
+      isToday,
+      isSingle: actives.length === 1,
+    });
+    if (statusBadge) {
+      info.append(statusBadge);
+    } else if (actives.length > 1 && med.med_type) {
+      const typePill = document.createElement("span");
+      typePill.className = "badge med-type-pill";
+      typePill.textContent = MED_TYPE_TEXT[med.med_type] || titleCaseLabel(med.med_type);
+      info.append(typePill);
+    }
+
+    const rowActions = document.createElement("div");
+    rowActions.className = "med-quick-actions";
+    const disp = medDisplayName(med);
+
+    if (isTaken) {
+      if (isStimulantMed(med)) {
+        rowActions.append(
+          makeQuickMedBtn("Wearing off", "btn btn-ghost btn-sm med-quick-drop-btn", `Log ${disp} wearing off`, () =>
+            actions.quickLogMedEvent(med, "wearing_off"),
+          ),
+          makeQuickMedBtn("Crash", "btn btn-ghost btn-sm med-quick-drop-btn", `Log ${disp} crash`, () =>
+            actions.quickLogMedEvent(med, "crash"),
+          ),
+        );
+      }
+    } else if (isSkipped) {
+      rowActions.append(
+        makeQuickMedBtn("Took", "btn btn-secondary btn-sm", `Log took ${disp}`, () =>
+          actions.quickLogMedEvent(med, "took_med"),
+        ),
+      );
+    } else {
+      rowActions.append(
+        makeQuickMedBtn("Took", "btn btn-secondary btn-sm med-quick-took-btn", `Log took ${disp}`, () =>
+          actions.quickLogMedEvent(med, "took_med"),
+        ),
+        makeQuickMedBtn("Skipped", "btn btn-ghost btn-sm", `Mark ${disp} skipped`, () =>
+          actions.quickLogMedEvent(med, "no_med"),
+        ),
+      );
+    }
+
+    row.append(info);
+    if (rowActions.childElementCount > 0) {
+      row.append(rowActions);
+    }
+    rowsEl.append(row);
+  }
+
+  if (subEl) {
+    if (actives.length > 1 && takenCount === actives.length) {
+      subEl.textContent = isToday ? "All logged today" : "All logged";
+    } else if (actives.length > 1) {
+      subEl.textContent = `${takenCount}/${actives.length} logged`;
+    } else {
+      subEl.textContent = "";
+    }
+  }
+
   if (tookAllBtn) {
-    const submitDate = pulseSubmitTargetDate();
-    const sameLoadedDay = submitDate === state.selectedDate;
-    const submitLoggedMap = sameLoadedDay ? loggedMedStatusForDate(submitDate) : null;
-    const unlogged = submitLoggedMap
-      ? actives.filter((m) => lookupLoggedMedStatus(submitLoggedMap, m)?.event !== "took_med")
-      : [];
-    const showTookAll = sameLoadedDay && actives.length >= 2 && unlogged.length >= 2;
+    const unlogged = actives.filter((m) => lookupLoggedMedStatus(loggedMap, m)?.event !== "took_med");
+    const showTookAll = actives.length >= 2 && unlogged.length >= 2;
     tookAllBtn.hidden = !showTookAll;
     if (showTookAll) {
       tookAllBtn.textContent =

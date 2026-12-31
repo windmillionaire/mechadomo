@@ -207,6 +207,7 @@ def export_user_data(
             "tags": rt.db.list_user_tags(uid, include_inactive=True),
             "dismissed_tag_suggestions": sorted(rt.db.list_dismissed_tag_suggestions(uid)),
             "capture_stamps": rt.db.list_capture_stamps(uid, limit=50),
+            "reminders": rt.db.list_reminders(uid),
             "pulses": pulses,
             "daily_logs": rt.db.list_daily_logs(uid, limit=10000),
             "experiments": rt.db.list_experiments(uid),

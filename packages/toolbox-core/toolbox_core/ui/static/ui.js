@@ -764,9 +764,108 @@ export function wireCopyButtons(
   };
 }
 
+/** @type {boolean} */
+let _tabFadesInitialized = false;
+
+/**
+ * Keep horizontal overflow edge fades on `.tabs-bar` / `.tb-tabs` accurate across
+ * scroll, viewport resize, and split-pane layout changes (avoids Chromium's stale
+ * scroll-driven timeline freeze when an overflowing tablist widens back to fit).
+ * @returns {void}
+ */
+function initTabBarScrollFades() {
+  if (_tabFadesInitialized) return;
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  _tabFadesInitialized = true;
+
+  /** @type {WeakSet<Element>} */
+  const wired = new WeakSet();
+  /** @type {Set<HTMLElement>} */
+  const tracked = new Set();
+
+  /** @param {HTMLElement} el */
+  const syncBar = (el) => {
+    const maxScroll = Math.max(0, (el.scrollWidth || 0) - (el.clientWidth || 0));
+    const sl = Math.abs(el.scrollLeft || 0);
+    const hasStart = maxScroll > 2 && sl > 4;
+    const hasEnd = maxScroll > 2 && maxScroll - sl > 4;
+    if (hasStart) el.setAttribute("data-tb-fade-s", "true");
+    else el.removeAttribute("data-tb-fade-s");
+    if (hasEnd) el.setAttribute("data-tb-fade-e", "true");
+    else el.removeAttribute("data-tb-fade-e");
+  };
+
+  /** @type {ResizeObserver | null} */
+  const ro =
+    typeof ResizeObserver === "function"
+      ? new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.target instanceof HTMLElement) syncBar(entry.target);
+          }
+        })
+      : null;
+
+  /** @param {Element} node */
+  const wireBar = (node) => {
+    if (!(node instanceof HTMLElement) || wired.has(node)) return;
+    wired.add(node);
+    tracked.add(node);
+    node.addEventListener("scroll", () => syncBar(node), { passive: true });
+    node.addEventListener(
+      "click",
+      () => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => syncBar(node));
+        } else {
+          syncBar(node);
+        }
+      },
+      { passive: true },
+    );
+    ro?.observe(node);
+    syncBar(node);
+  };
+
+  const scan = () => {
+    for (const el of document.querySelectorAll(".tabs-bar, .tb-tabs")) {
+      wireBar(el);
+    }
+  };
+
+  scan();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", scan, { once: true });
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener(
+      "resize",
+      () => {
+        for (const el of tracked) {
+          if (el.isConnected) syncBar(el);
+        }
+      },
+      { passive: true },
+    );
+  }
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    const mo = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches?.(".tabs-bar, .tb-tabs")) wireBar(node);
+          if (typeof node.querySelectorAll === "function") {
+            for (const sub of node.querySelectorAll(".tabs-bar, .tb-tabs")) wireBar(sub);
+          }
+        }
+      }
+    });
+    mo.observe(document.documentElement, { childList: true, subtree: true });
+  }
+}
+
 /**
  * Register all shared Toolbox Light-DOM Custom Elements, command invoker polyfill,
- * visual-viewport keyboard sync, and passive Service Worker update prompt.
+ * visual-viewport keyboard sync, tab overflow fades, and passive Service Worker update prompt.
  * @returns {void}
  */
 export function initToolboxUI() {
@@ -778,6 +877,7 @@ export function initToolboxUI() {
   registerAutofillModalElement();
   installCommandPolyfill();
   initViewportSync();
+  initTabBarScrollFades();
   watchToolboxServiceWorkerUpdates();
 }
 

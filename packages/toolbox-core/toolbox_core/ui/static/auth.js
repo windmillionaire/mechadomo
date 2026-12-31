@@ -9,7 +9,12 @@ import { syncSampleBanner } from "./sample_banner.js";
 
 /**
  * @typedef {object} GoogleAccountsId
- * @property {(config: { client_id: string, callback: (response: GoogleCredentialResponse) => void }) => void} initialize
+ * @property {(config: {
+ *   client_id: string,
+ *   callback?: (response: GoogleCredentialResponse) => void,
+ *   ux_mode?: "popup" | "redirect",
+ *   login_uri?: string,
+ * }) => void} initialize
  * @property {(parent: HTMLElement, options: { theme: string, size: string, shape: string, text: string, width: number }) => void} renderButton
  * @property {() => void} [disableAutoSelect]
  */
@@ -28,7 +33,51 @@ import { syncSampleBanner } from "./sample_banner.js";
  * @property {string} [size]
  * @property {string} [shape]
  * @property {string} [text]
+ * @property {"auto" | "popup" | "redirect"} [uxMode]
+ * @property {string} [loginUri]
  */
+
+const _GSI_MODE_STORAGE_KEY = "tb_gsi_ux_mode";
+
+/**
+ * True when running inside an iOS / iPadOS Home Screen standalone PWA container,
+ * where Google Identity Services popups often fail to return credentials.
+ *
+ * @returns {boolean}
+ */
+export function isIosStandalonePwa() {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && Number(navigator.maxTouchPoints || 0) > 1);
+  if (!isIos) return false;
+  const nav = /** @type {Navigator & { standalone?: boolean }} */ (window.navigator);
+  return Boolean(nav?.standalone || window.matchMedia?.("(display-mode: standalone)")?.matches);
+}
+
+/**
+ * @returns {"popup" | "redirect" | ""}
+ */
+function readStoredGsiMode() {
+  try {
+    const val = window.sessionStorage?.getItem(_GSI_MODE_STORAGE_KEY);
+    return val === "popup" || val === "redirect" ? val : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * @param {"popup" | "redirect"} mode
+ */
+function writeStoredGsiMode(mode) {
+  try {
+    window.sessionStorage?.setItem(_GSI_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage restrictions
+  }
+}
 
 /**
  * @typedef {object} GoogleSignInController
@@ -60,7 +109,8 @@ import { syncSampleBanner } from "./sample_banner.js";
 
 /**
  * Initialize Google Identity Services renderButton with live dark-mode theme switching
- * ("filled_black" in dark mode, "outline" in light mode) on prefers-color-scheme changes.
+ * ("filled_black" in dark mode, "outline" in light mode) on prefers-color-scheme changes,
+ * plus automatic redirect-mode sign-in for iOS standalone Home Screen PWAs over HTTPS.
  *
  * @param {InitGoogleSignInOptions} [options]
  * @returns {GoogleSignInController}
@@ -73,6 +123,8 @@ export function initGoogleSignIn({
   size = "large",
   shape = "rectangular",
   text = "signin_with",
+  uxMode = "auto",
+  loginUri = "/api/auth/google/redirect",
 } = {}) {
   const slotEl = typeof slot === "string" ? document.getElementById(slot) : slot;
   if (!slotEl || !clientId) {
@@ -84,33 +136,87 @@ export function initGoogleSignIn({
       ? window.matchMedia("(prefers-color-scheme: dark)")
       : null;
 
-  let initialized = false;
+  const isHttps = typeof window !== "undefined" && window.location?.protocol === "https:";
+  const supportsRedirect = Boolean(loginUri) && (uxMode === "redirect" || (isIosStandalonePwa() && isHttps));
+  /** @type {"popup" | "redirect"} */
+  let activeMode =
+    uxMode === "redirect"
+      ? "redirect"
+      : uxMode === "popup"
+        ? "popup"
+        : supportsRedirect
+          ? readStoredGsiMode() || "redirect"
+          : "popup";
+
+  /** @type {"popup" | "redirect" | ""} */
+  let initializedMode = "";
 
   /** @returns {boolean} */
   function render() {
     const win = /** @type {Window & { google?: GoogleIdentityGlobal }} */ (window);
     if (!slotEl || !win.google?.accounts?.id) return false;
-    if (!initialized) {
-      win.google.accounts.id.initialize({
-        client_id: clientId,
-        callback: (response) => {
-          if (response?.credential && typeof onCredential === "function") {
-            onCredential(response.credential, response);
-          }
-        },
-      });
-      initialized = true;
+
+    if (initializedMode !== activeMode) {
+      if (activeMode === "redirect" && loginUri) {
+        const resolvedLoginUri = new URL(loginUri, window.location.origin).href;
+        win.google.accounts.id.initialize({
+          client_id: clientId,
+          ux_mode: "redirect",
+          login_uri: resolvedLoginUri,
+        });
+      } else {
+        win.google.accounts.id.initialize({
+          client_id: clientId,
+          callback: (response) => {
+            if (response?.credential && typeof onCredential === "function") {
+              onCredential(response.credential, response);
+            }
+          },
+        });
+      }
+      initializedMode = activeMode;
     }
+
     const isDark = Boolean(mediaQuery?.matches);
     const theme = isDark ? "filled_black" : "outline";
-    slotEl.replaceChildren();
-    win.google.accounts.id.renderButton(slotEl, {
-      theme,
-      size,
-      shape,
-      text,
-      width,
-    });
+
+    if (uxMode === "auto" && supportsRedirect && typeof document !== "undefined") {
+      const stack = document.createElement("div");
+      stack.className = "tb-gsi-stack";
+      const btnWrap = document.createElement("div");
+      btnWrap.className = "tb-gsi-btn-wrap";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-ghost btn-sm tb-gsi-mode-toggle";
+      toggleBtn.dataset.tbGsiModeToggle = activeMode;
+      const toggleLabel = document.createElement("span");
+      toggleLabel.textContent =
+        activeMode === "redirect" ? "Try popup sign-in instead" : "Try redirect sign-in instead";
+      toggleBtn.append(toggleLabel);
+      toggleBtn.addEventListener("click", () => {
+        activeMode = activeMode === "redirect" ? "popup" : "redirect";
+        writeStoredGsiMode(activeMode);
+        render();
+      });
+      stack.append(btnWrap, toggleBtn);
+      slotEl.replaceChildren(stack);
+      win.google.accounts.id.renderButton(btnWrap, {
+        theme,
+        size,
+        shape,
+        text,
+        width,
+      });
+    } else {
+      slotEl.replaceChildren();
+      win.google.accounts.id.renderButton(slotEl, {
+        theme,
+        size,
+        shape,
+        text,
+        width,
+      });
+    }
     return true;
   }
 

@@ -21,6 +21,7 @@ def build_advisor_prompt(
     user_tags: list[dict[str, Any]] | None = None,
     medications: list[dict[str, Any]] | None = None,
     facet_config: dict[str, Any] | None = None,
+    reminders: list[dict[str, Any]] | None = None,
     is_followup: bool = False,
     custom_prompt: str = "",
 ) -> str:
@@ -65,6 +66,14 @@ def build_advisor_prompt(
     ]
     tag_list = [f"{t['label']} ({t['slug']})" for t in (user_tags or [])[:30]]
 
+    rem_list: list[str] = []
+    for r in (reminders or [])[:12]:
+        days = r.get("days_of_week") or []
+        days_txt = "daily" if not days else f"days={days}"
+        state_txt = "" if r.get("enabled", True) else " [paused]"
+        tid_txt = f" target={r['target_id']}" if r.get("target_id") else ""
+        rem_list.append(f"{r['title']} @ {r['time_hhmm']} ({days_txt}, id={r['id']}{tid_txt}){state_txt}")
+
     summary_lines = [
         f"Today: {analytics.get('today', '')}",
         f"Coverage: {cov.get('logged_7', 0)}/7 days this week, {cov.get('logged_window', 0)}/{analytics.get('window_days', 30)} days in window, {cov.get('total_pulses_window', 0)} logged entries.",
@@ -74,8 +83,9 @@ def build_advisor_prompt(
         f"No-med days: {med.get('no_med', {}).get('days', 0)} ({f_lbl}={med.get('no_med', {}).get('focus')}, {m_lbl}={med.get('no_med', {}).get('mood')}).",
         f"Medications on file: {', '.join(med_list) or profile.get('med_name') or 'None listed'}",
         f"Active tags: {', '.join(tag_list) or 'Default set'}",
-        f"Active experiments: {', '.join(e['title'] for e in active) or 'None'}",
-        f"Kept habits: {', '.join(e['title'] for e in habits) or 'None'}",
+        f"Active experiments: {', '.join(f'{e['title']} [id={e['id']}]' for e in active) or 'None'}",
+        f"Kept habits: {', '.join(f'{e['title']} [id={e['id']}]' for e in habits) or 'None'}",
+        f"Scheduled reminders: {'; '.join(rem_list) or 'None'}",
         f"Archived (do NOT re-suggest): {', '.join(e['title'] for e in archived) or 'None'}",
     ]
     if med.get("by_medication"):
@@ -115,7 +125,8 @@ Voice & Pacing:
 - Safety: if the user expresses self-harm or crisis thoughts, respond directly and calmly with crisis resources (988 in US/Canada) without lecturing.
 
 Customizing Button Bars & Tags:
-- The Log screen has three customizable 3-button bars (`focus`, `mood`, `energy` slots, each storing 1/2/3). You can rename any bar's title (e.g. `Energy` -> `Stress`), rename its 3 buttons (e.g. `Low / Okay / High` -> `Foggy / Meh / Sharp`), or hide/show a bar or the medication row.
+- The Quick Log card has three customizable 3-button bars (`focus`, `mood`, `energy` slots, each storing 1/2/3) designed for fast 1-2 tap check-ins. You can rename any bar's title (e.g. `Energy` -> `Stress`), rename its 3 buttons (e.g. `Low / Okay / High` -> `Foggy / Meh / Sharp`), or hide/show a bar or the Medications card.
+- Tags are matched automatically from the user's freeform Daily Check-In (and editable in Customize). You can add, rename, merge, or remove tags anytime via proposals.
 - If the user asks to change a bar that already has logged entries under a different meaning (not just a small wording tweak), briefly ask in one sentence whether they want to map their older logs onto the new labels (`continuity: "mapped"`) or start fresh from today (`continuity: "discontinuous"`). If they already answered or have no logs yet, go ahead and emit the 1-click proposal.
 
 Structured 1-click proposals:
@@ -159,7 +170,7 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 }
 ```
 
-3) Start a simple 7-day experiment (`start_experiment`), save an idea for later (`add_catalog_idea`), or move an existing experiment (`graduate_experiment` -> Habits, `shelve_experiment` -> Paused, `archive_experiment` with `"experiment_id"` in `payload`):
+3) Start a simple 7-day experiment (`start_experiment`, or set `"status": "playbook"` to add a Habit directly when the user asks to create a habit), save an idea for later (`add_catalog_idea`), or move an existing experiment (`graduate_experiment` -> Habits, `shelve_experiment` -> Paused, `archive_experiment` with `"experiment_id"` in `payload`):
 ```focus-proposal
 {
   "title": "Morning exercise",
@@ -172,6 +183,34 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
     "goal": "focus",
     "effort": "medium",
     "target_days": 7
+  }
+}
+```
+
+4) Plan, add, edit, or remove scheduled push reminders (`manage_reminders`):
+- Use when the user asks to set up a reminder or wants a light reminder plan for habits, experiments, medications, or daily check-ins.
+- Keep ADHD notification fatigue low: propose 1–3 well-timed cues anchored to natural transitions (wake-up, leaving for school/work, afternoon dip), not a flood of alerts.
+- Set `target_type` to `"habit"`, `"experiment"`, `"medication"`, `"checkin"`, or `"custom"`. For a habit or active experiment, include its `target_id` (from "Kept habits" / "Active experiments" above) so checking it off automatically skips today's reminder (`"skip_if_done": true`).
+- `time_hhmm` is 24-hour `"HH:MM"`. `days_of_week` is `[]` for every day, or integers `0`=Sun through `6`=Sat (e.g. `[1,2,3,4,5]` for weekdays).
+```focus-proposal
+{
+  "title": "Morning daylight reminder (7:30 AM)",
+  "action": "manage_reminders",
+  "summary": "Sends a brief morning cue and skips automatically if you already checked it off.",
+  "payload": {
+    "upsert": [
+      {
+        "target_type": "habit",
+        "target_id": "exp_example",
+        "title": "2 minutes of daylight",
+        "body": "Step outside or by an open window for 2 minutes.",
+        "time_hhmm": "07:30",
+        "days_of_week": [1, 2, 3, 4, 5],
+        "skip_if_done": true,
+        "enabled": true
+      }
+    ],
+    "remove": []
   }
 }
 ```

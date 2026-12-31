@@ -1,4 +1,4 @@
-import { copyText, makeUiIcon, printSection, renderMarkdown } from "toolbox-ui";
+import { makeUiIcon, printSection, renderMarkdown } from "toolbox-ui";
 import {
   renderClinicalSmallMultiples,
   renderCompactPostDoseChart,
@@ -12,7 +12,7 @@ import {
   buildPrescriberQuestionsPrompt,
   buildTagSignalsPrompt,
 } from "../advisor.js";
-import { apiJson, downloadExport } from "../api.js";
+import { apiJson } from "../api.js";
 import { $, confirmAction, setBtnLabel, showToast } from "../dom.js";
 import {
   FACET_SLOTS,
@@ -143,7 +143,7 @@ function renderMedAdherenceStrips(byMedication, series) {
   const subH = document.createElement("div");
   subH.className = "med-subhead";
   subH.style.margin = "0.2rem 0 0";
-  subH.textContent = `Adherence strips (last ${series.length}d · click any day)`;
+  subH.textContent = `Adherence (last ${series.length}d)`;
   wrap.append(subH);
 
   for (const bm of byMedication) {
@@ -167,21 +167,21 @@ function renderMedAdherenceStrips(byMedication, series) {
 
     const strip = document.createElement("div");
     strip.className = "adherence-strip";
-    strip.setAttribute("role", "group");
-    strip.setAttribute("aria-label", `${bm.med_name} adherence across last ${series.length} days`);
+    strip.setAttribute("role", "img");
+    strip.setAttribute(
+      "aria-label",
+      `${bm.med_name} adherence: ${takenCount} of ${series.length} days (${pct}%)`,
+    );
 
     for (const pt of series) {
       const isTaken = (pt.med_names_taken || []).some((n) => String(n).toLowerCase() === medNameLower);
       const isSkipped =
         !isTaken &&
         (pt.skipped_med_names || []).some((n) => String(n).toLowerCase() === medNameLower);
-      const cell = document.createElement("button");
-      cell.type = "button";
+      const cell = document.createElement("span");
       cell.className = `adherence-cell ${isTaken ? "is-taken" : isSkipped ? "is-skipped" : "is-empty"}`;
       const statusLbl = isTaken ? "Took" : isSkipped ? "Skipped" : "Unlogged";
       cell.title = `${prettyShortDate(pt.date)} — ${bm.med_name}: ${statusLbl}`;
-      cell.setAttribute("aria-label", `${prettyShortDate(pt.date)}, ${bm.med_name}: ${statusLbl}. Open day's entries.`);
-      cell.addEventListener("click", () => actions.jumpToDateOnLog(pt.date));
       strip.append(cell);
     }
 
@@ -191,13 +191,84 @@ function renderMedAdherenceStrips(byMedication, series) {
   return wrap;
 }
 
-function renderMedComparison(mc, series = []) {
+function selectPatternsMedFilter(medId) {
+  const nextId = String(medId || "");
+  if (state.patternsMedId === nextId) return;
+  state.patternsMedId = nextId;
+  const sel = $("patterns-med-select");
+  if (sel) sel.value = nextId;
+  actions.loadDashboard();
+}
+
+function renderPatternsMedFilterControls(analytics) {
+  const wrap = $("patterns-med-wrap");
+  const sel = $("patterns-med-select");
+  const banner = $("patterns-med-filter-banner");
+  const meds = Array.isArray(state.medications) ? state.medications : [];
+  const activeFilter = analytics?.active_med_filter || null;
+
+  if (wrap && sel) {
+    const prev = state.patternsMedId || "";
+    sel.replaceChildren();
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All meds";
+    sel.append(allOpt);
+
+    const activeFirst = [...meds].sort((a, b) => Number(b.active) - Number(a.active));
+    for (const m of activeFirst) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      const nm = medDisplayName(m);
+      opt.textContent = Number(m.active) === 1 ? nm : `${nm} (paused)`;
+      sel.append(opt);
+    }
+
+    const showFilter = meds.length >= 2 || Boolean(activeFilter);
+    wrap.hidden = !showFilter;
+    sel.value = prev && meds.some((m) => m.id === prev) ? prev : "";
+  }
+
+  if (banner) {
+    banner.replaceChildren();
+    if (!activeFilter) {
+      banner.hidden = true;
+    } else {
+      banner.hidden = false;
+      const daysN = Number(analytics?.coverage?.scoped_logged_days ?? analytics?.med_comparison?.med?.days ?? 0);
+      const txt = document.createElement("span");
+      txt.className = "tiny";
+      const strong = document.createElement("strong");
+      strong.textContent = activeFilter.name;
+      txt.append(
+        document.createTextNode("Filtered to "),
+        strong,
+        document.createTextNode(
+          ` (${daysN} logged ${daysN === 1 ? "day" : "days"}) — stats and charts below focus on this medication.`,
+        ),
+      );
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "inline-link-btn";
+      clearBtn.textContent = "Show all meds";
+      clearBtn.addEventListener("click", () => selectPatternsMedFilter(""));
+      banner.append(txt, clearBtn);
+    }
+  }
+}
+
+function renderMedComparison(mc, series = [], activeMedFilter = null) {
   const box = $("med-compare-body");
   box.replaceChildren();
   const headingEl = $("med-compare-heading");
+  const isFiltered = Boolean(activeMedFilter?.id);
   const isMulti = Boolean(mc?.multi_med || (mc?.by_medication?.length || 0) >= 2);
   if (headingEl) {
-    headingEl.textContent = isMulti ? "Medications & Combinations" : "Meds vs. No-Med Days";
+    headingEl.textContent = isFiltered
+      ? activeMedFilter.name
+      : isMulti
+        ? "Medications & Combinations"
+        : "Meds vs. No-Med Days";
   }
 
   if (!mc || (mc.med.days === 0 && mc.no_med.days === 0 && !(mc.by_medication?.length))) {
@@ -208,7 +279,7 @@ function renderMedComparison(mc, series = []) {
     return;
   }
 
-  if (isMulti && mc.by_medication?.length) {
+  if (!isFiltered && isMulti && mc.by_medication?.length) {
     const grid = document.createElement("div");
     grid.className = "med-grid";
 
@@ -221,12 +292,24 @@ function renderMedComparison(mc, series = []) {
       const h = document.createElement("h3");
       h.textContent = bm.med_name;
       head.append(h);
+      const headRight = document.createElement("div");
+      headRight.className = "med-stat-head-right";
       if (bm.med_type_label || bm.med_type) {
         const pill = document.createElement("span");
         pill.className = "badge med-type-pill";
         pill.textContent = MED_TYPE_TEXT[bm.med_type] || bm.med_type_label || titleCaseLabel(bm.med_type);
-        head.append(pill);
+        headRight.append(pill);
       }
+      if (bm.med_id) {
+        const filterBtn = document.createElement("button");
+        filterBtn.type = "button";
+        filterBtn.className = "inline-link-btn";
+        filterBtn.textContent = "Filter";
+        filterBtn.title = `Restrict Patterns to ${bm.med_name}`;
+        filterBtn.addEventListener("click", () => selectPatternsMedFilter(bm.med_id));
+        headRight.append(filterBtn);
+      }
+      head.append(headRight);
       card.append(head);
 
       const subParts = [`Taken ${bm.days_taken ?? bm.days}d`];
@@ -314,9 +397,16 @@ function renderMedComparison(mc, series = []) {
     const grid = document.createElement("div");
     grid.className = "med-grid";
 
+    const withLabel = isFiltered
+      ? `With ${activeMedFilter.name} (${mc.med.days}d)`
+      : `Med days (${mc.med.days})`;
+    const withoutLabel = isFiltered
+      ? `Without ${activeMedFilter.name} (${mc.no_med.days}d)`
+      : `No-med days (${mc.no_med.days})`;
+
     for (const [label, bucket] of [
-      [`Med days (${mc.med.days})`, mc.med],
-      [`No-med days (${mc.no_med.days})`, mc.no_med],
+      [withLabel, mc.med],
+      [withoutLabel, mc.no_med],
     ]) {
       const card = document.createElement("div");
       card.className = "stat-box";
@@ -342,7 +432,7 @@ function renderMedComparison(mc, series = []) {
     }
     box.append(grid);
 
-    if (mc.by_medication?.length) {
+    if (!isFiltered && mc.by_medication?.length) {
       const perMed = document.createElement("div");
       perMed.className = "stack-xs";
       perMed.style.marginTop = "0.7rem";
@@ -366,8 +456,35 @@ function renderMedComparison(mc, series = []) {
     }
   }
 
-  const adherenceEl = renderMedAdherenceStrips(mc.by_medication, series);
+  const adherenceMeds = isFiltered
+    ? (mc.by_medication || []).filter((bm) => bm.med_id === activeMedFilter.id)
+    : mc.by_medication;
+  const adherenceEl = renderMedAdherenceStrips(adherenceMeds, series);
   if (adherenceEl) box.append(adherenceEl);
+
+  if (isMulti && !isFiltered) {
+    const pickable = (mc.by_medication || []).filter((bm) => bm.med_id);
+    if (pickable.length) {
+      const promptBox = document.createElement("div");
+      promptBox.className = "med-multi-prompt";
+      const lbl = document.createElement("span");
+      lbl.className = "muted tiny";
+      lbl.textContent = "Select a medication to view its reported effects, timing & co-factor notes:";
+      const chips = document.createElement("div");
+      chips.className = "chip-row compact-chips";
+      for (const bm of pickable) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip-btn chip-btn-xs";
+        chip.textContent = bm.med_name;
+        chip.addEventListener("click", () => selectPatternsMedFilter(bm.med_id));
+        chips.append(chip);
+      }
+      promptBox.append(lbl, chips);
+      box.append(promptBox);
+    }
+    return;
+  }
 
   if (mc.top_feel_tags?.length) {
     const subH = document.createElement("div");
@@ -726,6 +843,9 @@ export function renderPatternsTab() {
   const analytics = state.dashboard?.analytics;
   if (!analytics) return;
 
+  renderPatternsMedFilterControls(analytics);
+  const activeMedFilter = analytics.active_med_filter || null;
+
   const fSpec = facetSpec("focus");
   const mSpec = facetSpec("mood");
   const eSpec = facetSpec("energy");
@@ -736,7 +856,9 @@ export function renderPatternsTab() {
   const mShort = mLbl.slice(0, 1).toUpperCase();
   const eShort = eLbl.slice(0, 1).toUpperCase();
 
-  $("med-window-sub").textContent = `Last ${state.windowDays} days`;
+  $("med-window-sub").textContent = activeMedFilter
+    ? `Last ${state.windowDays} days · ${activeMedFilter.name}`
+    : `Last ${state.windowDays} days`;
   $("trend-heading").textContent = `Last ${state.windowDays} Days`;
 
   const mw = analytics.mood_watch;
@@ -763,7 +885,7 @@ export function renderPatternsTab() {
   populateRecordChangeForm();
 
   if (showMedsSection) {
-    renderMedComparison(analytics.med_comparison, analytics.series);
+    renderMedComparison(analytics.med_comparison, analytics.series, activeMedFilter);
     renderCrashFingerprint(analytics.crash_fingerprint);
     renderPostDoseChart($("post-dose-chart-wrap"), analytics.post_dose_curve, {
       showEnergy: state.showEnergySeries,
@@ -974,7 +1096,7 @@ function syncFlowsheetQuestionsPrint() {
   }
 }
 
-function renderFlowsheetReadout(detail, facets) {
+function renderFlowsheetReadout(detail, facets, dropFlags = null) {
   const readout = $("fs-sm-readout");
   if (!readout) return;
   readout.replaceChildren();
@@ -991,7 +1113,7 @@ function renderFlowsheetReadout(detail, facets) {
     if (facets.mood?.enabled !== false && pt.mood != null) {
       bits.push(`${facets.mood.label} ${fmtScore(pt.mood)}`);
     }
-    if (facets.energy?.enabled !== false && pt.energy != null && bits.length < 2) {
+    if (facets.energy?.enabled !== false && pt.energy != null) {
       bits.push(`${facets.energy.label} ${fmtScore(pt.energy)}`);
     }
     for (const rs of (detail.railStatuses || []).slice(0, 3)) {
@@ -1009,7 +1131,11 @@ function renderFlowsheetReadout(detail, facets) {
   const keyBits = [];
   if (facets.focus?.enabled !== false) keyBits.push(["swatch-focus", facets.focus.label]);
   if (facets.mood?.enabled !== false) keyBits.push(["swatch-mood", facets.mood.label]);
-  keyBits.push(["swatch-crash", "Crash/wear-off"]);
+  if (facets.energy?.enabled !== false) keyBits.push(["swatch-energy", facets.energy.label]);
+  const showWear = dropFlags ? Boolean(dropFlags.hasWearOff) : true;
+  const showCrash = dropFlags ? Boolean(dropFlags.hasCrash) : true;
+  if (showWear) keyBits.push(["swatch-wearoff", "Wear-off"]);
+  if (showCrash) keyBits.push(["swatch-crash", "Crash"]);
   for (const [cls, text] of keyBits) {
     const item = document.createElement("span");
     item.className = "legend-item";
@@ -1049,10 +1175,14 @@ function renderClinicalFlowsheet(data) {
   // Zone 1: Header Band
   const titleEl = $("fs-title");
   if (titleEl) {
-    const titleFacets = [fOn ? fSpec.label : "", mOn ? mSpec.label : "", !fOn && !mOn && eOn ? eSpec.label : ""].filter(Boolean);
+    const titleFacets = [
+      fOn ? fSpec.label : "",
+      mOn ? mSpec.label : "",
+      eOn ? eSpec.label : "",
+    ].filter(Boolean);
     titleEl.textContent = hasMeds
       ? `${titleFacets.join(", ") || "Focus"} & Medication Flowsheet`
-      : `${titleFacets.join(" & ") || "Focus"} Flowsheet`;
+      : `${titleFacets.join(", ") || "Focus"} Flowsheet`;
   }
 
   const startIso = series[0]?.date || "";
@@ -1127,15 +1257,19 @@ function renderClinicalFlowsheet(data) {
   // Zone 2: Synchronized Small-Multiples SVG
   const smWrap = $("fs-sm-wrap");
   if (smWrap) {
+    const smDropFlags = {
+      hasCrash: series.some((pt) => Boolean(pt.has_crash)),
+      hasWearOff: series.some((pt) => Boolean(pt.has_wear_off && !pt.has_crash)),
+    };
     const defaultDay = renderClinicalSmallMultiples(smWrap, {
       series,
       byMedication: mc.by_medication || [],
       experiments: analytics.experiments || [],
       milestones: titrations,
       facetLabels: facets,
-      onSelectDay: (detail) => renderFlowsheetReadout(detail, facets),
+      onSelectDay: (detail) => renderFlowsheetReadout(detail, facets, smDropFlags),
     });
-    renderFlowsheetReadout(defaultDay, facets);
+    renderFlowsheetReadout(defaultDay, facets, smDropFlags);
   }
 
   // Zone 3 Left: Compact Post-Dose Curve OR Within-Day Timing (unmedicated fallback)
@@ -1217,16 +1351,15 @@ function renderClinicalFlowsheet(data) {
     captionEl.textContent = hasMeds ? "3 · Regimen & Co-Factor Comparison" : "3 · Context Factor Comparison";
   }
 
-  const col1Slot = fOn ? "focus" : eOn ? "energy" : "focus";
-  const col2Slot = mOn ? "mood" : eOn && col1Slot !== "energy" ? "energy" : "mood";
-  const col1Label = (facets[col1Slot] || facetSpec(col1Slot)).label;
-  const col2Label = (facets[col2Slot] || facetSpec(col2Slot)).label;
+  const activeFacetCols = FACET_SLOTS.filter((slot) => (facets[slot] || facetSpec(slot)).enabled !== false);
+  const facetCols = activeFacetCols.length ? activeFacetCols : ["focus", "mood"];
+  const facetColLabels = facetCols.map((slot) => (facets[slot] || facetSpec(slot)).label);
 
   if (headRow) {
     headRow.replaceChildren();
     const cols = hasMeds
-      ? ["Condition", "Days", col1Label, col2Label, "Drops"]
-      : ["Condition", "Days", col1Label, col2Label];
+      ? ["Condition", "Days", ...facetColLabels, "Drops"]
+      : ["Condition", "Days", ...facetColLabels];
     cols.forEach((cLabel, i) => {
       const th = document.createElement("th");
       th.scope = "col";
@@ -1253,8 +1386,7 @@ function renderClinicalFlowsheet(data) {
           rows.push([
             `${era.era_label} (${era.is_current ? "current" : "prior"})`,
             `${era.days_taken}d`,
-            fmtScore(era[col1Slot]),
-            fmtScore(era[col2Slot]),
+            ...facetCols.map((slot) => fmtScore(era[slot])),
             String(era.drop_count || 0),
           ]);
         }
@@ -1263,8 +1395,7 @@ function renderClinicalFlowsheet(data) {
           rows.push([
             bm.med_name,
             `${bm.days_taken ?? bm.days}d`,
-            fmtScore(bm[col1Slot]),
-            fmtScore(bm[col2Slot]),
+            ...facetCols.map((slot) => fmtScore(bm[slot])),
             String((bm.wearing_off_count || 0) + (bm.crash_count || 0)),
           ]);
         }
@@ -1273,42 +1404,51 @@ function renderClinicalFlowsheet(data) {
         rows.push([
           "No-med days",
           `${mc.no_med.days}d`,
-          fmtScore(mc.no_med[col1Slot]),
-          fmtScore(mc.no_med[col2Slot]),
+          ...facetCols.map((slot) => fmtScore(mc.no_med[slot])),
           "—",
         ]);
       }
       if ((mc.med_protein_split?.with_protein?.days || 0) >= 2) {
         const wp = mc.med_protein_split.with_protein;
-        rows.push(["Med + protein", `${wp.days}d`, fmtScore(wp[col1Slot]), fmtScore(wp[col2Slot]), "—"]);
+        rows.push([
+          "Med + protein",
+          `${wp.days}d`,
+          ...facetCols.map((slot) => fmtScore(wp[slot])),
+          "—",
+        ]);
       }
       if ((mc.med_caffeine_split?.with_caffeine?.days || 0) >= 2) {
         const wc = mc.med_caffeine_split.with_caffeine;
-        rows.push(["Med + caffeine", `${wc.days}d`, fmtScore(wc[col1Slot]), fmtScore(wc[col2Slot]), "—"]);
+        rows.push([
+          "Med + caffeine",
+          `${wc.days}d`,
+          ...facetCols.map((slot) => fmtScore(wc[slot])),
+          "—",
+        ]);
       }
     } else {
       for (const sig of (analytics.context_signals || []).slice(0, 5)) {
         rows.push([
           sig.label,
           `${sig.days_with}d`,
-          fmtScore(sig[`${col1Slot}_with`]),
-          fmtScore(sig[`${col2Slot}_with`]),
+          ...facetCols.map((slot) => fmtScore(sig[`${slot}_with`])),
         ]);
       }
     }
 
+    const totalCols = (hasMeds ? 3 : 2) + facetCols.length;
     if (!rows.length) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = hasMeds ? 5 : 4;
+      td.colSpan = totalCols;
       td.className = "muted";
       td.textContent = "Not enough comparison days logged yet.";
       tr.append(td);
       tbody.append(tr);
     } else {
       const colLabels = hasMeds
-        ? ["Days", col1Label, col2Label, "Drops"]
-        : ["Days", col1Label, col2Label];
+        ? ["Days", ...facetColLabels, "Drops"]
+        : ["Days", ...facetColLabels];
       for (const rVals of rows) {
         const tr = document.createElement("tr");
         const th = document.createElement("th");
@@ -1433,6 +1573,9 @@ export async function loadDoctorSummary() {
 }
 
 export function wirePatternsEvents() {
+  $("patterns-med-select")?.addEventListener("change", (e) => {
+    selectPatternsMedFilter(e.target.value);
+  });
   $("chart-energy-toggle").addEventListener("click", () => {
     state.showEnergySeries = !state.showEnergySeries;
     renderPatternsTab();
@@ -1557,14 +1700,8 @@ export function wirePatternsEvents() {
   $("doctor-draft-questions-btn").addEventListener("click", () =>
     actions.openAdvisorWithPrompt(buildPrescriberQuestionsPrompt()),
   );
-  $("copy-summary-btn").addEventListener("click", async () => {
-    const ok = await copyText(state.summaryMarkdown);
-    showToast(ok ? "Markdown summary copied" : "Select and copy text manually", { tone: ok ? "ok" : "warm" });
-  });
   $("print-summary-btn").addEventListener("click", () => {
     syncFlowsheetQuestionsPrint();
     printSection("#clinical-flowsheet", { title: "Focus Lab — Clinical Flowsheet" });
   });
-  $("summary-export-json-btn").addEventListener("click", () => downloadExport("json"));
-  $("summary-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
 }
