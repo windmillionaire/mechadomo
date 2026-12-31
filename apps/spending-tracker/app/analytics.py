@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from app.parsers import is_generic_rule_pattern
+from app.parsers import is_generic_rule_pattern, scrub_text
 
 
 def _parse_iso(d: str) -> date | None:
@@ -774,6 +774,419 @@ def expand_split_transactions(transactions: list[dict[str, Any]]) -> list[dict[s
     return expanded
 
 
+def infer_tax_jurisdiction(text: str) -> str:
+    low = text.lower()
+    if any(k in low for k in ("irs", "usataxpymt", "eftps", "u.s. treasury", "us treasury", "federal tax")):
+        return "federal"
+    if any(k in low for k in ("ftb", "franchise tax", "ca state", "california", "edd")):
+        return "ca"
+    if any(k in low for k in ("nyc", "new york city", "nyc dof", "dept of finance")):
+        return "nyc"
+    if any(k in low for k in ("nys", "ny dtf", "new york state", "nystax", "ny tax")):
+        return "ny"
+    if any(k in low for k in ("property tax", "county tax", "tax collector", "assessor")):
+        return "property"
+    return "other"
+
+
+def classify_tax_tx(
+    tx_dt: str,
+    kind: str,
+    haystack: str,
+    fallback_yr: int,
+    memo_text: str = "",
+) -> tuple[int, str]:
+    """Map a tax payment/refund date to the tax year it actually applies to (IRS/CA/NY calendar)."""
+    try:
+        d_obj = date.fromisoformat(tx_dt[:10])
+    except ValueError:
+        return fallback_yr, ("refund" if kind == "refund" else "estimated_q1")
+
+    low = haystack.lower()
+    memo_low = memo_text.lower()
+
+    explicit_yr_m = re.search(r"(?<![-/\d])(202[3-9])(?![-/\d])", memo_low)
+    explicit_yr = int(explicit_yr_m.group(1)) if explicit_yr_m else None
+    explicit_q = None
+    if re.search(r"\bq1\b", memo_low):
+        explicit_q = "estimated_q1"
+    elif re.search(r"\bq2\b", memo_low):
+        explicit_q = "estimated_q2"
+    elif re.search(r"\bq3\b", memo_low):
+        explicit_q = "estimated_q3"
+    elif re.search(r"\bq4\b", memo_low):
+        explicit_q = "estimated_q4"
+    elif any(k in memo_low for k in ("4868", "extension", "ext")):
+        explicit_q = "extension"
+    elif any(k in memo_low for k in ("balance due", "tax due")):
+        explicit_q = "balance_due"
+
+    if kind == "refund":
+        return (explicit_yr if explicit_yr is not None else d_obj.year - 1), "refund"
+
+    if d_obj.month == 1 and d_obj.day <= 25:
+        return (explicit_yr if explicit_yr is not None else d_obj.year - 1), (explicit_q or "estimated_q4")
+
+    if d_obj.month <= 5 and any(k in low for k in ("4868", "extension", "ext ", "balance due", "tax due", "prior")):
+        inferred = explicit_q or ("extension" if ("ext" in low or "4868" in low) else "balance_due")
+        return (explicit_yr if explicit_yr is not None else d_obj.year - 1), inferred
+
+    default_q = (
+        "estimated_q1"
+        if d_obj.month <= 4
+        else "estimated_q2"
+        if d_obj.month <= 6
+        else "estimated_q3"
+        if d_obj.month <= 9
+        else "estimated_q4"
+    )
+    return (explicit_yr if explicit_yr is not None else d_obj.year), (explicit_q or default_q)
+
+
+def is_property_tax_slice(tx: dict[str, Any], cat_slug: str, cat_name: str, haystack: str) -> bool:
+    if "property_tax" in cat_slug:
+        return True
+    if tx.get("is_split_child"):
+        leg_haystack = f"{cat_name} {tx.get('memo') or ''}".lower()
+        if "property tax" in leg_haystack:
+            return True
+        return str(tx.get("flow_kind") or "") == "tax" and "property tax" in haystack.lower()
+    return "property tax" in haystack.lower()
+
+
+def compute_tax_payment_schedule(
+    expanded_txs: list[dict[str, Any]],
+    tax_year: int,
+) -> dict[str, Any]:
+    """Build the IRS/CA/NY Q1-Q4 + property/extension/refund schedule for a given tax year.
+
+    Shared single source of truth used by both GET /internal/context (Tax Checkup bridge)
+    and GET /api/overview (Taxes Paid KPI popover).
+    """
+    yr = int(tax_year)
+    yr_prefix = f"{yr}-"
+    next_yr_prefix = f"{yr + 1}-"
+
+    tax_payments: list[dict[str, Any]] = []
+    tax_paid_usd = 0.0
+    tax_refunds_usd = 0.0
+    property_tax_usd = 0.0
+
+    for t in expanded_txs:
+        tx_dt = str(t.get("tx_date") or "")
+        if not (tx_dt.startswith(yr_prefix) or tx_dt.startswith(next_yr_prefix)):
+            continue
+        amt = float(t.get("amount_usd") or 0.0)
+        flow = str(t.get("flow_kind") or "expense")
+        scope = str(t.get("entity_scope") or "personal")
+        cat_slug = str(t.get("category_slug") or "").lower()
+        cat_name = str(t.get("category_name") or "").lower()
+        merchant = scrub_text(str(t.get("merchant_name") or t.get("raw_description") or ""))[:120]
+        haystack = f"{merchant} {cat_name} {t.get('memo') or ''}"
+
+        is_prop_tax = is_property_tax_slice(t, cat_slug, cat_name, haystack)
+        if flow != "tax" and not is_prop_tax:
+            continue
+        jurisdiction = "property" if is_prop_tax else infer_tax_jurisdiction(haystack)
+        kind = "refund" if amt > 0 else "payment"
+        if jurisdiction == "property":
+            if not tx_dt.startswith(yr_prefix):
+                continue
+            assigned_yr, inferred_type = yr, "balance_due"
+        else:
+            assigned_yr, inferred_type = classify_tax_tx(
+                tx_dt, kind, haystack, yr, str(t.get("memo") or "")
+            )
+            if assigned_yr != yr:
+                continue
+
+        abs_amt = abs(amt)
+        if kind == "payment":
+            tax_paid_usd += abs_amt
+            if jurisdiction == "property":
+                property_tax_usd += abs_amt
+        else:
+            tax_refunds_usd += amt
+        tax_payments.append(
+            {
+                "tx_date": tx_dt,
+                "amount_usd": round(abs_amt, 2),
+                "kind": kind,
+                "jurisdiction": jurisdiction,
+                "inferred_payment_type": inferred_type,
+                "inferred_tax_year": assigned_yr,
+                "merchant_name": merchant,
+                "entity_scope": scope,
+            }
+        )
+
+    quarters_spec = (
+        ("estimated_q1", "Q1", "Apr 15"),
+        ("estimated_q2", "Q2", "Jun 15"),
+        ("estimated_q3", "Q3", "Sep 15"),
+        ("estimated_q4", "Q4", "Jan 15"),
+    )
+    q_map: dict[str, dict[str, Any]] = {
+        key: {
+            "key": key,
+            "label": label,
+            "due_hint": due_hint,
+            "federal_usd": 0.0,
+            "state_usd": 0.0,
+            "total_usd": 0.0,
+            "count": 0,
+        }
+        for key, label, due_hint in quarters_spec
+    }
+    other_buckets: dict[str, float] = {
+        "extension_usd": 0.0,
+        "balance_due_usd": 0.0,
+        "property_usd": 0.0,
+        "refund_usd": 0.0,
+    }
+    by_jurisdiction: dict[str, float] = {
+        "federal": 0.0,
+        "ca": 0.0,
+        "ny": 0.0,
+        "nyc": 0.0,
+        "property": 0.0,
+        "other": 0.0,
+    }
+
+    for p in tax_payments:
+        amt = float(p["amount_usd"])
+        jur = str(p["jurisdiction"] or "other")
+        ptype = str(p["inferred_payment_type"] or "")
+        if p["kind"] == "refund":
+            other_buckets["refund_usd"] += amt
+            continue
+        by_jurisdiction[jur] = by_jurisdiction.get(jur, 0.0) + amt
+        if jur == "property":
+            other_buckets["property_usd"] += amt
+        elif ptype in q_map:
+            if jur == "federal":
+                q_map[ptype]["federal_usd"] += amt
+            else:
+                q_map[ptype]["state_usd"] += amt
+            q_map[ptype]["total_usd"] += amt
+            q_map[ptype]["count"] += 1
+        elif ptype == "extension":
+            other_buckets["extension_usd"] += amt
+        else:
+            other_buckets["balance_due_usd"] += amt
+
+    quarters: list[dict[str, Any]] = []
+    for key, _, _ in quarters_spec:
+        q = q_map[key]
+        quarters.append(
+            {
+                **q,
+                "federal_usd": round(q["federal_usd"], 2),
+                "state_usd": round(q["state_usd"], 2),
+                "total_usd": round(q["total_usd"], 2),
+            }
+        )
+
+    chronological = sorted(tax_payments, key=lambda x: (x["tx_date"], x["merchant_name"]))
+    return {
+        "tax_year": yr,
+        "paid_usd": round(tax_paid_usd, 2),
+        "refunds_usd": round(tax_refunds_usd, 2),
+        "net_usd": round(tax_paid_usd - tax_refunds_usd, 2),
+        "property_tax_usd": round(property_tax_usd, 2),
+        "payment_count": len(tax_payments),
+        "quarters": quarters,
+        "other_buckets": {k: round(v, 2) for k, v in other_buckets.items()},
+        "by_jurisdiction": {k: round(v, 2) for k, v in by_jurisdiction.items()},
+        "payments": chronological[:60],
+        "raw_payments": tax_payments[:60],
+    }
+
+
+def _expand_ym_span(start_ym: str, end_ym: str, *, max_months: int = 60) -> list[str]:
+    if len(start_ym) < 7 or len(end_ym) < 7:
+        return []
+    s = start_ym[:7]
+    e = end_ym[:7]
+    if s > e:
+        s, e = e, s
+    out: list[str] = []
+    cur = s
+    for _ in range(max_months):
+        out.append(cur)
+        if cur >= e:
+            break
+        nxt = _shift_month(cur, 1)
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return out
+
+
+def compute_statement_coverage(
+    *,
+    accounts: list[dict[str, Any]],
+    all_transactions: list[dict[str, Any]],
+    imports: list[dict[str, Any]] | None = None,
+    archived_count: int = 0,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Compute per-account trailing 6-month CSV coverage and staleness gaps for active accounts."""
+    ref_today = today or date.today()
+    current_ym = ref_today.strftime("%Y-%m")
+    active_accounts = [a for a in accounts if not a.get("archived")]
+    active_ids = {str(a["id"]) for a in active_accounts}
+
+    tx_counts_by_acc_month: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    tx_count_by_acc: dict[str, int] = defaultdict(int)
+    tx_min_by_acc: dict[str, str] = {}
+    tx_max_by_acc: dict[str, str] = {}
+    all_active_dates: list[str] = []
+
+    for t in all_transactions:
+        aid = str(t.get("account_id") or "")
+        if aid not in active_ids:
+            continue
+        dt_s = str(t.get("tx_date") or "")[:10]
+        tx_count_by_acc[aid] += 1
+        if len(dt_s) >= 10:
+            all_active_dates.append(dt_s)
+            ym = dt_s[:7]
+            tx_counts_by_acc_month[aid][ym] += 1
+            if aid not in tx_min_by_acc or dt_s < tx_min_by_acc[aid]:
+                tx_min_by_acc[aid] = dt_s
+            if aid not in tx_max_by_acc or dt_s > tx_max_by_acc[aid]:
+                tx_max_by_acc[aid] = dt_s
+
+    imp_count_by_acc: dict[str, int] = defaultdict(int)
+    imp_max_by_acc: dict[str, str] = {}
+    imp_last_at_by_acc: dict[str, str] = {}
+    imported_months_by_acc: dict[str, set[str]] = defaultdict(set)
+
+    for imp in imports or []:
+        aid = str(imp.get("account_id") or "")
+        if aid not in active_ids:
+            continue
+        imp_count_by_acc[aid] += 1
+        dmin = str(imp.get("date_min") or "")[:10]
+        dmax = str(imp.get("date_max") or "")[:10]
+        cat = str(imp.get("created_at") or "")
+        if len(dmax) >= 10:
+            all_active_dates.append(dmax)
+            if aid not in imp_max_by_acc or dmax > imp_max_by_acc[aid]:
+                imp_max_by_acc[aid] = dmax
+        if cat and (aid not in imp_last_at_by_acc or cat > imp_last_at_by_acc[aid]):
+            imp_last_at_by_acc[aid] = cat
+        if len(dmin) >= 7 and len(dmax) >= 7:
+            for ym in _expand_ym_span(dmin[:7], dmax[:7]):
+                imported_months_by_acc[aid].add(ym)
+        elif len(dmax) >= 7:
+            imported_months_by_acc[aid].add(dmax[:7])
+
+    for acc in active_accounts:
+        for key in ("last_import_date_max", "last_tx_date"):
+            val = str(acc.get(key) or "")[:10]
+            if len(val) >= 10:
+                all_active_dates.append(val)
+
+    dataset_latest_iso = max(all_active_dates) if all_active_dates else ""
+    dataset_latest_dt = _parse_iso(dataset_latest_iso) if dataset_latest_iso else None
+
+    if dataset_latest_dt is not None and (ref_today - dataset_latest_dt).days <= 365:
+        window_end_dt = max(ref_today, dataset_latest_dt)
+    elif dataset_latest_dt is not None:
+        window_end_dt = dataset_latest_dt
+    else:
+        window_end_dt = ref_today
+
+    window_end_ym = window_end_dt.strftime("%Y-%m")
+    window_months = [_shift_month(window_end_ym, -k) for k in range(5, -1, -1)]
+
+    items: list[dict[str, Any]] = []
+    for acc in active_accounts:
+        aid = str(acc["id"])
+        first_tx = tx_min_by_acc.get(aid) or str(acc.get("first_tx_date") or "")[:10]
+        last_tx = tx_max_by_acc.get(aid) or str(acc.get("last_tx_date") or "")[:10]
+        last_imp_max = imp_max_by_acc.get(aid) or str(acc.get("last_import_date_max") or "")[:10]
+        last_imp_at = imp_last_at_by_acc.get(aid) or str(acc.get("last_import_at") or "")
+        tx_cnt = tx_count_by_acc.get(aid) or int(acc.get("tx_count") or 0)
+        imp_cnt = imp_count_by_acc.get(aid) or int(acc.get("import_count") or 0)
+
+        latest_date = max((d for d in (last_imp_max, last_tx) if len(d) >= 10), default="")
+        first_ym = first_tx[:7] if len(first_tx) >= 7 else (last_imp_max[:7] if len(last_imp_max) >= 7 else "")
+
+        month_cells: list[dict[str, Any]] = []
+        for ym in window_months:
+            m_tx = tx_counts_by_acc_month[aid].get(ym, 0)
+            covered = m_tx > 0 or (ym in imported_months_by_acc[aid])
+            if covered:
+                cell_state = "covered"
+            elif not first_ym or ym < first_ym:
+                cell_state = "before_start"
+            elif ym >= current_ym:
+                cell_state = "in_progress"
+            else:
+                cell_state = "missing"
+            month_cells.append({"month": ym, "state": cell_state, "tx_count": m_tx})
+
+        missing_months = [c["month"] for c in month_cells if c["state"] == "missing"]
+        latest_dt = _parse_iso(latest_date) if latest_date else None
+        if latest_dt is None:
+            gap_days: int | None = None
+            peer_gap_days: int | None = None
+            status = "empty"
+        else:
+            gap_days = max(0, (ref_today - latest_dt).days)
+            peer_gap_days = (
+                max(0, (dataset_latest_dt - latest_dt).days)
+                if dataset_latest_dt is not None
+                else 0
+            )
+            if gap_days > 65 or len(missing_months) >= 2 or peer_gap_days > 65:
+                status = "stale"
+            elif gap_days > 35 or len(missing_months) == 1 or peer_gap_days > 31:
+                status = "warn"
+            else:
+                status = "ok"
+
+        items.append(
+            {
+                "account_id": aid,
+                "name": str(acc.get("name") or ""),
+                "institution": str(acc.get("institution") or ""),
+                "account_mask": str(acc.get("account_mask") or ""),
+                "account_type": str(acc.get("account_type") or "checking"),
+                "entity_scope": str(acc.get("entity_scope") or "personal"),
+                "notes": str(acc.get("notes") or ""),
+                "tx_count": tx_cnt,
+                "import_count": imp_cnt,
+                "first_tx_date": first_tx,
+                "last_tx_date": last_tx,
+                "last_import_date_max": last_imp_max,
+                "last_import_at": last_imp_at,
+                "latest_date": latest_date,
+                "gap_days": gap_days,
+                "peer_gap_days": peer_gap_days,
+                "missing_months": missing_months,
+                "status": status,
+                "months": month_cells,
+            }
+        )
+
+    return {
+        "reference_date": ref_today.isoformat(),
+        "latest_workspace_date": dataset_latest_iso,
+        "months": window_months,
+        "active_count": len(items),
+        "archived_count": int(archived_count),
+        "gap_count": sum(1 for x in items if x["status"] in {"warn", "stale", "empty"}),
+        "stale_count": sum(1 for x in items if x["status"] == "stale"),
+        "warn_count": sum(1 for x in items if x["status"] == "warn"),
+        "empty_count": sum(1 for x in items if x["status"] == "empty"),
+        "accounts": items,
+    }
+
+
 def compute_overview(
     *,
     all_transactions: list[dict[str, Any]],
@@ -789,6 +1202,8 @@ def compute_overview(
     duplicate_reviews: dict[str, dict[str, Any]] | None = None,
     require_ai_review: bool = False,
     today: date | None = None,
+    imports: list[dict[str, Any]] | None = None,
+    archived_accounts_count: int = 0,
 ) -> dict[str, Any]:
     ref_today = today or date.today()
     all_dates = [t["tx_date"] for t in all_transactions if t.get("tx_date")]
@@ -1140,6 +1555,34 @@ def compute_overview(
 
     is_sample = any(a.get("is_sample") for a in accounts)
 
+    # Active tax-year Q1-Q4 + property/refund payment schedule (shared with Tax Checkup bridge)
+    tf_norm = (timeframe or "12m").strip().lower()
+    if tf_norm in {"full_year", "ytd"} and year is not None:
+        active_tax_year = int(year)
+        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year)
+    elif tf_norm == "month" and len(month) >= 4 and month[:4].isdigit():
+        active_tax_year = int(month[:4])
+        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year)
+    elif tf_norm == "custom" and len(end_iso) >= 4 and end_iso[:4].isdigit():
+        active_tax_year = int(end_iso[:4])
+        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year)
+    else:
+        candidate_yr = int(end_iso[:4]) if (len(end_iso) >= 4 and end_iso[:4].isdigit()) else ref_today.year
+        tax_schedule = compute_tax_payment_schedule(expanded_all, candidate_yr)
+        if tax_schedule["payment_count"] == 0:
+            prior_sched = compute_tax_payment_schedule(expanded_all, candidate_yr - 1)
+            if prior_sched["payment_count"] > 0:
+                tax_schedule = prior_sched
+    tax_schedule_public = {k: v for k, v in tax_schedule.items() if k != "raw_payments"}
+
+    statement_coverage = compute_statement_coverage(
+        accounts=accounts,
+        all_transactions=all_transactions,
+        imports=imports,
+        archived_count=archived_accounts_count,
+        today=ref_today,
+    )
+
     return {
         "scope": scope,
         "timeframe": timeframe,
@@ -1171,6 +1614,8 @@ def compute_overview(
         "monthly_trend": monthly_series,
         "top_merchants": top_merchants,
         "recurring": recurring_summary,
+        "tax_schedule": tax_schedule_public,
+        "statement_coverage": statement_coverage,
         "triage": {
             "opaque_threshold_usd": opaque_thresh,
             "uncategorized_total_count": global_uncategorized,

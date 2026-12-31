@@ -30,7 +30,7 @@ class AccountUpdateRequest(BaseModel):
     account_mask: str | None = None
     account_type: str | None = None
     entity_scope: str | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=400)
     archived: bool | None = None
 
 
@@ -97,8 +97,11 @@ def build_ledger_router(deps: AppDeps) -> APIRouter:
     # ── Accounts ──────────────────────────────────────────────────────────────
 
     @router.get("/api/accounts")
-    def list_accounts(user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        return {"accounts": db.list_accounts(user["id"])}
+    def list_accounts(
+        include_archived: bool = Query(default=False),
+        user: dict[str, Any] = user_dep,
+    ) -> dict[str, Any]:
+        return {"accounts": db.list_accounts(user["id"], include_archived=include_archived)}
 
     @router.post("/api/accounts")
     def create_account(body: AccountCreateRequest, user: dict[str, Any] = user_dep) -> dict[str, Any]:

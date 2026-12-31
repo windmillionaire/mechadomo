@@ -156,23 +156,48 @@ export function buildTransactionFilterParams({ includePaging = true, append = fa
   return params;
 }
 
-export async function downloadExport(format = "csv") {
+export function resolveActiveTaxYear() {
+  if ((state.timeframe === "full_year" || state.timeframe === "ytd") && state.year) {
+    return Number(state.year);
+  }
+  if (state.timeframe === "month" && state.month && /^\d{4}/.test(state.month)) {
+    return Number(state.month.slice(0, 4));
+  }
+  const schedYr = Number(state.overview?.tax_schedule?.tax_year || 0);
+  if (Number.isFinite(schedYr) && schedYr >= 1990) return schedYr;
+  const endDate = String(state.overview?.date_to || "");
+  if (/^\d{4}/.test(endDate)) return Number(endDate.slice(0, 4));
+  if (state.year) return Number(state.year);
+  return new Date().getFullYear();
+}
+
+export async function downloadExport(format = "csv", opts = {}) {
   try {
     let params;
     if (format === "csv") {
       params = buildTransactionFilterParams({ includePaging: false });
       params.set("format", "csv");
     } else if (format === "tax_csv") {
-      params = new URLSearchParams({ format: "tax_csv", timeframe: state.timeframe });
-      if ((state.timeframe === "full_year" || state.timeframe === "ytd") && state.year) {
-        params.set("year", String(state.year));
-      }
-      if (state.timeframe === "month" && state.month) {
-        params.set("month", state.month);
-      }
-      if (state.timeframe === "custom") {
+      const explicitYear = Number(opts?.year || 0);
+      const activeYear = explicitYear >= 1990 ? explicitYear : resolveActiveTaxYear();
+      if (explicitYear >= 1990) {
+        params = new URLSearchParams({
+          format: "tax_csv",
+          timeframe: "full_year",
+          year: String(explicitYear),
+        });
+      } else if (state.timeframe === "full_year" || state.timeframe === "ytd") {
+        params = new URLSearchParams({ format: "tax_csv", timeframe: state.timeframe });
+        if (activeYear) params.set("year", String(activeYear));
+      } else if (state.timeframe === "month" && state.month) {
+        params = new URLSearchParams({ format: "tax_csv", timeframe: "month", month: state.month });
+      } else if (state.timeframe === "custom" && (state.customFrom || state.customTo)) {
+        params = new URLSearchParams({ format: "tax_csv", timeframe: "custom" });
         if (state.customFrom) params.set("date_from", state.customFrom);
         if (state.customTo) params.set("date_to", state.customTo);
+      } else {
+        params = new URLSearchParams({ format: "tax_csv", timeframe: "full_year" });
+        if (activeYear) params.set("year", String(activeYear));
       }
     } else {
       params = new URLSearchParams({ format: "json" });

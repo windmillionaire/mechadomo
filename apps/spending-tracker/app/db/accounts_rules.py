@@ -20,17 +20,37 @@ class AccountsRulesMixin(BaseDatabase):
         with self._conn() as conn:
             sql = """
                 SELECT a.*,
-                       COUNT(t.id) AS tx_count,
-                       MIN(t.tx_date) AS first_tx_date,
-                       MAX(t.tx_date) AS last_tx_date
+                       COALESCE(tx_agg.tx_count, 0) AS tx_count,
+                       tx_agg.first_tx_date AS first_tx_date,
+                       tx_agg.last_tx_date AS last_tx_date,
+                       COALESCE(imp_agg.import_count, 0) AS import_count,
+                       imp_agg.last_import_date_max AS last_import_date_max,
+                       imp_agg.last_import_at AS last_import_at
                 FROM accounts a
-                LEFT JOIN transactions t ON t.account_id = a.id AND t.user_id = a.user_id
+                LEFT JOIN (
+                    SELECT account_id,
+                           COUNT(id) AS tx_count,
+                           MIN(tx_date) AS first_tx_date,
+                           MAX(tx_date) AS last_tx_date
+                    FROM transactions
+                    WHERE user_id = ?
+                    GROUP BY account_id
+                ) tx_agg ON tx_agg.account_id = a.id
+                LEFT JOIN (
+                    SELECT account_id,
+                           COUNT(id) AS import_count,
+                           MAX(NULLIF(date_max, '')) AS last_import_date_max,
+                           MAX(created_at) AS last_import_at
+                    FROM imports
+                    WHERE user_id = ?
+                    GROUP BY account_id
+                ) imp_agg ON imp_agg.account_id = a.id
                 WHERE a.user_id = ?
             """
-            params: list[Any] = [user_id]
+            params: list[Any] = [user_id, user_id, user_id]
             if not include_archived:
                 sql += " AND a.archived = 0"
-            sql += " GROUP BY a.id ORDER BY a.entity_scope ASC, a.institution ASC, a.name ASC"
+            sql += " ORDER BY a.archived ASC, a.entity_scope ASC, a.institution ASC, a.name ASC"
             return [self._hydrate_account(dict(r)) for r in conn.execute(sql, params).fetchall()]
 
     def get_account(self, user_id: str, account_id: str) -> dict[str, Any] | None:
@@ -78,6 +98,8 @@ class AccountsRulesMixin(BaseDatabase):
             filtered["archived"] = 1 if filtered["archived"] else 0
         if "entity_scope" in filtered:
             filtered["entity_scope"] = "llc" if filtered["entity_scope"] == "llc" else "personal"
+        if "notes" in filtered:
+            filtered["notes"] = str(filtered["notes"]).strip()[:400]
         filtered["updated_at"] = utc_now()
         with self._conn() as conn:
             cols = ", ".join(f"{k} = ?" for k in filtered)

@@ -29,7 +29,17 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
     const tdDate = document.createElement("td");
     tdDate.dataset.label = "Date";
     tdDate.className = "num tx-date-td";
-    tdDate.textContent = tx.tx_date;
+    const dateVal = document.createElement("div");
+    dateVal.textContent = tx.tx_date;
+    tdDate.append(dateVal);
+    const postedDate = String(tx.posted_date || "").trim();
+    if (postedDate && postedDate !== tx.tx_date) {
+      const postedEl = document.createElement("div");
+      postedEl.className = "inspect-posted-date muted num";
+      postedEl.dataset.meta = "posted-date";
+      postedEl.textContent = `Posted ${postedDate}`;
+      tdDate.append(postedEl);
+    }
 
     const tdAcct = document.createElement("td");
     tdAcct.dataset.label = "Account";
@@ -42,6 +52,31 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
     const rawSpan = document.createElement("span");
     rawSpan.className = "tx-raw";
     rawSpan.textContent = tx.raw_description;
+    dBox.append(rawSpan);
+
+    const checkNo = String(tx.check_number || "").trim();
+    const srcCat = String(tx.source_category || "").trim();
+    if (checkNo || srcCat) {
+      const metaRow = document.createElement("div");
+      metaRow.className = "inspect-meta-row";
+      if (checkNo) {
+        const chkPill = document.createElement("span");
+        chkPill.className = "pill inspect-meta-pill num";
+        chkPill.dataset.meta = "check-number";
+        chkPill.textContent = `Check #${checkNo}`;
+        metaRow.append(chkPill);
+      }
+      if (srcCat) {
+        const srcPill = document.createElement("span");
+        srcPill.className = "pill inspect-meta-pill";
+        srcPill.dataset.meta = "source-category";
+        srcPill.title = "Bank CSV source category";
+        srcPill.textContent = `Bank: ${srcCat}`;
+        metaRow.append(srcPill);
+      }
+      dBox.append(metaRow);
+    }
+
     const memoIn = disableAutofill(document.createElement("input"));
     memoIn.className = "tx-memo-input";
     memoIn.value = tx.memo || "";
@@ -56,7 +91,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
         showToast(err.message);
       }
     });
-    dBox.append(rawSpan, memoIn);
+    dBox.append(memoIn);
 
     const isSplit = Boolean(tx.is_split && Array.isArray(tx.splits) && tx.splits.length >= 2);
     if (isSplit || tx.manual_lock) {

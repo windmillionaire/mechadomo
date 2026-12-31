@@ -3023,6 +3023,396 @@
     font-size: 0.74rem;
   }
 
+  /* ── POLISH-SPENDING-1: Statement Coverage Strip & Archived Accounts ────── */
+
+  .statement-coverage-card {
+    gap: 0.75rem;
+  }
+
+  .coverage-legend {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    font-size: 0.75rem;
+  }
+
+  .coverage-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .cov-dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    border: 1px solid var(--border);
+  }
+
+  .cov-dot-covered {
+    background: var(--ok);
+    border-color: var(--ok);
+  }
+
+  .cov-dot-missing {
+    background: var(--warm-tint);
+    border-color: var(--warm);
+    border-style: dashed;
+  }
+
+  .cov-dot-current {
+    background: color-mix(in oklab, var(--accent) 16%, var(--surface-2));
+    border-color: var(--accent-border);
+  }
+
+  .coverage-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.55rem;
+  }
+
+  .cov-row {
+    display: grid;
+    grid-template-columns: minmax(210px, 1.25fr) minmax(220px, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.62rem 0.78rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    min-inline-size: 0;
+  }
+
+  .cov-row.cov-status-warn {
+    border-color: var(--warm-border);
+    background: color-mix(in oklab, var(--warm) 4%, var(--surface));
+  }
+
+  .cov-row.cov-status-stale {
+    border-color: var(--danger-border);
+    background: color-mix(in oklab, var(--danger) 4%, var(--surface));
+  }
+
+  .cov-row.cov-status-empty {
+    border-style: dashed;
+    background: var(--surface-2);
+  }
+
+  .cov-info {
+    display: grid;
+    gap: 0.16rem;
+    min-inline-size: 0;
+  }
+
+  .cov-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.38rem;
+    min-inline-size: 0;
+  }
+
+  .cov-name {
+    font-size: 0.87rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cov-meta,
+  .cov-note {
+    font-size: 0.76rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .cov-months-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.28rem;
+    min-inline-size: 0;
+  }
+
+  .cov-month-cell {
+    display: grid;
+    justify-items: center;
+    gap: 0.18rem;
+    min-inline-size: 0;
+  }
+
+  .cov-month-bar {
+    display: block;
+    inline-size: 100%;
+    block-size: 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+
+  .cov-month-cell.is-covered .cov-month-bar {
+    background: var(--ok);
+    border-color: var(--ok);
+  }
+
+  .cov-month-cell.is-missing .cov-month-bar {
+    background: var(--warm-tint);
+    border-color: var(--warm);
+    border-style: dashed;
+  }
+
+  .cov-month-cell.is-in_progress .cov-month-bar {
+    background: color-mix(in oklab, var(--accent) 16%, var(--surface-2));
+    border-color: var(--accent-border);
+  }
+
+  .cov-month-cell.is-before_start .cov-month-bar {
+    background: transparent;
+    border-color: color-mix(in oklab, var(--border) 60%, transparent);
+    opacity: 0.55;
+  }
+
+  .cov-month-label {
+    font-size: 0.69rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+
+  .cov-month-cell.is-missing .cov-month-label {
+    color: var(--warm);
+    font-weight: 600;
+  }
+
+  .cov-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  .list-item-note {
+    font-size: 0.76rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .list-item.is-archived {
+    background: var(--surface-2);
+    border-style: dashed;
+  }
+
+  .archived-accounts-box {
+    background: var(--surface-2);
+  }
+
+  .archived-accounts-box[hidden] {
+    display: none;
+  }
+
+  .archived-accounts-box > summary {
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+
+  .archived-accounts-list {
+    padding: 0 0.7rem 0.7rem;
+  }
+
+  /* ── POLISH-SPENDING-2: Tax-Year Payment Schedule Popover ───────────────── */
+
+  .kpi-card-tax {
+    grid-template-rows: auto auto 1fr auto;
+  }
+
+  .kpi-tax-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+  }
+
+  .kpi-tax-trigger {
+    anchor-name: --tax-kpi-trigger;
+  }
+
+  .tax-schedule-popover {
+    width: min(440px, calc(100vw - 1.5rem));
+    max-block-size: min(76dvh, 540px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-overlay);
+    display: none;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+
+  .tax-schedule-popover:is(:popover-open, .\:popover-open) {
+    display: grid;
+  }
+
+  @supports not selector(:popover-open) {
+    .tax-schedule-popover:not(.\:popover-open) {
+      display: none;
+    }
+  }
+
+  @supports (position-area: block-end) {
+    @media (min-width: 641px) {
+      .tax-schedule-popover {
+        position-anchor: --tax-kpi-trigger;
+        inset: auto;
+        margin: 0.35rem 0 0;
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      }
+    }
+  }
+
+  .tax-sched-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .tax-sched-title {
+    margin: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+  }
+
+  .tax-sched-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.81rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tax-sched-table thead th {
+    padding: 0.34rem 0.4rem;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-weight: 600;
+    text-align: left;
+  }
+
+  .tax-sched-table tbody th,
+  .tax-sched-table tbody td {
+    padding: 0.34rem 0.4rem;
+    border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+    text-align: left;
+    font-weight: 400;
+  }
+
+  .tax-sched-table thead th.num,
+  .tax-sched-table tbody td.num,
+  .tax-sched-table tfoot td.num {
+    text-align: right;
+  }
+
+  .tax-sched-due {
+    font-size: 0.74rem;
+    font-weight: 400;
+  }
+
+  .tax-sched-extra-row th {
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .tax-sched-table tfoot th,
+  .tax-sched-table tfoot td {
+    padding: 0.46rem 0.4rem 0.15rem;
+    border-top: 1px solid var(--border);
+    text-align: left;
+    font-weight: 700;
+  }
+
+  .tax-sched-payments {
+    display: grid;
+    gap: 0.35rem;
+    max-block-size: 185px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: 0.1rem;
+  }
+
+  .tax-sched-pay-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.55rem;
+    padding: 0.42rem 0.55rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-size: 0.79rem;
+  }
+
+  .tax-sched-pay-main {
+    display: grid;
+    gap: 0.14rem;
+    min-inline-size: 0;
+  }
+
+  .tax-sched-pay-date {
+    font-size: 0.74rem;
+  }
+
+  .tax-sched-pay-merch {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+  }
+
+  .tax-sched-empty {
+    margin: 0;
+    font-size: 0.82rem;
+  }
+
+  .tax-sched-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding-top: 0.55rem;
+    border-top: 1px solid var(--border);
+  }
+
+  /* ── POLISH-SPENDING-3: Row Metadata Inspection Badges ──────────────────── */
+
+  .inspect-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    margin-top: 0.15rem;
+  }
+
+  .inspect-meta-pill {
+    font-size: 0.72rem;
+    background: var(--surface-2);
+    color: var(--muted);
+    border-color: var(--border);
+  }
+
+  .inspect-posted-date {
+    font-size: 0.72rem;
+    margin-top: 0.12rem;
+    white-space: nowrap;
+  }
+
   @media (pointer: fine) {
     .split-leg-scope,
     .split-leg-amt,
@@ -3038,9 +3428,38 @@
     .rule-preview-list {
       max-block-size: 240px;
     }
+    .cov-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.55rem;
+    }
+    .cov-actions {
+      justify-content: flex-end;
+    }
   }
 
   @media (max-width: 640px) {
+    .tax-schedule-popover {
+      position: fixed;
+      position-area: none;
+      position-anchor: auto;
+      inset: auto 0 0 0;
+      width: auto;
+      max-inline-size: 100vw;
+      margin: 0;
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      border-inline: 0;
+      border-bottom: 0;
+      max-block-size: min(78dvh, var(--tb-dialog-max-h, 78dvh));
+      padding-bottom: calc(0.95rem + env(safe-area-inset-bottom, 0px));
+    }
+    .cov-actions {
+      justify-content: stretch;
+      flex-wrap: wrap;
+    }
+    .cov-actions .btn {
+      flex: 1 1 auto;
+      justify-content: center;
+    }
     .split-leg-row {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 0.45rem;
@@ -3085,6 +3504,8 @@
     .offline-banner,
     .scope-bar,
     .donut-tooltip,
+    .tax-schedule-popover,
+    .kpi-tax-actions,
     .filter-bar,
     .tx-bulk-bar,
     .pager-bar,

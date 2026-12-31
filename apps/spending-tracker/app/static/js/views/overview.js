@@ -7,8 +7,31 @@ import {
   renderColumnarLedgerSheet,
   renderMonthlyTrendChart,
 } from "../../charts.js";
+import { downloadExport, resolveActiveTaxYear } from "../api.js";
 import { $, formatMonthLabel, llcLabel, scopeLabel } from "../dom.js";
 import { actions, controllers, state } from "../state.js";
+
+const SUPPORTS_POPOVER =
+  typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+
+const TAX_JURISDICTION_LABELS = {
+  federal: "Federal",
+  ca: "CA",
+  ny: "NY",
+  nyc: "NYC",
+  property: "Property",
+  other: "Other",
+};
+
+const TAX_TYPE_LABELS = {
+  estimated_q1: "Q1",
+  estimated_q2: "Q2",
+  estimated_q3: "Q3",
+  estimated_q4: "Q4",
+  extension: "Ext",
+  balance_due: "Balance",
+  refund: "Refund",
+};
 
 // ── Topbar & Timeframe Sync ───────────────────────────────────────────────────
 
@@ -118,6 +141,8 @@ function _renderOverviewBody() {
   kpiGrid.replaceChildren();
 
   const lbl = llcLabel();
+  const taxSchedule = ov.tax_schedule || null;
+  const activeTaxYear = Number(taxSchedule?.tax_year || resolveActiveTaxYear());
   const cards = [
     {
       label: "Baseline Spend",
@@ -132,6 +157,7 @@ function _renderOverviewBody() {
         : "No one-offs flagged in window",
     },
     {
+      kind: "tax",
       label: (k.tax_refunds_usd || 0) > 0 ? "Taxes Paid (Net)" : "Taxes Paid (Separate)",
       value: fmtUsd(k.taxes_usd),
       sub: (k.tax_refunds_usd || 0) > 0
@@ -173,7 +199,7 @@ function _renderOverviewBody() {
 
   for (const c of cards) {
     const el = document.createElement("div");
-    el.className = "kpi-card";
+    el.className = c.kind === "tax" ? "kpi-card kpi-card-tax" : "kpi-card";
     const cardLabel = document.createElement("div");
     cardLabel.className = "kpi-label";
     cardLabel.textContent = c.label;
@@ -184,8 +210,47 @@ function _renderOverviewBody() {
     sub.className = "kpi-sub";
     sub.textContent = c.sub;
     el.append(cardLabel, val, sub);
+
+    if (c.kind === "tax") {
+      const actRow = document.createElement("div");
+      actRow.className = "kpi-tax-actions no-print";
+
+      const schedBtn = document.createElement("button");
+      schedBtn.type = "button";
+      schedBtn.id = "tax-schedule-trigger";
+      schedBtn.className = "btn btn-sm kpi-tax-trigger";
+      schedBtn.setAttribute("popovertarget", "tax-schedule-popover");
+      schedBtn.setAttribute("aria-controls", "tax-schedule-popover");
+      const schedLbl = document.createElement("span");
+      schedLbl.textContent = `${activeTaxYear} Schedule`;
+      schedBtn.append(schedLbl, tbIcon("chevron-down", "sm"));
+      if (!SUPPORTS_POPOVER) {
+        schedBtn.addEventListener("click", () => {
+          const pop = $("tax-schedule-popover");
+          if (pop) pop.classList.toggle(":popover-open");
+        });
+      }
+
+      const csvBtn = document.createElement("button");
+      csvBtn.type = "button";
+      csvBtn.id = "tax-csv-export-btn";
+      csvBtn.className = "btn btn-ghost btn-sm kpi-tax-csv-btn";
+      csvBtn.title = `Export ${activeTaxYear} tax summary CSV`;
+      const csvLbl = document.createElement("span");
+      csvLbl.textContent = "Tax CSV";
+      csvBtn.append(tbIcon("download", "sm"), csvLbl);
+      csvBtn.addEventListener("click", () => {
+        downloadExport("tax_csv", { year: activeTaxYear });
+      });
+
+      actRow.append(schedBtn, csvBtn);
+      el.append(actRow);
+    }
+
     kpiGrid.append(el);
   }
+
+  renderTaxSchedulePopover(ov, activeTaxYear);
 
   // Personal vs LLC side-by-side split card (when viewing Combined and there is data)
   const splitCard = $("entity-split-card");
@@ -246,6 +311,230 @@ function _renderOverviewBody() {
   renderMonthlyTrendSection();
   renderTopMerchants(ov, lbl);
   renderRecurringCharges(ov, lbl);
+}
+
+export function closeTaxSchedulePopover() {
+  const pop = $("tax-schedule-popover");
+  if (!pop) return;
+  if (SUPPORTS_POPOVER) {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      // ignore if disconnected
+    }
+  }
+  pop.classList.remove(":popover-open");
+}
+
+export function renderTaxSchedulePopover(ov, fallbackYear = resolveActiveTaxYear()) {
+  const pop = $("tax-schedule-popover");
+  if (!pop) return;
+  pop.replaceChildren();
+
+  const sched = ov?.tax_schedule || null;
+  const yr = Number(sched?.tax_year || fallbackYear);
+  const quarters = Array.isArray(sched?.quarters)
+    ? sched.quarters
+    : [
+        { key: "estimated_q1", label: "Q1", due_hint: "Apr 15", federal_usd: 0, state_usd: 0, total_usd: 0, count: 0 },
+        { key: "estimated_q2", label: "Q2", due_hint: "Jun 15", federal_usd: 0, state_usd: 0, total_usd: 0, count: 0 },
+        { key: "estimated_q3", label: "Q3", due_hint: "Sep 15", federal_usd: 0, state_usd: 0, total_usd: 0, count: 0 },
+        { key: "estimated_q4", label: "Q4", due_hint: "Jan 15", federal_usd: 0, state_usd: 0, total_usd: 0, count: 0 },
+      ];
+  const other = sched?.other_buckets || {};
+  const payments = Array.isArray(sched?.payments) ? sched.payments : [];
+  const netUsd = Number(sched?.net_usd || 0);
+
+  const head = document.createElement("div");
+  head.className = "tax-sched-head";
+  const headLeft = document.createElement("div");
+  headLeft.className = "row-inline";
+  const title = document.createElement("h3");
+  title.id = "tax-schedule-title";
+  title.className = "tax-sched-title";
+  title.textContent = `Tax Year ${yr} Schedule`;
+  const netPill = document.createElement("span");
+  netPill.className = "pill pill-accent num";
+  netPill.textContent = `${fmtUsd(netUsd)} Net`;
+  headLeft.append(title, netPill);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn-icon btn-icon-ghost";
+  closeBtn.setAttribute("popovertarget", "tax-schedule-popover");
+  closeBtn.setAttribute("popovertargetaction", "hide");
+  closeBtn.setAttribute("aria-label", "Close tax payment schedule");
+  closeBtn.append(tbIcon("close"));
+  if (!SUPPORTS_POPOVER) {
+    closeBtn.addEventListener("click", closeTaxSchedulePopover);
+  }
+  head.append(headLeft, closeBtn);
+  pop.append(head);
+
+  const table = document.createElement("table");
+  table.className = "tax-sched-table";
+
+  const thead = document.createElement("thead");
+  const htr = document.createElement("tr");
+  for (const [label, isNum] of [
+    ["Period", false],
+    ["Federal", true],
+    ["State", true],
+    ["Total", true],
+  ]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    if (isNum) th.className = "num";
+    th.textContent = label;
+    htr.append(th);
+  }
+  thead.append(htr);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  const fmtCell = (n) => (Math.abs(Number(n || 0)) >= 0.005 ? fmtUsd(n) : "—");
+  for (const q of quarters) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    const qName = document.createElement("strong");
+    qName.textContent = q.label;
+    const due = document.createElement("span");
+    due.className = "muted tax-sched-due";
+    due.textContent = ` · ${q.due_hint}`;
+    th.append(qName, due);
+
+    const tdFed = document.createElement("td");
+    tdFed.className = "num";
+    tdFed.textContent = fmtCell(q.federal_usd);
+
+    const tdState = document.createElement("td");
+    tdState.className = "num";
+    tdState.textContent = fmtCell(q.state_usd);
+
+    const tdTot = document.createElement("td");
+    tdTot.className = "num strong";
+    tdTot.textContent = fmtCell(q.total_usd);
+
+    tr.append(th, tdFed, tdState, tdTot);
+    tbody.append(tr);
+  }
+
+  const addExtraRow = (label, amount, { isRefund = false } = {}) => {
+    if (Math.abs(Number(amount || 0)) < 0.005) return;
+    const tr = document.createElement("tr");
+    tr.className = "tax-sched-extra-row";
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.colSpan = 3;
+    th.textContent = label;
+    const td = document.createElement("td");
+    td.className = `num strong${isRefund ? " text-ok" : ""}`;
+    td.textContent = isRefund ? `-${fmtUsd(amount)}` : fmtUsd(amount);
+    tr.append(th, td);
+    tbody.append(tr);
+  };
+  addExtraRow("Property Tax", other.property_usd);
+  addExtraRow("Extension Payment", other.extension_usd);
+  addExtraRow("Balance Due", other.balance_due_usd);
+  addExtraRow("Tax Refunds", other.refund_usd, { isRefund: true });
+  table.append(tbody);
+
+  const tfoot = document.createElement("tfoot");
+  const ftr = document.createElement("tr");
+  const fth = document.createElement("th");
+  fth.scope = "row";
+  fth.colSpan = 3;
+  fth.textContent = `Net ${yr} Tax Outflow`;
+  const ftd = document.createElement("td");
+  ftd.className = "num strong";
+  ftd.textContent = fmtExactUsd(netUsd);
+  ftr.append(fth, ftd);
+  tfoot.append(ftr);
+  table.append(tfoot);
+  pop.append(table);
+
+  if (payments.length > 0) {
+    const payWrap = document.createElement("div");
+    payWrap.className = "tax-sched-payments";
+    for (const p of payments) {
+      const row = document.createElement("div");
+      row.className = "tax-sched-pay-row";
+
+      const left = document.createElement("div");
+      left.className = "tax-sched-pay-main";
+      const top = document.createElement("div");
+      top.className = "row-inline";
+      const dt = document.createElement("span");
+      dt.className = "muted num tax-sched-pay-date";
+      dt.textContent = p.tx_date;
+      const jur = document.createElement("span");
+      jur.className = "pill";
+      jur.textContent = TAX_JURISDICTION_LABELS[p.jurisdiction] || "Tax";
+      const typ = document.createElement("span");
+      typ.className = `pill ${p.kind === "refund" ? "pill-ok" : ""}`;
+      typ.textContent = TAX_TYPE_LABELS[p.inferred_payment_type] || "Payment";
+      top.append(dt, jur, typ);
+
+      const merch = document.createElement("div");
+      merch.className = "tax-sched-pay-merch";
+      merch.textContent = p.merchant_name || "Tax payment";
+      left.append(top, merch);
+
+      const amt = document.createElement("span");
+      amt.className = `num strong ${p.kind === "refund" ? "text-ok" : ""}`;
+      amt.textContent = p.kind === "refund"
+        ? `+${fmtExactUsd(p.amount_usd)}`
+        : fmtExactUsd(p.amount_usd);
+
+      row.append(left, amt);
+      payWrap.append(row);
+    }
+    pop.append(payWrap);
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "muted tax-sched-empty";
+    empty.textContent = `No tax payments recorded for ${yr}.`;
+    pop.append(empty);
+  }
+
+  const foot = document.createElement("div");
+  foot.className = "tax-sched-foot";
+
+  const viewBtn = document.createElement("button");
+  viewBtn.type = "button";
+  viewBtn.className = "btn btn-sm";
+  const viewLbl = document.createElement("span");
+  viewLbl.textContent = "View Tax Rows";
+  viewBtn.append(viewLbl, tbIcon("arrow-right", "sm"));
+  viewBtn.addEventListener("click", async () => {
+    closeTaxSchedulePopover();
+    state.txFilters.month = "";
+    state.txFilters.date_from = `${yr}-01-01`;
+    state.txFilters.date_to = `${yr}-12-31`;
+    if ($("tx-date-from")) $("tx-date-from").value = state.txFilters.date_from;
+    if ($("tx-date-to")) $("tx-date-to").value = state.txFilters.date_to;
+    state.txFilters.flow_kind = "tax";
+    if ($("tx-flow-filter")) $("tx-flow-filter").value = "tax";
+    state.txFilters.category_id = "";
+    controllers.txCategoryFilterPicker?.setValue("");
+    actions.switchTab("transactions");
+    await actions.refreshTransactions();
+  });
+
+  const exportBtn = document.createElement("button");
+  exportBtn.type = "button";
+  exportBtn.className = "btn btn-primary btn-sm";
+  const expLbl = document.createElement("span");
+  expLbl.textContent = `Export ${yr} Tax CSV`;
+  exportBtn.append(tbIcon("download", "sm"), expLbl);
+  exportBtn.addEventListener("click", () => {
+    closeTaxSchedulePopover();
+    downloadExport("tax_csv", { year: yr });
+  });
+
+  foot.append(viewBtn, exportBtn);
+  pop.append(foot);
 }
 
 export function renderPortfolioRunwayStrip() {
@@ -996,4 +1285,17 @@ export function wireOverviewEvents() {
     }
   });
   window.addEventListener("resize", onResize, { passive: true });
+
+  if (!SUPPORTS_POPOVER) {
+    document.addEventListener("click", (e) => {
+      const pop = $("tax-schedule-popover");
+      if (!pop || !pop.classList.contains(":popover-open")) return;
+      const target = /** @type {HTMLElement | null} */ (e.target);
+      if (target && (pop.contains(target) || target.closest?.(".kpi-tax-trigger"))) return;
+      closeTaxSchedulePopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeTaxSchedulePopover();
+    });
+  }
 }

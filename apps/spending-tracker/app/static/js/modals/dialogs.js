@@ -332,6 +332,12 @@ export function openAccountDialog(acc = null) {
   $("acc-mask-input").value = acc?.account_mask || "";
   $("acc-type-input").value = acc?.account_type || "checking";
   $("acc-scope-input").value = acc?.entity_scope || "personal";
+  const notesIn = $("acc-notes-input");
+  if (notesIn) notesIn.value = acc?.notes || "";
+  const archRow = $("acc-archived-row");
+  const archIn = $("acc-archived-input");
+  if (archRow) archRow.hidden = !acc;
+  if (archIn) archIn.checked = Boolean(acc?.archived);
   openDialog($("account-dialog"));
 }
 
@@ -756,7 +762,11 @@ export function wireDialogEvents() {
       account_mask: $("acc-mask-input").value,
       account_type: $("acc-type-input").value,
       entity_scope: $("acc-scope-input").value,
+      notes: ($("acc-notes-input")?.value || "").trim(),
     };
+    if (accId) {
+      payload.archived = Boolean($("acc-archived-input")?.checked);
+    }
     try {
       if (accId) {
         await api(`/api/accounts/${encodeURIComponent(accId)}`, { method: "PATCH", body: payload });

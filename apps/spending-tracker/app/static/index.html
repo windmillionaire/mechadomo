@@ -204,6 +204,7 @@
           </div>
 
           <div class="kpi-grid" id="overview-kpis"></div>
+          <div id="tax-schedule-popover" class="tax-schedule-popover no-print" popover="auto" aria-labelledby="tax-schedule-title"></div>
 
           <div id="portfolio-runway-strip" class="card portfolio-runway-card" hidden>
             <div class="portfolio-runway-head">
@@ -512,6 +513,25 @@
             <div id="import-result-banner" class="callout" hidden></div>
           </div>
 
+          <!-- Import Statement Coverage Strip -->
+          <div id="statement-coverage-card" class="card statement-coverage-card" hidden>
+            <div class="card-header">
+              <div>
+                <div class="row-inline">
+                  <h2>Statement Coverage</h2>
+                  <span id="coverage-summary-pill" class="pill num"></span>
+                </div>
+                <p id="coverage-subtitle" class="muted">Trailing 6-month CSV coverage across active accounts</p>
+              </div>
+              <div class="coverage-legend muted" aria-hidden="true">
+                <span class="coverage-legend-item"><span class="cov-dot cov-dot-covered"></span>Covered</span>
+                <span class="coverage-legend-item"><span class="cov-dot cov-dot-missing"></span>Gap</span>
+                <span class="coverage-legend-item"><span class="cov-dot cov-dot-current"></span>In progress</span>
+              </div>
+            </div>
+            <div id="statement-coverage-list" class="coverage-list"></div>
+          </div>
+
           <!-- Persistent Inline AI Categorization Review Card (non-modal, saved in SQLite) -->
           <div id="ai-categorize-card" class="card ai-cat-card" hidden>
             <div class="card-header">
@@ -585,6 +605,13 @@
                   <tb-icon name="robot"></tb-icon>
                   <span>Categorize Unknowns</span>
                 </button>
+                <button type="button" id="rescreen-duplicates-btn" class="btn btn-sm btn-loadable" title="Screen unreviewed duplicate candidates now">
+                  <span class="btn-content">
+                    <tb-icon name="retry" size="sm"></tb-icon>
+                    <span>Re-screen Duplicates</span>
+                  </span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Screening duplicates"></progress>
+                </button>
                 <button type="button" id="dismiss-opaque-btn" class="btn btn-sm"><span>Dismiss All Opaque</span></button>
                 <button type="button" id="toggle-triage-body-btn" class="btn btn-ghost btn-sm" aria-expanded="true"><span>Collapse</span></button>
               </div>
@@ -616,6 +643,12 @@
                 </div>
               </div>
               <div id="accounts-list" class="stack-list"></div>
+              <details id="archived-accounts-disclosure" class="tb-disclosure archived-accounts-box" hidden>
+                <summary>
+                  <span id="archived-accounts-summary">Archived Accounts</span>
+                </summary>
+                <div id="archived-accounts-list" class="stack-list archived-accounts-list"></div>
+              </details>
             </div>
 
             <!-- Import History -->
@@ -823,6 +856,24 @@
               </select>
             </label>
           </div>
+          <label class="field">
+            <span>Notes (Optional)</span>
+            <textarea
+              id="acc-notes-input"
+              rows="2"
+              maxlength="400"
+              placeholder="Closure date, statement day…"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </label>
+          <label id="acc-archived-row" class="row-inline tb-switch-inline" hidden>
+            <input id="acc-archived-input" type="checkbox" role="switch">
+            <span>Archive closed account (keeps history)</span>
+          </label>
         </div>
       </div>
       <div class="tb-dialog-foot">

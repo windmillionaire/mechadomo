@@ -486,16 +486,17 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
             )
 
         all_txs = db.list_transactions(user["id"], limit=25000)
-        accounts = db.list_accounts(user["id"])
+        accounts = db.list_accounts(user["id"], include_archived=True)
         categories = db.list_categories(user["id"])
         user_settings = db.get_settings(user["id"])
+        effective_tf = "full_year" if (year is not None and timeframe == "all") else timeframe
         ov = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
             categories=categories,
             user_settings=user_settings,
             scope="combined",
-            timeframe=timeframe,
+            timeframe=effective_tf,
             year=year,
             month=month,
             date_from=date_from,
@@ -549,12 +550,13 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
                     ]
                 )
             )
+        tax_filename_suffix = str(year) if (effective_tf in {"full_year", "ytd"} and year is not None) else today_str
         return Response(
             content=buf.getvalue(),
             media_type="text/csv; charset=utf-8",
             headers={
                 **base_headers,
-                "Content-Disposition": f'attachment; filename="spending-tax-summary-{today_str}.csv"',
+                "Content-Disposition": f'attachment; filename="spending-tax-summary-{tax_filename_suffix}.csv"',
             },
         )
 

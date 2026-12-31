@@ -24,15 +24,19 @@ export function updateDupScanNote(triage) {
   if (!noteEl) return;
   const scanning = Boolean(triage?.duplicates_scanning);
   const pending = Number(triage?.duplicates_pending_review || 0);
-  if (!scanning || !triage || triage.total_count === 0) {
+  if (!triage || (!scanning && pending <= 0)) {
     noteEl.hidden = true;
     noteEl.textContent = "";
     return;
   }
-  noteEl.textContent =
-    pending > 0
-      ? `Running AI duplicate check on ${pending} pair${pending === 1 ? "" : "s"}…`
-      : "Running AI duplicate check…";
+  if (scanning) {
+    noteEl.textContent =
+      pending > 0
+        ? `Running AI duplicate check on ${pending} pair${pending === 1 ? "" : "s"}…`
+        : "Running AI duplicate check…";
+  } else {
+    noteEl.textContent = `${pending} duplicate candidate${pending === 1 ? "" : "s"} awaiting review — click Re-screen Duplicates.`;
+  }
   noteEl.hidden = false;
 }
 
@@ -50,6 +54,7 @@ export function scheduleDupScanPoll() {
       const prevDupIds = JSON.stringify((state.overview?.triage?.duplicates || []).map((d) => d.id));
       state.overview = ov;
       state.accounts = ov.accounts || [];
+      state.archivedAccounts = ov.archived_accounts || [];
       state.categories = ov.categories_master || [];
       state.swarmSuggestions = ov.ai_suggestions || [];
       const nextDupIds = JSON.stringify((ov?.triage?.duplicates || []).map((d) => d.id));
@@ -80,14 +85,15 @@ function _renderTriageCardBody() {
   const triage = state.overview?.triage;
   const card = $("triage-card");
   const aiHeaderBtn = $("tx-ai-categorize-btn");
+  const rescreenBtn = $("rescreen-duplicates-btn");
   const isScanning = Boolean(triage?.duplicates_scanning);
+  const pendingDup = Number(triage?.duplicates_pending_review || 0);
   clearDupScanPoll({ resetCount: !isScanning });
   updateDupScanNote(triage);
 
-  if (!triage || triage.total_count === 0) {
+  if (!triage || (triage.total_count === 0 && pendingDup === 0 && !isScanning)) {
     card.hidden = true;
     aiHeaderBtn.hidden = true;
-    if (isScanning) scheduleDupScanPoll();
     return;
   }
   card.hidden = false;
@@ -98,11 +104,21 @@ function _renderTriageCardBody() {
   aiHeaderBtn.hidden = uncatCnt === 0;
   $("run-ai-categorize-btn").hidden = uncatCnt === 0;
   $("dismiss-opaque-btn").hidden = opCnt === 0;
+  if (rescreenBtn && rescreenBtn.dataset.loading !== "true") {
+    rescreenBtn.disabled = isScanning;
+  }
 
   const summaryParts = [];
-  if (uncatCnt > 0 || (opCnt === 0 && dupCnt === 0)) summaryParts.push(`${uncatCnt} Uncategorized`);
+  if (uncatCnt > 0 || (opCnt === 0 && dupCnt === 0 && pendingDup === 0 && !isScanning)) {
+    summaryParts.push(`${uncatCnt} Uncategorized`);
+  }
   if (opCnt > 0) summaryParts.push(`${opCnt} Opaque ≥ ${fmtUsd(triage.opaque_threshold_usd)}`);
   if (dupCnt > 0) summaryParts.push(`${dupCnt} Duplicate${dupCnt === 1 ? "" : "s"}`);
+  if (pendingDup > 0 && dupCnt === 0) {
+    summaryParts.push(`${pendingDup} Pending Check`);
+  } else if (isScanning && summaryParts.length === 0) {
+    summaryParts.push("Checking Duplicates");
+  }
   $("triage-summary-pill").textContent = summaryParts.join(" · ");
   $("triage-body").hidden = !state.triageExpanded;
   $("toggle-triage-body-btn").textContent = state.triageExpanded ? "Collapse" : "Expand";
@@ -436,6 +452,40 @@ export async function runMatchTransfers() {
   }
 }
 
+export async function runRescreenDuplicates() {
+  const btn = $("rescreen-duplicates-btn");
+  if (btn?.dataset.loading === "true") return;
+  if (btn) {
+    btn.dataset.loading = "true";
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+  }
+  try {
+    const res = await api("/api/triage/screen-duplicates", { method: "POST" });
+    await actions.refreshAll({ preserveTxScroll: true });
+    const reviewed = Number(res?.reviewed || 0);
+    const likely = Number(res?.likely_duplicates || 0);
+    if (reviewed > 0) {
+      showToast(
+        `Screened ${reviewed} pair${reviewed === 1 ? "" : "s"} (${likely} likely duplicate${likely === 1 ? "" : "s"} found).`,
+        { tone: likely > 0 ? "warm" : "ok" },
+      );
+    } else if (likely > 0) {
+      showToast(`${likely} likely duplicate${likely === 1 ? "" : "s"} ready in triage.`, { tone: "ok" });
+    } else {
+      showToast("No unreviewed duplicate candidates found.", { tone: "ok" });
+    }
+  } catch (err) {
+    showToast(err.message || "Duplicate screening failed.", { tone: "danger" });
+  } finally {
+    if (btn) {
+      btn.dataset.loading = "false";
+      btn.disabled = Boolean(state.overview?.triage?.duplicates_scanning);
+      btn.removeAttribute("aria-busy");
+    }
+  }
+}
+
 export function wireTriageEvents() {
   $("toggle-triage-body-btn").addEventListener("click", () => {
     state.triageExpanded = !state.triageExpanded;
@@ -450,6 +500,7 @@ export function wireTriageEvents() {
     showToast(`Dismissed ${res.dismissed_count} opaque items.`);
     await actions.refreshAll();
   });
+  $("rescreen-duplicates-btn")?.addEventListener("click", runRescreenDuplicates);
   $("match-transfers-btn").addEventListener("click", runMatchTransfers);
   $("run-ai-categorize-btn").addEventListener("click", () => actions.launchInlineCategorizer({ autoStart: false }));
 }

@@ -80,6 +80,7 @@ async function refreshAll({ preserveTxScroll = false } = {}) {
   ]);
   state.overview = ov;
   state.accounts = ov.accounts || [];
+  state.archivedAccounts = ov.archived_accounts || [];
   state.categories = ov.categories_master || [];
   state.rules = rulesRes.rules || [];
   state.imports = impRes.imports || [];

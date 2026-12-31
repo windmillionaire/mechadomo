@@ -141,12 +141,21 @@ export async function runBulkTxUpdate(patch, label) {
 export function renderTransactionsTable() {
   syncTxSortHeaders();
 
-  // Sync filter dropdowns & searchable category pickers
+  // Sync filter dropdowns & searchable category pickers (include archived accounts for historical filtering)
   const acctSel = $("tx-account-filter");
   const curAcct = state.txFilters.account_id;
   acctSel.replaceChildren(new Option("All Accounts", ""));
   for (const a of state.accounts) {
     acctSel.append(new Option(`${a.name} (${scopeLabel(a.entity_scope)})`, a.id));
+  }
+  const archivedAccts = state.archivedAccounts || [];
+  if (archivedAccts.length > 0) {
+    const grp = document.createElement("optgroup");
+    grp.label = "Archived Accounts";
+    for (const a of archivedAccts) {
+      grp.append(new Option(`${a.name} (${scopeLabel(a.entity_scope)} · Archived)`, a.id));
+    }
+    acctSel.append(grp);
   }
   acctSel.value = curAcct;
 

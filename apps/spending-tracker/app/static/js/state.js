@@ -30,6 +30,7 @@ export const state = {
   overview: null,
   portfolio: null,
   accounts: [],
+  archivedAccounts: [],
   categories: [],
   rules: [],
   imports: [],
