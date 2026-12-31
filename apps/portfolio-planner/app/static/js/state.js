@@ -13,6 +13,18 @@ export const state = {
   activeTab: "overview",
   advisorOpen: false,
   taxView: "summary",
+  xrayLens: "fees",
+  xrayHorizonYears: 10,
+  reviewDecision: "Stayed the Course",
+  rebalanceWorksheet: {
+    mode: "deploy_cash",
+    newCashUsd: 5000,
+    withdrawUsd: 10000,
+    dafGiftUsd: 0,
+    draft: null,
+    loading: false,
+    error: "",
+  },
   overview: null,
   treasuryCurve: null,
   treasuryCurveLoading: false,
@@ -69,6 +81,11 @@ export const actions = {
   loadChatThread: async () => {},
   updateRebalanceTodoBadge: () => {},
   renderTaxBucketSection: () => {},
+  openClassifyDialog: () => {},
+  openReviewCheckupDialog: () => {},
+  printIpsDossier: () => {},
+  renderReviewLedger: () => {},
+  refreshRebalanceWorksheet: async () => {},
 };
 
 export function readHashState() {

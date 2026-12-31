@@ -1,5 +1,6 @@
-/* Overview dashboard rendering: KPIs, Legacy sleeve, Allocation, Guardrails, Runway, and Sectors. */
+/* Overview dashboard rendering: Review Ribbon, KPIs, Legacy sleeve, Allocation, Guardrails, Runway, and 3-lens Portfolio X-Ray. */
 
+import { wireSortableTable } from "toolbox-ui";
 import {
   fmtPct,
   fmtUsd,
@@ -10,11 +11,78 @@ import {
 import { api } from "../api.js";
 import { $, el, guardrailStatusLabel, makeRobotIcon } from "../dom.js";
 import { actions, state } from "../state.js";
+import { renderOverviewReviewRibbon, renderPrintIpsDossier } from "./review_dossier.js";
 import {
   renderFixedIncomeCard,
   renderTaxBucketSection,
   renderTaxOpportunitiesCard,
 } from "./tax_income.js";
+
+/** @type {Array<{ destroy: () => void }>} */
+let _xraySortControllers = [];
+
+function clearXraySortControllers() {
+  for (const ctrl of _xraySortControllers) {
+    ctrl?.destroy?.();
+  }
+  _xraySortControllers = [];
+}
+
+function makeSortHeader(label, { key, type = "text", numeric = false, defaultDir = "ascending", initialSort = "none" }) {
+  const thAttrs = {
+    scope: "col",
+    className: numeric ? "num" : "",
+    dataset: { sortKey: key, sortType: type, sortDefault: defaultDir },
+  };
+  if (initialSort === "ascending" || initialSort === "descending") {
+    thAttrs["aria-sort"] = initialSort;
+  }
+  return el(
+    "th",
+    thAttrs,
+    el(
+      "button",
+      { type: "button", className: "tb-sort-btn", dataset: { sortKey: key, sortDefault: defaultDir } },
+      el("span", { textContent: label }),
+    ),
+  );
+}
+
+export function wireOverviewControls() {
+  document.querySelectorAll(".xray-lens-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lens = btn.getAttribute("data-xray-lens") || "fees";
+      if (state.xrayLens === lens) return;
+      state.xrayLens = lens;
+      syncXrayLensVisibility();
+    });
+  });
+
+  document.querySelectorAll(".xray-horizon-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const yrs = Number(chip.getAttribute("data-horizon")) || 10;
+      if (state.xrayHorizonYears === yrs) return;
+      state.xrayHorizonYears = yrs;
+      document.querySelectorAll(".xray-horizon-chip").forEach((c) => {
+        c.setAttribute("aria-pressed", Number(c.getAttribute("data-horizon")) === yrs ? "true" : "false");
+      });
+      if (state.overview) renderPortfolioXRayFees(state.overview);
+    });
+  });
+}
+
+function syncXrayLensVisibility() {
+  const lens = state.xrayLens || "fees";
+  document.querySelectorAll(".xray-lens-btn").forEach((b) => {
+    b.setAttribute("aria-pressed", b.getAttribute("data-xray-lens") === lens ? "true" : "false");
+  });
+  const feesPane = $("xray-lens-fees");
+  const stocksPane = $("xray-lens-stocks");
+  const sectorsPane = $("xray-lens-sectors");
+  if (feesPane) feesPane.hidden = lens !== "fees";
+  if (stocksPane) stocksPane.hidden = lens !== "stocks";
+  if (sectorsPane) sectorsPane.hidden = lens !== "sectors";
+}
 
 export async function refreshOverview() {
   const kpis = $("overview-kpis");
@@ -31,6 +99,8 @@ export async function refreshOverview() {
 export function renderOverviewTab() {
   const ov = state.overview;
   $("empty-onboarding-card").hidden = ov.accounts.length > 0;
+  renderOverviewReviewRibbon(ov);
+  renderPrintIpsDossier(ov);
 
   // KPI strip (P2: separate Taxable G/L on KPI #3)
   const kpis = $("overview-kpis");
@@ -273,64 +343,380 @@ export function renderOverviewTab() {
   }
 
   renderTimelineChart($("overview-timeline"), ov.timeline);
+  renderPortfolioXRay(ov);
+}
 
-  // Sectors table (show both Core % and Total incl. Legacy % when Legacy is carved out)
+function renderPortfolioXRay(ov) {
+  clearXraySortControllers();
+  syncXrayLensVisibility();
+
+  const fee = ov.fee_summary || {};
+  const topStocks = ov.top_underlying_stocks || [];
+  const subEl = $("xray-subtitle");
+  if (subEl) {
+    const parts = [];
+    if (Number(ov.total_value_usd || 0) > 0) {
+      parts.push(
+        `Weighted ER ${Number(fee.weighted_expense_ratio_pct || 0).toFixed(2)}% (${fmtUsd(fee.annual_fee_usd || 0)}/yr)`,
+      );
+      if (topStocks.length) {
+        parts.push(`Top stock: ${topStocks[0].ticker} ${fmtPct(topStocks[0].effective_pct)} effective`);
+      }
+    } else {
+      parts.push("Add holdings to inspect weighted fees, look-through stock overlap, and sectors.");
+    }
+    subEl.textContent = parts.join(" · ");
+  }
+
+  renderPortfolioXRayFees(ov);
+  renderPortfolioXRayStocks(ov);
+  renderPortfolioXRaySectors(ov);
+}
+
+function renderPortfolioXRayFees(ov) {
+  const statsEl = $("xray-fee-stats");
+  const covEl = $("xray-er-coverage");
+  const wrap = $("xray-fees-table-wrap");
+  if (!statsEl || !wrap) return;
+
+  const fee = ov.fee_summary || {};
+  const rows = fee.holdings || [];
+  const horizon = state.xrayHorizonYears || 10;
+  const dragMap = fee.compounded_drag || {};
+  const drag = dragMap[String(horizon)] || { vs_zero_usd: 0, vs_benchmark_usd: 0 };
+  const wtdEr = Number(fee.weighted_expense_ratio_pct || 0);
+  const bps = Math.round(wtdEr * 100);
+  const erTone = wtdEr > 0.25 ? "text-warm" : "text-ok";
+
+  document.querySelectorAll(".xray-horizon-chip").forEach((c) => {
+    c.setAttribute("aria-pressed", Number(c.getAttribute("data-horizon")) === horizon ? "true" : "false");
+  });
+
+  statsEl.replaceChildren(
+    ...[
+      {
+        lbl: "Weighted Expense Ratio",
+        val: `${wtdEr.toFixed(2)}%`,
+        sub: `${bps} bps · Benchmark 5 bps (0.05%)`,
+        cls: erTone,
+      },
+      {
+        lbl: "Annual Fund Fee Cost",
+        val: `${fmtUsd(fee.annual_fee_usd || 0)}/yr`,
+        sub: "Paid quietly inside fund NAVs",
+        cls: erTone,
+      },
+      {
+        lbl: `${horizon}-Yr Compounded Drag`,
+        val: `-${fmtUsd(drag.vs_zero_usd || 0)}`,
+        sub: `${fmtUsd(drag.vs_benchmark_usd || 0)} excess vs 0.05% index mix`,
+        cls: Number(drag.vs_benchmark_usd || 0) > 2500 ? "text-warm" : "text-ok",
+      },
+    ].map((s) =>
+      el(
+        "div",
+        { className: "xray-stat-well" },
+        el("span", { className: "kpi-label", textContent: s.lbl }),
+        el("span", { className: `xray-stat-val num ${s.cls}`, textContent: s.val }),
+        el("span", { className: "kpi-sub", textContent: s.sub }),
+      ),
+    ),
+  );
+
+  if (covEl) {
+    const covPct = Number(fee.er_coverage_pct || 0);
+    covEl.className = `pill num ${covPct >= 95 ? "pill-ok" : "pill-warm"}`;
+    covEl.textContent = `${covPct.toFixed(0)}% of value priced`;
+  }
+
+  wrap.replaceChildren();
+  if (!rows.length) {
+    wrap.append(el("p", { className: "muted", textContent: "No holdings to analyze yet." }));
+    return;
+  }
+
+  const holdingById = new Map((ov.holdings || []).map((h) => [h.id, h]));
+  const tbody = el("tbody");
+  for (const r of rows) {
+    const erKnown = r.expense_ratio_pct != null;
+    const erVal = erKnown ? Number(r.expense_ratio_pct) : null;
+    const erBadgeCls = !erKnown ? "pill-warm" : erVal >= 0.4 ? "pill-warm" : erVal === 0 ? "" : "pill-ok";
+    const fullHolding = holdingById.get(r.id) || {
+      symbol_key: r.symbol_key,
+      ticker: r.ticker,
+      name: r.name,
+      asset_kind: r.asset_kind,
+      expense_ratio_pct: r.expense_ratio_pct,
+      splits: [],
+      sector: "",
+    };
+
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el(
+          "th",
+          { scope: "row", dataset: { sortValue: r.ticker || r.name } },
+          el("div", { className: "strong", textContent: r.ticker || r.name }),
+          el("div", { className: "muted", style: { fontSize: "0.76rem", fontWeight: 400 }, textContent: r.name }),
+        ),
+        el("td", { "data-label": "Account", textContent: r.account_name }),
+        el("td", { className: "num", "data-label": "Value", dataset: { sortValue: String(r.value_usd) }, textContent: fmtUsd(r.value_usd) }),
+        el(
+          "td",
+          {
+            className: "num",
+            "data-label": "Expense Ratio",
+            dataset: { sortValue: erKnown ? String(erVal) : "" },
+          },
+          el("span", {
+            className: `pill num ${erBadgeCls}`,
+            textContent: erKnown ? `${erVal.toFixed(2)}%` : "Missing",
+          }),
+        ),
+        el("td", {
+          className: "num strong",
+          "data-label": "Annual Cost",
+          dataset: { sortValue: String(r.annual_fee_usd) },
+          textContent: erKnown ? `${fmtUsd(r.annual_fee_usd)}/yr` : "—",
+        }),
+        el("td", {
+          className: `num ${Number(r.fee_share_pct) >= 40 ? "text-warm strong" : "muted"}`,
+          "data-label": "Share of Fees",
+          dataset: { sortValue: String(r.fee_share_pct) },
+          textContent: erKnown ? `${Number(r.fee_share_pct).toFixed(0)}%` : "—",
+        }),
+        el(
+          "td",
+          { className: "actions-col", "data-label": "Edit" },
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            textContent: "Edit ER",
+            onClick: () => actions.openClassifyDialog(fullHolding),
+          }),
+        ),
+      ),
+    );
+  }
+
+  const table = el(
+    "table",
+    {},
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        makeSortHeader("Fund / Security", { key: "ticker", type: "text" }),
+        makeSortHeader("Account", { key: "account", type: "text" }),
+        makeSortHeader("Value", { key: "value", type: "number", numeric: true, defaultDir: "descending" }),
+        makeSortHeader("Expense Ratio", { key: "er", type: "number", numeric: true, defaultDir: "descending" }),
+        makeSortHeader("Annual Cost", { key: "annual_fee", type: "number", numeric: true, defaultDir: "descending", initialSort: "descending" }),
+        makeSortHeader("Share of Fees", { key: "share", type: "number", numeric: true, defaultDir: "descending" }),
+        el("th", { scope: "col", className: "actions-col", textContent: "" }),
+      ),
+    ),
+    tbody,
+  );
+  wrap.append(
+    el("div", { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Fund expense ratios and annual fee drag" }, table),
+  );
+  _xraySortControllers.push(wireSortableTable(table));
+}
+
+function renderPortfolioXRayStocks(ov) {
+  const wrap = $("xray-stocks-table-wrap");
+  const capBadge = $("xray-single-cap-badge");
+  if (!wrap) return;
+  const maxSingleCap = Number(ov.policy?.max_single_stock_pct || 2.5);
+  if (capBadge) {
+    capBadge.className = "pill pill-warm num";
+    capBadge.textContent = `Single-stock policy cap: ${maxSingleCap.toFixed(1)}% direct`;
+  }
+
+  wrap.replaceChildren();
+  const stocks = ov.top_underlying_stocks || [];
+  if (!stocks.length) {
+    wrap.append(
+      el("p", {
+        className: "muted",
+        textContent: "Add equity funds or direct stocks to inspect look-through stock intersection.",
+      }),
+    );
+    return;
+  }
+
+  const maxEff = Math.max(0.1, ...stocks.map((s) => Number(s.effective_pct || 0)));
+  const tbody = el("tbody");
+  for (const s of stocks) {
+    const dirW = Math.min(100, (Number(s.direct_pct || 0) / maxEff) * 100);
+    const indW = Math.min(100 - dirW, (Number(s.indirect_pct || 0) / maxEff) * 100);
+    const capPill = s.exceeds_single_stock_cap
+      ? el("span", { className: "pill pill-warm num", textContent: `Direct > ${maxSingleCap.toFixed(1)}%` })
+      : s.approaching_single_stock_cap
+        ? el("span", { className: "pill pill-warm num", textContent: "Near direct cap" })
+        : null;
+
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el(
+          "th",
+          { scope: "row", dataset: { sortValue: s.ticker } },
+          el("div", { className: "row-inline" }, el("strong", { textContent: s.ticker }), capPill),
+          el("div", { className: "muted", style: { fontSize: "0.76rem", fontWeight: 400 }, textContent: s.name }),
+        ),
+        el(
+          "td",
+          { "data-label": "Effective Mix" },
+          el(
+            "div",
+            {
+              className: "tb-stacked-bar xray-mix-bar",
+              title: `Direct ${fmtPct(s.direct_pct)} + Indirect ${fmtPct(s.indirect_pct)}`,
+            },
+            dirW > 0
+              ? el("span", { className: "tb-stacked-seg", dataset: { series: "1" }, style: { "--seg": `${dirW.toFixed(1)}%` } })
+              : null,
+            indW > 0
+              ? el("span", { className: "tb-stacked-seg", dataset: { series: "2" }, style: { "--seg": `${indW.toFixed(1)}%` } })
+              : null,
+          ),
+        ),
+        el("td", {
+          className: "num",
+          "data-label": "Direct",
+          dataset: { sortValue: String(s.direct_usd) },
+          textContent: Number(s.direct_usd) > 0 ? fmtUsd(s.direct_usd) : "—",
+        }),
+        el("td", {
+          className: "num muted",
+          "data-label": "Indirect ETFs",
+          dataset: { sortValue: String(s.indirect_usd) },
+          textContent: Number(s.indirect_usd) > 0 ? fmtUsd(s.indirect_usd) : "—",
+        }),
+        el(
+          "td",
+          {
+            className: "num strong",
+            "data-label": "Effective Total",
+            dataset: { sortValue: String(s.effective_usd) },
+          },
+          el("span", { textContent: `${fmtPct(s.effective_pct)} ` }),
+          el("span", { className: "muted", style: { fontWeight: 400 }, textContent: `(${fmtUsd(s.effective_usd)})` }),
+        ),
+        el(
+          "td",
+          { "data-label": "Sources" },
+          el(
+            "div",
+            { className: "row-inline" },
+            (s.sources || []).map((src) => el("span", { className: "pill", textContent: src })),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const table = el(
+    "table",
+    {},
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        makeSortHeader("Underlying Stock", { key: "ticker", type: "text" }),
+        el("th", { scope: "col", textContent: "Effective Mix" }),
+        makeSortHeader("Direct", { key: "direct", type: "number", numeric: true, defaultDir: "descending" }),
+        makeSortHeader("Indirect ETFs", { key: "indirect", type: "number", numeric: true, defaultDir: "descending" }),
+        makeSortHeader("Effective Total", { key: "effective", type: "number", numeric: true, defaultDir: "descending", initialSort: "descending" }),
+        el("th", { scope: "col", textContent: "Sources" }),
+      ),
+    ),
+    tbody,
+  );
+  wrap.append(
+    el("div", { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Look-through top underlying stocks" }, table),
+  );
+  _xraySortControllers.push(wireSortableTable(table));
+}
+
+function renderPortfolioXRaySectors(ov) {
   const secBox = $("overview-sectors");
+  if (!secBox) return;
   secBox.replaceChildren();
+  const hasLegacy = Number(ov.legacy_value_usd || 0) > 0;
   const totalSecMap = new Map((ov.total_sector_exposure || []).map((s) => [s.sector, s]));
   const secRows = hasLegacy && ov.legacy_handling_mode === "carve_out" ? (ov.total_sector_exposure || []) : (ov.sector_exposure || []);
   const coreSecMap = new Map((ov.sector_exposure || []).map((s) => [s.sector, s]));
   if (!secRows.length) {
     secBox.append(el("p", { className: "muted", textContent: "Refresh prices/analytics or classify holdings to view look-through sector weights." }));
-  } else {
-    const showBoth = hasLegacy && ov.legacy_handling_mode === "carve_out";
-    if (showBoth) {
-      secBox.append(
-        el("p", {
-          className: "muted",
-          style: { fontSize: "0.78rem", marginBottom: "0.45rem" },
-          textContent: "Core % excludes carved-out Legacy holdings; Total % includes all accounts.",
-        }),
-      );
-    }
-    const tbl = el(
-      "div",
-      { className: "table-wrapper compact-table", tabIndex: 0, role: "region", "aria-label": "Look-through sector exposure" },
-      el(
-        "table",
-        {},
-        el(
-          "thead",
-          {},
-          el(
-            "tr",
-            {},
-            el("th", { textContent: "Sector" }),
-            el("th", { className: "num", textContent: "Total $" }),
-            showBoth ? el("th", { className: "num", textContent: "Core %" }) : null,
-            el("th", { className: "num", textContent: showBoth ? "Total %" : "Weight" }),
-          ),
-        ),
-        el(
-          "tbody",
-          {},
-          secRows.map((s) => {
-            const cRow = coreSecMap.get(s.sector);
-            const tRow = totalSecMap.get(s.sector) || s;
-            return el(
-              "tr",
-              {},
-              el("td", { textContent: s.sector }),
-              el("td", { className: "num", textContent: fmtUsd(tRow.value_usd) }),
-              showBoth ? el("td", { className: "num muted", textContent: cRow ? fmtPct(cRow.pct) : "0.0%" }) : null,
-              el("td", { className: "num strong", textContent: fmtPct(tRow.pct) }),
-            );
-          }),
-        ),
-      ),
-    );
-    secBox.append(tbl);
+    return;
   }
+  const showBoth = hasLegacy && ov.legacy_handling_mode === "carve_out";
+  if (showBoth) {
+    secBox.append(
+      el("p", {
+        className: "muted",
+        style: { fontSize: "0.78rem", marginBottom: "0.45rem" },
+        textContent: "Core % excludes carved-out Legacy holdings; Total % includes all accounts.",
+      }),
+    );
+  }
+  const table = el(
+    "table",
+    {},
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        makeSortHeader("Sector", { key: "sector", type: "text" }),
+        makeSortHeader("Total $", { key: "value", type: "number", numeric: true, defaultDir: "descending" }),
+        showBoth ? makeSortHeader("Core %", { key: "core_pct", type: "number", numeric: true, defaultDir: "descending" }) : null,
+        makeSortHeader(showBoth ? "Total %" : "Weight", { key: "weight", type: "number", numeric: true, defaultDir: "descending", initialSort: "descending" }),
+      ),
+    ),
+    el(
+      "tbody",
+      {},
+      secRows.map((s) => {
+        const cRow = coreSecMap.get(s.sector);
+        const tRow = totalSecMap.get(s.sector) || s;
+        return el(
+          "tr",
+          {},
+          el("th", { scope: "row", textContent: s.sector }),
+          el("td", { className: "num", "data-label": "Total $", dataset: { sortValue: String(tRow.value_usd) }, textContent: fmtUsd(tRow.value_usd) }),
+          showBoth
+            ? el("td", {
+                className: "num muted",
+                "data-label": "Core %",
+                dataset: { sortValue: String(cRow ? cRow.pct : 0) },
+                textContent: cRow ? fmtPct(cRow.pct) : "0.0%",
+              })
+            : null,
+          el("td", {
+            className: "num strong",
+            "data-label": showBoth ? "Total %" : "Weight",
+            dataset: { sortValue: String(tRow.pct) },
+            textContent: fmtPct(tRow.pct),
+          }),
+        );
+      }),
+    ),
+  );
+  secBox.append(
+    el("div", { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Look-through sector exposure" }, table),
+  );
+  _xraySortControllers.push(wireSortableTable(table));
 }
 
 export function computeFixedIncomeAndCashUsd(ov) {

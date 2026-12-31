@@ -5,6 +5,7 @@ import {
   initGoogleSignIn,
   initShortcutsDialog,
   initToolboxTimezone,
+  printSection,
   purgeOnSignOut,
   scrollIntoViewSafe,
   swapPanel,
@@ -153,6 +154,9 @@ export function setActiveTab(tabName, { syncHash = true, replace = false } = {})
   if (valid === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
     actions.runWhatIfAnalysis(false);
   }
+  if (valid === "rebalance" && state.overview?.accounts.length && !state.rebalanceWorksheet.draft) {
+    void actions.refreshRebalanceWorksheet();
+  }
 }
 
 export function applyStateFromHash({ triggerRefresh = false } = {}) {
@@ -293,8 +297,10 @@ export function wireTopbarAndTabs() {
     }
   });
 
-  $("print-overview-btn")?.addEventListener("click", () => window.print());
-  $("print-rebalance-btn")?.addEventListener("click", () => window.print());
+  $("print-overview-btn")?.addEventListener("click", () => actions.printIpsDossier());
+  $("print-rebalance-btn")?.addEventListener("click", () => {
+    printSection("#panel-rebalance", { title: "Portfolio Rebalance Execution Checklist" });
+  });
 
   $("tax-view-summary-btn")?.addEventListener("click", () => {
     if (state.taxView === "summary") return;

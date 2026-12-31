@@ -85,6 +85,7 @@ def internal_portfolio_context(
         for a in (overview.get("accounts") or [])
         if a.get("as_of_date")
     )
+    fee_summary = overview.get("fee_summary") or {}
     return {
         "found": True,
         "email": norm_email,
@@ -95,6 +96,8 @@ def internal_portfolio_context(
         "legacy_value_usd": round(float(overview.get("legacy_value_usd") or 0.0), 2),
         "legacy_pct_of_total": round(float(overview.get("legacy_pct_of_total") or 0.0), 2),
         "fixed_income_and_cash_usd": fi_cash_usd,
+        "weighted_expense_ratio_pct": round(float(fee_summary.get("weighted_expense_ratio_pct") or 0.0), 4),
+        "annual_fee_usd": round(float(fee_summary.get("annual_fee_usd") or 0.0), 2),
         "tax_buckets": [
             {
                 "key": tb.get("key", ""),

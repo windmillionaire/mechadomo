@@ -325,6 +325,19 @@ CREATE TABLE IF NOT EXISTS usage_logs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_usage_logs_month ON usage_logs(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS review_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reviewed_at TEXT NOT NULL,
+    decision TEXT NOT NULL DEFAULT 'Stayed the Course',
+    total_value_usd REAL NOT NULL DEFAULT 0.0,
+    core_value_usd REAL NOT NULL DEFAULT 0.0,
+    drift_count INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_logs_user ON review_logs(user_id, reviewed_at DESC, created_at DESC);
 """
 
 

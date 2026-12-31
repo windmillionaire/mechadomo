@@ -8,6 +8,8 @@ from app.portfolio_engine import (
     analyze_whatif_scenario,
     apply_completed_plan_as_interim_snapshots,
     compute_portfolio_overview,
+    evaluate_wash_sale_risk,
+    generate_rebalance_draft,
 )
 from app.privacy import parse_bond_metadata
 from app.reminders import compute_review_status
@@ -670,3 +672,186 @@ def test_interim_manual_buy_falls_back_to_amount_without_fill_price(tmp_path: Pa
             market_cache={"VTI": {"quote_price": 300}}, pricing_mode="live",
         )
         assert ov["total_value_usd"] == 230000
+
+
+def test_rebalance_draft_deploy_raise_tax_aware_and_wash_sale(tmp_path: Path) -> None:
+    db, uid, ids = _seed_portfolio(tmp_path)
+    # Add QQQ inside Roth IRA as well so selling QQQ at a taxable loss triggers cross-account IRA/Roth wash-sale warning
+    db.create_snapshot(
+        uid,
+        account_id=ids["roth"],
+        as_of_date="2026-12-02",
+        holdings=[
+            {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 100, "price_usd": 300.0, "market_value_usd": 30000.0, "cost_basis_usd": 18000.0},
+            {"ticker": "VXUS", "name": "Vanguard Total International ETF", "shares": 250, "price_usd": 60.0, "market_value_usd": 15000.0, "cost_basis_usd": 14000.0},
+            {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 10, "price_usd": 500.0, "market_value_usd": 5000.0, "cost_basis_usd": 4500.0},
+        ],
+    )
+    # Add an auto-rebalancing account (must count in drift, never receive manual orders)
+    acc_auto = db.create_account(
+        uid,
+        name="Schwab Intelligent Portfolios",
+        institution="Charles Schwab",
+        account_type="traditional_ira",
+        tax_bucket="tax_deferred",
+        is_auto_rebalancing=True,
+    )
+    db.create_snapshot(
+        uid,
+        account_id=acc_auto["id"],
+        as_of_date="2026-12-02",
+        holdings=[
+            {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 100, "price_usd": 300.0, "market_value_usd": 30000.0},
+        ],
+    )
+    # Add a legacy DAF-priority holding in taxable brokerage (protected from auto-sells, prioritized for DAF gifts)
+    db.create_snapshot(
+        uid,
+        account_id=ids["tax"],
+        as_of_date="2026-12-02",
+        holdings=[
+            {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 400, "price_usd": 300.0, "market_value_usd": 120000.0, "cost_basis_usd": 70000.0},
+            {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 40, "price_usd": 500.0, "market_value_usd": 20000.0, "cost_basis_usd": 24000.0},
+            {"ticker": "GOOGL", "name": "Alphabet Inc", "shares": 200, "price_usd": 200.0, "market_value_usd": 40000.0, "cost_basis_usd": 8000.0, "rebalance_policy": "attrition_only", "daf_priority": True},
+            {"ticker": "SPAXX", "name": "Fidelity Money Market", "shares": 20000, "price_usd": 1.0, "market_value_usd": 20000.0, "cost_basis_usd": 20000.0, "is_cash": True},
+        ],
+    )
+
+    policy = db.get_policy(uid)
+    buckets = db.list_target_buckets(uid)
+    ov = compute_portfolio_overview(
+        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
+        all_snapshots=db.list_snapshots(uid),
+        target_buckets=buckets,
+        classifications={},
+        policy=policy,
+        market_cache={},
+    )
+    ov["policy"] = policy
+
+    # 1. Deploy Cash mode: $0 sells, $0 tax, directs new cash to underweight sleeves, computes zero_sell_cash_usd
+    deploy = generate_rebalance_draft(overview=ov, mode="deploy_cash", new_cash_usd=10000.0)
+    assert deploy["zero_sell_cash_usd"] > 0
+    assert deploy["summary"]["total_sells_usd"] == 0.0
+    assert deploy["summary"]["total_est_tax_usd"] == 0.0
+    assert round(deploy["summary"]["total_buys_usd"], 2) == 10000.0
+    assert all(a["action"] == "buy" for a in deploy["actions"])
+    assert all(a["account_id"] != acc_auto["id"] for a in deploy["actions"])
+    assert "Schwab Intelligent Portfolios" in deploy["excluded_auto_accounts"]
+    # Proxy tickers from default buckets are used (e.g., VXUS / BND)
+    assert any(a["ticker"] in {"VXUS", "BND"} for a in deploy["actions"])
+
+    # 2. Deploy Cash + DAF gift prioritizes DAF-priority legacy GOOGL lot at $0 tax
+    with_daf = generate_rebalance_draft(overview=ov, mode="deploy_cash", new_cash_usd=5000.0, daf_gift_usd=10000.0)
+    daf_acts = [a for a in with_daf["actions"] if a["action"] == "donate_daf"]
+    assert len(daf_acts) == 1
+    assert daf_acts[0]["ticker"] == "GOOGL"
+    assert daf_acts[0]["amount_usd"] == 10000.0
+    assert daf_acts[0]["est_tax_usd"] == 0.0
+
+    # 3. Raise Cash mode draws idle cash above target first, then sells taxable loss lot (QQQ) before appreciated VTI, flagging wash-sale
+    raise_d = generate_rebalance_draft(overview=ov, mode="raise_cash", cash_withdraw_usd=25000.0)
+    assert raise_d["summary"]["total_sells_usd"] == 25000.0
+    assert raise_d["actions"][0]["ticker"] == "SPAXX"  # Excess cash drawn first
+    qqq_sell = next((a for a in raise_d["actions"] if a["ticker"] == "QQQ"), None)
+    assert qqq_sell is not None
+    assert qqq_sell["est_tax_usd"] == 0.0
+    assert qqq_sell["wash_sale_warning"] is True
+    assert "wash-sale" in qqq_sell["tax_note"].lower()
+    # Legacy GOOGL is never auto-sold
+    assert not any(a["ticker"] == "GOOGL" and a["action"] == "sell" for a in raise_d["actions"])
+
+    # 4. Full Tax-Aware mode uses tax-advantaged swaps & loss lots before appreciated taxable lots, reduces drift breaches
+    full = generate_rebalance_draft(overview=ov, mode="full_tax_aware", new_cash_usd=2000.0)
+    assert full["after_breaches"] <= full["before_breaches"]
+    assert all(a["account_id"] != acc_auto["id"] for a in full["actions"])
+    assert not any(a["ticker"] == "GOOGL" and a["action"] == "sell" for a in full["actions"])
+    assert full["summary"]["wash_sale_count"] >= 1
+    # Appreciated VTI sell in taxable incurs positive LTCG tax estimate
+    vti_taxable_sells = [a for a in full["actions"] if a["action"] == "sell" and a["ticker"] == "VTI" and a["tax_bucket"] == "taxable"]
+    if vti_taxable_sells:
+        assert vti_taxable_sells[0]["est_tax_usd"] > 0.0
+
+    # 5. Direct unit test of evaluate_wash_sale_risk()
+    flagged, msg = evaluate_wash_sale_risk(
+        ov["holdings"],
+        {"action": "buy", "ticker": "QQQ", "tax_bucket": "tax_free"},
+    )
+    assert flagged is True
+    assert "QQQ" in msg
+
+    # 6. Empty portfolio returns clean zero draft
+    empty_ov = {"total_value_usd": 0.0, "core_value_usd": 0.0, "accounts": [], "holdings": [], "leaf_allocations": [], "policy": policy}
+    empty_draft = generate_rebalance_draft(overview=empty_ov, mode="deploy_cash", new_cash_usd=5000.0)
+    assert empty_draft["actions"] == []
+    assert empty_draft["zero_sell_cash_usd"] == 0.0
+
+
+def test_portfolio_xray_fee_drag_lookthrough_stocks_and_reconciliation(tmp_path: Path) -> None:
+    db, uid, ids = _seed_portfolio(tmp_path)
+    # Add direct AAPL stock + an unreconciled reported_total_usd snapshot
+    db.create_snapshot(
+        uid,
+        account_id=ids["tax"],
+        as_of_date="2026-12-10",
+        reported_total_usd=175000.0,  # Intentionally $5k higher than computed $170k -> reconciled=False
+        holdings=[
+            {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 400, "price_usd": 300.0, "market_value_usd": 120000.0, "cost_basis_usd": 70000.0},
+            {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 40, "price_usd": 500.0, "market_value_usd": 20000.0, "cost_basis_usd": 24000.0},
+            {"ticker": "AAPL", "name": "Apple Inc.", "shares": 100, "price_usd": 200.0, "market_value_usd": 20000.0, "cost_basis_usd": 12000.0},
+            {"ticker": "SPAXX", "name": "Fidelity Money Market", "shares": 10000, "price_usd": 1.0, "market_value_usd": 10000.0, "cost_basis_usd": 10000.0, "is_cash": True},
+        ],
+    )
+    buckets = db.list_target_buckets(uid)
+    us_bid = next(b["id"] for b in buckets if b["slug"] == "us_equity")
+    # User overrides QQQ expense_ratio_pct to 0.35% (must beat fallback 0.20%)
+    db.upsert_classification(
+        uid,
+        symbol_key="QQQ",
+        asset_kind="etf",
+        splits=[{"bucket_id": us_bid, "weight_pct": 100.0}],
+        expense_ratio_pct=0.35,
+    )
+
+    ov = compute_portfolio_overview(
+        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
+        all_snapshots=db.list_snapshots(uid),
+        target_buckets=buckets,
+        classifications=db.list_classifications(uid),
+        policy=db.get_policy(uid),
+        market_cache={},
+    )
+
+    # PORTFOLIO-2: Fee Summary
+    fee = ov["fee_summary"]
+    assert fee["weighted_expense_ratio_pct"] > 0.0
+    assert fee["annual_fee_usd"] > 0.0
+    assert fee["er_coverage_pct"] == 100.0
+    assert set(fee["compounded_drag"].keys()) == {"10", "20", "30"}
+    assert fee["compounded_drag"]["30"]["vs_zero_usd"] > fee["compounded_drag"]["10"]["vs_zero_usd"]
+
+    qqq_fee = next(r for r in fee["holdings"] if r["ticker"] == "QQQ")
+    assert qqq_fee["expense_ratio_pct"] == 0.35
+    assert qqq_fee["expense_ratio_source"] == "user"
+    assert qqq_fee["annual_fee_usd"] == 70.0  # $20k * 0.35%
+    vti_fee = next(r for r in fee["holdings"] if r["ticker"] == "VTI")
+    assert vti_fee["expense_ratio_pct"] == 0.03
+    assert vti_fee["expense_ratio_source"] == "fallback"
+    aapl_fee = next(r for r in fee["holdings"] if r["ticker"] == "AAPL")
+    assert aapl_fee["expense_ratio_pct"] == 0.0
+
+    # PORTFOLIO-2: Look-Through Top Underlying Stocks (direct AAPL + indirect AAPL inside VTI & QQQ)
+    stocks = ov["top_underlying_stocks"]
+    aapl_xray = next(s for s in stocks if s["ticker"] == "AAPL")
+    assert aapl_xray["direct_usd"] == 20000.0
+    assert aapl_xray["indirect_usd"] > 5000.0  # Inside $150k VTI + $20k QQQ + VFIFX
+    assert aapl_xray["effective_usd"] == round(aapl_xray["direct_usd"] + aapl_xray["indirect_usd"], 2)
+    assert aapl_xray["exceeds_single_stock_cap"] is True  # $20k / $250k = 8% > 2.5% policy cap
+    assert any(src.startswith("Direct") for src in aapl_xray["sources"])
+    assert any(src.startswith("VTI") for src in aapl_xray["sources"])
+
+    # PORTFOLIO-3: Account reconciliation fields surfaced on overview accounts
+    tax_acc = next(a for a in ov["accounts"] if a["id"] == ids["tax"])
+    assert tax_acc["reconciled"] is False
+    assert tax_acc["reported_total_usd"] == 175000.0
+    assert tax_acc["reconciliation_diff_usd"] == -5000.0

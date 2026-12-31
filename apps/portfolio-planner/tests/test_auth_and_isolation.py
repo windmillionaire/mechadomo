@@ -152,6 +152,11 @@ def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
     assert body["life_context"]["net_outside_equity_usd"] == 800000.0
     assert body["life_context"]["combined_net_worth_usd"] == round(body["total_investable_usd"] + 800000.0, 2)
     assert "5 years" in body["life_context"]["ips_notes"]
+    # Additive PORTFOLIO-2 fee drag fields preserved alongside backward-compatible keys
+    assert isinstance(body["weighted_expense_ratio_pct"], float)
+    assert body["weighted_expense_ratio_pct"] >= 0.0
+    assert isinstance(body["annual_fee_usd"], float)
+    assert body["annual_fee_usd"] >= 0.0
 
 
 def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> None:
@@ -265,6 +270,13 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     login(bob, "bob@example.com")
 
     assert alice.post("/api/demo/seed").status_code == 200
+    assert (
+        alice.post(
+            "/api/portfolio/mark-reviewed",
+            json={"decision": "Stayed the Course", "note": "Q4 binder sign-off"},
+        ).status_code
+        == 200
+    )
 
     # JSON export envelope & security headers
     r_json = alice.get("/api/export?format=json")
@@ -279,6 +291,8 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     assert payload["user"]["email"] == "alice@example.com"
     assert len(payload["data"]["accounts"]) == 3
     assert len(payload["data"]["snapshots"]) == 6
+    assert len(payload["data"]["review_logs"]) == 1
+    assert payload["data"]["review_logs"][0]["note"] == "Q4 binder sign-off"
     assert all("raw_file_path" not in s for s in payload["data"]["snapshots"])
 
     # CSV export
@@ -290,22 +304,32 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     assert "account_name,institution,account_mask" in r_csv.text
     assert "VTI" in r_csv.text
 
-    # Strict per-user isolation: Bob's exports contain zero of Alice's holdings/accounts
+    # Strict per-user isolation: Bob's exports contain zero of Alice's holdings/accounts/reviews
     bob_json = bob.get("/api/export?format=json").json()
     assert bob_json["user"]["email"] == "bob@example.com"
     assert bob_json["data"]["accounts"] == []
     assert bob_json["data"]["snapshots"] == []
+    assert bob_json["data"]["review_logs"] == []
     bob_csv = bob.get("/api/export?format=csv").text
     assert "VTI" not in bob_csv
 
 
-def test_csv_export_neutralizes_formula_injection_and_dead_preview_removed(tmp_path: Path) -> None:
+def test_csv_export_neutralizes_formula_injection_and_rebalance_preview(tmp_path: Path) -> None:
     app = create_portfolio_app(make_settings(tmp_path))
+    unauth = TestClient(app)
     alice = TestClient(app)
-    login(alice, "alice@example.com")
+    bob = TestClient(app)
 
-    # Dead rebalance preview route was removed; checklist creation works cleanly without dead solver
-    assert alice.post("/api/rebalance/preview", json={}).status_code == 404
+    # Rebalance preview requires auth
+    assert unauth.post("/api/rebalance/preview", json={}).status_code == 401
+
+    login(alice, "alice@example.com")
+    login(bob, "bob@example.com")
+
+    # Empty portfolio returns a deterministic zero-order draft cleanly
+    empty_prev = alice.post("/api/rebalance/preview", json={"mode": "deploy_cash", "new_cash_usd": 5000})
+    assert empty_prev.status_code == 200
+    assert empty_prev.json()["draft"]["actions"] == []
 
     acc = alice.post(
         "/api/accounts",
@@ -339,6 +363,14 @@ def test_csv_export_neutralizes_formula_injection_and_dead_preview_removed(tmp_p
         },
     )
     assert snap.status_code == 200
+
+    # Deterministic preview works for Alice and never leaks Alice's holdings to Bob
+    alice_prev = alice.post("/api/rebalance/preview", json={"mode": "deploy_cash", "new_cash_usd": 5000})
+    assert alice_prev.status_code == 200
+    assert len(alice_prev.json()["draft"]["actions"]) >= 1
+    bob_prev = bob.post("/api/rebalance/preview", json={"mode": "deploy_cash", "new_cash_usd": 5000})
+    assert bob_prev.status_code == 200
+    assert bob_prev.json()["draft"]["actions"] == []
 
     res = alice.get("/api/export?format=csv")
     assert res.status_code == 200

@@ -39,6 +39,7 @@ export function renderReviewCadenceBar() {
       ? ` · ${rs.stale_accounts.length} stale account(s)`
       : "";
   textEl.textContent = `${rs.message}${staleNote}`;
+  actions.renderReviewLedger();
 }
 
 export function wireTargetsAndPolicy() {
@@ -89,13 +90,23 @@ export function wireTargetsAndPolicy() {
   $("policy-form")?.addEventListener("change", () => setSectionDirty("policy", true));
   $("pol-ips")?.addEventListener("input", () => setSectionDirty("policy", true));
 
+  $("open-checkup-from-targets-btn")?.addEventListener("click", () => {
+    actions.openReviewCheckupDialog();
+  });
+
   $("mark-reviewed-btn")?.addEventListener("click", async () => {
     try {
-      const res = await api("/api/portfolio/mark-reviewed", { method: "POST" });
+      const res = await api("/api/portfolio/mark-reviewed", {
+        method: "POST",
+        body: { decision: "Stayed the Course", note: "" },
+      });
       if (state.overview) {
         state.overview.policy = res.policy;
         state.overview.review_status = res.review_status;
-        renderReviewCadenceBar();
+        if (Array.isArray(res.review_logs)) {
+          state.overview.review_logs = res.review_logs;
+        }
+        actions.renderAllFromOverview();
       }
       showToast("Marked portfolio reviewed today.", { tone: "ok" });
     } catch (err) {

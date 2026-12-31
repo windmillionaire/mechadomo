@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from app.portfolio_engine import (
     analyze_whatif_scenario,
     apply_completed_plan_as_interim_snapshots,
+    evaluate_wash_sale_risk,
+    generate_rebalance_draft,
 )
 from app.routes.deps import build_full_overview, get_current_user, request_tz
 from toolbox_core.tz import today_in_tz, today_iso_in_tz
@@ -32,8 +34,18 @@ class RebalanceActionCreateRequest(BaseModel):
     est_price_usd: float | None = None
     rationale: str = ""
     tax_note: str = ""
-    est_tax_usd: float = 0.0
+    est_tax_usd: float = Field(default=0.0, ge=0.0)
+    wash_sale_warning: bool | None = None
     notes: str = ""
+
+
+class RebalancePreviewRequest(BaseModel):
+    mode: str = Field(default="deploy_cash", pattern="^(deploy_cash|raise_cash|full_tax_aware)$")
+    new_cash_usd: float = Field(default=0.0, ge=0.0)
+    daf_gift_usd: float = Field(default=0.0, ge=0.0)
+    cash_withdraw_usd: float = Field(default=0.0, ge=0.0)
+    min_trade_usd: float | None = Field(default=None, ge=0.0)
+    pricing_mode: str = Field(default="statement", pattern="^(statement|live)$")
 
 
 class RebalancePlanCreateRequest(BaseModel):
@@ -55,6 +67,8 @@ class RebalanceActionUpdateRequest(BaseModel):
     executed_amount_usd: float | None = Field(default=None, gt=0.0)
     est_price_usd: float | None = Field(default=None, gt=0.0)
     amount_usd: float | None = Field(default=None, gt=0.0)
+    est_tax_usd: float | None = Field(default=None, ge=0.0)
+    wash_sale_warning: bool | None = None
     action: str | None = None
     notes: str | None = None
     rationale: str | None = None
@@ -95,7 +109,79 @@ class WhatIfPromoteRequest(BaseModel):
     est_funding_tax_usd: float = 0.0
 
 
-# ── Execution Checklist Plans ─────────────────────────────────────────────────
+# ── Execution Checklist Plans & Deterministic Rebalance Preview ───────────────
+
+
+@router.post("/api/rebalance/preview")
+def preview_rebalance_draft(
+    request: Request,
+    body: RebalancePreviewRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Read-only deterministic Bogleheads 5/25 & tax-aware rebalance worksheet solver."""
+    overview = build_full_overview(
+        request.app.state.db,
+        request.app.state.market,
+        user["id"],
+        pricing_mode=body.pricing_mode,
+        today=today_in_tz(request_tz(request, user)),
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
+    )
+    draft = generate_rebalance_draft(
+        overview=overview,
+        mode=body.mode,
+        new_cash_usd=body.new_cash_usd,
+        daf_gift_usd=body.daf_gift_usd,
+        cash_withdraw_usd=body.cash_withdraw_usd,
+        min_trade_usd=body.min_trade_usd,
+    )
+    return {"draft": draft}
+
+
+def _enrich_actions_wash_sale(
+    request: Request,
+    user: dict[str, Any],
+    items: list[dict[str, Any]],
+    *,
+    pricing_mode: str = "statement",
+) -> None:
+    if not items:
+        return
+    overview = build_full_overview(
+        request.app.state.db,
+        request.app.state.market,
+        user["id"],
+        pricing_mode=pricing_mode,
+        today=today_in_tz(request_tz(request, user)),
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
+    )
+    holdings = overview.get("holdings") or []
+    planned_loss_sells: set[str] = set()
+    for item in items:
+        if str(item.get("action") or "").lower() == "sell" and str(item.get("tax_bucket") or "taxable") == "taxable":
+            sym = str(item.get("ticker") or "").upper()
+            if any(
+                h.get("tax_bucket") == "taxable"
+                and not h.get("is_cash")
+                and str(h.get("ticker") or "").upper() == sym
+                and h.get("unrealized_gain_usd") is not None
+                and float(h["unrealized_gain_usd"]) < -1.0
+                for h in holdings
+            ):
+                planned_loss_sells.add(sym)
+
+    for item in items:
+        flagged, warn_msg = evaluate_wash_sale_risk(
+            holdings, item, planned_loss_sell_tickers=planned_loss_sells
+        )
+        if flagged:
+            item["wash_sale_warning"] = True
+            if warn_msg and "wash-sale" not in str(item.get("tax_note") or "").lower():
+                item["tax_note"] = f"{item.get('tax_note') or ''} · {warn_msg}".strip(" ·")
+        elif item.get("wash_sale_warning") is None:
+            item["wash_sale_warning"] = False
 
 
 @router.post("/api/rebalance/plans")
@@ -123,6 +209,7 @@ def create_rebalance_plan(
             else:
                 item["account_id"] = None
         resolved_actions.append(item)
+    _enrich_actions_wash_sale(request, user, resolved_actions, pricing_mode=body.pricing_mode)
     summary = (
         dict(body.summary)
         if isinstance(body.summary, dict)
@@ -164,8 +251,20 @@ def add_rebalance_action(
     body: RebalanceActionCreateRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
+    item = body.model_dump()
+    acc_id = str(item.get("account_id") or "").strip()
+    if acc_id:
+        acc = request.app.state.db.get_account(user["id"], acc_id)
+        if acc:
+            item["account_id"] = acc["id"]
+            if not item.get("account_name"):
+                item["account_name"] = acc["name"]
+            if not item.get("institution"):
+                item["institution"] = acc["institution"]
+            item["tax_bucket"] = acc["tax_bucket"]
+    _enrich_actions_wash_sale(request, user, [item])
     try:
-        act = request.app.state.db.add_action_to_plan(user["id"], plan_id, body.model_dump())
+        act = request.app.state.db.add_action_to_plan(user["id"], plan_id, item)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"action": act}

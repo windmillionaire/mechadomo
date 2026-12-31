@@ -1630,6 +1630,414 @@
     stroke-width: 3;
   }
 
+  /* ===== PORTFOLIO-1: Deterministic Cash-Flow & Tax-Aware Rebalance Worksheet ===== */
+  .rebalance-worksheet-card {
+    padding: 0;
+  }
+
+  .worksheet-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    padding: 0.95rem 1.05rem;
+    cursor: pointer;
+    min-block-size: max(44px, var(--target-size));
+  }
+
+  .worksheet-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .worksheet-summary-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    flex: 1 1 220px;
+    min-inline-size: 0;
+  }
+
+  .worksheet-body {
+    padding: 0 1.05rem 1.05rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    border-top: 1px solid var(--border);
+    padding-top: 0.9rem;
+  }
+
+  .worksheet-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .worksheet-controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+    gap: 0.7rem;
+    align-items: end;
+  }
+
+  .field-label-text {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .worksheet-callout {
+    padding: 0.62rem 0.8rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-border);
+    border-inline-start: 3px solid var(--accent);
+    background: var(--accent-tint);
+    font-size: 0.82rem;
+  }
+
+  .worksheet-callout.is-warm {
+    border-color: var(--warm-border);
+    border-inline-start-color: var(--warm);
+    background: var(--warm-tint);
+  }
+
+  .drift-mini {
+    position: relative;
+    inline-size: 80px;
+    block-size: 8px;
+    background: var(--surface-2);
+    border-radius: 999px;
+    display: inline-block;
+    vertical-align: middle;
+  }
+
+  .drift-mini-before {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-radius: 999px;
+    opacity: 0.3;
+  }
+
+  .drift-mini-after {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-radius: 999px;
+  }
+
+  .drift-mini-target {
+    position: absolute;
+    inset-block: -3px;
+    inline-size: 2px;
+    background: var(--text);
+    border-radius: 1px;
+  }
+
+  .worksheet-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+    gap: 0.6rem;
+  }
+
+  .worksheet-summary-cell {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 0.72rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.14rem;
+  }
+
+  .worksheet-summary-val {
+    font-size: 1.05rem;
+    font-weight: 700;
+  }
+
+  .worksheet-orders {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .worksheet-order-row {
+    padding: 0.65rem 0.8rem;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+  }
+
+  .worksheet-order-row:last-child {
+    border-bottom: 0;
+  }
+
+  .worksheet-footer {
+    padding-top: 0.25rem;
+  }
+
+  /* ===== PORTFOLIO-2: 3-Lens Portfolio X-Ray ===== */
+  .xray-lens-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 0.78rem;
+  }
+
+  .xray-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+    gap: 0.65rem;
+  }
+
+  .xray-stat-well {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.68rem 0.82rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.16rem;
+  }
+
+  .xray-stat-val {
+    font-size: 1.25rem;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+  }
+
+  .xray-mix-bar {
+    inline-size: 112px;
+    --tb-bar-h: 10px;
+  }
+
+  /* ===== PORTFOLIO-3: Quarterly Review Ribbon, Checkup Sheet & Printable IPS Dossier ===== */
+  .review-ribbon {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    padding: 0.68rem 0.95rem;
+    border-radius: var(--radius);
+    border: 1px solid var(--warm-border);
+    background: var(--warm-tint);
+  }
+
+  .review-ribbon.on-track {
+    border-color: var(--border);
+    background: var(--surface);
+  }
+
+  .review-ribbon-copy {
+    flex: 1 1 280px;
+    min-inline-size: 0;
+  }
+
+  .review-ribbon-text {
+    font-size: 0.84rem;
+    color: var(--text);
+  }
+
+  .review-ribbon-actions {
+    flex: none;
+  }
+
+  .review-step-list {
+    display: grid;
+    gap: 0.65rem;
+  }
+
+  .review-step-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.72rem 0.85rem;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .review-step-card.is-checked {
+    border-color: var(--ok-border);
+    background: color-mix(in oklab, var(--ok) 5%, var(--surface));
+  }
+
+  .review-step-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .review-step-check-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    min-block-size: max(32px, var(--target-size));
+    font-weight: 650;
+    font-size: 0.88rem;
+  }
+
+  .review-step-check-lbl input[type="checkbox"] {
+    inline-size: 16px;
+    block-size: 16px;
+    margin: 0;
+    flex-shrink: 0;
+  }
+
+  .review-step-items {
+    display: grid;
+    gap: 0.34rem;
+    padding-inline-start: 1.5rem;
+    font-size: 0.82rem;
+  }
+
+  .review-step-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .review-ledger-section {
+    margin-top: 0.65rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Printable IPS Dossier typography (visible strictly in @media print via .tb-print-only) */
+  .ips-print-masthead {
+    border-bottom: 2px solid #1e663b;
+    padding-bottom: 0.6rem;
+    align-items: flex-end;
+  }
+
+  .ips-print-kicker {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #1e663b;
+    font-weight: 700;
+  }
+
+  .ips-print-title {
+    margin: 0.1rem 0 0;
+    font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #16181a;
+  }
+
+  .ips-print-meta {
+    font-size: 0.76rem;
+    color: #525860;
+    text-align: end;
+  }
+
+  .ips-print-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .ips-print-sec-title {
+    margin: 0;
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: #1e663b;
+    font-weight: 700;
+    border-bottom: 1px solid #d9d5cb;
+    padding-bottom: 0.22rem;
+  }
+
+  .ips-print-subhead {
+    margin-top: 0.45rem;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: #374151;
+  }
+
+  .ips-print-quote {
+    margin: 0;
+    font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+    font-size: 0.88rem;
+    line-height: 1.5;
+    color: #22262a;
+    background: #f8f7f4;
+    border-inline-start: 3px solid #1e663b;
+    padding: 0.55rem 0.8rem;
+    white-space: pre-wrap;
+  }
+
+  .ips-print-rules-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  .ips-print-rule-box {
+    border: 1px solid #dcd8ce;
+    padding: 0.38rem 0.52rem;
+    border-radius: 3px;
+  }
+
+  .ips-rule-k {
+    display: block;
+    font-size: 0.69rem;
+    color: #525860;
+  }
+
+  .ips-rule-v {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #16181a;
+  }
+
+  .ips-print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.79rem;
+  }
+
+  .ips-print-table th {
+    text-align: start;
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #525860;
+    border-bottom: 1px solid #c9c4b8;
+    padding: 0.32rem 0.38rem;
+  }
+
+  .ips-print-table td {
+    padding: 0.34rem 0.38rem;
+    border-bottom: 1px solid #ebe8e1;
+    color: #16181a;
+  }
+
+  .ips-print-table .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ips-print-signoff {
+    margin-top: 0.85rem;
+    font-size: 0.74rem;
+    color: #525860;
+  }
+
+  .ips-sign-line {
+    border-top: 1px solid #8a9099;
+    padding-top: 0.28rem;
+    margin-top: 1.4rem;
+  }
+
   /* Responsive Mobile Padding (ordered AFTER desktop rules so cascade applies cleanly) */
   @media (max-width: 640px) {
     .valuation-bar {
@@ -1652,9 +2060,41 @@
     .card {
       padding: 0.9rem;
     }
+
+    .rebalance-worksheet-card {
+      padding: 0;
+    }
+
+    .worksheet-summary {
+      padding: 0.85rem 0.9rem;
+    }
+
+    .worksheet-body {
+      padding: 0.8rem 0.9rem 0.9rem;
+    }
+
+    .review-ribbon-actions {
+      inline-size: 100%;
+    }
+
+    .review-ribbon-actions .btn {
+      flex: 1 1 auto;
+    }
+
+    .review-step-items {
+      padding-inline-start: 0.25rem;
+    }
+
+    .worksheet-footer .row-inline {
+      inline-size: 100%;
+    }
+
+    .worksheet-footer .btn {
+      flex: 1 1 auto;
+    }
   }
 
-  /* Multi-Page Print Stylesheet (Overview, IPS, Rebalance To-Do) */
+  /* Multi-Page Print Stylesheet (Overview IPS Dossier + Rebalance To-Do via CORE-1 printSection) */
   @media print {
     :root {
       color-scheme: light;
@@ -1697,6 +2137,7 @@
     dialog,
     .btn,
     .btn-icon,
+    .tb-copy-chip,
     #saved-plan-select {
       display: none !important;
     }
@@ -1715,7 +2156,8 @@
       page-break-inside: avoid;
     }
 
-    .table-wrapper {
+    .table-wrapper,
+    .tb-table-wrapper {
       max-block-size: none !important;
       overflow: visible !important;
     }
@@ -1725,6 +2167,17 @@
       border: none;
       padding: 0;
       min-block-size: 0;
+    }
+
+    .ips-print-quote,
+    .ips-print-masthead,
+    .ips-print-sec-title {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .ips-print-rules-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
     }
   }
 }

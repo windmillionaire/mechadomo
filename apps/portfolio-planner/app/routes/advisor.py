@@ -401,6 +401,12 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
                     "tax_buckets": overview["tax_buckets"],
                     "guardrails": overview["guardrails"],
                     "policy": overview["policy"],
+                    "fee_summary": {
+                        "weighted_expense_ratio_pct": (overview.get("fee_summary") or {}).get("weighted_expense_ratio_pct", 0.0),
+                        "annual_fee_usd": (overview.get("fee_summary") or {}).get("annual_fee_usd", 0.0),
+                        "er_coverage_pct": (overview.get("fee_summary") or {}).get("er_coverage_pct", 0.0),
+                    },
+                    "top_underlying_stocks": (overview.get("top_underlying_stocks") or [])[:10],
                     "treasury_yield_curve": treasury_curve,
                     "active_checklist": active_plan,
                     "saved_checklists": [

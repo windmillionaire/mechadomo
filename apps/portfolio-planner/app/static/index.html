@@ -184,6 +184,8 @@
             </div>
           </div>
 
+          <div id="overview-review-ribbon" class="review-ribbon tb-no-print" hidden></div>
+
           <div class="kpi-grid tb-skeleton" id="overview-kpis" aria-busy="true">
             <div class="kpi-card"><h4 class="kpi-label">Statement Value</h4><p class="kpi-val num">$0</p><p class="kpi-sub">Loading portfolio…</p></div>
             <div class="kpi-card"><h4 class="kpi-label">Drift Status</h4><p class="kpi-val num">Loading</p><p class="kpi-sub">Checking bands…</p></div>
@@ -203,7 +205,7 @@
               <div class="row-inline">
                 <a class="btn btn-sm" href="/api/export?format=csv" download>Export CSV</a>
                 <a class="btn btn-sm" href="/api/export?format=json" download>Export JSON</a>
-                <button type="button" id="print-overview-btn" class="btn btn-sm">Print</button>
+                <button type="button" id="print-overview-btn" class="btn btn-sm">Print IPS Dossier</button>
                 <button type="button" class="btn btn-sm" data-jump-tab="targets">Edit Targets</button>
                 <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance">Open Action To-Do</button>
               </div>
@@ -241,16 +243,55 @@
             <div id="overview-guardrails" class="grid-3"></div>
           </div>
 
-          <div class="grid-2">
-            <div class="card">
-              <h3>Portfolio Snapshot History</h3>
-              <div id="overview-timeline"></div>
+          <div class="card">
+            <h3>Portfolio Snapshot History</h3>
+            <div id="overview-timeline"></div>
+          </div>
+
+          <div id="overview-xray-card" class="card">
+            <div class="card-header">
+              <div>
+                <h3>Portfolio X-Ray</h3>
+                <p id="xray-subtitle" class="muted num" style="font-size:0.82rem;"></p>
+              </div>
+              <div class="tb-segmented" role="group" aria-label="Portfolio X-Ray lens">
+                <button type="button" class="xray-lens-btn" data-xray-lens="fees" aria-pressed="true"><span>Fee Drag</span></button>
+                <button type="button" class="xray-lens-btn" data-xray-lens="stocks" aria-pressed="false"><span>Top Stocks</span></button>
+                <button type="button" class="xray-lens-btn" data-xray-lens="sectors" aria-pressed="false"><span>Sectors</span></button>
+              </div>
             </div>
-            <div class="card">
-              <h3>Look-Through Sector Exposure</h3>
+
+            <div id="xray-lens-fees" class="xray-lens-pane">
+              <div id="xray-fee-stats" class="xray-stat-grid"></div>
+              <div class="row-between">
+                <div class="row-inline">
+                  <span class="muted" style="font-size:0.8rem; font-weight:600;">Compounding Horizon (7% gross):</span>
+                  <button type="button" class="tb-chip xray-horizon-chip" data-horizon="10" aria-pressed="true"><span>10 yr</span></button>
+                  <button type="button" class="tb-chip xray-horizon-chip" data-horizon="20" aria-pressed="false"><span>20 yr</span></button>
+                  <button type="button" class="tb-chip xray-horizon-chip" data-horizon="30" aria-pressed="false"><span>30 yr</span></button>
+                </div>
+                <span id="xray-er-coverage" class="pill num"></span>
+              </div>
+              <div id="xray-fees-table-wrap"></div>
+            </div>
+
+            <div id="xray-lens-stocks" class="xray-lens-pane" hidden>
+              <div class="row-between">
+                <div class="tb-stacked-legend">
+                  <span class="row-inline"><span class="swatch" style="background:var(--tb-series-1)"></span><span>Direct shares</span></span>
+                  <span class="row-inline"><span class="swatch" style="background:var(--tb-series-2)"></span><span>Indirect via ETFs</span></span>
+                </div>
+                <span id="xray-single-cap-badge" class="pill num"></span>
+              </div>
+              <div id="xray-stocks-table-wrap"></div>
+            </div>
+
+            <div id="xray-lens-sectors" class="xray-lens-pane" hidden>
               <div id="overview-sectors"></div>
             </div>
           </div>
+
+          <section id="print-ips-dossier" class="tb-print-sheet tb-print-only print-ips-dossier" aria-label="Printable Investment Policy Statement and Portfolio Dossier"></section>
         </section>
 
         <!-- TAB 2: HOLDINGS -->
@@ -488,9 +529,12 @@
                 <span id="review-status-text" class="muted" style="font-size:0.85rem;"></span>
               </div>
               <div class="row-inline">
+                <button type="button" id="open-checkup-from-targets-btn" class="btn btn-sm">Open Checkup Sheet</button>
                 <button type="button" id="mark-reviewed-btn" class="btn btn-sm">Mark Reviewed Today</button>
               </div>
             </div>
+
+            <div id="targets-review-ledger" class="review-ledger-section" hidden></div>
           </div>
 
           <div class="card" id="outside-balance-card">
@@ -530,6 +574,61 @@
 
         <!-- TAB 4: TO-DO -->
         <section id="panel-rebalance" role="tabpanel" aria-labelledby="tab-rebalance" class="panel-body" hidden>
+          <details id="rebalance-worksheet-details" class="card tb-disclosure rebalance-worksheet-card tb-no-print" open>
+            <summary class="worksheet-summary">
+              <div class="worksheet-summary-copy">
+                <h2 style="font-size:1.05rem;">Rebalance Worksheet</h2>
+                <span class="muted" style="font-size:0.82rem;">Deterministic 5/25 cash-flow &amp; tax-aware draft</span>
+              </div>
+              <span id="ws-drift-pill" class="pill num">0 out of band</span>
+            </summary>
+
+            <div class="worksheet-body">
+              <div class="row-between">
+                <div class="tb-segmented" role="group" aria-label="Rebalance mode">
+                  <button type="button" class="ws-mode-btn" data-ws-mode="deploy_cash" aria-pressed="true"><span>Deploy Cash</span></button>
+                  <button type="button" class="ws-mode-btn" data-ws-mode="raise_cash" aria-pressed="false"><span>Raise Cash</span></button>
+                  <button type="button" class="ws-mode-btn" data-ws-mode="full_tax_aware" aria-pressed="false"><span>Full Tax-Aware</span></button>
+                </div>
+                <span id="ws-base-caption" class="muted num" style="font-size:0.8rem;"></span>
+              </div>
+
+              <form id="rebalance-worksheet-form" class="card-well worksheet-form" autocomplete="off">
+                <div class="worksheet-controls">
+                  <div class="field" id="ws-field-new-cash">
+                    <label for="ws-new-cash">New Cash ($)</label>
+                    <input id="ws-new-cash" type="number" min="0" step="500" value="5000" placeholder="e.g. 5000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field" id="ws-field-withdraw" hidden>
+                    <label for="ws-withdraw">Cash Withdrawal ($)</label>
+                    <input id="ws-withdraw" type="number" min="0" step="500" value="10000" placeholder="e.g. 10000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field" id="ws-field-daf">
+                    <label for="ws-daf">Optional DAF Gift ($)</label>
+                    <input id="ws-daf" type="number" min="0" step="500" value="0" placeholder="e.g. 2500" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field">
+                    <span class="field-label-text">Quick Presets</span>
+                    <div id="ws-preset-chips" class="row-inline"></div>
+                  </div>
+                </div>
+                <div id="ws-callout" class="worksheet-callout"></div>
+              </form>
+
+              <div id="ws-drift-wrap"></div>
+              <div id="ws-summary-strip" class="worksheet-summary-strip"></div>
+              <div id="ws-orders-container" class="worksheet-orders"></div>
+
+              <div class="row-between worksheet-footer">
+                <span id="ws-policy-meta" class="muted" style="font-size:0.78rem;"></span>
+                <div class="row-inline">
+                  <button type="button" id="ws-critique-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span>Critique Draft</span></button>
+                  <button type="button" id="ws-stage-btn" class="btn btn-primary btn-sm" disabled><span>Stage Draft to Checklist</span></button>
+                </div>
+              </div>
+            </div>
+          </details>
+
           <div class="card">
             <div class="card-header">
               <div>
@@ -861,6 +960,10 @@
             <label for="cls-sector">Sector (optional)</label>
             <input id="cls-sector" type="text" placeholder="e.g. Technology" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </div>
+          <div class="field">
+            <label for="cls-expense-ratio">Expense Ratio (%, optional)</label>
+            <input id="cls-expense-ratio" type="number" min="0" max="10" step="0.01" placeholder="e.g. 0.03" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
         <div class="row-between">
           <div class="row-inline">
@@ -921,6 +1024,10 @@
             <label for="trd-bucket">Target Bucket (optional)</label>
             <input id="trd-bucket" type="text" placeholder="e.g. International Equity" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </div>
+          <div class="field">
+            <label for="trd-est-tax">Est. Tax Impact ($, optional)</label>
+            <input id="trd-est-tax" type="number" step="0.01" min="0" placeholder="e.g. 450" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
         <div class="field">
           <label for="trd-rationale">Rationale</label>
@@ -938,6 +1045,45 @@
       <div class="modal-foot">
         <button type="button" class="btn" data-close-dialog="trade-dialog">Cancel</button>
         <button type="submit" class="btn btn-primary">Save Trade</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Quarterly Checkup & Sign-Off Sheet (PORTFOLIO-3) -->
+  <dialog id="review-checkup-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="review-checkup-title">
+    <form id="review-signoff-form" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <div>
+          <h2 id="review-checkup-title" class="modal-title">Quarterly Checkup Sheet</h2>
+          <span id="review-step-progress" class="pill num" style="margin-top:0.25rem;">0 of 3 checks verified</span>
+        </div>
+        <button type="button" class="btn-icon" data-close-dialog="review-checkup-dialog" aria-label="Close"><tb-icon name="close"></tb-icon></button>
+      </div>
+      <div class="modal-body">
+        <div id="review-checkup-steps" class="review-step-list"></div>
+
+        <div class="review-step-card">
+          <div class="row-between">
+            <strong style="font-size:0.9rem;">4. Decision &amp; Sign-Off</strong>
+            <span id="review-signoff-date" class="muted num" style="font-size:0.8rem;"></span>
+          </div>
+          <div class="row-inline" role="group" aria-label="Review outcome">
+            <button type="button" class="tb-chip review-decision-chip" data-decision="Stayed the Course" aria-pressed="true"><span>Stayed the Course</span></button>
+            <button type="button" class="tb-chip review-decision-chip" data-decision="Rebalanced" aria-pressed="false"><span>Rebalanced</span></button>
+            <button type="button" class="tb-chip review-decision-chip" data-decision="Updated IPS" aria-pressed="false"><span>Updated IPS</span></button>
+          </div>
+          <div class="field">
+            <label for="review-note-input">Ledger Note (optional)</label>
+            <input id="review-note-input" type="text" maxlength="400" placeholder="Optional review note…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+
+        <div id="review-dialog-ledger-wrap" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="review-dialog-print-btn" class="btn btn-sm">Print IPS Dossier</button>
+        <button type="button" class="btn" data-close-dialog="review-checkup-dialog">Cancel</button>
+        <button type="submit" id="review-signoff-submit-btn" class="btn btn-primary">Sign Off &amp; Mark Reviewed</button>
       </div>
     </form>
   </dialog>

@@ -1,7 +1,15 @@
-/* Persistent Rebalance Execution To-Do Checklists and trade modal. */
+/* Deterministic Cash-Flow & Tax-Aware Rebalance Worksheet (PORTFOLIO-1) + Persistent Execution Checklists. */
 
-import { closeDialog, focusIfFinePointer, openDialog } from "toolbox-ui";
-import { fmtUsd } from "../../charts.js";
+import {
+  closeDialog,
+  createQueryEpoch,
+  focusIfFinePointer,
+  openDialog,
+  scrollIntoViewSafe,
+  tbIcon,
+  wireCopyButtons,
+} from "toolbox-ui";
+import { fmtPct, fmtUsd } from "../../charts.js";
 import { api } from "../api.js";
 import {
   $,
@@ -16,6 +24,423 @@ import {
   taxBucketPillClass,
 } from "../dom.js";
 import { actions, state } from "../state.js";
+
+const _wsEpoch = createQueryEpoch();
+let _wsDebounceTimer = 0;
+
+function formatOrderCopyText(act) {
+  const verb = act.action === "buy" ? "BUY" : act.action === "donate_daf" ? "DONATE DAF" : "SELL";
+  const acct = act.account_name ? ` — ${act.account_name}` : "";
+  const sh = act.est_shares != null ? ` (~${Number(act.est_shares).toFixed(2)} sh)` : "";
+  return `${verb} ${act.ticker} ${fmtUsd(act.amount_usd)}${sh}${acct}`;
+}
+
+function makeOrderCopyChip(act) {
+  const copyStr = formatOrderCopyText(act);
+  const shortVerb = act.action === "buy" ? "BUY" : act.action === "donate_daf" ? "DAF" : "SELL";
+  return el(
+    "button",
+    {
+      type: "button",
+      className: "tb-copy-chip",
+      dataset: { copy: copyStr, copyLabel: `${shortVerb} ${act.ticker}` },
+      title: `Copy order ticket: ${copyStr}`,
+      "aria-label": `Copy order ticket ${shortVerb} ${act.ticker} ${fmtUsd(act.amount_usd)}`,
+    },
+    tbIcon("copy", "sm"),
+    el("span", { textContent: `${shortVerb} ${act.ticker}` }),
+  );
+}
+
+function syncWorksheetInputsVisibility() {
+  const mode = state.rebalanceWorksheet.mode || "deploy_cash";
+  document.querySelectorAll(".ws-mode-btn").forEach((b) => {
+    b.setAttribute("aria-pressed", b.getAttribute("data-ws-mode") === mode ? "true" : "false");
+  });
+  const fNew = $("ws-field-new-cash");
+  const fWdr = $("ws-field-withdraw");
+  const fDaf = $("ws-field-daf");
+  if (fNew) fNew.hidden = mode === "raise_cash";
+  if (fWdr) fWdr.hidden = mode !== "raise_cash";
+  if (fDaf) fDaf.hidden = mode === "raise_cash";
+}
+
+function renderWorksheetPresets(draft) {
+  const wrap = $("ws-preset-chips");
+  if (!wrap) return;
+  wrap.replaceChildren();
+  const ws = state.rebalanceWorksheet;
+  const noSell = Number(draft?.zero_sell_cash_usd || 0);
+
+  const presets =
+    ws.mode === "raise_cash"
+      ? [
+          { label: "$5,000", val: 5000, inputId: "ws-withdraw", field: "withdrawUsd" },
+          { label: "$10,000", val: 10000, inputId: "ws-withdraw", field: "withdrawUsd" },
+          { label: "$25,000", val: 25000, inputId: "ws-withdraw", field: "withdrawUsd" },
+        ]
+      : [
+          { label: "$2,500", val: 2500, inputId: "ws-new-cash", field: "newCashUsd" },
+          { label: "$5,000", val: 5000, inputId: "ws-new-cash", field: "newCashUsd" },
+          ...(noSell > 0
+            ? [{ label: `${fmtUsd(noSell)} (Zero-Sell)`, val: noSell, inputId: "ws-new-cash", field: "newCashUsd" }]
+            : [{ label: "$10,000", val: 10000, inputId: "ws-new-cash", field: "newCashUsd" }]),
+        ];
+
+  for (const p of presets) {
+    const curVal = Number(ws[p.field] || 0);
+    wrap.append(
+      el(
+        "button",
+        {
+          type: "button",
+          className: "tb-chip num",
+          "aria-pressed": Math.abs(curVal - p.val) < 1 ? "true" : "false",
+          onClick: () => {
+            ws[p.field] = p.val;
+            const inp = $(p.inputId);
+            if (inp) inp.value = String(p.val);
+            void refreshRebalanceWorksheet();
+          },
+        },
+        el("span", { textContent: p.label }),
+      ),
+    );
+  }
+}
+
+export function renderRebalanceWorksheet() {
+  const ws = state.rebalanceWorksheet;
+  const draft = ws.draft;
+  const ov = state.overview;
+  syncWorksheetInputsVisibility();
+  renderWorksheetPresets(draft);
+
+  const driftPill = $("ws-drift-pill");
+  const baseCaption = $("ws-base-caption");
+  const callout = $("ws-callout");
+  const driftWrap = $("ws-drift-wrap");
+  const strip = $("ws-summary-strip");
+  const ordersEl = $("ws-orders-container");
+  const metaEl = $("ws-policy-meta");
+  const stageBtn = $("ws-stage-btn");
+  const critiqueBtn = $("ws-critique-btn");
+  if (!driftWrap || !strip || !ordersEl) return;
+
+  const pol = ov?.policy || {};
+  if (metaEl) {
+    metaEl.textContent = `Min trade ${fmtUsd(pol.min_trade_usd ?? 250)} · Proxy tickers from Targets · LTCG ${pol.default_ltcg_rate_pct ?? 15}% / STCG ${pol.default_stcg_rate_pct ?? 32}%`;
+  }
+
+  if (!ov || !(ov.accounts || []).length) {
+    if (driftPill) {
+      driftPill.className = "pill num";
+      driftPill.textContent = "No holdings";
+    }
+    if (baseCaption) baseCaption.textContent = "";
+    if (callout) callout.textContent = "Import or add brokerage accounts to run the deterministic 5/25 worksheet.";
+    driftWrap.replaceChildren();
+    strip.replaceChildren();
+    ordersEl.replaceChildren();
+    if (stageBtn) stageBtn.disabled = true;
+    if (critiqueBtn) critiqueBtn.disabled = true;
+    return;
+  }
+
+  if (ws.error) {
+    if (callout) {
+      callout.className = "worksheet-callout is-warm";
+      callout.textContent = ws.error;
+    }
+  }
+
+  if (!draft) {
+    if (callout && !ws.error) {
+      callout.className = "worksheet-callout";
+      callout.textContent = ws.loading ? "Computing deterministic rebalance draft…" : "Adjust cash amounts to compute draft orders.";
+    }
+    if (stageBtn) stageBtn.disabled = true;
+    return;
+  }
+
+  if (baseCaption) {
+    baseCaption.textContent = `Core ${fmtUsd(draft.allocation_base_usd)} → Projected ${fmtUsd(draft.post_total_usd)}`;
+  }
+  if (driftPill) {
+    driftPill.className = `pill num ${draft.after_breaches === 0 ? "pill-ok" : "pill-warm"}`;
+    driftPill.textContent = `${draft.before_breaches} → ${draft.after_breaches} out of band`;
+  }
+
+  if (callout) {
+    callout.replaceChildren();
+    callout.className = `worksheet-callout${ws.mode === "full_tax_aware" ? " is-warm" : ""}`;
+    if (ws.mode === "deploy_cash") {
+      callout.append(
+        el("strong", { textContent: "Buy-Only Hint: " }),
+        draft.zero_sell_cash_usd > 0
+          ? el("span", {
+              textContent: `Adding ${fmtUsd(draft.zero_sell_cash_usd)} of fresh cash clears overweight drift with $0 taxable sales.`,
+            })
+          : el("span", { textContent: "Portfolio sleeves are already balanced; fresh cash allocates by target weights." }),
+      );
+    } else if (ws.mode === "raise_cash") {
+      callout.append(
+        el("strong", { textContent: "Withdrawal Order: " }),
+        el("span", { textContent: "Draws idle cash above target first, then trims overweight sleeves prioritizing $0-tax loss lots." }),
+      );
+    } else {
+      callout.append(
+        el("strong", { textContent: "Tax-Aware Order: " }),
+        el("span", { textContent: "Deploys new/excess cash and IRA/Roth exchanges before taxable trims, with wash-sale guards." }),
+      );
+    }
+  }
+
+  // Before -> After Drift Projection Table
+  driftWrap.replaceChildren();
+  const projs = draft.bucket_projections || [];
+  if (projs.length) {
+    const maxScale = Math.max(
+      25,
+      ...projs.map((b) => Math.max(Number(b.target_pct || 0), Number(b.current_pct || 0), Number(b.projected_pct || 0)) * 1.12),
+    );
+    const tbody = el("tbody");
+    for (const b of projs) {
+      const deltaUsd = Number(b.delta_usd || 0);
+      const projDrift = Number(b.projected_drift_pct || 0);
+      const deltaCls = b.projected_breached
+        ? projDrift > 0
+          ? "tb-delta-neg"
+          : "tb-delta"
+        : Math.abs(projDrift) < 0.05
+          ? "tb-delta-flat"
+          : "tb-delta-pos";
+
+      tbody.append(
+        el(
+          "tr",
+          {},
+          el(
+            "th",
+            { scope: "row" },
+            el(
+              "div",
+              { className: "row-inline", style: { flexWrap: "nowrap" } },
+              el("span", { className: "swatch", style: { background: b.color || "var(--accent)" } }),
+              el("span", { textContent: b.name }),
+            ),
+          ),
+          el("td", { className: "num muted", "data-label": "Target", textContent: fmtPct(b.target_pct) }),
+          el("td", { className: "num", "data-label": "Current", textContent: fmtPct(b.current_pct) }),
+          el(
+            "td",
+            { className: "num strong", "data-label": "Projected" },
+            el("span", { style: { marginRight: "0.45rem" }, textContent: fmtPct(b.projected_pct) }),
+            el(
+              "span",
+              { className: "drift-mini", "aria-hidden": "true" },
+              el("span", {
+                className: "drift-mini-before",
+                style: { width: `${Math.min(100, (Number(b.current_pct || 0) / maxScale) * 100).toFixed(1)}%`, background: b.color || "var(--accent)" },
+              }),
+              el("span", {
+                className: "drift-mini-after",
+                style: { width: `${Math.min(100, (Number(b.projected_pct || 0) / maxScale) * 100).toFixed(1)}%`, background: b.color || "var(--accent)" },
+              }),
+              el("span", {
+                className: "drift-mini-target",
+                style: { left: `${Math.min(100, (Number(b.target_pct || 0) / maxScale) * 100).toFixed(1)}%` },
+              }),
+            ),
+          ),
+          el(
+            "td",
+            { className: "num", "data-label": "Post Drift" },
+            el("span", { className: `tb-delta ${deltaCls}`, textContent: fmtPct(projDrift, true) }),
+          ),
+          el("td", {
+            className: `num ${deltaUsd > 0 ? "text-ok strong" : deltaUsd < 0 ? "text-warm strong" : "muted"}`,
+            "data-label": "Planned Move",
+            textContent: Math.abs(deltaUsd) >= 1 ? fmtUsd(deltaUsd, true) : "—",
+          }),
+        ),
+      );
+    }
+
+    driftWrap.append(
+      el(
+        "div",
+        { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Before to after projected allocation drift" },
+        el(
+          "table",
+          {},
+          el(
+            "thead",
+            {},
+            el(
+              "tr",
+              {},
+              el("th", { scope: "col", textContent: "Bucket" }),
+              el("th", { scope: "col", className: "num", textContent: "Target" }),
+              el("th", { scope: "col", className: "num", textContent: "Current" }),
+              el("th", { scope: "col", className: "num", textContent: "Projected" }),
+              el("th", { scope: "col", className: "num", textContent: "Post Drift" }),
+              el("th", { scope: "col", className: "num", textContent: "Planned Move" }),
+            ),
+          ),
+          tbody,
+        ),
+      ),
+    );
+  }
+
+  // Summary Strip
+  const sum = draft.summary || {};
+  const totalBuys = Number(sum.total_buys_usd || 0);
+  const totalSells = Number(sum.total_sells_usd || 0);
+  const totalDaf = Number(sum.total_daf_usd || 0);
+  const totalTax = Number(sum.total_est_tax_usd || 0);
+  const washCount = Number(sum.wash_sale_count || 0);
+
+  strip.replaceChildren(
+    ...[
+      { lbl: "Buys", val: fmtUsd(totalBuys), cls: "text-ok" },
+      { lbl: "Sells / DAF", val: totalDaf > 0 ? `${fmtUsd(totalSells)} / ${fmtUsd(totalDaf)}` : fmtUsd(totalSells), cls: "" },
+      { lbl: "Est. Tax Impact", val: fmtUsd(totalTax), cls: totalTax > 0 ? "text-warm" : "text-ok" },
+      { lbl: "Wash-Sale Guards", val: washCount > 0 ? `${washCount} Flagged` : "Clear", cls: washCount > 0 ? "text-danger" : "text-ok" },
+    ].map((c) =>
+      el(
+        "div",
+        { className: "worksheet-summary-cell" },
+        el("span", { className: "kpi-label", textContent: c.lbl }),
+        el("span", { className: `worksheet-summary-val num ${c.cls}`, textContent: c.val }),
+      ),
+    ),
+  );
+
+  // Broker-grouped Draft Orders with CORE-4 .tb-copy-chip
+  ordersEl.replaceChildren();
+  const draftActions = draft.actions || [];
+  if (!draftActions.length) {
+    const emptyMsg =
+      (sum.notes || [])[0] ||
+      `Enter an amount above ${fmtUsd(draft.min_trade_usd ?? 250)} (or switch to Full Tax-Aware) to generate draft orders.`;
+    ordersEl.append(el("div", { className: "card-well muted", style: { fontSize: "0.84rem" }, textContent: emptyMsg }));
+  } else {
+    const byAcct = new Map();
+    for (const act of draftActions) {
+      const key = `${act.institution || "Broker"} — ${act.account_name || "Account"}`;
+      if (!byAcct.has(key)) byAcct.set(key, { key, tax_bucket: act.tax_bucket, items: [] });
+      byAcct.get(key).items.push(act);
+    }
+    for (const grp of byAcct.values()) {
+      const box = el(
+        "div",
+        { className: "checklist-group" },
+        el(
+          "div",
+          { className: "checklist-group-header" },
+          el("span", { textContent: grp.key }),
+          el("span", { className: `pill ${taxBucketPillClass(grp.tax_bucket)}`, textContent: taxBucketLabel(grp.tax_bucket) }),
+        ),
+      );
+      for (const act of grp.items) {
+        const meta = actionPillMeta(act.action);
+        box.append(
+          el(
+            "div",
+            { className: "worksheet-order-row" },
+            el(
+              "div",
+              { className: "row-between" },
+              el(
+                "div",
+                { className: "row-inline" },
+                el("span", { className: `pill ${meta.cls}`, textContent: meta.label }),
+                el("strong", { className: "num", textContent: `${act.ticker} — ${fmtUsd(act.amount_usd)}` }),
+                act.est_shares != null
+                  ? el("span", { className: "muted num", style: { fontSize: "0.8rem" }, textContent: `(~${Number(act.est_shares).toFixed(2)} sh)` })
+                  : null,
+                Number(act.est_tax_usd || 0) > 0
+                  ? el("span", { className: "pill pill-warm num", textContent: `Est. Tax ${fmtUsd(act.est_tax_usd)}` })
+                  : null,
+                act.wash_sale_warning ? el("span", { className: "pill pill-danger", textContent: "Wash-Sale Guard" }) : null,
+              ),
+              el(
+                "div",
+                { className: "row-inline" },
+                act.bucket_name ? el("span", { className: "muted", style: { fontSize: "0.78rem" }, textContent: act.bucket_name }) : null,
+                makeOrderCopyChip(act),
+              ),
+            ),
+            el("div", { style: { fontSize: "0.82rem" }, textContent: act.rationale }),
+            el("div", {
+              className: act.wash_sale_warning ? "text-danger" : "muted",
+              style: { fontSize: "0.78rem" },
+              textContent: act.tax_note,
+            }),
+          ),
+        );
+      }
+      ordersEl.append(box);
+    }
+    if ((sum.notes || []).length) {
+      ordersEl.append(
+        el("p", {
+          className: "muted",
+          style: { fontSize: "0.78rem" },
+          textContent: sum.notes.join(" "),
+        }),
+      );
+    }
+  }
+
+  if (stageBtn) stageBtn.disabled = draftActions.length === 0;
+  if (critiqueBtn) critiqueBtn.disabled = draftActions.length === 0;
+}
+
+export async function refreshRebalanceWorksheet() {
+  const ov = state.overview;
+  const ws = state.rebalanceWorksheet;
+  if (!ov || !(ov.accounts || []).length) {
+    ws.draft = null;
+    ws.error = "";
+    renderRebalanceWorksheet();
+    return;
+  }
+  const token = _wsEpoch.next();
+  ws.loading = true;
+  ws.error = "";
+  try {
+    const data = await api("/api/rebalance/preview", {
+      method: "POST",
+      body: {
+        mode: ws.mode,
+        new_cash_usd: ws.mode === "raise_cash" ? 0 : Math.max(0, Number(ws.newCashUsd) || 0),
+        daf_gift_usd: ws.mode === "raise_cash" ? 0 : Math.max(0, Number(ws.dafGiftUsd) || 0),
+        cash_withdraw_usd: ws.mode === "raise_cash" ? Math.max(0, Number(ws.withdrawUsd) || 0) : 0,
+        pricing_mode: state.pricingMode,
+      },
+    });
+    if (!_wsEpoch.isCurrent(token)) return;
+    ws.draft = data.draft || null;
+  } catch (err) {
+    if (!_wsEpoch.isCurrent(token)) return;
+    ws.error = err.message || "Unable to compute rebalance draft.";
+  } finally {
+    if (_wsEpoch.isCurrent(token)) {
+      ws.loading = false;
+      renderRebalanceWorksheet();
+    }
+  }
+}
+
+function scheduleWorksheetRefresh() {
+  window.clearTimeout(_wsDebounceTimer);
+  _wsDebounceTimer = window.setTimeout(() => {
+    void refreshRebalanceWorksheet();
+  }, 180);
+}
 
 export function updateRebalanceTodoBadge() {
   const badge = $("badge-rebalance-todo");
@@ -60,6 +485,9 @@ export function openTradeDialog(act) {
   $("trd-amount").value = act?.amount_usd != null ? String(act.amount_usd) : "";
   $("trd-price").value = act?.est_price_usd ?? "";
   $("trd-bucket").value = act?.bucket_name || "";
+  if ($("trd-est-tax")) {
+    $("trd-est-tax").value = act?.est_tax_usd != null && Number(act.est_tax_usd) > 0 ? String(act.est_tax_usd) : "";
+  }
   $("trd-rationale").value = act?.rationale || "";
   $("trd-tax-note").value = act?.tax_note || "";
   $("trd-notes").value = act?.notes || "";
@@ -67,6 +495,91 @@ export function openTradeDialog(act) {
 }
 
 export function wireRebalanceControls() {
+  // Delegated CORE-4 copy chips across worksheet draft & active execution checklist
+  wireCopyButtons($("panel-rebalance"));
+
+  // Deterministic Rebalance Worksheet (PORTFOLIO-1)
+  document.querySelectorAll(".ws-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextMode = btn.getAttribute("data-ws-mode") || "deploy_cash";
+      if (state.rebalanceWorksheet.mode === nextMode) return;
+      state.rebalanceWorksheet.mode = nextMode;
+      syncWorksheetInputsVisibility();
+      void refreshRebalanceWorksheet();
+    });
+  });
+
+  $("ws-new-cash")?.addEventListener("input", () => {
+    state.rebalanceWorksheet.newCashUsd = Math.max(0, parseFloat($("ws-new-cash").value) || 0);
+    scheduleWorksheetRefresh();
+  });
+  $("ws-withdraw")?.addEventListener("input", () => {
+    state.rebalanceWorksheet.withdrawUsd = Math.max(0, parseFloat($("ws-withdraw").value) || 0);
+    scheduleWorksheetRefresh();
+  });
+  $("ws-daf")?.addEventListener("input", () => {
+    state.rebalanceWorksheet.dafGiftUsd = Math.max(0, parseFloat($("ws-daf").value) || 0);
+    scheduleWorksheetRefresh();
+  });
+  $("rebalance-worksheet-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void refreshRebalanceWorksheet();
+  });
+
+  $("ws-stage-btn")?.addEventListener("click", async () => {
+    const draft = state.rebalanceWorksheet.draft;
+    if (!draft || !(draft.actions || []).length) return;
+    const modeLabel =
+      { deploy_cash: "Deploy Cash Draft", raise_cash: "Raise Cash Draft", full_tax_aware: "Tax-Aware Rebalance" }[
+        draft.mode
+      ] || "Rebalance Draft";
+    const btn = $("ws-stage-btn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/rebalance/plans", {
+        method: "POST",
+        body: {
+          title: `${new Date().toISOString().slice(0, 10)} — ${modeLabel}`,
+          mode: draft.mode,
+          new_cash_usd: draft.new_cash_usd || 0,
+          daf_gift_usd: draft.daf_gift_usd || 0,
+          cash_withdraw_usd: draft.cash_withdraw_usd || 0,
+          min_trade_usd: draft.min_trade_usd ?? 250,
+          pricing_mode: state.pricingMode,
+          empty: false,
+          summary: draft.summary || {},
+          actions: draft.actions,
+        },
+      });
+      state.selectedPlanId = res.plan.id;
+      await refreshRebalancePlans();
+      const totalTax = Number(draft.summary?.total_est_tax_usd || 0);
+      showToast(
+        `Staged ${draft.actions.length} trade(s) to checklist${totalTax > 0 ? ` · Est. Tax ${fmtUsd(totalTax)}` : ""}.`,
+        { tone: "ok" },
+      );
+      scrollIntoViewSafe($("active-plan-checklist"), { block: "nearest" });
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = !(state.rebalanceWorksheet.draft?.actions || []).length;
+    }
+  });
+
+  $("ws-critique-btn")?.addEventListener("click", () => {
+    const draft = state.rebalanceWorksheet.draft;
+    if (!draft || !(draft.actions || []).length) return;
+    const lines = draft.actions
+      .map(
+        (a) =>
+          `- ${String(a.action || "buy").toUpperCase()} ${a.ticker} ${fmtUsd(a.amount_usd)} in ${a.account_name} (${taxBucketLabel(a.tax_bucket)})${Number(a.est_tax_usd || 0) > 0 ? ` [est. tax ${fmtUsd(a.est_tax_usd)}]` : ""}${a.wash_sale_warning ? " [WASH-SALE RISK]" : ""}`,
+      )
+      .join("\n");
+    actions.openAdvisorWithPrompt(
+      `Critique this deterministic ${draft.mode} rebalance draft (est. tax ${fmtUsd(draft.summary?.total_est_tax_usd || 0)}, drift ${draft.before_breaches} -> ${draft.after_breaches} out of band):\n${lines}\n\nCheck tax-lot ordering, wash-sale risks, asset location, and whether any replacement ETF or bond rung would be cleaner.`,
+    );
+  });
+
   $("plan-with-ai-btn").addEventListener("click", () => {
     actions.setAdvisorOpen(true);
     $("advisor-input").value =
@@ -111,6 +624,8 @@ export function wireRebalanceControls() {
       showToast("Enter a valid ticker and positive dollar amount.", true);
       return;
     }
+    const rawEstTax = $("trd-est-tax")?.value?.trim() ?? "";
+    const parsedEstTax = rawEstTax === "" ? 0 : Math.max(0, parseFloat(rawEstTax) || 0);
     try {
       if (editId) {
         await api(`/api/rebalance/actions/${editId}`, {
@@ -121,6 +636,7 @@ export function wireRebalanceControls() {
             est_price_usd: Number($("trd-price").value) || null,
             ticker,
             amount_usd: amount,
+            est_tax_usd: parsedEstTax,
             bucket_name: $("trd-bucket").value.trim(),
             rationale: $("trd-rationale").value.trim(),
             tax_note: $("trd-tax-note").value.trim(),
@@ -141,6 +657,7 @@ export function wireRebalanceControls() {
             ticker,
             bucket_name: $("trd-bucket").value.trim(),
             amount_usd: amount,
+            est_tax_usd: parsedEstTax,
             rationale: $("trd-rationale").value.trim(),
             tax_note: $("trd-tax-note").value.trim(),
             notes: $("trd-notes").value.trim(),
@@ -253,6 +770,7 @@ export function renderActiveRebalancePlan() {
   const totalBuys = planActions.filter((a) => a.action === "buy").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
   const totalSells = planActions.filter((a) => a.action === "sell").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
   const totalDaf = planActions.filter((a) => a.action === "donate_daf").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
+  const totalEstTax = planActions.reduce((s, a) => s + Math.max(0, Number(a.est_tax_usd || 0)), 0);
   const summaryParts = [];
   if (totalBuys > 0) summaryParts.push(`Buys ${fmtUsd(totalBuys)}`);
   if (totalSells > 0) summaryParts.push(`Sells ${fmtUsd(totalSells)}`);
@@ -270,7 +788,17 @@ export function renderActiveRebalancePlan() {
           ? el("span", { className: "pill pill-ok", textContent: `Interim Snapshot Applied ${plan.interim_applied_at.slice(0, 10)}` })
           : null,
       ),
-      el("span", { className: "muted num", textContent: summaryParts.join(" · ") || "Empty checklist" }),
+      el(
+        "div",
+        { className: "row-inline" },
+        el("span", { className: "muted num", textContent: summaryParts.join(" · ") || "Empty checklist" }),
+        planActions.length > 0
+          ? el("span", {
+              className: `pill num ${totalEstTax > 0 ? "pill-warm" : "pill-ok"}`,
+              textContent: `Est. Tax ${fmtUsd(totalEstTax)}`,
+            })
+          : null,
+      ),
     ),
   );
 
@@ -357,12 +885,16 @@ export function renderActiveRebalancePlan() {
                 el("span", { className: `pill ${actionPillMeta(act.action).cls}`, textContent: actionPillMeta(act.action).label }),
                 el("strong", { textContent: `${act.ticker} — ${fmtUsd(act.amount_usd)}` }),
                 act.est_shares != null ? el("span", { className: "muted num", textContent: `(~${Number(act.est_shares).toFixed(2)} shares)` }) : null,
+                Number(act.est_tax_usd || 0) > 0
+                  ? el("span", { className: "pill pill-warm num", textContent: `Est. Tax ${fmtUsd(act.est_tax_usd)}` })
+                  : null,
                 act.wash_sale_warning ? el("span", { className: "pill pill-danger", textContent: "Wash-Sale Risk" }) : null,
               ),
               el(
                 "div",
-                { className: "row-inline", style: { flexWrap: "nowrap" } },
+                { className: "row-inline", style: { flexWrap: "wrap" } },
                 act.bucket_name ? el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: act.bucket_name }) : null,
+                makeOrderCopyChip(act),
                 el(
                   "button",
                   {

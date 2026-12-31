@@ -111,6 +111,7 @@ def _tiingo_symbol(symbol: str) -> str:
 # stays informative even when Yahoo's funds_data endpoint omits a fund or is throttled.
 FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
     "VTI": {
+        "expense_ratio_pct": 0.03,
         "sector_weights": {
             "Technology": 31.5,
             "Financial Services": 13.8,
@@ -138,6 +139,7 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
         ],
     },
     "VOO": {
+        "expense_ratio_pct": 0.03,
         "sector_weights": {
             "Technology": 32.5,
             "Financial Services": 13.5,
@@ -163,6 +165,7 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
         ],
     },
     "QQQ": {
+        "expense_ratio_pct": 0.20,
         "sector_weights": {
             "Technology": 51.0,
             "Communication Services": 16.0,
@@ -187,6 +190,7 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
         ],
     },
     "SMH": {
+        "expense_ratio_pct": 0.35,
         "sector_weights": {"Technology": 100.0},
         "top_holdings": [
             {"symbol": "NVDA", "name": "NVIDIA", "weight_pct": 20.5},
@@ -201,6 +205,7 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
         ],
     },
     "VXUS": {
+        "expense_ratio_pct": 0.07,
         "sector_weights": {
             "Financial Services": 21.5,
             "Industrials": 14.5,
@@ -221,6 +226,7 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
         ],
     },
     "VT": {
+        "expense_ratio_pct": 0.07,
         "sector_weights": {
             "Technology": 25.0,
             "Financial Services": 16.5,
@@ -241,27 +247,75 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
             {"symbol": "AMZN", "name": "Amazon", "weight_pct": 2.1},
         ],
     },
+    "BND": {
+        "expense_ratio_pct": 0.03,
+        "sector_weights": {},
+        "top_holdings": [],
+    },
+    "VFIFX": {
+        "expense_ratio_pct": 0.08,
+        "sector_weights": {
+            "Technology": 22.0,
+            "Financial Services": 15.2,
+            "Industrials": 10.2,
+            "Healthcare": 9.6,
+            "Consumer Cyclical": 9.5,
+            "Communication Services": 6.6,
+            "Consumer Defensive": 5.7,
+            "Energy": 3.9,
+            "Basic Materials": 3.7,
+            "Utilities": 2.4,
+            "Real Estate": 2.4,
+        },
+        "top_holdings": [
+            {"symbol": "AAPL", "name": "Apple", "weight_pct": 3.4},
+            {"symbol": "MSFT", "name": "Microsoft", "weight_pct": 3.1},
+            {"symbol": "NVDA", "name": "NVIDIA", "weight_pct": 3.0},
+            {"symbol": "AMZN", "name": "Amazon", "weight_pct": 1.9},
+            {"symbol": "META", "name": "Meta Platforms", "weight_pct": 1.3},
+            {"symbol": "GOOGL", "name": "Alphabet", "weight_pct": 1.1},
+            {"symbol": "AVGO", "name": "Broadcom", "weight_pct": 0.9},
+            {"symbol": "TSM", "name": "TSMC", "weight_pct": 0.9},
+        ],
+    },
 }
-# Alias common equivalent index funds to the same fallback profiles
-for _alias, _base in [
-    ("FSKAX", "VTI"),
-    ("VTSAX", "VTI"),
-    ("ITOT", "VTI"),
-    ("SWTSX", "VTI"),
-    ("FZROX", "VTI"),
-    ("SPY", "VOO"),
-    ("IVV", "VOO"),
-    ("FXAIX", "VOO"),
-    ("VFIAX", "VOO"),
-    ("SWPPX", "VOO"),
-    ("QQQM", "QQQ"),
-    ("SOXX", "SMH"),
-    ("FTIHX", "VXUS"),
-    ("IXUS", "VXUS"),
-    ("VTIAX", "VXUS"),
-    ("VTWAX", "VT"),
+# Alias common equivalent index funds to the same fallback profiles (with per-fund baseline ER)
+for _alias, _base, _er in [
+    ("FSKAX", "VTI", 0.015),
+    ("VTSAX", "VTI", 0.04),
+    ("ITOT", "VTI", 0.03),
+    ("SWTSX", "VTI", 0.03),
+    ("FZROX", "VTI", 0.0),
+    ("SPY", "VOO", 0.0945),
+    ("IVV", "VOO", 0.03),
+    ("FXAIX", "VOO", 0.015),
+    ("VFIAX", "VOO", 0.04),
+    ("SWPPX", "VOO", 0.02),
+    ("QQQM", "QQQ", 0.15),
+    ("SOXX", "SMH", 0.35),
+    ("FTIHX", "VXUS", 0.06),
+    ("IXUS", "VXUS", 0.07),
+    ("VTIAX", "VXUS", 0.12),
+    ("VEA", "VXUS", 0.06),
+    ("SWISX", "VXUS", 0.06),
+    ("VTWAX", "VT", 0.10),
+    ("AGG", "BND", 0.03),
+    ("VBTLX", "BND", 0.05),
+    ("FXNAX", "BND", 0.025),
+    ("SWAGX", "BND", 0.04),
+    ("VGIT", "BND", 0.04),
+    ("SCHR", "BND", 0.03),
+    ("SCHP", "BND", 0.03),
+    ("SGOV", "BND", 0.09),
+    ("TIP", "BND", 0.19),
+    ("SPAXX", "BND", 0.42),
+    ("VMFXX", "BND", 0.11),
+    ("SWVXX", "BND", 0.34),
 ]:
-    FALLBACK_ETF_PROFILES[_alias] = FALLBACK_ETF_PROFILES[_base]
+    FALLBACK_ETF_PROFILES[_alias] = {
+        **FALLBACK_ETF_PROFILES[_base],
+        "expense_ratio_pct": _er,
+    }
 
 
 def _is_fresh(updated_at: str, *, minutes: int = QUOTE_TTL_MINUTES) -> bool:
@@ -472,12 +526,15 @@ class MarketDataService:
 
         top_holdings = list(existing.get("top_holdings") or [])
         sector_weights = dict(existing.get("sector_weights") or {})
+        expense_ratio_pct = existing.get("expense_ratio_pct")
         if symbol in FALLBACK_ETF_PROFILES:
             fb = FALLBACK_ETF_PROFILES[symbol]
             if not top_holdings:
                 top_holdings = list(fb["top_holdings"])
             if not sector_weights:
                 sector_weights = dict(fb["sector_weights"])
+            if expense_ratio_pct is None and fb.get("expense_ratio_pct") is not None:
+                expense_ratio_pct = float(fb["expense_ratio_pct"])
 
         return {
             "symbol": symbol,
@@ -489,7 +546,7 @@ class MarketDataService:
             "industry": str(existing.get("industry") or ""),
             "quote_type": str(existing.get("quote_type") or ""),
             "beta": existing.get("beta"),
-            "expense_ratio_pct": existing.get("expense_ratio_pct"),
+            "expense_ratio_pct": expense_ratio_pct,
             "annual_vol_pct": annual_vol_pct,
             "max_drawdown_pct": max_drawdown_pct,
             "returns": returns,
@@ -719,13 +776,15 @@ class MarketDataService:
                 except Exception as exc:
                     logger.debug("yfinance funds_data lookup skipped for %s: %s", symbol, exc)
 
-        # Enrich with curated fallback if Yahoo didn't populate ETF top holdings / sectors
+        # Enrich with curated fallback if Yahoo didn't populate ETF top holdings / sectors / ER
         if symbol in FALLBACK_ETF_PROFILES:
             fb = FALLBACK_ETF_PROFILES[symbol]
             if not top_holdings:
                 top_holdings = list(fb["top_holdings"])
             if not sector_weights:
                 sector_weights = dict(fb["sector_weights"])
+            if expense_ratio_pct is None and fb.get("expense_ratio_pct") is not None:
+                expense_ratio_pct = float(fb["expense_ratio_pct"])
 
         if quote_price is None and not name and not returns and not top_holdings:
             return None

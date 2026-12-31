@@ -23,7 +23,7 @@ import {
   wireTopbarAndTabs,
 } from "./js/auth.js";
 import { $, wireDialogFallbacks } from "./js/dom.js";
-import { wireHoldingsModals } from "./js/modals/holdings_modals.js";
+import { openClassifyDialog, wireHoldingsModals } from "./js/modals/holdings_modals.js";
 import { VALID_TABS, actions, state } from "./js/state.js";
 import {
   jumpToHoldingsFiltered,
@@ -36,13 +36,21 @@ import {
   refreshImports,
   wireImports,
 } from "./js/views/imports.js";
-import { refreshOverview, renderOverviewTab } from "./js/views/overview.js";
+import { refreshOverview, renderOverviewTab, wireOverviewControls } from "./js/views/overview.js";
 import {
   populateTradeAccountSelector,
   refreshRebalancePlans,
+  refreshRebalanceWorksheet,
+  renderRebalanceWorksheet,
   updateRebalanceTodoBadge,
   wireRebalanceControls,
 } from "./js/views/rebalance.js";
+import {
+  openReviewCheckupDialog,
+  printIpsDossier,
+  renderTargetsReviewLedger,
+  wireReviewRitualControls,
+} from "./js/views/review_dossier.js";
 import {
   populatePolicyForm,
   renderOutsideAssetsEditor,
@@ -76,6 +84,12 @@ function renderAllFromOverview() {
     renderOutsideAssetsEditor();
     populateWhatIfSelectors();
     populateTradeAccountSelector();
+    state.rebalanceWorksheet.draft = null;
+    if (state.activeTab === "rebalance") {
+      void refreshRebalanceWorksheet();
+    } else {
+      renderRebalanceWorksheet();
+    }
     setSectionDirty("targets", false);
     setSectionDirty("policy", false);
     setSectionDirty("context", false);
@@ -114,6 +128,11 @@ Object.assign(actions, {
   loadChatThread,
   updateRebalanceTodoBadge,
   renderTaxBucketSection,
+  openClassifyDialog,
+  openReviewCheckupDialog,
+  printIpsDossier,
+  renderReviewLedger: renderTargetsReviewLedger,
+  refreshRebalanceWorksheet,
 });
 
 async function bootstrap() {
@@ -122,6 +141,8 @@ async function bootstrap() {
   }
   wireDialogFallbacks();
   wireTopbarAndTabs();
+  wireOverviewControls();
+  wireReviewRitualControls();
   wireImports();
   wireHoldingsModals();
   wireHoldingsFilters();

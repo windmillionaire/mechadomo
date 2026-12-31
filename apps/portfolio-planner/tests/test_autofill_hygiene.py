@@ -104,6 +104,7 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
         "js/views/holdings.js",
         "js/views/targets.js",
         "js/views/rebalance.js",
+        "js/views/review_dossier.js",
         "js/views/whatif.js",
     ):
         assert mod_path in sw.text, f"Expected /sw.js to precache {mod_path}"
@@ -543,3 +544,37 @@ assert.equal(countDocListeners(), 0);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"Portfolio charts.js leak test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_portfolio_wave_b_ui_and_core_primitives_wiring() -> None:
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    css = (APP_DIR / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    rebalance_js = (APP_DIR / "app" / "static" / "js" / "views" / "rebalance.js").read_text(encoding="utf-8")
+    overview_js = (APP_DIR / "app" / "static" / "js" / "views" / "overview.js").read_text(encoding="utf-8")
+    review_js = (APP_DIR / "app" / "static" / "js" / "views" / "review_dossier.js").read_text(encoding="utf-8")
+
+    # PORTFOLIO-1, PORTFOLIO-2, PORTFOLIO-3 HTML anchors
+    for anchor in (
+        'id="rebalance-worksheet-details"',
+        'id="rebalance-worksheet-form"',
+        'id="ws-stage-btn"',
+        'id="trd-est-tax"',
+        'id="overview-xray-card"',
+        'id="xray-lens-fees"',
+        'id="xray-lens-stocks"',
+        'id="xray-lens-sectors"',
+        'id="cls-expense-ratio"',
+        'id="overview-review-ribbon"',
+        'id="targets-review-ledger"',
+        'id="review-checkup-dialog"',
+        'id="review-signoff-form"',
+        'id="print-ips-dossier"',
+        "tb-print-sheet tb-print-only",
+    ):
+        assert anchor in html, f"Expected {anchor} in index.html"
+
+    # CORE-1 / CORE-2 / CORE-4 adoption
+    assert "wireCopyButtons" in rebalance_js and "tb-copy-chip" in rebalance_js and "tb-delta" in rebalance_js
+    assert "wireSortableTable" in overview_js and "tb-sort-btn" in overview_js and "tb-stacked-bar" in overview_js
+    assert "printSection" in review_js and "#print-ips-dossier" in review_js
+    assert "@layer app" in css

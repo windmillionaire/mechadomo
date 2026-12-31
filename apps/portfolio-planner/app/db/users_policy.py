@@ -371,3 +371,63 @@ class UsersPolicyMixin(BasePortfolioDB):
                 )
                 inserted_ids.add(bid)
         return self.list_target_buckets(user_id)
+
+    # ── Quarterly Review Sign-Off Ledger ──────────────────────────────────────
+
+    VALID_REVIEW_DECISIONS: frozenset[str] = frozenset(
+        {"Stayed the Course", "Rebalanced", "Updated IPS"}
+    )
+
+    def create_review_log(
+        self,
+        user_id: str,
+        *,
+        reviewed_at: str,
+        decision: str = "Stayed the Course",
+        total_value_usd: float = 0.0,
+        core_value_usd: float = 0.0,
+        drift_count: int = 0,
+        note: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        clean_decision = str(decision or "").strip()
+        if clean_decision not in self.VALID_REVIEW_DECISIONS:
+            clean_decision = "Stayed the Course"
+        clean_date = str(reviewed_at or "").strip()[:10] or now[:10]
+        clean_note = str(note or "").strip()[:400]
+        log_id = new_id("rev")
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO review_logs (
+                    id, user_id, reviewed_at, decision, total_value_usd,
+                    core_value_usd, drift_count, note, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    log_id,
+                    user_id,
+                    clean_date,
+                    clean_decision,
+                    round(float(total_value_usd or 0.0), 2),
+                    round(float(core_value_usd or 0.0), 2),
+                    max(0, int(drift_count or 0)),
+                    clean_note,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM review_logs WHERE id = ?", (log_id,)).fetchone()
+            return dict(row)
+
+    def list_review_logs(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM review_logs
+                WHERE user_id = ?
+                ORDER BY reviewed_at DESC, created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (user_id, max(1, int(limit))),
+            ).fetchall()
+            return [dict(r) for r in rows]

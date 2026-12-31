@@ -307,6 +307,10 @@ class ImportsRebalanceMixin(BasePortfolioDB):
             updates["rationale"] = str(patch["rationale"] or "")
         if "tax_note" in patch:
             updates["tax_note"] = str(patch["tax_note"] or "")
+        if "est_tax_usd" in patch and patch["est_tax_usd"] is not None:
+            updates["est_tax_usd"] = round(max(0.0, float(patch["est_tax_usd"])), 2)
+        if "wash_sale_warning" in patch and patch["wash_sale_warning"] is not None:
+            updates["wash_sale_warning"] = 1 if patch["wash_sale_warning"] else 0
         if "bucket_name" in patch:
             updates["bucket_name"] = str(patch["bucket_name"] or "")
         if "ticker" in patch and patch["ticker"]:

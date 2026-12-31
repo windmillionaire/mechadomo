@@ -86,8 +86,13 @@ class ClassificationUpsertRequest(BaseModel):
     display_name: str = ""
     asset_kind: str = "etf"
     splits: list[SplitItem]
-    expense_ratio_pct: float | None = None
+    expense_ratio_pct: float | None = Field(default=None, ge=0.0, le=10.0)
     sector: str = ""
+
+
+class MarkReviewedRequest(BaseModel):
+    decision: str = "Stayed the Course"
+    note: str = Field(default="", max_length=400)
 
 
 @router.get("/api/market/treasury-curve")
@@ -212,21 +217,53 @@ def refresh_prices(
 
 
 @router.post("/api/portfolio/mark-reviewed")
-def mark_reviewed(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def mark_reviewed(
+    request: Request,
+    body: MarkReviewedRequest | None = None,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
     db = request.app.state.db
     market = request.app.state.market
     ref_today = today_in_tz(request_tz(request, user))
+    suite_prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    user_email = str(user.get("email") or "")
+
+    pre_overview = build_full_overview(
+        db,
+        market,
+        user["id"],
+        pricing_mode="statement",
+        today=ref_today,
+        suite_prefs_db=suite_prefs_db,
+        user_email=user_email,
+    )
+    decision = body.decision if body is not None else "Stayed the Course"
+    note = body.note if body is not None else ""
     db.update_policy(user["id"], {"last_reviewed_at": ref_today.isoformat()})
+    review_log = db.create_review_log(
+        user["id"],
+        reviewed_at=ref_today.isoformat(),
+        decision=decision,
+        total_value_usd=float(pre_overview.get("total_value_usd") or 0.0),
+        core_value_usd=float(pre_overview.get("core_value_usd") or 0.0),
+        drift_count=int(pre_overview.get("drift_count") or 0),
+        note=note,
+    )
     overview = build_full_overview(
         db,
         market,
         user["id"],
         pricing_mode="statement",
         today=ref_today,
-        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
-        user_email=str(user.get("email") or ""),
+        suite_prefs_db=suite_prefs_db,
+        user_email=user_email,
     )
-    return {"policy": overview["policy"], "review_status": overview["review_status"]}
+    return {
+        "policy": overview["policy"],
+        "review_status": overview["review_status"],
+        "review_log": review_log,
+        "review_logs": overview["review_logs"],
+    }
 
 
 @router.get("/api/export")
@@ -353,6 +390,7 @@ def export_portfolio_data(
             "snapshots": sanitized_snapshots,
             "rebalance_plans": db.list_rebalance_plans(user["id"]),
             "whatif_scenarios": db.list_whatif_scenarios(user["id"]),
+            "review_logs": db.list_review_logs(user["id"], limit=100),
         },
     }
     return Response(

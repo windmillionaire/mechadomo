@@ -26,7 +26,18 @@ def test_portfolio_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> N
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+    assert {
+        "id",
+        "user_id",
+        "reviewed_at",
+        "decision",
+        "total_value_usd",
+        "core_value_usd",
+        "drift_count",
+        "note",
+        "created_at",
+    } <= _table_cols(db, "review_logs")
 
     with db._conn() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -204,20 +215,74 @@ def test_portfolio_legacy_user_version_zero_upgrade_backfills_and_idempotency(tm
     assert "cost_usd" in _table_cols(db, "usage_logs")
 
     with db._conn() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
         assert int(conn.execute("SELECT is_sample FROM account_snapshots WHERE id = 'snap_demo'").fetchone()[0]) == 1
         assert int(conn.execute("SELECT is_sample FROM accounts WHERE id = 'acc_demo'").fetchone()[0]) == 1
         assert (
             str(conn.execute("SELECT interim_snapshot_id FROM rebalance_actions WHERE id = 'act1'").fetchone()[0])
             == "legacy"
         )
+    assert {"id", "user_id", "reviewed_at", "decision", "note"} <= _table_cols(db, "review_logs")
 
-    # Fast-path idempotency: once at v1, resetting a column must NOT re-trigger the one-time backfill.
+    # Fast-path idempotency: once at v2, resetting a column must NOT re-trigger the one-time backfill.
     with db._conn() as conn:
         conn.execute("UPDATE rebalance_actions SET interim_snapshot_id = '' WHERE id = 'act1'")
     db2 = Database(db_path)
     with db2._conn() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
         assert str(conn.execute("SELECT interim_snapshot_id FROM rebalance_actions WHERE id = 'act1'").fetchone()[0]) == ""
+
+
+def test_portfolio_v1_to_v2_review_logs_migration_and_isolation(tmp_path: Path) -> None:
+    db_path = tmp_path / "v1_portfolio.db"
+    # Seed a fresh DB then simulate a pre-existing v1 schema without review_logs
+    db_seed = Database(db_path)
+    alice = db_seed.upsert_user(email="alice@example.com", name="Alice", picture="", role="admin")
+    bob = db_seed.upsert_user(email="bob@example.com", name="Bob", picture="", role="member")
+    db_seed.update_policy(alice["id"], {"ips_notes": "Keep calm and carry on."})
+
+    with db_seed._conn() as conn:
+        conn.execute("DROP TABLE review_logs;")
+        conn.execute("PRAGMA user_version = 1;")
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+
+    # Opening Database upgrades v1 -> v2 additively without disturbing existing policy/user data
+    db = Database(db_path)
+    with db._conn() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+    assert db.get_policy(alice["id"])["ips_notes"] == "Keep calm and carry on."
+    assert {"id", "user_id", "reviewed_at", "decision", "total_value_usd", "core_value_usd", "drift_count", "note"} <= _table_cols(
+        db, "review_logs"
+    )
+
+    log1 = db.create_review_log(
+        alice["id"],
+        reviewed_at="2026-09-30",
+        decision="Stayed the Course",
+        total_value_usd=210000.0,
+        core_value_usd=210000.0,
+        drift_count=0,
+        note="Q3 checkup complete.",
+    )
+    log2 = db.create_review_log(
+        alice["id"],
+        reviewed_at="2026-12-31",
+        decision="Invalid Decision Fallback",
+        total_value_usd=230000.0,
+        core_value_usd=180000.0,
+        drift_count=2,
+        note="Fallback normalizes unknown decision cleanly.",
+    )
+    assert log1["decision"] == "Stayed the Course"
+    assert log2["decision"] == "Stayed the Course"
+
+    alice_logs = db.list_review_logs(alice["id"])
+    assert [r["reviewed_at"] for r in alice_logs] == ["2026-12-31", "2026-09-30"]
+    assert db.list_review_logs(bob["id"]) == []
+
+    # Re-opening DB at v2 is strictly idempotent and preserves review_logs
+    db_reopen = Database(db_path)
+    assert len(db_reopen.list_review_logs(alice["id"])) == 2
 
 
 def test_portfolio_advisor_store_contract(tmp_path: Path) -> None:

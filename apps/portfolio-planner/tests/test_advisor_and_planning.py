@@ -808,3 +808,169 @@ def test_openapi_lockdown_capped_upload_413_and_heic_offload(tmp_path: Path, mon
         files={"file": ("huge.png", b"x" * 2048, "image/png")},
     )
     assert resp_413.status_code == 413
+
+
+def test_wave_b_rebalance_preview_xray_er_override_and_review_ledger_apis(tmp_path: Path) -> None:
+    app = create_portfolio_app(make_settings(tmp_path))
+    alice = TestClient(app)
+    bob = TestClient(app)
+    user = login(alice, "alice@example.com")
+    login(bob, "bob@example.com")
+
+    assert alice.post("/api/demo/seed").status_code == 200
+    ov0 = alice.get("/api/portfolio/overview").json()
+    tax_acc = next(a for a in ov0["accounts"] if a["tax_bucket"] == "taxable")
+    roth_acc = next(a for a in ov0["accounts"] if a["tax_bucket"] == "tax_free")
+
+    # Add QQQ at a taxable loss AND in Roth IRA to exercise automatic cross-account wash-sale enrichment
+    assert (
+        alice.post(
+            f"/api/accounts/{tax_acc['id']}/snapshots",
+            json={
+                "as_of_date": "2026-12-20",
+                "holdings": [
+                    {"ticker": "VTI", "name": "Vanguard Total Stock ETF", "shares": 400, "price_usd": 300.0, "market_value_usd": 120000.0, "cost_basis_usd": 70000.0},
+                    {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 40, "price_usd": 500.0, "market_value_usd": 20000.0, "cost_basis_usd": 25000.0},
+                    {"ticker": "SPAXX", "name": "Fidelity Money Market", "shares": 15000, "price_usd": 1.0, "market_value_usd": 15000.0, "is_cash": True},
+                ],
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        alice.post(
+            f"/api/accounts/{roth_acc['id']}/snapshots",
+            json={
+                "as_of_date": "2026-12-20",
+                "holdings": [
+                    {"ticker": "VTI", "name": "Vanguard Total Stock ETF", "shares": 100, "price_usd": 300.0, "market_value_usd": 30000.0},
+                    {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 10, "price_usd": 500.0, "market_value_usd": 5000.0},
+                    {"ticker": "VXUS", "name": "Vanguard Total Intl ETF", "shares": 250, "price_usd": 60.0, "market_value_usd": 15000.0},
+                ],
+            },
+        ).status_code
+        == 200
+    )
+
+    # 1. PORTFOLIO-1: Preview across all 3 modes + stage into persistent checklist with automatic wash-sale & est_tax_usd
+    for mode, body in (
+        ("deploy_cash", {"mode": "deploy_cash", "new_cash_usd": 5000.0}),
+        ("raise_cash", {"mode": "raise_cash", "cash_withdraw_usd": 20000.0}),
+        ("full_tax_aware", {"mode": "full_tax_aware", "new_cash_usd": 2000.0}),
+    ):
+        prev = alice.post("/api/rebalance/preview", json=body)
+        assert prev.status_code == 200
+        draft = prev.json()["draft"]
+        assert draft["mode"] == mode
+        assert len(draft["actions"]) >= 1
+
+    stage_draft = alice.post(
+        "/api/rebalance/preview", json={"mode": "full_tax_aware", "new_cash_usd": 1000.0}
+    ).json()["draft"]
+    staged = alice.post(
+        "/api/rebalance/plans",
+        json={
+            "title": "Wave B Staged Draft",
+            "mode": stage_draft["mode"],
+            "new_cash_usd": stage_draft["new_cash_usd"],
+            "empty": False,
+            "summary": stage_draft["summary"],
+            "actions": stage_draft["actions"],
+        },
+    )
+    assert staged.status_code == 200
+    plan = staged.json()["plan"]
+    assert len(plan["actions"]) == len(stage_draft["actions"])
+
+    # Adding a manual taxable sell of QQQ auto-flags wash_sale_warning and persists est_tax_usd
+    added = alice.post(
+        f"/api/rebalance/plans/{plan['id']}/actions",
+        json={
+            "account_id": tax_acc["id"],
+            "account_name": tax_acc["name"],
+            "institution": tax_acc["institution"],
+            "tax_bucket": "taxable",
+            "action": "sell",
+            "ticker": "QQQ",
+            "amount_usd": 5000.0,
+            "est_tax_usd": 125.5,
+        },
+    )
+    assert added.status_code == 200
+    act = added.json()["action"]
+    assert act["wash_sale_warning"] is True
+    assert act["est_tax_usd"] == 125.5
+
+    patched = alice.patch(f"/api/rebalance/actions/{act['id']}", json={"est_tax_usd": 0.0})
+    assert patched.status_code == 200
+    assert patched.json()["action"]["est_tax_usd"] == 0.0
+
+    # 2. PORTFOLIO-2: Classification expense_ratio_pct validation & live fee_summary update + advisor state export
+    us_bid = next(b["id"] for b in ov0["target_buckets"] if b["slug"] == "us_equity")
+    assert (
+        alice.put(
+            "/api/classifications",
+            json={
+                "symbol_key": "QQQ",
+                "asset_kind": "etf",
+                "splits": [{"bucket_id": us_bid, "weight_pct": 100.0}],
+                "expense_ratio_pct": 15.0,  # > 10.0 rejected
+            },
+        ).status_code
+        == 422
+    )
+    cls_ok = alice.put(
+        "/api/classifications",
+        json={
+            "symbol_key": "QQQ",
+            "asset_kind": "etf",
+            "splits": [{"bucket_id": us_bid, "weight_pct": 100.0}],
+            "expense_ratio_pct": 0.45,
+        },
+    )
+    assert cls_ok.status_code == 200
+    ov_after_er = alice.get("/api/portfolio/overview").json()
+    qqq_fee_rows = [r for r in ov_after_er["fee_summary"]["holdings"] if r["ticker"] == "QQQ"]
+    assert qqq_fee_rows and all(r["expense_ratio_pct"] == 0.45 for r in qqq_fee_rows)
+    assert len(ov_after_er["top_underlying_stocks"]) >= 1
+
+    # Verify advisor stream writes fee_summary and top_underlying_stocks into portfolio_state.json
+    async def _noop_run_turn(**_kwargs):
+        yield {"type": "init", "conversation_id": "conv_xray", "model": "test-model"}
+        yield {
+            "type": "result",
+            "conversation_id": "conv_xray",
+            "status": "SUCCESS",
+            "response": "Checked X-Ray.",
+            "error": "",
+            "usage": {},
+            "duration_seconds": 0.1,
+        }
+
+    app.state.runner.run_turn = _noop_run_turn
+    app.state.market.get_treasury_yield_curve = lambda: {"available": False}
+    assert alice.post("/api/chat/stream", json={"message": "Review fees"}).status_code == 200
+    state_json_path = app.state.settings.user_workspace_dir(user["id"]) / "advisor" / "portfolio_state.json"
+    advisor_state = json.loads(state_json_path.read_text(encoding="utf-8"))
+    assert "fee_summary" in advisor_state and "top_underlying_stocks" in advisor_state
+
+    # 3. PORTFOLIO-3: Mark-reviewed backward compat (empty body) + structured {decision, note} + user isolation
+    rev_empty = alice.post("/api/portfolio/mark-reviewed")
+    assert rev_empty.status_code == 200
+    assert rev_empty.json()["review_log"]["decision"] == "Stayed the Course"
+
+    rev_full = alice.post(
+        "/api/portfolio/mark-reviewed",
+        json={"decision": "Rebalanced", "note": "Deployed $5k Q4 cash into VXUS and BND."},
+    )
+    assert rev_full.status_code == 200
+    rev_body = rev_full.json()
+    assert rev_body["review_log"]["decision"] == "Rebalanced"
+    assert rev_body["review_log"]["note"] == "Deployed $5k Q4 cash into VXUS and BND."
+    assert len(rev_body["review_logs"]) == 2
+    assert rev_body["review_status"]["status"] == "on_track"
+
+    alice_ov = alice.get("/api/portfolio/overview").json()
+    assert len(alice_ov["review_logs"]) == 2
+    bob_ov = bob.get("/api/portfolio/overview").json()
+    assert bob_ov["review_logs"] == []

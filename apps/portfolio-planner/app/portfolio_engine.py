@@ -310,6 +310,25 @@ def compute_portfolio_overview(
                 else {"maturity_date": None, "maturity_years": None, "coupon_pct": None}
             )
 
+            saved_er = (saved_cls or {}).get("expense_ratio_pct")
+            mkt_er = (m_info or {}).get("expense_ratio_pct")
+            fb_er = FALLBACK_ETF_PROFILES.get(sym, {}).get("expense_ratio_pct") if sym else None
+            if saved_er is not None:
+                eff_er: float | None = round(float(saved_er), 4)
+                er_source = str((saved_cls or {}).get("source") or "user")
+            elif mkt_er is not None:
+                eff_er = round(float(mkt_er), 4)
+                er_source = "market"
+            elif fb_er is not None:
+                eff_er = round(float(fb_er), 4)
+                er_source = "fallback"
+            elif asset_kind == "stock" or is_cusip or (h.get("is_cash") and sym in {"", "CASH", "USD", "CORE"}):
+                eff_er = 0.0
+                er_source = "direct"
+            else:
+                eff_er = None
+                er_source = "unknown"
+
             h_out = {
                 **h,
                 "account_name": acc["name"],
@@ -336,15 +355,20 @@ def compute_portfolio_overview(
                 "maturity_years": bond_meta["maturity_years"],
                 "coupon_pct": bond_meta["coupon_pct"],
                 "sector": (saved_cls or {}).get("sector") or (m_info or {}).get("sector") or "",
-                "expense_ratio_pct": (saved_cls or {}).get("expense_ratio_pct")
-                if (saved_cls or {}).get("expense_ratio_pct") is not None
-                else (m_info or {}).get("expense_ratio_pct"),
+                "expense_ratio_pct": eff_er,
+                "expense_ratio_source": er_source,
             }
             acc_holdings_out.append(h_out)
             enriched_holdings.append(h_out)
 
         days_old = _days_since(snap["as_of_date"], today=today) if snap else None
         is_stale = days_old is not None and days_old > cadence_days
+        reported_tot = snap.get("reported_total_usd") if snap else None
+        computed_tot = float(snap.get("computed_total_usd") or acc_stmt_value) if snap else acc_stmt_value
+        reconciled = bool(snap.get("reconciled", True)) if snap else True
+        reconciliation_diff = (
+            round(computed_tot - float(reported_tot), 2) if reported_tot is not None else 0.0
+        )
         enriched_accounts.append(
             {
                 **acc,
@@ -352,6 +376,10 @@ def compute_portfolio_overview(
                 "as_of_date": snap["as_of_date"] if snap else "",
                 "days_old": days_old,
                 "is_stale": is_stale,
+                "reconciled": reconciled,
+                "reported_total_usd": reported_tot,
+                "reconciliation_diff_usd": reconciliation_diff,
+                "source_type": snap.get("source_type", "") if snap else "",
                 "total_value_usd": round(acc_value, 2),
                 "statement_total_usd": round(acc_stmt_value, 2),
                 "holdings_count": len(acc_holdings_out),
@@ -634,6 +662,16 @@ def compute_portfolio_overview(
     if len(dated_legacy_pts) >= 2:
         attrition_delta_pct = round(dated_legacy_pts[-1]["legacy_pct"] - dated_legacy_pts[0]["legacy_pct"], 2)
 
+    # PORTFOLIO-2: Weighted Expense Ratio Drag & Look-Through Stock Intersection
+    fee_summary = _compute_fee_summary(enriched_holdings, total_value_usd)
+    top_underlying_stocks = _compute_top_underlying_stocks(
+        enriched_holdings,
+        market_cache=market_cache,
+        total_value_usd=total_value_usd,
+        allocation_base_usd=allocation_base_usd,
+        max_single_stock_pct=max_single_pct,
+    )
+
     return {
         "pricing_mode": "live" if use_live else "statement",
         "legacy_handling_mode": legacy_mode,
@@ -660,6 +698,8 @@ def compute_portfolio_overview(
         "sector_exposure": sector_exposure[:12],
         "total_sector_exposure": total_sector_exposure[:12],
         "single_stocks": single_stocks,
+        "fee_summary": fee_summary,
+        "top_underlying_stocks": top_underlying_stocks,
         "legacy_summary": {
             "total_value_usd": legacy_value_usd,
             "pct_of_total": legacy_pct_of_total,
@@ -671,6 +711,223 @@ def compute_portfolio_overview(
         "timeline": timeline,
         "drift_count": sum(1 for r in leaf_allocations if r["breached"]),
     }
+
+
+def _compute_fee_summary(
+    holdings: list[dict[str, Any]],
+    total_value_usd: float,
+    *,
+    benchmark_er_pct: float = 0.05,
+    gross_return_pct: float = 7.0,
+) -> dict[str, Any]:
+    """Compute weighted expense ratio, annual fee drag, coverage, and 10/20/30-yr compounded drag."""
+    covered_value_usd = 0.0
+    annual_fee_usd = 0.0
+    funds_total = 0
+    funds_priced = 0
+    rows: list[dict[str, Any]] = []
+
+    for h in holdings:
+        val = max(0.0, float(h.get("effective_value_usd") or 0.0))
+        if val <= 0:
+            continue
+        er = h.get("expense_ratio_pct")
+        kind = str(h.get("asset_kind") or "")
+        is_fund_like = kind in {"etf", "mutual_fund", "target_date"} or (
+            kind == "bond" and not h.get("is_cusip")
+        )
+        if is_fund_like:
+            funds_total += 1
+            if er is not None:
+                funds_priced += 1
+
+        if er is not None:
+            er_f = max(0.0, float(er))
+            covered_value_usd += val
+            h_annual = val * (er_f / 100.0)
+            annual_fee_usd += h_annual
+        else:
+            er_f = None
+            h_annual = 0.0
+
+        rows.append(
+            {
+                "id": h.get("id", ""),
+                "symbol_key": h.get("symbol_key", ""),
+                "ticker": h.get("ticker") or h.get("name") or "",
+                "name": h.get("name") or h.get("ticker") or "",
+                "account_name": h.get("account_name") or "",
+                "tax_bucket": h.get("tax_bucket") or "taxable",
+                "asset_kind": kind,
+                "value_usd": round(val, 2),
+                "expense_ratio_pct": round(er_f, 4) if er_f is not None else None,
+                "expense_ratio_source": str(h.get("expense_ratio_source") or "unknown"),
+                "annual_fee_usd": round(h_annual, 2),
+                "fee_share_pct": 0.0,
+            }
+        )
+
+    weighted_er_pct = round((annual_fee_usd / total_value_usd * 100.0), 4) if total_value_usd > 0 else 0.0
+    er_coverage_pct = round((covered_value_usd / total_value_usd * 100.0), 1) if total_value_usd > 0 else 0.0
+    annual_fee_rounded = round(annual_fee_usd, 2)
+
+    for r in rows:
+        r["fee_share_pct"] = (
+            round((float(r["annual_fee_usd"]) / annual_fee_usd * 100.0), 1)
+            if annual_fee_usd > 0
+            else 0.0
+        )
+
+    rows.sort(
+        key=lambda r: (
+            -float(r["annual_fee_usd"]),
+            -(float(r["expense_ratio_pct"]) if r["expense_ratio_pct"] is not None else -1.0),
+            -float(r["value_usd"]),
+        )
+    )
+
+    gross = gross_return_pct / 100.0
+    compounded_drag: dict[str, dict[str, Any]] = {}
+    for years in (10, 20, 30):
+        end_zero = total_value_usd * ((1.0 + gross) ** years)
+        end_actual = total_value_usd * ((1.0 + gross - (weighted_er_pct / 100.0)) ** years)
+        end_bench = total_value_usd * ((1.0 + gross - (benchmark_er_pct / 100.0)) ** years)
+        compounded_drag[str(years)] = {
+            "years": years,
+            "vs_zero_usd": round(max(0.0, end_zero - end_actual), 2),
+            "vs_benchmark_usd": round(max(0.0, end_bench - end_actual), 2),
+        }
+
+    return {
+        "weighted_expense_ratio_pct": weighted_er_pct,
+        "weighted_bps": round(weighted_er_pct * 100.0, 1),
+        "annual_fee_usd": annual_fee_rounded,
+        "covered_value_usd": round(covered_value_usd, 2),
+        "er_coverage_pct": er_coverage_pct,
+        "funds_priced_count": funds_priced,
+        "funds_total_count": funds_total,
+        "benchmark_er_pct": benchmark_er_pct,
+        "gross_return_pct": gross_return_pct,
+        "compounded_drag": compounded_drag,
+        "holdings": rows,
+    }
+
+
+def _compute_top_underlying_stocks(
+    holdings: list[dict[str, Any]],
+    *,
+    market_cache: dict[str, dict[str, Any]],
+    total_value_usd: float,
+    allocation_base_usd: float,
+    max_single_stock_pct: float,
+) -> list[dict[str, Any]]:
+    """Aggregate direct individual stock holdings and indirect ETF/fund look-through constituents."""
+    if total_value_usd <= 0:
+        return []
+
+    agg: dict[str, dict[str, Any]] = {}
+
+    for h in holdings:
+        val = max(0.0, float(h.get("effective_value_usd") or 0.0))
+        if val <= 0 or h.get("is_cash"):
+            continue
+        sym = str(h.get("ticker") or "").strip().upper()
+        if not sym or h.get("is_cusip"):
+            continue
+        kind = str(h.get("asset_kind") or "")
+        is_legacy = str(h.get("rebalance_policy") or "normal") == "attrition_only"
+
+        if kind == "stock":
+            rec = agg.setdefault(
+                sym,
+                {
+                    "ticker": sym,
+                    "name": str(h.get("name") or sym),
+                    "direct_usd": 0.0,
+                    "direct_core_usd": 0.0,
+                    "indirect_usd": 0.0,
+                    "fund_weights": {},
+                },
+            )
+            rec["direct_usd"] += val
+            if not is_legacy:
+                rec["direct_core_usd"] += val
+            if rec["name"] == sym and h.get("name"):
+                rec["name"] = str(h["name"])
+            continue
+
+        m_info = market_cache.get(sym) or {}
+        top_h = m_info.get("top_holdings") or FALLBACK_ETF_PROFILES.get(sym, {}).get("top_holdings") or []
+        if not top_h:
+            continue
+        for item in top_h:
+            c_sym = str(item.get("symbol") or "").strip().upper()
+            wt_pct = float(item.get("weight_pct") or 0.0)
+            if not c_sym or wt_pct <= 0:
+                continue
+            ind_usd = val * (wt_pct / 100.0)
+            if ind_usd <= 0:
+                continue
+            rec = agg.setdefault(
+                c_sym,
+                {
+                    "ticker": c_sym,
+                    "name": str(item.get("name") or c_sym),
+                    "direct_usd": 0.0,
+                    "direct_core_usd": 0.0,
+                    "indirect_usd": 0.0,
+                    "fund_weights": {},
+                },
+            )
+            rec["indirect_usd"] += ind_usd
+            prev_fw = rec["fund_weights"].get(sym)
+            if prev_fw is None:
+                rec["fund_weights"][sym] = {"fund_ticker": sym, "weight_pct": wt_pct, "indirect_usd": ind_usd}
+            else:
+                prev_fw["indirect_usd"] += ind_usd
+
+    out: list[dict[str, Any]] = []
+    core_denom = allocation_base_usd if allocation_base_usd > 0 else total_value_usd
+    for rec in agg.values():
+        dir_usd = round(float(rec["direct_usd"]), 2)
+        dir_core_usd = round(float(rec["direct_core_usd"]), 2)
+        ind_usd = round(float(rec["indirect_usd"]), 2)
+        eff_usd = round(dir_usd + ind_usd, 2)
+        if eff_usd < 1.0:
+            continue
+        dir_pct = round(dir_usd / total_value_usd * 100.0, 2)
+        ind_pct = round(ind_usd / total_value_usd * 100.0, 2)
+        eff_pct = round(eff_usd / total_value_usd * 100.0, 2)
+        dir_core_pct = round(dir_core_usd / core_denom * 100.0, 2) if core_denom > 0 else 0.0
+
+        sources: list[str] = []
+        if dir_usd > 0:
+            if dir_usd >= 1000:
+                sources.append(f"Direct ${dir_usd / 1000.0:.1f}k")
+            else:
+                sources.append(f"Direct ${dir_usd:,.0f}")
+        for fw in sorted(rec["fund_weights"].values(), key=lambda x: x["indirect_usd"], reverse=True)[:4]:
+            sources.append(f"{fw['fund_ticker']} {fw['weight_pct']:.1f}%")
+
+        out.append(
+            {
+                "ticker": rec["ticker"],
+                "name": rec["name"],
+                "direct_usd": dir_usd,
+                "indirect_usd": ind_usd,
+                "effective_usd": eff_usd,
+                "direct_pct": dir_pct,
+                "indirect_pct": ind_pct,
+                "effective_pct": eff_pct,
+                "direct_core_pct": dir_core_pct,
+                "exceeds_single_stock_cap": dir_core_pct > max_single_stock_pct,
+                "approaching_single_stock_cap": dir_core_pct >= max_single_stock_pct * 0.85,
+                "sources": sources,
+            }
+        )
+
+    out.sort(key=lambda x: x["effective_usd"], reverse=True)
+    return out[:10]
 
 
 def _build_snapshot_timeline(all_snapshots: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1322,4 +1579,823 @@ def analyze_whatif_scenario(
         "sizing_ladder": sizing_ladder,
         "account_placement_tip": account_tip,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    }
+
+
+# ── Deterministic Cash-Flow & Tax-Aware Rebalance Worksheet (PORTFOLIO-1) ─────
+
+
+def evaluate_wash_sale_risk(
+    holdings: list[dict[str, Any]],
+    action_item: dict[str, Any],
+    *,
+    planned_loss_sell_tickers: set[str] | None = None,
+) -> tuple[bool, str]:
+    """Check whether a planned trade triggers a cross-account IRA/Roth 30-day wash-sale warning."""
+    side = str(action_item.get("action") or "buy").strip().lower()
+    sym = str(action_item.get("ticker") or "").strip().upper()
+    tax_bucket = str(action_item.get("tax_bucket") or "taxable").strip().lower()
+    if not sym or sym in {"CASH", "USD", "CORE"} or side == "donate_daf":
+        return False, ""
+
+    tax_adv_accounts: set[str] = set()
+    taxable_loss_lots: list[dict[str, Any]] = []
+    for h in holdings:
+        if h.get("is_cash"):
+            continue
+        h_sym = str(h.get("ticker") or "").strip().upper()
+        if h_sym != sym:
+            continue
+        h_tb = str(h.get("tax_bucket") or "taxable").strip().lower()
+        if h_tb in {"tax_deferred", "tax_free"}:
+            tax_adv_accounts.add(str(h.get("account_name") or h_tb))
+        elif h_tb == "taxable":
+            ug = h.get("unrealized_gain_usd")
+            if ug is not None and float(ug) < -1.0:
+                taxable_loss_lots.append(h)
+
+    if side == "sell" and tax_bucket == "taxable" and taxable_loss_lots and tax_adv_accounts:
+        acct_str = ", ".join(sorted(tax_adv_accounts))
+        return (
+            True,
+            f"Wash-sale guard: {sym} has a taxable loss lot and is also held in {acct_str} — avoid buys/DRIP within 30 days.",
+        )
+
+    if side == "buy":
+        if planned_loss_sell_tickers and sym in planned_loss_sell_tickers:
+            return (
+                True,
+                f"Wash-sale guard: {sym} is also being sold at a taxable loss in this draft — 30-day wash-sale rule applies.",
+            )
+        if taxable_loss_lots and (tax_bucket in {"tax_deferred", "tax_free"} or tax_adv_accounts):
+            return (
+                True,
+                f"Wash-sale guard: {sym} has an unrealized taxable loss lot and is held across IRA/Roth — verify 30-day window before harvesting.",
+            )
+
+    return False, ""
+
+
+def _primary_bucket_id(holding: dict[str, Any]) -> str:
+    splits = holding.get("splits") or []
+    if not splits:
+        return ""
+    best = max(splits, key=lambda s: float(s.get("weight_pct") or 0.0))
+    return str(best.get("bucket_id") or "")
+
+
+def _is_bucket_breached(drift_pct: float, target_pct: float, abs_band: float, rel_band: float) -> bool:
+    rel = (abs(drift_pct) / target_pct * 100.0) if target_pct > 0 else (100.0 if abs(drift_pct) > 0 else 0.0)
+    return abs(drift_pct) >= abs_band or (target_pct > 0 and rel >= rel_band)
+
+
+def generate_rebalance_draft(
+    *,
+    overview: dict[str, Any],
+    mode: str = "deploy_cash",
+    new_cash_usd: float = 0.0,
+    daf_gift_usd: float = 0.0,
+    cash_withdraw_usd: float = 0.0,
+    min_trade_usd: float | None = None,
+) -> dict[str, Any]:
+    """Deterministic Bogleheads 5/25 & tax-aware rebalance worksheet solver (read-only preview)."""
+    clean_mode = mode if mode in {"deploy_cash", "raise_cash", "full_tax_aware"} else "deploy_cash"
+    policy = overview.get("policy") or {}
+    abs_band = float(policy.get("drift_abs_threshold_pct") or 3.0)
+    rel_band = float(policy.get("drift_rel_threshold_pct") or 25.0)
+    ltcg_rate = float(policy.get("default_ltcg_rate_pct") or 15.0) / 100.0
+    stcg_rate = float(policy.get("default_stcg_rate_pct") or 32.0) / 100.0
+    eff_min_trade = float(
+        policy.get("min_trade_usd", 250.0) if min_trade_usd is None else min_trade_usd
+    )
+    eff_min_trade = max(0.0, eff_min_trade)
+
+    new_cash = 0.0 if clean_mode == "raise_cash" else max(0.0, float(new_cash_usd or 0.0))
+    withdraw = max(0.0, float(cash_withdraw_usd or 0.0)) if clean_mode == "raise_cash" else 0.0
+    daf_gift = 0.0 if clean_mode == "raise_cash" else max(0.0, float(daf_gift_usd or 0.0))
+
+    legacy_mode = str(overview.get("legacy_handling_mode") or policy.get("legacy_handling_mode") or "carve_out")
+    alloc_base = float(overview.get("allocation_base_usd") or overview.get("core_value_usd") or 0.0)
+    leaf_allocs: list[dict[str, Any]] = list(overview.get("leaf_allocations") or [])
+    all_accounts: list[dict[str, Any]] = list(overview.get("accounts") or [])
+    all_holdings: list[dict[str, Any]] = list(overview.get("holdings") or [])
+
+    manual_accounts = [a for a in all_accounts if not a.get("is_auto_rebalancing")]
+    manual_account_ids = {a["id"] for a in manual_accounts}
+    acct_by_id = {a["id"]: a for a in manual_accounts}
+    excluded_auto_accounts = [a["name"] for a in all_accounts if a.get("is_auto_rebalancing")]
+    excluded_legacy_usd = round(float(overview.get("legacy_value_usd") or 0.0), 2)
+
+    # Passiv-style Zero-Sell Cash Needed: minimum fresh cash that eliminates all overweight drift without selling
+    req_total = alloc_base
+    for b in leaf_allocs:
+        t_pct = float(b.get("target_pct") or 0.0)
+        if t_pct > 0:
+            needed = float(b.get("actual_usd") or 0.0) / (t_pct / 100.0)
+            if needed > req_total:
+                req_total = needed
+    raw_zero_sell = max(0.0, req_total - alloc_base)
+    zero_sell_cash_usd = float(math.ceil(raw_zero_sell / 50.0) * 50) if raw_zero_sell >= 50.0 else round(raw_zero_sell, 2)
+
+    leaf_by_id = {b["id"]: b for b in leaf_allocs}
+    cash_bucket = next(
+        (b for b in leaf_allocs if b.get("slug") == "cash" or "cash" in str(b.get("name") or "").lower()),
+        None,
+    )
+    cash_bid = cash_bucket["id"] if cash_bucket else ""
+
+    # Track remaining holding market value so no lot is ever oversold or over-donated
+    holding_rem: dict[str, float] = {
+        h["id"]: max(0.0, float(h.get("effective_value_usd") or 0.0)) for h in all_holdings
+    }
+    bucket_deltas: dict[str, float] = {b["id"]: 0.0 for b in leaf_allocs}
+    actions: list[dict[str, Any]] = []
+    notes: list[str] = []
+
+    if excluded_auto_accounts:
+        notes.append(
+            f"Auto-rebalancing account(s) counted in drift but excluded from manual orders: {', '.join(excluded_auto_accounts)}."
+        )
+    if excluded_legacy_usd > 0:
+        notes.append(
+            f"Legacy / attrition-only holdings (${excluded_legacy_usd:,.0f}) are protected from auto-sells and prioritized for DAF gifts."
+        )
+
+    def _pick_account_for_buy(bucket: dict[str, Any]) -> dict[str, Any] | None:
+        if not manual_accounts:
+            return None
+        pref = str(bucket.get("preferred_tax_bucket") or "any")
+        candidates = (
+            [a for a in manual_accounts if a.get("tax_bucket") == pref]
+            if pref != "any"
+            else list(manual_accounts)
+        )
+        if not candidates:
+            candidates = list(manual_accounts)
+        # Prefer an account that already holds a proxy or position in this sleeve, else largest balance
+        proxies = {str(t).upper() for t in (bucket.get("proxy_tickers") or [])}
+        bid = bucket["id"]
+
+        def _acct_score(acc: dict[str, Any]) -> tuple[int, int, float]:
+            acc_h = acc.get("holdings") or []
+            has_proxy = 1 if any(str(h.get("ticker") or "").upper() in proxies for h in acc_h) else 0
+            has_sleeve = 1 if any(_primary_bucket_id(h) == bid for h in acc_h) else 0
+            return (has_proxy, has_sleeve, float(acc.get("total_value_usd") or 0.0))
+
+        return max(candidates, key=_acct_score)
+
+    def _pick_ticker_for_buy(bucket: dict[str, Any], acc: dict[str, Any] | None) -> tuple[str, float | None]:
+        proxies = [str(t).strip().upper() for t in (bucket.get("proxy_tickers") or []) if str(t).strip()]
+        bid = bucket["id"]
+        if acc:
+            acc_h = acc.get("holdings") or []
+            for p in proxies:
+                match = next((h for h in acc_h if str(h.get("ticker") or "").upper() == p), None)
+                if match:
+                    return p, match.get("effective_price_usd")
+            if proxies:
+                # Look up price from any holding matching proxy
+                any_m = next((h for h in all_holdings if str(h.get("ticker") or "").upper() == proxies[0]), None)
+                return proxies[0], (any_m.get("effective_price_usd") if any_m else None)
+            sleeve_h = [
+                h
+                for h in acc_h
+                if _primary_bucket_id(h) == bid and h.get("ticker") and not h.get("is_cusip")
+            ]
+            if sleeve_h:
+                top_h = max(sleeve_h, key=lambda x: float(x.get("effective_value_usd") or 0.0))
+                return str(top_h["ticker"]).upper(), top_h.get("effective_price_usd")
+        if proxies:
+            any_m = next((h for h in all_holdings if str(h.get("ticker") or "").upper() == proxies[0]), None)
+            return proxies[0], (any_m.get("effective_price_usd") if any_m else None)
+        any_sleeve = [
+            h
+            for h in all_holdings
+            if _primary_bucket_id(h) == bid and h.get("ticker") and not h.get("is_cusip")
+        ]
+        if any_sleeve:
+            top_h = max(any_sleeve, key=lambda x: float(x.get("effective_value_usd") or 0.0))
+            return str(top_h["ticker"]).upper(), top_h.get("effective_price_usd")
+        return ("CASH" if bid == cash_bid else str(bucket.get("slug") or "ETF").upper()[:10]), None
+
+    def _apply_holding_delta_to_buckets(h: dict[str, Any], signed_amount: float) -> None:
+        is_legacy = str(h.get("rebalance_policy") or "normal") == "attrition_only"
+        if is_legacy and legacy_mode == "carve_out":
+            return
+        splits = h.get("splits") or []
+        if not splits:
+            return
+        for sp in splits:
+            bid = str(sp.get("bucket_id") or "")
+            wt = float(sp.get("weight_pct") or 0.0) / 100.0
+            if bid in bucket_deltas:
+                bucket_deltas[bid] += signed_amount * wt
+
+    def _est_sale_tax(h: dict[str, Any], sell_usd: float) -> tuple[float, float, float]:
+        """Return (est_tax_usd, proportional_gain_usd, applied_rate_pct)."""
+        if str(h.get("tax_bucket") or "taxable") != "taxable" or h.get("is_cash"):
+            return 0.0, 0.0, 0.0
+        val = float(h.get("effective_value_usd") or 0.0)
+        ug = h.get("unrealized_gain_usd")
+        if ug is None or val <= 0:
+            return 0.0, 0.0, 0.0
+        prop_gain = float(ug) * (sell_usd / val)
+        rate = stcg_rate if h.get("has_short_term_lots") else ltcg_rate
+        if prop_gain > 0:
+            return round(prop_gain * rate, 2), round(prop_gain, 2), round(rate * 100.0, 1)
+        return 0.0, round(prop_gain, 2), round(rate * 100.0, 1)
+
+    def _record_action(
+        *,
+        acc: dict[str, Any] | None,
+        action: str,
+        ticker: str,
+        target_ticker: str = "",
+        bucket: dict[str, Any] | None = None,
+        bucket_name_override: str = "",
+        amount_usd: float,
+        est_price_usd: float | None = None,
+        rationale: str,
+        tax_note: str,
+        est_tax_usd: float = 0.0,
+    ) -> None:
+        amt = round(float(amount_usd), 2)
+        if amt <= 0:
+            return
+        px = float(est_price_usd) if (est_price_usd and float(est_price_usd) > 0) else None
+        est_sh = round(amt / px, 4) if px else None
+        actions.append(
+            {
+                "account_id": acc["id"] if acc else None,
+                "account_name": acc["name"] if acc else "Brokerage Account",
+                "institution": acc["institution"] if acc else "Brokerage",
+                "tax_bucket": acc["tax_bucket"] if acc else "taxable",
+                "action": action,
+                "ticker": ticker.upper(),
+                "target_ticker": target_ticker.upper(),
+                "bucket_id": bucket["id"] if bucket else "",
+                "bucket_name": bucket_name_override or (bucket["name"] if bucket else ""),
+                "amount_usd": amt,
+                "est_shares": est_sh,
+                "est_price_usd": px,
+                "rationale": rationale,
+                "tax_note": tax_note,
+                "est_tax_usd": round(max(0.0, float(est_tax_usd)), 2),
+                "wash_sale_warning": False,
+            }
+        )
+
+    if not manual_accounts:
+        notes.append("No self-directed accounts available for manual trade orders.")
+
+    # Step 1: Optional DAF Share Gift (prioritizes daf_priority & appreciated taxable LTCG lots)
+    core_daf_outflow = 0.0
+    if daf_gift >= eff_min_trade and manual_accounts:
+        overweight_ids = {b["id"] for b in leaf_allocs if float(b.get("drift_usd") or 0.0) > 0}
+        daf_candidates = [
+            h
+            for h in all_holdings
+            if h.get("account_id") in manual_account_ids
+            and h.get("tax_bucket") == "taxable"
+            and not h.get("is_cash")
+            and not h.get("has_short_term_lots")
+            and h.get("unrealized_gain_usd") is not None
+            and float(h["unrealized_gain_usd"]) > 1.0
+            and holding_rem.get(h["id"], 0.0) >= eff_min_trade
+        ]
+
+        def _daf_rank(h: dict[str, Any]) -> tuple[int, int, int, float, float]:
+            val = max(1.0, float(h.get("effective_value_usd") or 1.0))
+            gain = float(h.get("unrealized_gain_usd") or 0.0)
+            pbid = _primary_bucket_id(h)
+            return (
+                1 if h.get("daf_priority") else 0,
+                1 if str(h.get("rebalance_policy") or "normal") == "attrition_only" else 0,
+                1 if pbid in overweight_ids else 0,
+                gain / val,
+                gain,
+            )
+
+        daf_candidates.sort(key=_daf_rank, reverse=True)
+        rem_daf = daf_gift
+        for h in daf_candidates:
+            if rem_daf < eff_min_trade:
+                break
+            avail = holding_rem[h["id"]]
+            amt = round(min(rem_daf, avail), 2)
+            if amt < eff_min_trade:
+                continue
+            holding_rem[h["id"]] = round(avail - amt, 2)
+            rem_daf = round(rem_daf - amt, 2)
+            is_legacy = str(h.get("rebalance_policy") or "normal") == "attrition_only"
+            if not (is_legacy and legacy_mode == "carve_out"):
+                core_daf_outflow += amt
+            _apply_holding_delta_to_buckets(h, -amt)
+            val = max(1.0, float(h.get("effective_value_usd") or 1.0))
+            prop_gain = float(h.get("unrealized_gain_usd") or 0.0) * (amt / val)
+            avoided = round(prop_gain * ltcg_rate, 2)
+            pbid = _primary_bucket_id(h)
+            b_obj = leaf_by_id.get(pbid)
+            acc = acct_by_id.get(h["account_id"])
+            tag = "DAF-priority legacy lot" if (is_legacy and h.get("daf_priority")) else ("DAF-priority lot" if h.get("daf_priority") else "appreciated LTCG lot")
+            _record_action(
+                acc=acc,
+                action="donate_daf",
+                ticker=str(h.get("ticker") or h.get("name") or "SHARES"),
+                target_ticker="DAF",
+                bucket=b_obj,
+                bucket_name_override="Legacy / DAF Gift" if is_legacy else (b_obj["name"] if b_obj else "DAF Gift"),
+                amount_usd=amt,
+                est_price_usd=h.get("effective_price_usd"),
+                rationale=f"Donate {tag} to DAF (avoids selling appreciated shares).",
+                tax_note=f"Est. ${avoided:,.0f} LTCG avoided (@ {ltcg_rate * 100:.1f}%)",
+                est_tax_usd=0.0,
+            )
+
+    post_total = max(0.0, round(alloc_base + new_cash - withdraw - core_daf_outflow, 2))
+
+    def _bucket_current_after_deltas(bid: str) -> float:
+        base_val = float(leaf_by_id[bid].get("actual_usd") or 0.0)
+        return max(0.0, base_val + bucket_deltas.get(bid, 0.0))
+
+    def _bucket_gap(bid: str) -> float:
+        """Positive = underweight (needs buy), Negative = overweight (excess)."""
+        target_usd = post_total * (float(leaf_by_id[bid].get("target_pct") or 0.0) / 100.0)
+        return target_usd - _bucket_current_after_deltas(bid)
+
+    # Step 2: Mode-specific deterministic allocation / withdrawal / tax-aware trades
+    if clean_mode == "deploy_cash" and manual_accounts and new_cash >= eff_min_trade:
+        deficits = [(b, max(0.0, _bucket_gap(b["id"]))) for b in leaf_allocs]
+        pos_def = [(b, g) for b, g in deficits if g > 0.01]
+        if not pos_def and post_total > 0:
+            # Already balanced or fresh portfolio: allocate proportionally to target weights
+            pos_def = [(b, float(b.get("target_pct") or 0.0)) for b in leaf_allocs if float(b.get("target_pct") or 0.0) > 0]
+
+        remaining_cash = new_cash
+        # Iteratively drop sub-min-trade slices so remaining cash deploys cleanly
+        active_def = list(pos_def)
+        allocations: list[tuple[dict[str, Any], float]] = []
+        while active_def and remaining_cash >= eff_min_trade:
+            tot_w = sum(w for _, w in active_def)
+            if tot_w <= 0:
+                break
+            proposed = [(b, round(remaining_cash * (w / tot_w), 2)) for b, w in active_def]
+            kept = [(b, a) for b, a in proposed if a >= eff_min_trade]
+            if len(kept) == len(proposed):
+                allocations = kept
+                break
+            if not kept:
+                # Assign whole cash to single most underweight bucket if >= min_trade
+                top_b = max(active_def, key=lambda x: x[1])[0]
+                allocations = [(top_b, round(remaining_cash, 2))]
+                break
+            kept_ids = {b["id"] for b, _ in kept}
+            active_def = [(b, w) for b, w in active_def if b["id"] in kept_ids]
+
+        # Reconcile rounding pennies onto largest allocation
+        if allocations:
+            alloc_sum = round(sum(a for _, a in allocations), 2)
+            diff_pennies = round(new_cash - alloc_sum, 2)
+            if abs(diff_pennies) > 0 and abs(diff_pennies) <= 5.0:
+                max_idx = max(range(len(allocations)), key=lambda i: allocations[i][1])
+                b_m, a_m = allocations[max_idx]
+                allocations[max_idx] = (b_m, round(a_m + diff_pennies, 2))
+
+        for b, alloc_amt in allocations:
+            if alloc_amt < eff_min_trade:
+                continue
+            acc = _pick_account_for_buy(b)
+            sym, px = _pick_ticker_for_buy(b, acc)
+            bucket_deltas[b["id"]] += alloc_amt
+            _record_action(
+                acc=acc,
+                action="buy",
+                ticker=sym,
+                bucket=b,
+                amount_usd=alloc_amt,
+                est_price_usd=px,
+                rationale=f"Direct new cash to underweight {b['name']} without selling.",
+                tax_note="$0 tax impact (cash-flow rebalance)",
+                est_tax_usd=0.0,
+            )
+
+    elif clean_mode == "raise_cash" and manual_accounts and withdraw >= eff_min_trade:
+        need = withdraw
+        # 2a. Draw idle cash above Cash target first
+        if cash_bucket:
+            cash_target_usd = post_total * (float(cash_bucket.get("target_pct") or 0.0) / 100.0)
+            excess_cash = max(0.0, _bucket_current_after_deltas(cash_bid) - cash_target_usd)
+            draw_cash = min(need, excess_cash)
+            if draw_cash >= eff_min_trade:
+                cash_lots = [
+                    h
+                    for h in all_holdings
+                    if h.get("account_id") in manual_account_ids
+                    and (h.get("is_cash") or h.get("asset_kind") == "cash")
+                    and str(h.get("rebalance_policy") or "normal") != "attrition_only"
+                    and holding_rem.get(h["id"], 0.0) >= eff_min_trade
+                ]
+                cash_lots.sort(
+                    key=lambda h: (
+                        0 if h.get("tax_bucket") == "taxable" else 1,
+                        -holding_rem.get(h["id"], 0.0),
+                    )
+                )
+                for ch in cash_lots:
+                    if draw_cash < eff_min_trade:
+                        break
+                    amt = round(min(draw_cash, holding_rem[ch["id"]]), 2)
+                    if amt < eff_min_trade:
+                        continue
+                    holding_rem[ch["id"]] = round(holding_rem[ch["id"]] - amt, 2)
+                    draw_cash = round(draw_cash - amt, 2)
+                    need = round(need - amt, 2)
+                    _apply_holding_delta_to_buckets(ch, -amt)
+                    acc = acct_by_id.get(ch["account_id"])
+                    _record_action(
+                        acc=acc,
+                        action="sell",
+                        ticker=str(ch.get("ticker") or "CASH"),
+                        target_ticker="CASH",
+                        bucket=cash_bucket,
+                        amount_usd=amt,
+                        est_price_usd=ch.get("effective_price_usd") or 1.0,
+                        rationale=f"Draw idle cash above {cash_bucket['target_pct']:.1f}% Cash target first.",
+                        tax_note="$0 capital gain on cash / money market sweep",
+                        est_tax_usd=0.0,
+                    )
+
+        # 2b. Trim most overweight non-cash sleeves to fund remaining withdrawal
+        if need >= eff_min_trade:
+            ranked_buckets = sorted(
+                [b for b in leaf_allocs if b["id"] != cash_bid],
+                key=lambda b: -_bucket_gap(b["id"]),  # most negative gap = most overweight
+                reverse=True,
+            )
+            for b in ranked_buckets:
+                if need < eff_min_trade:
+                    break
+                lots = [
+                    h
+                    for h in all_holdings
+                    if h.get("account_id") in manual_account_ids
+                    and not h.get("is_cash")
+                    and str(h.get("rebalance_policy") or "normal") != "attrition_only"
+                    and _primary_bucket_id(h) == b["id"]
+                    and holding_rem.get(h["id"], 0.0) >= eff_min_trade
+                ]
+
+                def _withdraw_lot_rank(h: dict[str, Any]) -> tuple[int, int, float]:
+                    tb = str(h.get("tax_bucket") or "taxable")
+                    val = max(1.0, float(h.get("effective_value_usd") or 1.0))
+                    ug = h.get("unrealized_gain_usd")
+                    gain_ratio = (float(ug) / val) if ug is not None else 0.25
+                    # Prefer taxable loss lots, then low-gain taxable LTCG, then tax-free, then tax-deferred
+                    if tb == "taxable":
+                        if ug is not None and float(ug) < -1.0:
+                            tier = 0
+                        else:
+                            tier = 1 if not h.get("has_short_term_lots") else 2
+                    elif tb == "tax_free":
+                        tier = 3
+                    else:
+                        tier = 4
+                    return (tier, 1 if h.get("is_cusip") else 0, gain_ratio)
+
+                lots.sort(key=_withdraw_lot_rank)
+                for h in lots:
+                    if need < eff_min_trade:
+                        break
+                    avail = holding_rem[h["id"]]
+                    amt = round(min(need, avail), 2)
+                    if amt < eff_min_trade:
+                        continue
+                    holding_rem[h["id"]] = round(avail - amt, 2)
+                    need = round(need - amt, 2)
+                    _apply_holding_delta_to_buckets(h, -amt)
+                    est_tax, prop_gain, rate_pct = _est_sale_tax(h, amt)
+                    acc = acct_by_id.get(h["account_id"])
+                    tb_lbl = {"taxable": "Taxable", "tax_deferred": "Tax-Deferred", "tax_free": "Tax-Free"}.get(
+                        str(h.get("tax_bucket") or "taxable"), "Account"
+                    )
+                    if est_tax > 0:
+                        t_note = f"Est. ${est_tax:,.0f} {'STCG' if h.get('has_short_term_lots') else 'LTCG'} @ {rate_pct:.1f}% (+${prop_gain:,.0f} gain)"
+                    elif prop_gain < -1.0:
+                        t_note = f"Unrealized loss (~-${abs(prop_gain):,.0f}; $0 tax, potential loss offset)"
+                    else:
+                        t_note = f"$0 capital gain tax inside {tb_lbl}"
+                    _record_action(
+                        acc=acc,
+                        action="sell",
+                        ticker=str(h.get("ticker") or h.get("name") or "HOLDING"),
+                        target_ticker="CASH",
+                        bucket=b,
+                        amount_usd=amt,
+                        est_price_usd=h.get("effective_price_usd"),
+                        rationale=f"Trim {b['name']} to raise cash withdrawal.",
+                        tax_note=t_note,
+                        est_tax_usd=est_tax,
+                    )
+
+    elif clean_mode == "full_tax_aware" and manual_accounts:
+        # 3a. Deploy new cash first toward underweight sleeves
+        if new_cash >= eff_min_trade:
+            under = sorted(
+                [(b, _bucket_gap(b["id"])) for b in leaf_allocs if _bucket_gap(b["id"]) >= eff_min_trade],
+                key=lambda x: x[1],
+                reverse=True,
+            )
+            rem_new = new_cash
+            tot_under = sum(g for _, g in under)
+            for b, gap in under:
+                if rem_new < eff_min_trade or tot_under <= 0:
+                    break
+                alloc = round(min(rem_new, gap, new_cash * (gap / tot_under)), 2)
+                if alloc < eff_min_trade:
+                    continue
+                acc = _pick_account_for_buy(b)
+                sym, px = _pick_ticker_for_buy(b, acc)
+                bucket_deltas[b["id"]] += alloc
+                rem_new = round(rem_new - alloc, 2)
+                _record_action(
+                    acc=acc,
+                    action="buy",
+                    ticker=sym,
+                    bucket=b,
+                    amount_usd=alloc,
+                    est_price_usd=px,
+                    rationale=f"Deploy new cash into underweight {b['name']} before trimming.",
+                    tax_note="$0 tax impact (new cash contribution)",
+                    est_tax_usd=0.0,
+                )
+
+        # 3b. Deploy excess idle cash (above Cash target) inside its existing account
+        if cash_bucket:
+            cash_excess = max(0.0, -_bucket_gap(cash_bid))
+            if cash_excess >= eff_min_trade:
+                cash_lots = [
+                    h
+                    for h in all_holdings
+                    if h.get("account_id") in manual_account_ids
+                    and (h.get("is_cash") or h.get("asset_kind") == "cash")
+                    and str(h.get("rebalance_policy") or "normal") != "attrition_only"
+                    and holding_rem.get(h["id"], 0.0) >= eff_min_trade
+                ]
+                cash_lots.sort(key=lambda h: holding_rem.get(h["id"], 0.0), reverse=True)
+                for ch in cash_lots:
+                    if cash_excess < eff_min_trade:
+                        break
+                    acc = acct_by_id.get(ch["account_id"])
+                    if not acc:
+                        continue
+                    acc_tb = str(acc["tax_bucket"])
+                    # Pick most underweight non-cash buckets (prefer matching tax bucket)
+                    under_b = sorted(
+                        [b for b in leaf_allocs if b["id"] != cash_bid and _bucket_gap(b["id"]) >= eff_min_trade],
+                        key=lambda b: (
+                            1 if b.get("preferred_tax_bucket") in {acc_tb, "any"} else 0,
+                            _bucket_gap(b["id"]),
+                        ),
+                        reverse=True,
+                    )
+                    for ub in under_b:
+                        if cash_excess < eff_min_trade or holding_rem[ch["id"]] < eff_min_trade:
+                            break
+                        gap = _bucket_gap(ub["id"])
+                        amt = round(min(cash_excess, holding_rem[ch["id"]], gap), 2)
+                        if amt < eff_min_trade:
+                            continue
+                        holding_rem[ch["id"]] = round(holding_rem[ch["id"]] - amt, 2)
+                        cash_excess = round(cash_excess - amt, 2)
+                        _apply_holding_delta_to_buckets(ch, -amt)
+                        bucket_deltas[ub["id"]] += amt
+                        sym, px = _pick_ticker_for_buy(ub, acc)
+                        _record_action(
+                            acc=acc,
+                            action="buy",
+                            ticker=sym,
+                            bucket=ub,
+                            amount_usd=amt,
+                            est_price_usd=px,
+                            rationale=f"Deploy excess idle cash in {acc['name']} into underweight {ub['name']}.",
+                            tax_note="$0 tax impact (excess cash deployment)",
+                            est_tax_usd=0.0,
+                        )
+
+        # 3c. Tax-aware exchanges/trims: Tax-Deferred/Tax-Free swaps first -> Taxable loss lots -> Low-gain Taxable LTCG
+        over_buckets = sorted(
+            [b for b in leaf_allocs if b["id"] != cash_bid and -_bucket_gap(b["id"]) >= eff_min_trade],
+            key=lambda b: -_bucket_gap(b["id"]),
+            reverse=True,
+        )
+        for ob in over_buckets:
+            excess = -_bucket_gap(ob["id"])
+            if excess < eff_min_trade:
+                continue
+            total_under_rem = sum(max(0.0, _bucket_gap(b["id"])) for b in leaf_allocs if b["id"] != ob["id"])
+            if total_under_rem < eff_min_trade:
+                break
+
+            sell_lots = [
+                h
+                for h in all_holdings
+                if h.get("account_id") in manual_account_ids
+                and not h.get("is_cash")
+                and str(h.get("rebalance_policy") or "normal") != "attrition_only"
+                and _primary_bucket_id(h) == ob["id"]
+                and holding_rem.get(h["id"], 0.0) >= eff_min_trade
+            ]
+
+            def _tax_aware_sell_rank(h: dict[str, Any]) -> tuple[int, int, float]:
+                tb = str(h.get("tax_bucket") or "taxable")
+                val = max(1.0, float(h.get("effective_value_usd") or 1.0))
+                ug = h.get("unrealized_gain_usd")
+                gain_ratio = (float(ug) / val) if ug is not None else 0.25
+                if tb == "tax_deferred":
+                    tier = 0
+                elif tb == "tax_free":
+                    tier = 1
+                elif ug is not None and float(ug) < -1.0:
+                    tier = 2  # Taxable loss harvest
+                elif not h.get("has_short_term_lots"):
+                    tier = 3  # Taxable LTCG
+                else:
+                    tier = 4  # Taxable STCG last
+                return (tier, 1 if h.get("is_cusip") else 0, gain_ratio)
+
+            sell_lots.sort(key=_tax_aware_sell_rank)
+            for h in sell_lots:
+                excess = -_bucket_gap(ob["id"])
+                total_under_rem = sum(max(0.0, _bucket_gap(b["id"])) for b in leaf_allocs if b["id"] != ob["id"])
+                if excess < eff_min_trade or total_under_rem < eff_min_trade:
+                    break
+                avail = holding_rem[h["id"]]
+                sell_amt = round(min(excess, total_under_rem, avail), 2)
+                if sell_amt < eff_min_trade:
+                    continue
+                acc = acct_by_id.get(h["account_id"])
+                if not acc:
+                    continue
+                acc_tb = str(acc["tax_bucket"])
+
+                # Route proceeds inside the SAME account to underweight sleeves
+                under_targets = sorted(
+                    [b for b in leaf_allocs if b["id"] != ob["id"] and _bucket_gap(b["id"]) >= eff_min_trade],
+                    key=lambda b: (
+                        1 if b.get("preferred_tax_bucket") in {acc_tb, "any"} else 0,
+                        _bucket_gap(b["id"]),
+                    ),
+                    reverse=True,
+                )
+                if not under_targets:
+                    break
+
+                holding_rem[h["id"]] = round(avail - sell_amt, 2)
+                _apply_holding_delta_to_buckets(h, -sell_amt)
+                est_tax, prop_gain, rate_pct = _est_sale_tax(h, sell_amt)
+                tb_lbl = {"taxable": "Taxable", "tax_deferred": "Tax-Deferred", "tax_free": "Tax-Free"}.get(
+                    acc["tax_bucket"], "Account"
+                )
+                if est_tax > 0:
+                    t_note = f"Est. ${est_tax:,.0f} {'STCG' if h.get('has_short_term_lots') else 'LTCG'} @ {rate_pct:.1f}% (+${prop_gain:,.0f} gain)"
+                elif prop_gain < -1.0:
+                    t_note = f"Tax-loss trim (~-${abs(prop_gain):,.0f}; $0 tax)"
+                else:
+                    t_note = f"$0 tax exchange inside {tb_lbl}"
+
+                lead_buy_sym, _ = _pick_ticker_for_buy(under_targets[0], acc)
+                _record_action(
+                    acc=acc,
+                    action="sell",
+                    ticker=str(h.get("ticker") or h.get("name") or "HOLDING"),
+                    target_ticker=lead_buy_sym,
+                    bucket=ob,
+                    amount_usd=sell_amt,
+                    est_price_usd=h.get("effective_price_usd"),
+                    rationale=f"Trim overweight {ob['name']} back toward {ob['target_pct']:.1f}% target.",
+                    tax_note=t_note,
+                    est_tax_usd=est_tax,
+                )
+
+                proceeds_left = sell_amt
+                for ub in under_targets:
+                    if proceeds_left < eff_min_trade:
+                        break
+                    gap = _bucket_gap(ub["id"])
+                    buy_amt = round(min(proceeds_left, gap), 2)
+                    if buy_amt < eff_min_trade:
+                        continue
+                    proceeds_left = round(proceeds_left - buy_amt, 2)
+                    bucket_deltas[ub["id"]] += buy_amt
+                    sym, px = _pick_ticker_for_buy(ub, acc)
+                    _record_action(
+                        acc=acc,
+                        action="buy",
+                        ticker=sym,
+                        bucket=ub,
+                        amount_usd=buy_amt,
+                        est_price_usd=px,
+                        rationale=f"Reinvest {acc['name']} trim proceeds into underweight {ub['name']}.",
+                        tax_note=f"$0 tax inside {tb_lbl}" if acc["tax_bucket"] != "taxable" else "New cost basis lot in Taxable",
+                        est_tax_usd=0.0,
+                    )
+                if proceeds_left > 0.01 and cash_bid and cash_bid in bucket_deltas:
+                    bucket_deltas[cash_bid] += proceeds_left
+
+    # Step 3: Evaluate cross-account IRA/Roth wash-sale warnings across all draft orders
+    planned_loss_sells: set[str] = set()
+    for act in actions:
+        if act["action"] == "sell" and act["tax_bucket"] == "taxable":
+            # Check if ticker has a taxable loss lot
+            sym = act["ticker"]
+            if any(
+                h.get("tax_bucket") == "taxable"
+                and not h.get("is_cash")
+                and str(h.get("ticker") or "").upper() == sym
+                and h.get("unrealized_gain_usd") is not None
+                and float(h["unrealized_gain_usd"]) < -1.0
+                for h in all_holdings
+            ):
+                planned_loss_sells.add(sym)
+
+    for act in actions:
+        flagged, warn_msg = evaluate_wash_sale_risk(
+            all_holdings, act, planned_loss_sell_tickers=planned_loss_sells
+        )
+        if flagged:
+            act["wash_sale_warning"] = True
+            if warn_msg and "wash-sale" not in (act.get("tax_note") or "").lower():
+                act["tax_note"] = f"{act['tax_note']} · {warn_msg}".strip(" ·")
+
+    # Step 4: Build Before -> After bucket projections
+    bucket_projections: list[dict[str, Any]] = []
+    before_breaches = 0
+    after_breaches = 0
+    for b in leaf_allocs:
+        bid = b["id"]
+        cur_usd = round(float(b.get("actual_usd") or 0.0), 2)
+        cur_pct = round(float(b.get("actual_pct") or 0.0), 2)
+        target_pct = round(float(b.get("target_pct") or 0.0), 2)
+        cur_drift = round(cur_pct - target_pct, 2)
+        cur_br = bool(b.get("breached"))
+        if cur_br:
+            before_breaches += 1
+
+        delta = round(bucket_deltas.get(bid, 0.0), 2)
+        proj_usd = round(max(0.0, cur_usd + delta), 2)
+        proj_pct = round((proj_usd / post_total * 100.0), 2) if post_total > 0 else 0.0
+        proj_drift = round(proj_pct - target_pct, 2)
+        proj_br = post_total > 0 and _is_bucket_breached(proj_drift, target_pct, abs_band, rel_band)
+        if proj_br:
+            after_breaches += 1
+
+        bucket_projections.append(
+            {
+                "id": bid,
+                "slug": b.get("slug", ""),
+                "name": b.get("name", ""),
+                "color": b.get("color") or "#1c6b5e",
+                "target_pct": target_pct,
+                "current_usd": cur_usd,
+                "current_pct": cur_pct,
+                "current_drift_pct": cur_drift,
+                "current_breached": cur_br,
+                "projected_usd": proj_usd,
+                "projected_pct": proj_pct,
+                "projected_drift_pct": proj_drift,
+                "projected_breached": proj_br,
+                "delta_usd": delta,
+            }
+        )
+
+    total_buys = round(sum(a["amount_usd"] for a in actions if a["action"] == "buy"), 2)
+    total_sells = round(sum(a["amount_usd"] for a in actions if a["action"] == "sell"), 2)
+    total_daf = round(sum(a["amount_usd"] for a in actions if a["action"] == "donate_daf"), 2)
+    total_est_tax = round(sum(a["est_tax_usd"] for a in actions), 2)
+    wash_count = sum(1 for a in actions if a["wash_sale_warning"])
+
+    return {
+        "mode": clean_mode,
+        "new_cash_usd": round(new_cash, 2),
+        "daf_gift_usd": round(daf_gift, 2),
+        "cash_withdraw_usd": round(withdraw, 2),
+        "min_trade_usd": round(eff_min_trade, 2),
+        "allocation_base_usd": round(alloc_base, 2),
+        "post_total_usd": post_total,
+        "zero_sell_cash_usd": zero_sell_cash_usd,
+        "before_breaches": before_breaches,
+        "after_breaches": after_breaches,
+        "excluded_auto_accounts": excluded_auto_accounts,
+        "excluded_legacy_value_usd": excluded_legacy_usd,
+        "bucket_projections": bucket_projections,
+        "summary": {
+            "total_buys_usd": total_buys,
+            "total_sells_usd": total_sells,
+            "total_daf_usd": total_daf,
+            "total_est_tax_usd": total_est_tax,
+            "wash_sale_count": wash_count,
+            "order_count": len(actions),
+            "notes": notes,
+        },
+        "actions": actions,
     }

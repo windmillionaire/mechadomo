@@ -375,6 +375,12 @@ export function wireHoldingsModals() {
       showToast(`Split weights currently sum to ${total.toFixed(1)}% — adjust to 100%.`, true);
       return;
     }
+    const rawEr = $("cls-expense-ratio")?.value?.trim() ?? "";
+    const parsedEr = rawEr === "" ? null : parseFloat(rawEr);
+    if (rawEr !== "" && (!Number.isFinite(parsedEr) || parsedEr < 0 || parsedEr > 10)) {
+      showToast("Expense ratio must be between 0% and 10%.", true);
+      return;
+    }
     try {
       await api("/api/classifications", {
         method: "PUT",
@@ -383,6 +389,7 @@ export function wireHoldingsModals() {
           display_name: $("cls-display-name").value.trim(),
           asset_kind: $("cls-asset-kind").value,
           sector: $("cls-sector").value.trim(),
+          expense_ratio_pct: parsedEr,
           splits,
         },
       });
@@ -826,6 +833,9 @@ export function openClassifyDialog(h) {
   $("cls-display-name").value = h.name || h.ticker || h.symbol_key;
   $("cls-asset-kind").value = h.asset_kind || "etf";
   $("cls-sector").value = h.sector || "";
+  if ($("cls-expense-ratio")) {
+    $("cls-expense-ratio").value = h.expense_ratio_pct != null ? String(h.expense_ratio_pct) : "";
+  }
   const container = $("cls-splits-rows");
   container.replaceChildren();
   const splits = h.splits && h.splits.length ? h.splits : [{ bucket_id: state.overview.leaf_allocations[0]?.id || "", weight_pct: 100 }];

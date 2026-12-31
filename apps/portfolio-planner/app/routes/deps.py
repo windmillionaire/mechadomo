@@ -247,5 +247,6 @@ def build_full_overview(
     overview["target_buckets"] = buckets
     overview["classifications"] = classifications
     overview["review_status"] = compute_review_status(policy, overview["accounts"], today=today)
+    overview["review_logs"] = db.list_review_logs(user_id, limit=20)
     overview["is_sample_portfolio"] = any(a.get("is_sample") for a in overview["accounts"])
     return overview
