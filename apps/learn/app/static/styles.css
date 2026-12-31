@@ -3189,21 +3189,13 @@
   }
 
   .share-sent-summary {
-    list-style: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
+    justify-content: flex-start;
+    gap: 0.45rem;
     min-block-size: max(40px, var(--target-size));
     padding: 0.45rem 0.75rem;
-    cursor: pointer;
     font-size: 0.84rem;
     font-weight: 600;
     color: var(--text);
-  }
-
-  .share-sent-summary::-webkit-details-marker {
-    display: none;
   }
 
   .share-sent-summary:focus-visible {
@@ -3212,25 +3204,13 @@
   }
 
   .share-sent-summary-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
+    flex: 1 1 auto;
     min-inline-size: 0;
   }
 
-  .share-sent-chevron {
+  .share-sent-summary > .tb-count {
+    margin-inline-start: auto;
     flex-shrink: 0;
-    color: var(--muted);
-  }
-
-  .share-sent-drawer[open] .share-sent-chevron {
-    rotate: 90deg;
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .share-sent-chevron {
-      transition: rotate var(--dur-fast) var(--ease-standard);
-    }
   }
 
   .share-sent-list {

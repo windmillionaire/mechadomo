@@ -193,6 +193,7 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     assert "renderMathNode" in js and "renderInlineMarkdown" in js
     assert 'id="shelf-add-form"' in html and "safeThumbnailUrl" in js
     assert 'id="share-sent-disclosure"' in html and "loadLessonSentShares" in js
+    assert "share-sent-chevron" not in html and "share-sent-chevron" not in css
     assert 'id="artifact-print-btn"' in html and 'id="lesson-print-btn"' in html
     assert "partitionLessonMedia" in js and "triggerArtifactPrint" in js
 
