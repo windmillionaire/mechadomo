@@ -174,6 +174,7 @@ class ScheduleItemCreateRequest(BaseModel):
     category: str = "sight"
     location_name: str = ""
     address: str = ""
+    local_address: str = ""
     lat: float | None = None
     lng: float | None = None
     notes: str = ""
@@ -199,6 +200,7 @@ class ScheduleItemUpdateRequest(BaseModel):
     category: str | None = None
     location_name: str | None = None
     address: str | None = None
+    local_address: str | None = None
     lat: float | None = None
     lng: float | None = None
     notes: str | None = None

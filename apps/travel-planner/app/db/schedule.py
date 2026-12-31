@@ -92,6 +92,7 @@ class ScheduleMixin(DatabaseBase):
         category: str = "sight",
         location_name: str = "",
         address: str = "",
+        local_address: str = "",
         lat: float | None = None,
         lng: float | None = None,
         notes: str = "",
@@ -116,12 +117,12 @@ class ScheduleMixin(DatabaseBase):
                 """
                 INSERT INTO schedule_items (
                     id, trip_id, leg_id, day_date, day_index, time_slot, start_time, end_time,
-                    title, category, location_name, address, lat, lng, notes,
+                    title, category, location_name, address, local_address, lat, lng, notes,
                     booking_status, booking_url, confirmation_code, estimated_cost, currency,
                     attachment_filename, source_artifact_id, source_option_id, position,
                     created_by_email, created_by_name, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item_id,
@@ -136,6 +137,7 @@ class ScheduleMixin(DatabaseBase):
                     (category or "sight").strip().lower(),
                     (location_name or "").strip(),
                     (address or "").strip(),
+                    (local_address or "").strip()[:260],
                     _safe_float_or_none(lat),
                     _safe_float_or_none(lng),
                     (notes or "").strip(),
@@ -175,6 +177,7 @@ class ScheduleMixin(DatabaseBase):
             "category",
             "location_name",
             "address",
+            "local_address",
             "lat",
             "lng",
             "notes",
@@ -206,6 +209,8 @@ class ScheduleMixin(DatabaseBase):
                     updates[k] = v
             elif k == "currency":
                 updates[k] = str(v).strip().upper()[:8] or "USD"
+            elif k == "local_address":
+                updates[k] = str(v).strip()[:260]
             else:
                 updates[k] = str(v).strip()
 

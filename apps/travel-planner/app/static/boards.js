@@ -1,7 +1,9 @@
 import {
   disableAutofill as sharedDisableAutofill,
   focusIfFinePointer,
+  sortRows,
   tbIcon,
+  wireSortableTable,
 } from "toolbox-ui";
 import { formatDateRange, formatMoney, formatPlainDate } from "./dates.js";
 import { destroyMap, googleMapsUrl, renderLeafletMap } from "./map_view.js";
@@ -417,6 +419,216 @@ export function countUnscheduledShortlistOptions(artifact, scheduleItems = []) {
   return remaining;
 }
 
+// ── TRAVEL-1: Consensus, Price/Duration Parsing & Matrix Comparison Helpers ──
+
+export const MATRIX_TEMPLATES = new Set([
+  "destination_comparison",
+  "route_options",
+  "flight_transit_matrix",
+  "stay_comparison",
+  "activity_food_shortlist",
+]);
+
+export function summarizeOptionVotes(approvals = []) {
+  const yes = [];
+  const maybe = [];
+  const no = [];
+  for (const ap of approvals || []) {
+    const v = ap?.vote === "maybe" || ap?.vote === "no" ? ap.vote : "yes";
+    const who = ap?.user_name || ap?.user_email || "";
+    if (v === "yes") yes.push(who);
+    else if (v === "maybe") maybe.push(who);
+    else no.push(who);
+  }
+  return {
+    yes,
+    maybe,
+    no,
+    yesCount: yes.length,
+    maybeCount: maybe.length,
+    noCount: no.length,
+    score: yes.length * 10 + maybe.length * 2 - no.length * 12,
+  };
+}
+
+export function parseDurationMinutes(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return null;
+  let total = 0;
+  let matched = false;
+  const hMatch = s.match(/(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?/);
+  if (hMatch) {
+    total += Math.round(Number(hMatch[1]) * 60);
+    matched = true;
+  }
+  const mMatch = s.match(/(\d+)\s*m(?:in(?:utes?|s)?)?\b/);
+  if (mMatch) {
+    total += Number(mMatch[1]);
+    matched = true;
+  }
+  if (!matched) {
+    const colon = s.match(/\b(\d{1,2}):(\d{2})\b/);
+    if (colon) {
+      total = Number(colon[1]) * 60 + Number(colon[2]);
+      matched = true;
+    }
+  }
+  return matched && Number.isFinite(total) ? total : null;
+}
+
+export function extractOptionPrice(opt, tpl = "") {
+  if (!opt || typeof opt !== "object") return null;
+  const toNum = (v) => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  if (tpl === "flight_transit_matrix") return toNum(opt.estimated_price);
+  if (tpl === "stay_comparison") return toNum(opt.nightly_rate) ?? toNum(opt.total_estimate);
+  if (tpl === "activity_food_shortlist") return toNum(opt.estimated_cost);
+  if (tpl === "destination_comparison") {
+    const raw = String(opt.estimated_budget_pp || "").trim();
+    const m = raw.match(/(\d[\d,]*(?:\.\d+)?)/);
+    if (m) {
+      const n = Number(m[1].replace(/,/g, ""));
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  }
+  return (
+    toNum(opt.estimated_price)
+    ?? toNum(opt.nightly_rate)
+    ?? toNum(opt.estimated_cost)
+    ?? toNum(opt.total_estimate)
+  );
+}
+
+export function extractOptionSecondaryMetric(opt, tpl = "") {
+  if (!opt || typeof opt !== "object") return null;
+  if (tpl === "flight_transit_matrix") return parseDurationMinutes(opt.duration);
+  if (tpl === "stay_comparison") {
+    const tot = Number(opt.total_estimate);
+    return Number.isFinite(tot) && opt.total_estimate !== null && opt.total_estimate !== "" ? tot : null;
+  }
+  if (tpl === "destination_comparison") {
+    return parseDurationMinutes(opt.estimated_flight_time);
+  }
+  if (tpl === "route_options") {
+    const days = Number(opt.total_days);
+    return Number.isFinite(days) && days > 0 ? days : null;
+  }
+  if (tpl === "activity_food_shortlist") {
+    return opt.reservation_needed ? 1 : 0;
+  }
+  return null;
+}
+
+export function findConsensusLeader(options = [], approvalsByOpt = new Map(), tpl = "") {
+  const getApprovals = (id) =>
+    approvalsByOpt instanceof Map ? (approvalsByOpt.get(id) || []) : (approvalsByOpt?.[id] || []);
+  const eligible = [];
+  for (let idx = 0; idx < (options || []).length; idx += 1) {
+    const opt = options[idx];
+    const summary = summarizeOptionVotes(getApprovals(opt.id));
+    if (summary.yesCount > 0 && summary.noCount === 0) {
+      eligible.push({ opt, summary, idx, price: extractOptionPrice(opt, tpl) });
+    }
+  }
+  if (!eligible.length) return null;
+  eligible.sort((a, b) => {
+    if (b.summary.score !== a.summary.score) return b.summary.score - a.summary.score;
+    if (b.summary.yesCount !== a.summary.yesCount) return b.summary.yesCount - a.summary.yesCount;
+    if (a.price !== null && b.price !== null && a.price !== b.price) return a.price - b.price;
+    return a.idx - b.idx;
+  });
+  return eligible[0].opt;
+}
+
+export function sortBoardOptions(
+  options = [],
+  { tpl = "", approvalsByOpt = new Map(), sortKey = "default", sortDir = "ascending" } = {},
+) {
+  const list = Array.from(options || []);
+  if (!sortKey || sortKey === "default" || list.length <= 1) return list;
+  const getApprovals = (id) =>
+    approvalsByOpt instanceof Map ? (approvalsByOpt.get(id) || []) : (approvalsByOpt?.[id] || []);
+
+  if (sortKey === "consensus") {
+    const sorted = sortRows(list, {
+      type: "number",
+      direction: sortDir,
+      getValue: (opt) => summarizeOptionVotes(getApprovals(opt.id)).score,
+    });
+    return sorted;
+  }
+  if (sortKey === "price") {
+    return sortRows(list, {
+      type: "number",
+      direction: sortDir,
+      getValue: (opt) => extractOptionPrice(opt, tpl),
+    });
+  }
+  if (sortKey === "metric") {
+    return sortRows(list, {
+      type: "number",
+      direction: sortDir,
+      getValue: (opt) => extractOptionSecondaryMetric(opt, tpl),
+    });
+  }
+  return list;
+}
+
+export function getMatrixColumnsForTemplate(tpl) {
+  if (tpl === "flight_transit_matrix") {
+    return [
+      { key: "primary", label: "Route & Carrier", sortable: false },
+      { key: "col2", label: "Times", sortable: false },
+      { key: "metric", label: "Duration", sortable: true, sortKey: "metric", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "price", label: "Est. Fare", sortable: true, sortKey: "price", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "consensus", label: "Votes", sortable: true, sortKey: "consensus", sortType: "number", defaultDir: "descending" },
+      { key: "actions", label: "Action", sortable: false },
+    ];
+  }
+  if (tpl === "stay_comparison") {
+    return [
+      { key: "primary", label: "Stay & Area", sortable: false },
+      { key: "col2", label: "Cancellation", sortable: false },
+      { key: "metric", label: "Total", sortable: true, sortKey: "metric", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "price", label: "Nightly", sortable: true, sortKey: "price", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "consensus", label: "Votes", sortable: true, sortKey: "consensus", sortType: "number", defaultDir: "descending" },
+      { key: "actions", label: "Action", sortable: false },
+    ];
+  }
+  if (tpl === "destination_comparison") {
+    return [
+      { key: "primary", label: "Destination", sortable: false },
+      { key: "col2", label: "Weather", sortable: false },
+      { key: "metric", label: "Flight Time", sortable: true, sortKey: "metric", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "price", label: "Budget / Days", sortable: true, sortKey: "price", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "consensus", label: "Votes", sortable: true, sortKey: "consensus", sortType: "number", defaultDir: "descending" },
+      { key: "actions", label: "Action", sortable: false },
+    ];
+  }
+  if (tpl === "route_options") {
+    return [
+      { key: "primary", label: "Route", sortable: false },
+      { key: "col2", label: "Stops & Nights", sortable: false },
+      { key: "metric", label: "Days", sortable: true, sortKey: "metric", sortType: "number", defaultDir: "ascending", numeric: true },
+      { key: "col4", label: "Pacing", sortable: false },
+      { key: "consensus", label: "Votes", sortable: true, sortKey: "consensus", sortType: "number", defaultDir: "descending" },
+      { key: "actions", label: "Action", sortable: false },
+    ];
+  }
+  return [
+    { key: "primary", label: "Place & Area", sortable: false },
+    { key: "col2", label: "Category / Time", sortable: false },
+    { key: "metric", label: "Booking", sortable: true, sortKey: "metric", sortType: "number", defaultDir: "ascending" },
+    { key: "price", label: "Est. Cost", sortable: true, sortKey: "price", sortType: "number", defaultDir: "ascending", numeric: true },
+    { key: "consensus", label: "Votes", sortable: true, sortKey: "consensus", sortType: "number", defaultDir: "descending" },
+    { key: "actions", label: "Action", sortable: false },
+  ];
+}
+
 export function renderStageBoard(container, state, callbacks) {
   destroyMap();
   container.replaceChildren();
@@ -432,6 +644,10 @@ export function renderStageBoard(container, state, callbacks) {
     days = [],
     activeArtifactId = "",
     viewMode = "list",
+    boardSort = "default",
+    boardSortDir = "descending",
+    boardHideNo = false,
+    boardExpandedOptId = "",
     checklistHideChecked = false,
   } = state;
   const isAdmin = user?.role === "admin";
@@ -642,6 +858,10 @@ export function renderStageBoard(container, state, callbacks) {
     scheduleItems,
     days,
     viewMode,
+    boardSort,
+    boardSortDir,
+    boardHideNo,
+    boardExpandedOptId,
     checklistHideChecked,
     callbacks,
   });
@@ -658,16 +878,66 @@ export function renderStageBoard(container, state, callbacks) {
  *   scheduleItems?: any[],
  *   days?: any[],
  *   viewMode: any,
+ *   boardSort?: string,
+ *   boardSortDir?: string,
+ *   boardHideNo?: boolean,
+ *   boardExpandedOptId?: string,
  *   checklistHideChecked?: boolean,
  *   callbacks: any,
  * }} opts
  */
-export function renderArtifactDetail(container, artifact, { user, decisions, scheduleItems = [], days = [], viewMode, checklistHideChecked = false, callbacks }) {
+export function renderArtifactDetail(
+  container,
+  artifact,
+  {
+    user,
+    decisions,
+    scheduleItems = [],
+    days = [],
+    viewMode = "list",
+    boardSort = "default",
+    boardSortDir = "descending",
+    boardHideNo = false,
+    boardExpandedOptId = "",
+    checklistHideChecked = false,
+    callbacks,
+  },
+) {
   const isAdmin = user?.role === "admin";
   const tpl = artifact.template_type;
   const data = artifact.data || {};
   const canDeleteArt = isAdmin || artifact.created_by_email === user?.email;
   const hasMap = ["destination_comparison", "route_options", "stay_comparison", "activity_food_shortlist", "day_plan_proposal"].includes(tpl);
+  const hasMatrix = MATRIX_TEMPLATES.has(tpl);
+  const effectiveViewMode =
+    viewMode === "map" && hasMap
+      ? "map"
+      : (viewMode === "matrix" && hasMatrix ? "matrix" : "list");
+
+  let viewSwitcher = null;
+  if (hasMatrix || hasMap) {
+    viewSwitcher = el("div", { className: "tb-segmented board-view-segmented", role: "group", "aria-label": "Board layout" },
+      el("button", {
+        type: "button",
+        "aria-pressed": String(effectiveViewMode === "list"),
+        onClick: () => callbacks.toggleViewMode("list"),
+      }, el("span", { textContent: "Cards" })),
+      hasMatrix
+        ? el("button", {
+            type: "button",
+            "aria-pressed": String(effectiveViewMode === "matrix"),
+            onClick: () => callbacks.toggleViewMode("matrix"),
+          }, el("span", { textContent: "Matrix" }))
+        : null,
+      hasMap
+        ? el("button", {
+            type: "button",
+            "aria-pressed": String(effectiveViewMode === "map"),
+            onClick: () => callbacks.toggleViewMode("map"),
+          }, el("span", { textContent: "Map" }))
+        : null,
+    );
+  }
 
   // Board toolbar
   const toolbar = el("section", { className: "stage-header-card" },
@@ -676,13 +946,7 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
       el("div", { className: "muted-small", textContent: artifact.summary || `${tpl.replaceAll("_", " ")} · v${artifact.version}` }),
     ),
     el("div", { className: "stage-header-actions" },
-      hasMap
-        ? el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            onClick: () => callbacks.toggleViewMode(viewMode === "map" ? "list" : "map"),
-          }, tbIcon(viewMode === "map" ? "grid" : "pin", "sm"), el("span", { textContent: viewMode === "map" ? "Cards" : "Map" }))
-        : null,
+      viewSwitcher,
       el("button", {
         type: "button",
         className: "btn btn-ai btn-sm",
@@ -720,7 +984,7 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
   container.append(toolbar);
 
   // Map view if toggled
-  if (hasMap && viewMode === "map") {
+  if (hasMap && effectiveViewMode === "map") {
     const mapPanel = el("div", { className: "map-panel" });
     container.append(mapPanel);
     const { points, polylines } = buildMapPointsForArtifact(artifact);
@@ -989,215 +1253,753 @@ export function renderArtifactDetail(container, artifact, { user, decisions, sch
       );
     }
 
-    const grid = el("div", { className: "options-grid" });
-    for (const opt of activeOptions) {
-      const approvers = approvalsByOpt.get(opt.id) || [];
-      const cmts = commentsByOpt.get(opt.id) || [];
-      const isDecided = decidedOptionIds.has(opt.id);
+    const leaderOpt = findConsensusLeader(activeOptions, approvalsByOpt, tpl);
+    const leaderVotes = leaderOpt ? summarizeOptionVotes(approvalsByOpt.get(leaderOpt.id) || []) : null;
+    const noVetoCount = activeOptions.filter(
+      (o) => summarizeOptionVotes(approvalsByOpt.get(o.id) || []).noCount > 0,
+    ).length;
 
-      const card = el("article", { className: `option-card ${isDecided ? "decided" : ""}` });
-      const titleText = opt.name || opt.title || opt.route_label || opt.id;
+    const sortedActive = sortBoardOptions(activeOptions, {
+      tpl,
+      approvalsByOpt,
+      sortKey: boardSort,
+      sortDir: boardSortDir,
+    });
+    const visibleOptions = boardHideNo
+      ? sortedActive.filter((o) => summarizeOptionVotes(approvalsByOpt.get(o.id) || []).noCount === 0)
+      : sortedActive;
 
-      let priceLabel = "";
-      if (opt.estimated_budget_pp) priceLabel = opt.estimated_budget_pp;
-      else if (opt.nightly_rate) priceLabel = `${formatMoney(opt.nightly_rate, opt.currency)}/nt`;
-      else if (opt.estimated_price) priceLabel = formatMoney(opt.estimated_price, opt.currency);
-      else if (opt.estimated_cost) priceLabel = formatMoney(opt.estimated_cost, opt.currency);
+    let matrixSortSelect = null;
+    let matrixController = null;
+    let reorderMatrixRows = null;
 
-      card.append(
-        el("div", { className: "option-head" },
-          el("div", {},
-            el("h3", { textContent: titleText }),
-            opt.country || opt.neighborhood || opt.carrier || opt.direction_or_leg
-              ? el("div", { className: "muted-small", textContent: [opt.direction_or_leg, opt.carrier, opt.stay_type, opt.neighborhood, opt.country].filter(Boolean).join(" · ") })
-              : null,
-          ),
-          priceLabel ? el("span", { className: `price-tag ${priceLabel.length > 18 ? "long" : ""}`, textContent: priceLabel }) : null,
-        ),
+    if (activeOptions.length >= 2) {
+      const sortOptionDefs = [
+        { value: "default", label: "Sort: Board Order" },
+        { value: "consensus", label: "Sort: Group Consensus" },
+      ];
+      if (tpl === "route_options") {
+        sortOptionDefs.push({ value: "metric", label: "Sort: Shortest Route" });
+      } else {
+        sortOptionDefs.push({ value: "price", label: "Sort: Lowest Price" });
+        const metricSortLabels = {
+          flight_transit_matrix: "Sort: Shortest Duration",
+          stay_comparison: "Sort: Lowest Total",
+          destination_comparison: "Sort: Shortest Flight",
+          activity_food_shortlist: "Sort: Reservation",
+        };
+        if (metricSortLabels[tpl]) {
+          sortOptionDefs.push({ value: "metric", label: metricSortLabels[tpl] });
+        }
+      }
+      matrixSortSelect = el("select", {
+        className: "select-sm board-sort-select",
+        "aria-label": "Sort board options",
+        onChange: (ev) => {
+          const val = ev.target.value;
+          const nextDir = val === "consensus" ? "descending" : "ascending";
+          if (effectiveViewMode === "matrix" && matrixController && val !== "default") {
+            matrixController.sortBy(val, nextDir);
+          } else if (effectiveViewMode === "matrix" && reorderMatrixRows && val === "default") {
+            callbacks.setBoardSort?.("default", "ascending", { rerender: false });
+            reorderMatrixRows("default", "ascending", { resetHeaders: true });
+          } else {
+            callbacks.setBoardSort?.(val, nextDir);
+          }
+        },
+      },
+        ...sortOptionDefs.map((optDef) => el("option", { value: optDef.value, textContent: optDef.label })),
+      );
+      matrixSortSelect.value = sortOptionDefs.some((o) => o.value === boardSort)
+        ? boardSort
+        : "default";
+
+      const hideNoChip = el("button", {
+        type: "button",
+        className: "tb-chip board-hide-no-chip",
+        "aria-pressed": String(Boolean(boardHideNo)),
+        onClick: () => callbacks.toggleBoardHideNo?.(),
+      },
+        el("span", { className: "badge-dot", "aria-hidden": "true" }),
+        el("span", { className: "num", textContent: `Hide "No" (${noVetoCount})` }),
       );
 
-      if (opt.tagline || opt.summary || opt.why_go) {
-        card.append(el("div", { className: "muted-small", textContent: opt.tagline || opt.summary || opt.why_go }));
-      }
+      const leaderTitle = leaderOpt ? (leaderOpt.name || leaderOpt.title || leaderOpt.route_label || leaderOpt.id) : "";
+      const leaderBadge = leaderOpt && leaderVotes
+        ? el("span", { className: "tb-badge pill-accent num board-leader-badge" },
+            el("span", { className: "badge-dot", "aria-hidden": "true" }),
+            el("span", { textContent: `Leader: ${leaderTitle} (${leaderVotes.yesCount} Yes)` }),
+          )
+        : null;
 
-      // Template-specific rich details
-      const chips = el("div", { className: "meta-row" });
-      if (isDecided) chips.append(el("span", { className: "tag-chip ok" }, tbIcon("check", "sm"), el("span", { textContent: "Selected Decision" })));
-      if (opt.suggested_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.suggested_days} Days` }));
-      if (opt.total_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.total_days} Days` }));
-      if (opt.pacing) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.pacing) }));
-      if (opt.weather_summary) chips.append(el("span", { className: "tag-chip", textContent: `Weather: ${opt.weather_summary}` }));
-      if (opt.estimated_flight_time) chips.append(el("span", { className: "tag-chip", textContent: `Flight: ${opt.estimated_flight_time}` }));
-      if (opt.mode) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.mode) }));
-      if (opt.depart_time || opt.arrive_time) {
-        chips.append(el("span", { className: "tag-chip num", textContent: `${opt.depart_time || ""} → ${opt.arrive_time || ""}`.trim() }));
-      }
-      if (opt.duration) chips.append(el("span", { className: "tag-chip num", textContent: opt.duration }));
-      if (opt.stops) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.stops) }));
-      if (opt.total_estimate) chips.append(el("span", { className: "tag-chip num", textContent: `Total ~${formatMoney(opt.total_estimate, opt.currency)}` }));
-      if (opt.cancellation_policy) chips.append(el("span", { className: "tag-chip", textContent: opt.cancellation_policy }));
-      if (opt.category) chips.append(el("span", { className: "tag-chip", textContent: formatCategoryLabel(opt.category) }));
-      if (opt.best_time && opt.best_time !== "anytime") chips.append(el("span", { className: "tag-chip", textContent: `Best: ${formatTimeSlotLabel(opt.best_time)}` }));
-      if (opt.reservation_needed) chips.append(el("span", { className: "tag-chip warm", textContent: "Reservation Recommended" }));
-      for (const bf of (opt.best_for || []).slice(0, 4)) {
-        chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(bf) }));
-      }
-      if (chips.childElementCount) card.append(chips);
+      container.append(
+        el("div", { className: "board-compare-toolbar" },
+          el("div", { className: "board-compare-toolbar-group" },
+            matrixSortSelect,
+            hideNoChip,
+          ),
+          leaderBadge ? el("div", { className: "board-compare-toolbar-group" }, leaderBadge) : null,
+        ),
+      );
+    }
 
-      // Multi-leg route breakdown
-      if (tpl === "route_options" && (opt.legs || []).length) {
-        const ul = el("ul", { className: "route-legs-list" });
-        for (const leg of opt.legs) {
-          ul.append(
-            el("li", { className: "route-leg-row" },
-              el("strong", { textContent: `${leg.name} (${leg.nights}n)` }),
-              leg.transit_from_prev ? el("span", { className: "muted-small", textContent: ` · ${leg.transit_from_prev}` }) : null,
-              leg.highlights?.length ? el("div", { className: "muted-small", textContent: leg.highlights.join(" · ") }) : null,
+    if (boardHideNo && activeOptions.length > 0 && !visibleOptions.length) {
+      container.append(
+        el("section", { className: "option-card" },
+          el("div", { className: "option-head", style: "align-items:center" },
+            el("div", {},
+              el("strong", { textContent: "All options have a \"No\" vote" }),
+              el("div", { className: "muted-small", textContent: `${activeOptions.length} hidden by the Hide "No" filter.` }),
+            ),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              textContent: "Show all options",
+              onClick: () => callbacks.toggleBoardHideNo?.(),
+            }),
+          ),
+        ),
+      );
+    } else if (effectiveViewMode === "matrix" && visibleOptions.length) {
+      const cols = getMatrixColumnsForTemplate(tpl);
+      const tableId = `board-matrix-${artifact.id}`;
+      const captionId = `board-matrix-caption-${artifact.id}`;
+
+      const buildOptionDetailCellContent = (opt, titleText, cmts) => {
+        const pros = opt.pros || opt.highlights || [];
+        const cons = opt.cons || opt.tradeoffs || [];
+        const placeAddress = opt.address || [opt.neighborhood, opt.country].filter(Boolean).join(", ");
+        const hasOptionPlace = Boolean(
+          placeAddress || (typeof opt.lat === "number" && typeof opt.lng === "number"),
+        );
+        const gurl = hasOptionPlace
+          ? googleMapsUrl({ name: titleText, address: placeAddress, lat: opt.lat, lng: opt.lng })
+          : "";
+
+        const askSlot = el("div", { className: "quick-ask-slot" });
+        const toggleOptionAsk = () => {
+          if (askSlot.childElementCount) {
+            askSlot.replaceChildren();
+            return;
+          }
+          askSlot.replaceChildren(
+            renderQuickAskBox({
+              placeholder: "Ask about this option…",
+              presets: [
+                {
+                  label: "Deep-dive details",
+                  prompt: `Give a concise practical deep-dive on "${titleText}" from our "${artifact.title}" board (logistics, hidden tradeoffs, best time/neighborhood, and whether it fits our constraints).`,
+                },
+                {
+                  label: "Swap for alternative",
+                  prompt: `In "${artifact.title}" (artifacts/${artifact.slug}/data.json), replace "${titleText}" (id: "${opt.id}") with a better-fitting alternative while keeping all other options and their IDs unchanged.`,
+                },
+              ],
+              onCancel: () => askSlot.replaceChildren(),
+              onAsk: (q) => callbacks.sendQuickPrompt(
+                `Regarding "${titleText}" (option id "${opt.id}" on board "${artifact.title}", artifacts/${artifact.slug}/data.json): ${q}`,
+                { artifact },
+              ),
+            }),
+          );
+        };
+
+        const detailGrid = el("div", { className: "matrix-detail-grid" });
+        if (pros.length) {
+          detailGrid.append(
+            el("div", {},
+              el("div", { className: "pros-title", textContent: "Highlights" }),
+              el("ul", { className: "matrix-detail-list" }, ...pros.map((p) => el("li", { textContent: p }))),
             ),
           );
         }
-        card.append(ul);
-      }
-
-      // Pros/Cons or Highlights/Tradeoffs
-      const pros = opt.pros || opt.highlights || [];
-      const cons = opt.cons || opt.tradeoffs || [];
-      if (pros.length || cons.length) {
-        card.append(
-          el("div", { className: "pros-cons" },
-            el("div", {},
-              el("div", { className: "pros-title", textContent: "Highlights" }),
-              el("ul", {}, ...pros.map((p) => el("li", { textContent: p }))),
-            ),
+        if (cons.length) {
+          detailGrid.append(
             el("div", {},
               el("div", { className: "cons-title", textContent: "Tradeoffs" }),
-              el("ul", {}, ...cons.map((c) => el("li", { textContent: c }))),
+              el("ul", { className: "matrix-detail-list" }, ...cons.map((c) => el("li", { textContent: c }))),
             ),
-          ),
-        );
-      }
-
-      if (opt.address) {
-        card.append(makeCopyAddressButton({ value: opt.address, label: "address", callbacks }));
-      }
-      if (opt.notes || opt.tips) {
-        card.append(el("div", { className: "muted-small", textContent: [opt.notes, opt.tips].filter(Boolean).join(" · ") }));
-      }
-
-      // Links row (default to Google Maps place view rather than directions from home)
-      const placeAddress = opt.address || [opt.neighborhood, opt.country].filter(Boolean).join(", ");
-      const hasOptionPlace = Boolean(
-        placeAddress || (typeof opt.lat === "number" && typeof opt.lng === "number"),
-      );
-      const gurl = hasOptionPlace
-        ? googleMapsUrl({ name: titleText, address: placeAddress, lat: opt.lat, lng: opt.lng })
-        : "";
-      const linksRow = el("div", { className: "meta-row" });
-      if (tpl !== "flight_transit_matrix" && tpl !== "route_options" && gurl) {
-        linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
-      }
-      if (opt.booking_url) {
-        linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Check / Book" }), makeUiIcon("arrow-up-right")));
-      }
-      for (const lk of opt.links || []) {
-        linksRow.append(el("a", { className: "tag-chip", href: lk.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: lk.label }), makeUiIcon("arrow-up-right")));
-      }
-      if (linksRow.childElementCount) card.append(linksRow);
-
-      // Footer: 3-Way Votes + Ask AI + Decision Lock / Schedule Promote + Comments
-      const askSlot = el("div", { className: "quick-ask-slot" });
-      const toggleOptionAsk = () => {
-        if (askSlot.childElementCount) {
-          askSlot.replaceChildren();
-          return;
+          );
         }
-        askSlot.replaceChildren(
-          renderQuickAskBox({
-            placeholder: "Ask about this option…",
-            presets: [
-              {
-                label: "Deep-dive details",
-                prompt: `Give a concise practical deep-dive on "${titleText}" from our "${artifact.title}" board (logistics, hidden tradeoffs, best time/neighborhood, and whether it fits our constraints).`,
-              },
-              {
-                label: "Swap for alternative",
-                prompt: `In "${artifact.title}" (artifacts/${artifact.slug}/data.json), replace "${titleText}" (id: "${opt.id}") with a better-fitting alternative while keeping all other options and their IDs unchanged.`,
-              },
-            ],
-            onCancel: () => askSlot.replaceChildren(),
-            onAsk: (q) => callbacks.sendQuickPrompt(
-              `Regarding "${titleText}" (option id "${opt.id}" on board "${artifact.title}", artifacts/${artifact.slug}/data.json): ${q}`,
-              { artifact },
-            ),
+
+        const extraCol = el("div", { className: "matrix-detail-meta" });
+        if (opt.tagline || opt.summary || opt.why_go || opt.notes || opt.tips) {
+          extraCol.append(
+            el("div", {
+              className: "muted-small",
+              textContent: [opt.tagline || opt.summary || opt.why_go, opt.notes, opt.tips].filter(Boolean).join(" · "),
+            }),
+          );
+        }
+        if (tpl === "route_options" && (opt.legs || []).length) {
+          const ul = el("ul", { className: "route-legs-list" });
+          for (const leg of opt.legs) {
+            ul.append(
+              el("li", { className: "route-leg-row" },
+                el("strong", { textContent: `${leg.name} (${leg.nights}n)` }),
+                leg.transit_from_prev ? el("span", { className: "muted-small", textContent: ` · ${leg.transit_from_prev}` }) : null,
+              ),
+            );
+          }
+          extraCol.append(ul);
+        }
+        if (opt.address) {
+          extraCol.append(makeCopyAddressButton({ value: opt.address, label: "address", callbacks }));
+        }
+        const linksRow = el("div", { className: "meta-row" });
+        if (tpl !== "flight_transit_matrix" && tpl !== "route_options" && gurl) {
+          linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
+        }
+        if (opt.booking_url) {
+          linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Check / Book" }), makeUiIcon("arrow-up-right")));
+        }
+        for (const lk of opt.links || []) {
+          linksRow.append(el("a", { className: "tag-chip", href: lk.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: lk.label }), makeUiIcon("arrow-up-right")));
+        }
+        if (linksRow.childElementCount) extraCol.append(linksRow);
+
+        const rowMgmt = el("div", { className: "option-actions" },
+          el("button", {
+            type: "button",
+            className: "btn btn-ai btn-sm",
+            title: `Ask AI about ${titleText}`,
+            onClick: toggleOptionAsk,
+          }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            title: `Edit ${titleText}`,
+            onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
+          }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
+          el("button", {
+            type: "button",
+            className: "btn btn-danger-ghost btn-sm",
+            title: `Remove ${titleText}`,
+            textContent: "Remove",
+            onClick: () => callbacks.deleteBoardOption(artifact, opt),
+          }),
+        );
+        extraCol.append(rowMgmt, askSlot);
+        detailGrid.append(extraCol);
+
+        return el("div", { className: "matrix-detail-body" },
+          detailGrid,
+          renderCommentsBlock({
+            comments: cmts,
+            currentUser: user,
+            placeholder: "Comment on this option...",
+            onSubmit: (txt) => callbacks.addComment(artifact.id, opt.id, txt),
+            onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
           }),
         );
       };
 
-      const actions = el("div", { className: "option-actions" },
-        renderVoteControls({
-          approvals: approvers,
-          currentUser: user,
-          onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
+      const renderMatrixCells = (opt) => {
+        if (tpl === "flight_transit_matrix") {
+          const timeText = opt.depart_time || opt.arrive_time
+            ? `${opt.depart_time || ""} → ${opt.arrive_time || ""}`.trim()
+            : "—";
+          return {
+            sub: [opt.direction_or_leg, opt.carrier, opt.mode ? formatBadgeTitleCase(opt.mode) : ""].filter(Boolean).join(" · "),
+            col2Main: timeText,
+            col2Sub: opt.notes || "",
+            col2Num: true,
+            col3Main: opt.duration || "—",
+            col3Sub: opt.stops ? formatBadgeTitleCase(opt.stops) : "",
+            col3Val: extractOptionSecondaryMetric(opt, tpl),
+            col4Main: opt.estimated_price !== null && opt.estimated_price !== undefined ? formatMoney(opt.estimated_price, opt.currency) : "—",
+            col4Sub: opt.currency || "",
+            col4Val: extractOptionPrice(opt, tpl),
+          };
+        }
+        if (tpl === "stay_comparison") {
+          return {
+            sub: [opt.neighborhood, opt.stay_type].filter(Boolean).join(" · "),
+            col2Main: opt.cancellation_policy || "—",
+            col2Sub: opt.address || "",
+            col2Num: false,
+            col3Main: opt.total_estimate !== null && opt.total_estimate !== undefined ? formatMoney(opt.total_estimate, opt.currency) : "—",
+            col3Sub: opt.total_estimate ? "Est. total" : "",
+            col3Val: extractOptionSecondaryMetric(opt, tpl),
+            col4Main: opt.nightly_rate !== null && opt.nightly_rate !== undefined ? `${formatMoney(opt.nightly_rate, opt.currency)}/nt` : "—",
+            col4Sub: opt.notes || "",
+            col4Val: extractOptionPrice(opt, tpl),
+          };
+        }
+        if (tpl === "destination_comparison") {
+          return {
+            sub: [opt.country, opt.tagline].filter(Boolean).join(" · "),
+            col2Main: opt.weather_summary || "—",
+            col2Sub: (opt.best_for || []).slice(0, 3).join(" · "),
+            col2Num: false,
+            col3Main: opt.estimated_flight_time || "—",
+            col3Sub: "",
+            col3Val: extractOptionSecondaryMetric(opt, tpl),
+            col4Main: opt.estimated_budget_pp || "—",
+            col4Sub: opt.suggested_days ? `${opt.suggested_days} days` : "",
+            col4Val: extractOptionPrice(opt, tpl),
+          };
+        }
+        if (tpl === "route_options") {
+          const legsLine = (opt.legs || []).map((l) => `${l.name} (${l.nights}n)`).join(" → ") || "—";
+          return {
+            sub: opt.summary || "",
+            col2Main: legsLine,
+            col2Sub: "",
+            col2Num: false,
+            col3Main: opt.total_days ? `${opt.total_days}d` : "—",
+            col3Sub: `${(opt.legs || []).length} stop${(opt.legs || []).length === 1 ? "" : "s"}`,
+            col3Val: extractOptionSecondaryMetric(opt, tpl),
+            col4Main: opt.pacing ? formatBadgeTitleCase(opt.pacing) : "—",
+            col4Sub: "",
+            col4Val: null,
+          };
+        }
+        return {
+          sub: opt.neighborhood || "",
+          col2Main: formatCategoryLabel(opt.category || "sight"),
+          col2Sub: [
+            opt.best_time && opt.best_time !== "anytime" ? formatTimeSlotLabel(opt.best_time) : "",
+            opt.duration_hours ? `${opt.duration_hours}h` : "",
+          ].filter(Boolean).join(" · "),
+          col2Num: false,
+          col3Main: opt.reservation_needed ? "Reserve" : "Flexible",
+          col3Sub: opt.tips || "",
+          col3Val: extractOptionSecondaryMetric(opt, tpl),
+          col4Main: opt.estimated_cost !== null && opt.estimated_cost !== undefined ? formatMoney(opt.estimated_cost, opt.currency) : "—",
+          col4Sub: opt.why_go || "",
+          col4Val: extractOptionPrice(opt, tpl),
+        };
+      };
+
+      const wrap = el("div", {
+        className: "tb-table-wrapper stackable board-matrix-wrap",
+        tabindex: "0",
+        role: "region",
+        "aria-labelledby": captionId,
+      });
+      const table = el("table", { id: tableId, className: "board-matrix-table" });
+      table.append(
+        el("caption", {
+          id: captionId,
+          textContent: `${visibleOptions.length} of ${activeOptions.length} option${activeOptions.length === 1 ? "" : "s"} · Expand any row for tradeoffs and comments`,
         }),
-        el("button", {
-          type: "button",
-          className: "btn btn-ai btn-sm",
-          title: `Ask AI about ${titleText}`,
-          onClick: toggleOptionAsk,
-        }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
-        el("button", {
-          type: "button",
-          className: "btn btn-sm",
-          title: `Edit ${titleText}`,
-          "aria-label": `Edit ${titleText}`,
-          onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
-        }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
-        el("button", {
-          type: "button",
-          className: "btn-icon btn-icon-danger",
-          title: `Remove ${titleText}`,
-          "aria-label": `Remove ${titleText}`,
-          onClick: () => callbacks.deleteBoardOption(artifact, opt),
-        }, makeUiIcon("close")),
       );
 
-      if (isAdmin && ["destination_comparison", "route_options", "flight_transit_matrix", "stay_comparison"].includes(tpl)) {
-        actions.append(
-          el("button", {
-            type: "button",
-            className: "btn btn-primary btn-sm",
-            textContent: isDecided ? "Update Decision" : "Save as Decision",
-            onClick: () => callbacks.openDecisionDialog({ stage: artifact.stage, artifact, option: opt }),
-          }),
-        );
+      const headTr = el("tr");
+      for (const col of cols) {
+        if (col.sortable) {
+          const thAttrs = {
+            scope: "col",
+            className: col.numeric ? "num" : "",
+            "data-sort-key": col.sortKey,
+            "data-sort-type": col.sortType,
+            "data-sort-default": col.defaultDir || "ascending",
+          };
+          if (boardSort === col.sortKey) {
+            thAttrs["aria-sort"] = boardSortDir === "ascending" ? "ascending" : "descending";
+          }
+          headTr.append(
+            el("th", thAttrs,
+              el("button", {
+                type: "button",
+                className: "tb-sort-btn",
+                commandfor: tableId,
+                command: "--sort",
+                "data-sort-key": col.sortKey,
+              }, el("span", { textContent: col.label })),
+            ),
+          );
+        } else {
+          headTr.append(el("th", { scope: "col", textContent: col.label }));
+        }
       }
-      if (tpl === "activity_food_shortlist") {
-        actions.append(
-          el("button", {
-            type: "button",
-            className: "btn btn-primary btn-sm",
-            textContent: "+ Schedule / Book",
-            onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
-          }),
+      table.append(el("thead", {}, headTr));
+
+      const tbody = el("tbody");
+      /** @type {Map<string, { optRow: HTMLTableRowElement, detailRow: HTMLTableRowElement | null }>} */
+      const rowPairsById = new Map();
+
+      for (const opt of visibleOptions) {
+        const approvers = approvalsByOpt.get(opt.id) || [];
+        const voteSum = summarizeOptionVotes(approvers);
+        const cmts = commentsByOpt.get(opt.id) || [];
+        const isDecided = decidedOptionIds.has(opt.id);
+        const isLeader = Boolean(leaderOpt && leaderOpt.id === opt.id);
+        const isVetoed = voteSum.noCount > 0;
+        const isExpanded = boardExpandedOptId === opt.id;
+        const titleText = opt.name || opt.title || opt.route_label || opt.id;
+        const cells = renderMatrixCells(opt);
+
+        const rowTr = el("tr", {
+          className: `matrix-opt-row${isLeader ? " is-leader" : ""}${isVetoed ? " is-vetoed" : ""}${isDecided ? " is-decided" : ""}`,
+          "data-opt-id": opt.id,
+        });
+
+        const titleRow = el("div", { className: "matrix-title-row" },
+          el("span", { className: "matrix-opt-title", textContent: titleText }),
+          isLeader
+            ? el("span", { className: "tb-badge pill-accent" },
+                el("span", { className: "badge-dot", "aria-hidden": "true" }),
+                el("span", { textContent: "Top" }),
+              )
+            : null,
+          isDecided
+            ? el("span", { className: "tb-badge pill-ok" }, tbIcon("check", "sm"), el("span", { textContent: "Saved" }))
+            : null,
         );
+
+        rowTr.append(
+          el("th", { scope: "row" },
+            el("div", { className: "matrix-primary-cell" },
+              titleRow,
+              cells.sub ? el("span", { className: "matrix-cell-sub", textContent: cells.sub }) : null,
+            ),
+          ),
+          el("td", { "data-label": cols[1].label },
+            el("div", { className: `matrix-cell-main${cells.col2Num ? " num" : ""}`, textContent: cells.col2Main }),
+            cells.col2Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col2Sub }) : null,
+          ),
+          el("td", {
+            "data-label": cols[2].label,
+            className: cols[2].numeric ? "num" : "",
+            "data-sort-value": cells.col3Val !== null && cells.col3Val !== undefined ? String(cells.col3Val) : "",
+          },
+            el("div", { className: `matrix-cell-main${cols[2].numeric ? " num" : ""}`, textContent: cells.col3Main }),
+            cells.col3Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col3Sub }) : null,
+          ),
+          el("td", {
+            "data-label": cols[3].label,
+            className: cols[3].numeric ? "num" : "",
+            "data-sort-value": cells.col4Val !== null && cells.col4Val !== undefined ? String(cells.col4Val) : "",
+          },
+            el("div", { className: `matrix-cell-main matrix-price-val${cols[3].numeric ? " num" : ""}`, textContent: cells.col4Main }),
+            cells.col4Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col4Sub }) : null,
+          ),
+          el("td", {
+            "data-label": cols[4].label,
+            "data-sort-value": String(voteSum.score),
+          },
+            el("div", { className: "matrix-votes-cell" },
+              renderVoteControls({
+                approvals: approvers,
+                currentUser: user,
+                compact: true,
+                onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
+              }),
+              renderVoteSummary(approvers, { emptyText: "No votes" }),
+            ),
+          ),
+        );
+
+        const primaryActionBtn = tpl === "activity_food_shortlist"
+          ? el("button", {
+              type: "button",
+              className: `btn btn-sm ${isLeader ? "btn-primary" : ""}`.trim(),
+              textContent: "+ Schedule",
+              onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
+            })
+          : (isAdmin
+              ? el("button", {
+                  type: "button",
+                  className: `btn btn-sm ${isLeader || isDecided ? "btn-primary" : ""}`.trim(),
+                  textContent: isDecided ? "Update" : "Save",
+                  onClick: () => callbacks.openDecisionDialog({ stage: artifact.stage, artifact, option: opt }),
+                })
+              : null);
+
+        const expandBtn = el("button", {
+          type: "button",
+          className: "btn-icon matrix-expand-btn",
+          "aria-expanded": String(isExpanded),
+          "aria-label": `${isExpanded ? "Hide" : "Show"} details for ${titleText}`,
+          title: isExpanded ? "Hide details" : "Show tradeoffs & comments",
+          onClick: () => callbacks.toggleBoardExpandedOption?.(opt.id),
+        }, tbIcon("chevron-right", "sm"));
+
+        rowTr.append(
+          el("td", { className: "matrix-actions-cell", "data-label": "" },
+            el("div", { className: "matrix-row-actions" },
+              expandBtn,
+              primaryActionBtn,
+            ),
+          ),
+        );
+
+        tbody.append(rowTr);
+
+        let detailTr = null;
+        if (isExpanded) {
+          detailTr = el("tr", { className: "matrix-detail-row", "data-detail-for": opt.id },
+            el("td", { colSpan: String(cols.length), className: "matrix-detail-cell" },
+              buildOptionDetailCellContent(opt, titleText, cmts),
+            ),
+          );
+          tbody.append(detailTr);
+        }
+        rowPairsById.set(opt.id, { optRow: rowTr, detailRow: detailTr });
       }
 
-      const footer = el("div", { className: "option-footer" },
-        actions,
-        askSlot,
-        renderVoteSummary(approvers),
-        renderCommentsBlock({
-          comments: cmts,
-          currentUser: user,
-          placeholder: "Comment on this option...",
-          onSubmit: (txt) => callbacks.addComment(artifact.id, opt.id, txt),
-          onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
-        }),
-      );
-      card.append(footer);
-      grid.append(card);
+      table.append(tbody);
+      wrap.append(table);
+      container.append(wrap);
+
+      reorderMatrixRows = (nextKey, nextDir, { resetHeaders = false } = {}) => {
+        if (resetHeaders) {
+          for (const th of table.tHead.querySelectorAll("th[aria-sort]")) {
+            th.setAttribute("aria-sort", "none");
+          }
+        }
+        const baseVisible = boardHideNo
+          ? activeOptions.filter((o) => summarizeOptionVotes(approvalsByOpt.get(o.id) || []).noCount === 0)
+          : activeOptions;
+        const ordered = sortBoardOptions(baseVisible, {
+          tpl,
+          approvalsByOpt,
+          sortKey: nextKey,
+          sortDir: nextDir,
+        });
+        const moveFn = /** @type {((node: Node, before: Node | null) => void) | undefined} */ (
+          /** @type {any} */ (tbody).moveBefore
+        );
+        for (const opt of ordered) {
+          const pair = rowPairsById.get(opt.id);
+          if (!pair) continue;
+          if (typeof moveFn === "function") {
+            moveFn.call(tbody, pair.optRow, null);
+            if (pair.detailRow) moveFn.call(tbody, pair.detailRow, null);
+          } else {
+            tbody.append(pair.optRow);
+            if (pair.detailRow) tbody.append(pair.detailRow);
+          }
+        }
+      };
+
+      matrixController = wireSortableTable(table, {
+        domSort: false,
+        announce: true,
+        onSort: ({ key, direction }) => {
+          callbacks.setBoardSort?.(key, direction, { rerender: false });
+          if (matrixSortSelect) {
+            const validVals = Array.from(matrixSortSelect.options).map((o) => o.value);
+            matrixSortSelect.value = validVals.includes(key) ? key : "default";
+          }
+          reorderMatrixRows(key, direction);
+        },
+      });
+    } else {
+      const grid = el("div", { className: "options-grid" });
+      for (const opt of visibleOptions) {
+        const approvers = approvalsByOpt.get(opt.id) || [];
+        const cmts = commentsByOpt.get(opt.id) || [];
+        const isDecided = decidedOptionIds.has(opt.id);
+        const isLeader = Boolean(leaderOpt && leaderOpt.id === opt.id);
+
+        const card = el("article", { className: `option-card ${isDecided ? "decided" : ""} ${isLeader ? "is-leader" : ""}`.trim() });
+        const titleText = opt.name || opt.title || opt.route_label || opt.id;
+
+        let priceLabel = "";
+        if (opt.estimated_budget_pp) priceLabel = opt.estimated_budget_pp;
+        else if (opt.nightly_rate) priceLabel = `${formatMoney(opt.nightly_rate, opt.currency)}/nt`;
+        else if (opt.estimated_price) priceLabel = formatMoney(opt.estimated_price, opt.currency);
+        else if (opt.estimated_cost) priceLabel = formatMoney(opt.estimated_cost, opt.currency);
+
+        card.append(
+          el("div", { className: "option-head" },
+            el("div", {},
+              el("h3", { textContent: titleText }),
+              opt.country || opt.neighborhood || opt.carrier || opt.direction_or_leg
+                ? el("div", { className: "muted-small", textContent: [opt.direction_or_leg, opt.carrier, opt.stay_type, opt.neighborhood, opt.country].filter(Boolean).join(" · ") })
+                : null,
+            ),
+            priceLabel ? el("span", { className: `price-tag ${priceLabel.length > 18 ? "long" : ""}`, textContent: priceLabel }) : null,
+          ),
+        );
+
+        if (opt.tagline || opt.summary || opt.why_go) {
+          card.append(el("div", { className: "muted-small", textContent: opt.tagline || opt.summary || opt.why_go }));
+        }
+
+        // Template-specific rich details
+        const chips = el("div", { className: "meta-row" });
+        if (isLeader) chips.append(el("span", { className: "tag-chip accent" }, el("span", { className: "badge-dot", "aria-hidden": "true" }), el("span", { textContent: "Consensus Leader" })));
+        if (isDecided) chips.append(el("span", { className: "tag-chip ok" }, tbIcon("check", "sm"), el("span", { textContent: "Selected Decision" })));
+        if (opt.suggested_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.suggested_days} Days` }));
+        if (opt.total_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.total_days} Days` }));
+        if (opt.pacing) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.pacing) }));
+        if (opt.weather_summary) chips.append(el("span", { className: "tag-chip", textContent: `Weather: ${opt.weather_summary}` }));
+        if (opt.estimated_flight_time) chips.append(el("span", { className: "tag-chip", textContent: `Flight: ${opt.estimated_flight_time}` }));
+        if (opt.mode) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.mode) }));
+        if (opt.depart_time || opt.arrive_time) {
+          chips.append(el("span", { className: "tag-chip num", textContent: `${opt.depart_time || ""} → ${opt.arrive_time || ""}`.trim() }));
+        }
+        if (opt.duration) chips.append(el("span", { className: "tag-chip num", textContent: opt.duration }));
+        if (opt.stops) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.stops) }));
+        if (opt.total_estimate) chips.append(el("span", { className: "tag-chip num", textContent: `Total ~${formatMoney(opt.total_estimate, opt.currency)}` }));
+        if (opt.cancellation_policy) chips.append(el("span", { className: "tag-chip", textContent: opt.cancellation_policy }));
+        if (opt.category) chips.append(el("span", { className: "tag-chip", textContent: formatCategoryLabel(opt.category) }));
+        if (opt.best_time && opt.best_time !== "anytime") chips.append(el("span", { className: "tag-chip", textContent: `Best: ${formatTimeSlotLabel(opt.best_time)}` }));
+        if (opt.reservation_needed) chips.append(el("span", { className: "tag-chip warm", textContent: "Reservation Recommended" }));
+        for (const bf of (opt.best_for || []).slice(0, 4)) {
+          chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(bf) }));
+        }
+        if (chips.childElementCount) card.append(chips);
+
+        // Multi-leg route breakdown
+        if (tpl === "route_options" && (opt.legs || []).length) {
+          const ul = el("ul", { className: "route-legs-list" });
+          for (const leg of opt.legs) {
+            ul.append(
+              el("li", { className: "route-leg-row" },
+                el("strong", { textContent: `${leg.name} (${leg.nights}n)` }),
+                leg.transit_from_prev ? el("span", { className: "muted-small", textContent: ` · ${leg.transit_from_prev}` }) : null,
+                leg.highlights?.length ? el("div", { className: "muted-small", textContent: leg.highlights.join(" · ") }) : null,
+              ),
+            );
+          }
+          card.append(ul);
+        }
+
+        // Pros/Cons or Highlights/Tradeoffs
+        const pros = opt.pros || opt.highlights || [];
+        const cons = opt.cons || opt.tradeoffs || [];
+        if (pros.length || cons.length) {
+          card.append(
+            el("div", { className: "pros-cons" },
+              el("div", {},
+                el("div", { className: "pros-title", textContent: "Highlights" }),
+                el("ul", {}, ...pros.map((p) => el("li", { textContent: p }))),
+              ),
+              el("div", {},
+                el("div", { className: "cons-title", textContent: "Tradeoffs" }),
+                el("ul", {}, ...cons.map((c) => el("li", { textContent: c }))),
+              ),
+            ),
+          );
+        }
+
+        if (opt.address) {
+          card.append(makeCopyAddressButton({ value: opt.address, label: "address", callbacks }));
+        }
+        if (opt.notes || opt.tips) {
+          card.append(el("div", { className: "muted-small", textContent: [opt.notes, opt.tips].filter(Boolean).join(" · ") }));
+        }
+
+        // Links row (default to Google Maps place view rather than directions from home)
+        const placeAddress = opt.address || [opt.neighborhood, opt.country].filter(Boolean).join(", ");
+        const hasOptionPlace = Boolean(
+          placeAddress || (typeof opt.lat === "number" && typeof opt.lng === "number"),
+        );
+        const gurl = hasOptionPlace
+          ? googleMapsUrl({ name: titleText, address: placeAddress, lat: opt.lat, lng: opt.lng })
+          : "";
+        const linksRow = el("div", { className: "meta-row" });
+        if (tpl !== "flight_transit_matrix" && tpl !== "route_options" && gurl) {
+          linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
+        }
+        if (opt.booking_url) {
+          linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Check / Book" }), makeUiIcon("arrow-up-right")));
+        }
+        for (const lk of opt.links || []) {
+          linksRow.append(el("a", { className: "tag-chip", href: lk.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: lk.label }), makeUiIcon("arrow-up-right")));
+        }
+        if (linksRow.childElementCount) card.append(linksRow);
+
+        // Footer: 3-Way Votes + Ask AI + Decision Lock / Schedule Promote + Comments
+        const askSlot = el("div", { className: "quick-ask-slot" });
+        const toggleOptionAsk = () => {
+          if (askSlot.childElementCount) {
+            askSlot.replaceChildren();
+            return;
+          }
+          askSlot.replaceChildren(
+            renderQuickAskBox({
+              placeholder: "Ask about this option…",
+              presets: [
+                {
+                  label: "Deep-dive details",
+                  prompt: `Give a concise practical deep-dive on "${titleText}" from our "${artifact.title}" board (logistics, hidden tradeoffs, best time/neighborhood, and whether it fits our constraints).`,
+                },
+                {
+                  label: "Swap for alternative",
+                  prompt: `In "${artifact.title}" (artifacts/${artifact.slug}/data.json), replace "${titleText}" (id: "${opt.id}") with a better-fitting alternative while keeping all other options and their IDs unchanged.`,
+                },
+              ],
+              onCancel: () => askSlot.replaceChildren(),
+              onAsk: (q) => callbacks.sendQuickPrompt(
+                `Regarding "${titleText}" (option id "${opt.id}" on board "${artifact.title}", artifacts/${artifact.slug}/data.json): ${q}`,
+                { artifact },
+              ),
+            }),
+          );
+        };
+
+        const actions = el("div", { className: "option-actions" },
+          renderVoteControls({
+            approvals: approvers,
+            currentUser: user,
+            onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ai btn-sm",
+            title: `Ask AI about ${titleText}`,
+            onClick: toggleOptionAsk,
+          }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            title: `Edit ${titleText}`,
+            "aria-label": `Edit ${titleText}`,
+            onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
+          }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
+          el("button", {
+            type: "button",
+            className: "btn-icon btn-icon-danger",
+            title: `Remove ${titleText}`,
+            "aria-label": `Remove ${titleText}`,
+            onClick: () => callbacks.deleteBoardOption(artifact, opt),
+          }, makeUiIcon("close")),
+        );
+
+        if (isAdmin && ["destination_comparison", "route_options", "flight_transit_matrix", "stay_comparison"].includes(tpl)) {
+          actions.append(
+            el("button", {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              textContent: isDecided ? "Update Decision" : "Save as Decision",
+              onClick: () => callbacks.openDecisionDialog({ stage: artifact.stage, artifact, option: opt }),
+            }),
+          );
+        }
+        if (tpl === "activity_food_shortlist") {
+          actions.append(
+            el("button", {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              textContent: "+ Schedule / Book",
+              onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
+            }),
+          );
+        }
+
+        const footer = el("div", { className: "option-footer" },
+          actions,
+          askSlot,
+          renderVoteSummary(approvers),
+          renderCommentsBlock({
+            comments: cmts,
+            currentUser: user,
+            placeholder: "Comment on this option...",
+            onSubmit: (txt) => callbacks.addComment(artifact.id, opt.id, txt),
+            onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
+          }),
+        );
+        card.append(footer);
+        grid.append(card);
+      }
+      if (grid.childElementCount) container.append(grid);
     }
-    if (grid.childElementCount) container.append(grid);
 
     if (handledShortlist.length) {
       const hasPoolOnly = handledShortlist.some(({ item }) => !item.day_date && item.day_index === null);

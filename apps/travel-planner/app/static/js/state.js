@@ -47,7 +47,14 @@ export const state = {
   activeStage: "destinations",
   activeArtifactId: "",
   viewMode: "list",
+  boardSort: "default",
+  boardSortDir: "descending",
+  boardHideNo: false,
+  boardExpandedOptId: "",
   scheduleSubTab: "timeline",
+  scheduleTimelineLayout: "timeline",
+  spreadSelectedItemId: "",
+  spreadActiveSnapDay: "",
   scheduleFilter: "all",
   scheduleMapDay: "all",
   scheduleMapShowStays: true,
@@ -104,6 +111,8 @@ export function syncUrlHash({ replace = true } = {}) {
   if (state.activeStage === "schedule") {
     if (state.scheduleSubTab && state.scheduleSubTab !== "timeline") {
       next.sub = state.scheduleSubTab;
+    } else if (state.scheduleTimelineLayout === "spread") {
+      next.layout = "spread";
     }
   } else if (art?.slug) {
     next.board = art.slug;

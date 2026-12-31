@@ -1,5 +1,8 @@
 import {
+  closeDialog,
   observeResize,
+  openDialog,
+  printSection,
   rafThrottle,
   scrollIntoViewSafe,
   showToast as sharedShowToast,
@@ -23,11 +26,13 @@ import {
 } from "./dates.js";
 import {
   buildItineraryDigest,
+  buildShowCardModel,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
   formatBookingStatusLabel,
   formatDistanceKm,
+  formatGroupedConfirmationCode,
   formatTimeSlotLabel,
   googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
@@ -52,9 +57,33 @@ const morePopover = document.getElementById("plan-more-popover");
 const copyItineraryBtn = document.getElementById("copy-itinerary-btn");
 const tripSwitcher = /** @type {HTMLSelectElement | null} */ (document.getElementById("plan-trip-switcher"));
 const wakeLink = /** @type {HTMLAnchorElement | null} */ (document.getElementById("wake-sync-link"));
+const printBifoldBtn = document.getElementById("print-bifold-btn");
 const printBtn = document.getElementById("print-btn");
 
+// Offline Taxi & Desk Show Card Dialog elements
+const showCardDialog = /** @type {HTMLDialogElement | null} */ (document.getElementById("plan-show-card-dialog"));
+const taxiKindBadge = document.getElementById("taxi-kind-badge");
+const taxiModeDeskBtn = document.getElementById("taxi-mode-desk");
+const taxiModeDriverBtn = document.getElementById("taxi-mode-driver");
+const taxiCloseBtn = document.getElementById("taxi-close-btn");
+const taxiKicker = document.getElementById("taxi-kicker");
+const taxiVenueTitle = document.getElementById("taxi-venue-title");
+const taxiScriptCard = document.getElementById("taxi-script-card");
+const taxiPrimaryText = document.getElementById("taxi-primary-text");
+const taxiSecondaryText = document.getElementById("taxi-secondary-text");
+const taxiDeskGrid = document.getElementById("taxi-desk-grid");
+const taxiRefCell = document.getElementById("taxi-ref-cell");
+const taxiRefValue = document.getElementById("taxi-ref-value");
+const taxiMetaCell = document.getElementById("taxi-meta-cell");
+const taxiMetaLabel = document.getElementById("taxi-meta-label");
+const taxiMetaValue = document.getElementById("taxi-meta-value");
+const taxiStatusEl = document.getElementById("taxi-status");
+const taxiCopyAddrBtn = document.getElementById("taxi-copy-addr-btn");
+const taxiCopyRefBtn = document.getElementById("taxi-copy-ref-btn");
+
 let currentPlan = null;
+let activeShowCard = null;
+let showCardDriverMode = false;
 let stickyObserver = null;
 let navResizeObserver = null;
 
@@ -227,6 +256,273 @@ function makeCopyAddressButton(addressText, { display = "", label = "address" } 
     showToast(ok ? `Copied ${label}.` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
   });
   return btn;
+}
+
+function syncShowCardDialog() {
+  if (!showCardDialog || !activeShowCard) return;
+  const card = activeShowCard;
+  showCardDialog.classList.toggle("is-driver-mode", showCardDriverMode);
+  taxiModeDeskBtn?.setAttribute("aria-pressed", String(!showCardDriverMode));
+  taxiModeDriverBtn?.setAttribute("aria-pressed", String(showCardDriverMode));
+
+  if (taxiKindBadge) taxiKindBadge.textContent = card.kindBadge || "Card";
+  if (taxiKicker) {
+    taxiKicker.textContent = card.kicker || "";
+    taxiKicker.hidden = !card.kicker;
+  }
+  if (taxiVenueTitle) taxiVenueTitle.textContent = card.title || "";
+  if (taxiScriptCard) {
+    taxiScriptCard.hidden = !card.primaryText;
+  }
+  if (taxiPrimaryText) {
+    taxiPrimaryText.textContent = card.primaryText || "";
+  }
+  if (taxiSecondaryText) {
+    taxiSecondaryText.textContent = card.secondaryText || "";
+    taxiSecondaryText.hidden = !card.secondaryText;
+  }
+
+  const hasRef = Boolean(card.refRaw);
+  const hasMeta = Boolean(card.metaVal);
+  if (taxiRefCell) taxiRefCell.hidden = !hasRef;
+  if (taxiRefValue) taxiRefValue.textContent = card.refGrouped || card.refRaw;
+  if (taxiMetaCell) taxiMetaCell.hidden = !hasMeta;
+  if (taxiMetaLabel) taxiMetaLabel.textContent = card.metaLabel || "Details";
+  if (taxiMetaValue) taxiMetaValue.textContent = card.metaVal || "";
+  if (taxiDeskGrid) taxiDeskGrid.hidden = !hasRef && !hasMeta;
+
+  if (taxiCopyAddrBtn) taxiCopyAddrBtn.hidden = !card.copyAddressText;
+  if (taxiCopyRefBtn) taxiCopyRefBtn.hidden = !hasRef;
+  if (taxiStatusEl) {
+    taxiStatusEl.textContent = showCardDriverMode
+      ? "Driver full-text view — hold screen clearly"
+      : "Available offline from cached /plan";
+  }
+}
+
+function openShowCard(cardModel) {
+  if (!showCardDialog || !cardModel) return;
+  activeShowCard = cardModel;
+  showCardDriverMode = false;
+  syncShowCardDialog();
+  openDialog(showCardDialog);
+}
+
+function wireShowCardDialog() {
+  if (!showCardDialog || showCardDialog.dataset.wired === "1") return;
+  showCardDialog.dataset.wired = "1";
+
+  taxiModeDeskBtn?.addEventListener("click", () => {
+    showCardDriverMode = false;
+    syncShowCardDialog();
+  });
+  taxiModeDriverBtn?.addEventListener("click", () => {
+    showCardDriverMode = true;
+    syncShowCardDialog();
+  });
+  taxiCloseBtn?.addEventListener("click", () => closeDialog(showCardDialog, "cancel"));
+
+  taxiCopyAddrBtn?.addEventListener("click", async () => {
+    if (!activeShowCard?.copyAddressText) return;
+    const ok = await copyText(activeShowCard.copyAddressText);
+    flashCopyButtonState(taxiCopyAddrBtn, ok);
+    if (taxiStatusEl) taxiStatusEl.textContent = ok ? "Copied address." : "Copy failed.";
+    showToast(ok ? "Copied address." : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
+  });
+
+  taxiCopyRefBtn?.addEventListener("click", async () => {
+    if (!activeShowCard?.refRaw) return;
+    const ok = await copyText(activeShowCard.refRaw);
+    flashCopyButtonState(taxiCopyRefBtn, ok);
+    if (taxiStatusEl) taxiStatusEl.textContent = ok ? `Copied ref: ${activeShowCard.refRaw}` : "Copy failed.";
+    showToast(ok ? `Copied confirmation: ${activeShowCard.refRaw}` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
+  });
+}
+
+function makeShowCardButton(cardModel) {
+  if (!cardModel) return null;
+  return el("button", {
+    type: "button",
+    className: "btn btn-sm plan-show-card-btn no-print",
+    title: `Open high-contrast offline card for ${cardModel.title}`,
+    "aria-label": `Show Card for ${cardModel.title}`,
+    onClick: () => openShowCard(cardModel),
+  }, tbIcon("external", "sm"), el("span", { textContent: "Show Card" }));
+}
+
+function makeLocalAddressBlock(localAddress) {
+  const clean = String(localAddress || "").trim();
+  if (!clean) return null;
+  return el("div", { className: "local-script-preview" },
+    el("span", { className: "local-script-label", textContent: "Local Script" }),
+    el("span", { className: "local-script-value", textContent: clean }),
+  );
+}
+
+function buildBifoldPrintSheet(plan) {
+  const { trip, legs = [], decisions = {}, days = [], checklists = [] } = plan || {};
+  const flights = decisions.flights || [];
+  const stays = decisions.accommodations || [];
+  const legById = Object.fromEntries(legs.map((l) => [l.id, l]));
+
+  const firstStart = legs.find((l) => l.start_date)?.start_date || days.find((d) => d.day_date)?.day_date || "";
+  const lastEnd = [...legs].reverse().find((l) => l.end_date)?.end_date || [...days].reverse().find((d) => d.day_date)?.day_date || "";
+  const dateRange = formatDateRange(firstStart, lastEnd);
+  const routeSummary = legs.map((l) => l.name).filter(Boolean).join(" → ");
+  const subMeta = [dateRange, routeSummary].filter(Boolean).join(" · ");
+
+  // Panel 1: Flights, Stays & Boxed Taxi Slips
+  const panel1 = el("div", { className: "bifold-panel" },
+    el("div", { className: "tb-print-header bifold-header" },
+      el("strong", { className: "bifold-title", textContent: trip?.title || "Trip Pocket Sheet" }),
+      subMeta ? el("span", { className: "bifold-meta num", textContent: subMeta }) : null,
+    ),
+  );
+
+  if (flights.length) {
+    const flSec = el("div", { className: "bifold-section tb-print-keep" },
+      el("div", { className: "bifold-sec-title", textContent: "Flights & Rail" }),
+    );
+    for (const fl of flights) {
+      const det = fl.details || {};
+      const dateBit = det.date || det.depart_date ? formatPlainDate(det.date || det.depart_date) : "";
+      const timeBit = det.depart_time && det.arrive_time
+        ? `${det.depart_time}→${det.arrive_time}`
+        : (det.depart_time || "");
+      const lineTxt = [dateBit, timeBit, det.carrier].filter(Boolean).join(" · ");
+      flSec.append(
+        el("div", { className: "bifold-row" },
+          el("span", { className: "bifold-row-main" },
+            el("strong", { textContent: fl.title }),
+            lineTxt ? el("span", { className: "num", textContent: ` · ${lineTxt}` }) : null,
+          ),
+          fl.confirmation_code
+            ? el("span", { className: "bifold-code num", textContent: formatGroupedConfirmationCode(fl.confirmation_code) })
+            : null,
+        ),
+      );
+    }
+    panel1.append(flSec);
+  }
+
+  if (stays.length) {
+    const staySec = el("div", { className: "bifold-section" },
+      el("div", { className: "bifold-sec-title", textContent: "Stays & Taxi Address Slips" }),
+    );
+    for (const st of stays) {
+      const det = st.details || {};
+      const leg = legById[st.leg_id];
+      const legRange = leg ? formatDateRange(leg.start_date, leg.end_date) : "";
+      const box = el("div", { className: "bifold-taxi-box tb-print-keep" },
+        el("div", { className: "bifold-taxi-head" },
+          el("strong", { textContent: `${st.title}${legRange ? ` (${legRange})` : (leg ? ` (${leg.name})` : "")}` }),
+          st.confirmation_code
+            ? el("span", { className: "bifold-code num", textContent: formatGroupedConfirmationCode(st.confirmation_code) })
+            : null,
+        ),
+        det.local_address ? el("div", { className: "bifold-taxi-local", textContent: det.local_address }) : null,
+        det.address ? el("div", { className: "bifold-taxi-latin", textContent: det.address }) : null,
+        st.summary ? el("div", { className: "bifold-taxi-note", textContent: st.summary }) : null,
+      );
+      staySec.append(box);
+    }
+    panel1.append(staySec);
+  }
+
+  const uncheckedPrep = [];
+  for (const cl of checklists) {
+    for (const grp of cl.groups || []) {
+      for (const item of grp.items || []) {
+        if (!item.checked && item.text) uncheckedPrep.push(item.text);
+      }
+    }
+  }
+  if (uncheckedPrep.length) {
+    const prepSec = el("div", { className: "bifold-section tb-print-keep" },
+      el("div", { className: "bifold-sec-title", textContent: "Remaining Prep" }),
+    );
+    for (const txt of uncheckedPrep.slice(0, 6)) {
+      prepSec.append(el("div", { className: "bifold-prep-line", textContent: `[ ] ${txt}` }));
+    }
+    panel1.append(prepSec);
+  }
+
+  // Panel 2: Tight 24-Hour Day-by-Day Timetable
+  const panel2 = el("div", { className: "bifold-panel" },
+    el("div", { className: "tb-print-header bifold-header" },
+      el("strong", { className: "bifold-title", textContent: "Day-by-Day Timetable" }),
+      el("span", { className: "bifold-meta", textContent: "Fold along center line" }),
+    ),
+  );
+
+  for (const day of days) {
+    const shortDate = day.day_date ? formatPlainDate(day.day_date) : "";
+    const loc = day.arrival_leg_name
+      ? `${day.leg_name} → ${day.arrival_leg_name}`
+      : (day.leg_name || "");
+    const dayHead = [
+      `D${day.day_index}`,
+      shortDate,
+      loc,
+    ].filter(Boolean).join(" · ");
+
+    const dayBlock = el("div", { className: "bifold-day-block tb-print-keep" },
+      el("div", { className: "bifold-sec-title", textContent: dayHead }),
+    );
+
+    for (const tr of day.transit || []) {
+      const det = tr.details || {};
+      const tTime = det.depart_time || "Transit";
+      const refTxt = tr.confirmation_code ? ` [${tr.confirmation_code}]` : "";
+      dayBlock.append(
+        el("div", { className: "bifold-day-line" },
+          el("span", { className: "bifold-time num", textContent: tTime }),
+          el("span", { textContent: `${tr.title}${det.arrive_time ? ` → ${det.arrive_time}` : ""}${refTxt}` }),
+        ),
+      );
+    }
+
+    if (!day.items?.length) {
+      dayBlock.append(
+        el("div", { className: "bifold-day-line" },
+          el("span", { className: "bifold-time", textContent: "—" }),
+          el("span", { className: "bifold-taxi-latin", textContent: "Open day" }),
+        ),
+      );
+    } else {
+      for (const it of day.items) {
+        const tLabel = it.start_time || (it.time_slot && it.time_slot !== "anytime" ? formatTimeSlotLabel(it.time_slot).slice(0, 4) : "—");
+        const statusBit = it.booking_status === "booked"
+          ? "Booked"
+          : (it.booking_status === "to_book" ? "To Book" : "");
+        const refBit = it.confirmation_code ? `Ref ${it.confirmation_code}` : "";
+        const bracket = [statusBit, refBit].filter(Boolean).join(" · ");
+        const placeBit = it.local_address || it.location_name || it.address || "";
+        dayBlock.append(
+          el("div", { className: "bifold-day-line" },
+            el("span", { className: "bifold-time num", textContent: tLabel }),
+            el("span", {},
+              el("strong", { textContent: it.title }),
+              bracket ? el("span", { className: "num", textContent: ` [${bracket}]` }) : null,
+              placeBit ? el("span", { className: "bifold-taxi-latin", textContent: ` · ${placeBit}` }) : null,
+            ),
+          ),
+        );
+      }
+    }
+    panel2.append(dayBlock);
+  }
+
+  return el("section", {
+    id: "plan-bifold-sheet",
+    className: "tb-print-sheet tb-print-only plan-bifold-sheet",
+    "aria-label": "Bifold pocket print sheet",
+  },
+    el("div", { className: "tb-print-cols-2 tb-print-cols-2-fold plan-bifold-grid" },
+      panel1,
+      panel2,
+    ),
+  );
 }
 
 function buildPlaceLinks({ name = "", address = "", lat = null, lng = null, includeDirections = false } = {}) {
@@ -843,15 +1139,18 @@ function renderTripDossier(plan) {
         det.duration,
         det.stops,
       ].filter(Boolean).join(" · ");
+      const flShowCard = buildShowCardModel("transit", fl);
       const flLinks = el("div", { className: "item-links-row" },
         fl.booking_url ? el("a", { className: "quiet-link", href: fl.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
         fl.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(fl.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: fl.attachment_filename })) : null,
+        makeShowCardButton(flShowCard),
       );
       grid.append(
         el("article", { className: "sub-card" },
           el("h3", { textContent: fl.title }),
           det.direction_or_leg ? el("div", { className: "small-text muted", textContent: det.direction_or_leg }) : null,
           meta ? el("div", { className: "small-text num", textContent: meta }) : null,
+          det.local_address ? makeLocalAddressBlock(det.local_address) : null,
           fl.summary ? el("p", { className: "small-text muted", textContent: fl.summary }) : null,
           el("div", { className: "meta-chips" },
             el("span", {
@@ -889,15 +1188,18 @@ function renderTripDossier(plan) {
       const leg = legById[st.leg_id];
       const legRange = leg ? formatDateRange(leg.start_date, leg.end_date) : "";
       const placeLinks = buildPlaceLinks({ name: st.title, address: det.address || leg?.name || "", lat: det.lat, lng: det.lng });
+      const stayShowCard = buildShowCardModel("stay", st, { leg });
       const stayLinks = el("div", { className: "item-links-row" },
         ...placeLinks,
         st.booking_url ? el("a", { className: "quiet-link", href: st.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
         st.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(st.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: st.attachment_filename })) : null,
+        makeShowCardButton(stayShowCard),
       );
       grid.append(
         el("article", { className: "sub-card" },
           el("h3", { textContent: st.title }),
           leg ? el("div", { className: "small-text muted", textContent: `${leg.name}${legRange ? ` · ${legRange}` : ""}` }) : null,
+          det.local_address ? makeLocalAddressBlock(det.local_address) : null,
           det.address ? makeCopyAddressButton(det.address, { label: "hotel address" }) : null,
           st.summary ? el("p", { className: "small-text muted", textContent: st.summary }) : null,
           el("div", { className: "meta-chips" },
@@ -1006,10 +1308,12 @@ function renderTripDossier(plan) {
             : [];
           const copyAddrText = it.address || it.location_name || "";
           const displayAddrText = [it.location_name, it.address].filter(Boolean).join(" · ");
+          const itemShowCard = buildShowCardModel("item", it, { day });
           const linksEl = el("div", { className: "item-links-row" },
             ...placeLinks,
             it.booking_url ? el("a", { className: "quiet-link", href: it.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Link" }), makeUiIcon("arrow-up-right")) : null,
             it.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(it.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: it.attachment_filename })) : null,
+            makeShowCardButton(itemShowCard),
           );
 
           ul.append(
@@ -1035,6 +1339,7 @@ function renderTripDossier(plan) {
                   : null,
               ),
               el("strong", { className: "day-item-title", textContent: it.title }),
+              it.local_address ? makeLocalAddressBlock(it.local_address) : null,
               copyAddrText
                 ? makeCopyAddressButton(copyAddrText, { display: displayAddrText, label: "address" })
                 : null,
@@ -1089,12 +1394,18 @@ function renderTripDossier(plan) {
           })
         : [];
       const copyAddrText = it.address || it.location_name || "";
+      const ideaShowCard = buildShowCardModel("item", it);
+      const ideaLinks = el("div", { className: "item-links-row" },
+        ...placeLinks,
+        makeShowCardButton(ideaShowCard),
+      );
       grid.append(
         el("article", { className: "sub-card" },
           el("h3", { textContent: it.title }),
+          it.local_address ? makeLocalAddressBlock(it.local_address) : null,
           copyAddrText ? makeCopyAddressButton(copyAddrText, { display: [it.location_name, it.address].filter(Boolean).join(" · "), label: "address" }) : null,
           it.notes ? el("div", { className: "small-text muted", textContent: it.notes }) : null,
-          placeLinks.length ? el("div", { className: "item-links-row" }, ...placeLinks) : null,
+          ideaLinks.childElementCount ? ideaLinks : null,
         ),
       );
     }
@@ -1246,6 +1557,9 @@ function renderTripDossier(plan) {
     );
   }
 
+  // 8. Print-only Bifold Pocket Sheet (100% offline, isolated via CORE-1 printSection)
+  rootEl.append(buildBifoldPrintSheet(plan));
+
   syncStickyHeaderHeight();
   navResizeObserver?.disconnect();
   navResizeObserver = null;
@@ -1257,6 +1571,7 @@ function renderTripDossier(plan) {
 
 async function init() {
   wireMorePopoverFallback();
+  wireShowCardDialog();
   syncStickyHeaderHeight();
   if (headerEl) observeResize(headerEl, syncStickyHeaderHeight);
   await registerSW();
@@ -1278,6 +1593,12 @@ async function init() {
     } else {
       showToast("Copy failed — please try again.");
     }
+  });
+  printBifoldBtn?.addEventListener("click", () => {
+    closeMorePopover();
+    if (!currentPlan) return;
+    const sheetTitle = `${currentPlan.trip?.title || "Trip"} — Pocket Sheet`;
+    printSection("#plan-bifold-sheet", { title: sheetTitle });
   });
   printBtn?.addEventListener("click", () => {
     closeMorePopover();

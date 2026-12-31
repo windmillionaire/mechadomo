@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS schedule_items (
     category TEXT NOT NULL DEFAULT 'sight',
     location_name TEXT NOT NULL DEFAULT '',
     address TEXT NOT NULL DEFAULT '',
+    local_address TEXT NOT NULL DEFAULT '',
     lat REAL,
     lng REAL,
     notes TEXT NOT NULL DEFAULT '',

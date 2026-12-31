@@ -700,6 +700,16 @@
                 <select id="dec-attach-select" name="attachment_filename"></select>
               </label>
             </div>
+            <div class="field-row">
+              <label class="field" for="dec-addr-input">
+                <span>Address (optional)</span>
+                <input id="dec-addr-input" name="address" type="text" maxlength="220" placeholder="Street address" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="field" for="dec-local-addr-input">
+                <span>Local-script address (optional)</span>
+                <input id="dec-local-addr-input" name="local_address" type="text" maxlength="260" placeholder="Native script for taxi card" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+            </div>
           </details>
         </div>
       </div>
@@ -897,6 +907,10 @@
               <input id="sched-addr-input" name="address" type="text" maxlength="220" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
           </div>
+          <label class="field" for="sched-local-addr-input">
+            <span>Local-script address (optional)</span>
+            <input id="sched-local-addr-input" name="local_address" type="text" maxlength="260" placeholder="Native script for taxi card" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
           <div class="field-row three">
             <label class="field" for="sched-conf-input">
               <span>Confirmation code</span>

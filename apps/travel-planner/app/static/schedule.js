@@ -222,7 +222,64 @@ const SLOT_ANCHOR_MINUTES = {
   anytime: 1440,
 };
 
-function analyzeDaySchedule(day) {
+export const SPREAD_SLOTS = Object.freeze([
+  { key: "morning", label: "Morning" },
+  { key: "afternoon", label: "Afternoon" },
+  { key: "evening", label: "Evening" },
+  { key: "dinner", label: "Dinner" },
+]);
+
+const SPREAD_CHAPTER_SERIES = Object.freeze([
+  "var(--accent)",
+  "var(--tb-series-1, #1e4e79)",
+  "var(--tb-series-2, #1b6e3c)",
+  "var(--tb-series-4, #7d2e5c)",
+  "var(--tb-series-3, #9e5210)",
+  "var(--tb-series-5, #11645c)",
+]);
+
+export function classifySpreadSlot(item) {
+  const raw = String(item?.time_slot || "").trim().toLowerCase();
+  if (raw === "morning" || raw === "afternoon" || raw === "evening" || raw === "dinner") {
+    return raw;
+  }
+  const mins = parseTimeMinutes(item?.start_time);
+  const cat = String(item?.category || "").trim().toLowerCase();
+  if (mins !== null) {
+    if (mins < 720) return "morning";
+    if (mins < 1020) return "afternoon";
+    return cat === "food" ? "dinner" : "evening";
+  }
+  if (cat === "coffee") return "morning";
+  if (cat === "food") return "dinner";
+  if (cat === "nightlife") return "evening";
+  return "afternoon";
+}
+
+export function computeDayPace(day, dayAnalysis = null) {
+  const analysis = dayAnalysis || analyzeDaySchedule(day);
+  const totalCount = (day?.items || []).length;
+  if (analysis.conflictCount > 0) {
+    return {
+      key: "conflict",
+      label: analysis.conflictCount === 1 ? "Conflict" : `Conflicts · ${analysis.conflictCount}`,
+      tone: "danger",
+      count: totalCount,
+    };
+  }
+  if (totalCount === 0) {
+    return { key: "open", label: "Open", tone: "", count: 0 };
+  }
+  if (totalCount <= 2) {
+    return { key: "light", label: `Light · ${totalCount}`, tone: "ok", count: totalCount };
+  }
+  if (totalCount <= 4) {
+    return { key: "balanced", label: `Balanced · ${totalCount}`, tone: "", count: totalCount };
+  }
+  return { key: "packed", label: `Packed · ${totalCount}`, tone: "warm", count: totalCount };
+}
+
+export function analyzeDaySchedule(day) {
   const items = day?.items || [];
   const warningsByItemId = new Map();
   let conflictCount = 0;
@@ -948,11 +1005,463 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
 }
 
 let _cleanupSchedPopoverListeners = null;
+let _cleanupSpreadSnapObserver = null;
+
+function renderScheduleSpread(
+  container,
+  { days, ideasPool, scheduleFilter, spreadSelectedItemId, spreadActiveSnapDay, callbacks },
+) {
+  if (!days.length) {
+    container.append(
+      el("section", { className: "option-card" },
+        el("strong", { textContent: "No trip days set up yet" }),
+        el("p", { className: "muted-small", textContent: "Add a stop or lock a Stage 1 route to build your day spread." }),
+      ),
+    );
+    return;
+  }
+
+  // Assign deterministic city-chapter colors from shared WCAG AA series palette
+  const chapterColorByKey = new Map();
+  let chapterIdx = 0;
+  const colorForDay = (day) => {
+    const key = String(day.arrival_leg_id || day.leg_id || day.arrival_leg_name || day.leg_name || "flex").toLowerCase();
+    if (!chapterColorByKey.has(key)) {
+      chapterColorByKey.set(key, SPREAD_CHAPTER_SERIES[chapterIdx % SPREAD_CHAPTER_SERIES.length]);
+      chapterIdx += 1;
+    }
+    return chapterColorByKey.get(key);
+  };
+
+  // Resolve active selected item for touch-friendly Quick-Move Bar
+  const allDaysItems = days.flatMap((d) => (d.items || []).map((it) => ({ item: it, day: d })));
+  const selectedFromDays = allDaysItems.find((x) => x.item.id === spreadSelectedItemId);
+  const selectedFromPool = ideasPool.find((it) => it.id === spreadSelectedItemId);
+  const selectedItem = selectedFromDays?.item || selectedFromPool || null;
+  const selectedDayTargetKey = selectedFromDays ? dayTargetKey(selectedFromDays.day) : (selectedFromPool ? "pool" : "");
+  const selectedCurrentSlot = selectedItem ? classifySpreadSlot(selectedItem) : "";
+
+  const firstDayKey = `d-${days[0].day_index}`;
+  let activeSnapKey = days.some((d) => `d-${d.day_index}` === spreadActiveSnapDay)
+    ? spreadActiveSnapDay
+    : firstDayKey;
+
+  // Compact Legend
+  container.append(
+    el("div", { className: "spread-legend-row" },
+      el("span", { className: "muted-small", textContent: "Drag slips between days or tap any slip to rebalance." }),
+      el("div", { className: "spread-legend-badges" },
+        el("span", { className: "tb-badge pill-ok" }, el("span", { className: "badge-dot", "aria-hidden": "true" }), el("span", { textContent: "Booked" })),
+        el("span", { className: "tb-badge pill-warn" }, el("span", { className: "badge-dot", "aria-hidden": "true" }), el("span", { textContent: "To Book" })),
+        el("span", { className: "tb-badge" }, el("span", { className: "badge-dot", "aria-hidden": "true" }), el("span", { textContent: "Idea" })),
+      ),
+    ),
+  );
+
+  // Mobile Horizontal Swipe-Deck Day Scrubber (visible on narrow screens)
+  const scrubberNav = el("nav", { className: "spread-deck-scrubber", "aria-label": "Jump to day card" });
+  const scrubberButtons = new Map();
+  const syncScrubber = (dayKey) => {
+    activeSnapKey = dayKey;
+    callbacks.setSpreadActiveSnapDay?.(dayKey);
+    for (const [k, btn] of scrubberButtons.entries()) {
+      if (k === dayKey) btn.setAttribute("aria-current", "location");
+      else btn.removeAttribute("aria-current");
+    }
+  };
+
+  for (const d of days) {
+    const dk = `d-${d.day_index}`;
+    const shortDate = d.day_date ? formatPlainDate(d.day_date).replace(/^[A-Za-z]+,\s*/, "") : "";
+    const pill = el("button", {
+      type: "button",
+      className: "tb-chip num spread-scrubber-pill",
+      "data-day-key": dk,
+      "aria-current": activeSnapKey === dk ? "location" : null,
+      textContent: shortDate ? `D${d.day_index} ${shortDate}` : `D${d.day_index}`,
+      onClick: () => {
+        const cardEl = document.getElementById(`spread-day-${d.day_index}`);
+        if (cardEl) {
+          scrollIntoViewSafe(cardEl, { behavior: "smooth", inline: "start", block: "nearest" });
+          syncScrubber(dk);
+        }
+      },
+    });
+    scrubberButtons.set(dk, pill);
+    scrubberNav.append(pill);
+  }
+  container.append(scrubberNav);
+
+  const gridWrap = el("div", { className: "spread-grid-wrap" });
+  const grid = el("div", {
+    className: "spread-grid",
+    role: "region",
+    "aria-label": "Day index cards",
+    tabindex: "0",
+  });
+
+  for (const day of days) {
+    const dk = `d-${day.day_index}`;
+    const targetKey = dayTargetKey(day);
+    const chapterColor = colorForDay(day);
+    const analysis = analyzeDaySchedule(day);
+    const pace = computeDayPace(day, analysis);
+    const shortDate = day.day_date ? formatPlainDate(day.day_date).replace(/^[A-Za-z]+,\s*/, "") : "";
+    const cityLabel = day.arrival_leg_name
+      ? `${day.leg_name} → ${day.arrival_leg_name}`
+      : (day.leg_name || "Flexible");
+
+    const anchorParts = [];
+    if (day.stays?.length) anchorParts.push(day.stays[0].title);
+    if (day.transit?.length) {
+      const tr = day.transit[0];
+      const det = tr.details || {};
+      anchorParts.push(det.depart_time ? `${tr.title} ${det.depart_time}` : tr.title);
+    }
+    const anchorLine = anchorParts.join(" · ") || "No stay locked";
+
+    const card = el("article", {
+      id: `spread-day-${day.day_index}`,
+      className: "spread-index-card",
+      "data-day-key": dk,
+      tabindex: "-1",
+      style: `--spread-leg-color:${chapterColor}`,
+    });
+
+    card.addEventListener("dragover", (ev) => {
+      if (!activeScheduleDrag) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      card.classList.add("drag-over");
+    });
+    card.addEventListener("dragleave", (ev) => {
+      if (ev.relatedTarget instanceof Node && card.contains(ev.relatedTarget)) return;
+      card.classList.remove("drag-over");
+    });
+    card.addEventListener("drop", (ev) => {
+      if (!activeScheduleDrag) return;
+      ev.preventDefault();
+      const dragged = activeScheduleDrag;
+      clearScheduleDropIndicators(container);
+      container.classList.remove("is-dragging-schedule");
+      activeScheduleDrag = null;
+      if (dragged.sourceKey !== targetKey) {
+        callbacks.moveScheduleItemToDay(dragged.item, targetKey, null);
+      }
+    });
+
+    const paceCls = pace.tone === "ok"
+      ? "tb-badge pill-ok num"
+      : (pace.tone === "warm"
+          ? "tb-badge pill-warn num"
+          : (pace.tone === "danger" ? "tb-badge pill-danger num" : "tb-badge num"));
+
+    card.append(
+      el("div", { className: "spread-card-head" },
+        el("div", { className: "spread-card-head-top" },
+          el("span", { className: "spread-day-code num", textContent: shortDate ? `D${day.day_index} · ${shortDate}` : `Day ${day.day_index}` }),
+          el("span", { className: paceCls },
+            pace.key === "conflict" ? tbIcon("alert", "sm") : null,
+            el("span", { textContent: pace.label }),
+          ),
+        ),
+        el("div", { className: "spread-day-city", textContent: cityLabel }),
+        el("div", { className: "spread-stay-line", title: anchorLine, textContent: anchorLine }),
+      ),
+    );
+
+    const visibleItems = (day.items || []).filter((it) => matchesScheduleFilter(it, scheduleFilter));
+    const slotList = el("div", { className: "spread-slot-list" });
+
+    for (const slot of SPREAD_SLOTS) {
+      const band = el("div", { className: "spread-slot-band", "data-slot": slot.key });
+      band.addEventListener("dragover", (ev) => {
+        if (!activeScheduleDrag) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        band.classList.add("drag-over");
+      });
+      band.addEventListener("dragleave", (ev) => {
+        if (ev.relatedTarget instanceof Node && band.contains(ev.relatedTarget)) return;
+        band.classList.remove("drag-over");
+      });
+      band.addEventListener("drop", (ev) => {
+        if (!activeScheduleDrag) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const dragged = activeScheduleDrag;
+        clearScheduleDropIndicators(container);
+        container.classList.remove("is-dragging-schedule");
+        activeScheduleDrag = null;
+        const curSlot = classifySpreadSlot(dragged.item);
+        if (dragged.sourceKey === targetKey && curSlot === slot.key) return;
+        callbacks.moveScheduleItemToDay(dragged.item, targetKey, null, { timeSlot: slot.key });
+      });
+
+      band.append(
+        el("div", { className: "spread-slot-head" },
+          el("span", { className: "spread-slot-label", textContent: slot.label }),
+          el("button", {
+            type: "button",
+            className: "spread-slot-add-btn",
+            title: `Add stop to Day ${day.day_index} ${slot.label}`,
+            "aria-label": `Add stop to Day ${day.day_index} ${slot.label}`,
+            onClick: () => callbacks.openScheduleDialog({
+              day_date: day.day_date,
+              day_index: day.day_index,
+              leg_id: day.leg_id,
+              time_slot: slot.key,
+            }),
+          }, tbIcon("plus", "sm")),
+        ),
+      );
+
+      const slotItems = visibleItems.filter((it) => classifySpreadSlot(it) === slot.key);
+      if (!slotItems.length) {
+        band.append(el("div", { className: "spread-open-hint", textContent: "Open" }));
+      } else {
+        for (const it of slotItems) {
+          const isSelected = selectedItem?.id === it.id;
+          const itemWarnings = analysis.warningsByItemId.get(it.id) || [];
+          const hasDangerWarn = itemWarnings.some((w) => w.tone === "danger");
+          const timeText = it.start_time
+            ? (it.end_time ? `${it.start_time}–${it.end_time}` : it.start_time)
+            : slot.label;
+          const statusKey = it.booking_status === "booked"
+            ? "booked"
+            : (it.booking_status === "to_book" ? "to_book" : "idea");
+
+          const slip = el("button", {
+            type: "button",
+            className: `spread-slip${isSelected ? " is-selected" : ""}${hasDangerWarn ? " has-conflict" : ""}`,
+            draggable: "true",
+            "aria-pressed": String(isSelected),
+            title: itemWarnings.length
+              ? `${it.title} — ${itemWarnings.map((w) => w.text).join("; ")}`
+              : `${it.title} (${timeText})`,
+            onClick: () => callbacks.setSpreadSelectedItem?.(it.id),
+          },
+            el("span", { className: `spread-status-dot ${statusKey}`, "aria-hidden": "true" }),
+            el("span", { className: "spread-slip-body" },
+              el("span", { className: "spread-slip-title", textContent: it.title }),
+              el("span", { className: "spread-slip-time num", textContent: timeText }),
+            ),
+            itemWarnings.length
+              ? el("span", { className: `spread-slip-warn ${hasDangerWarn ? "danger" : "warm"}`, "aria-hidden": "true" }, tbIcon("alert", "sm"))
+              : null,
+          );
+
+          slip.addEventListener("dragstart", (ev) => {
+            activeScheduleDrag = { item: it, sourceKey: targetKey };
+            slip.classList.add("dragging");
+            container.classList.add("is-dragging-schedule");
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = "move";
+              ev.dataTransfer.setData("text/plain", it.id);
+            }
+          });
+          slip.addEventListener("dragend", () => {
+            slip.classList.remove("dragging");
+            container.classList.remove("is-dragging-schedule");
+            clearScheduleDropIndicators(container);
+            activeScheduleDrag = null;
+          });
+
+          band.append(slip);
+        }
+      }
+      slotList.append(band);
+    }
+
+    card.append(slotList);
+    grid.append(card);
+  }
+
+  gridWrap.append(grid);
+  container.append(gridWrap);
+
+  // Sync mobile scroll-snap deck with scrubber pills (scrollsnapchange + IntersectionObserver fallback)
+  if ("onscrollsnapchange" in HTMLElement.prototype) {
+    const onSnap = (ev) => {
+      const target = /** @type {HTMLElement | null} */ (ev.snapTargetInline || null);
+      const dk = target?.dataset?.dayKey;
+      if (dk && dk !== activeSnapKey) syncScrubber(dk);
+    };
+    grid.addEventListener("scrollsnapchange", onSnap);
+    _cleanupSpreadSnapObserver = () => grid.removeEventListener("scrollsnapchange", onSnap);
+  } else if (typeof IntersectionObserver !== "undefined") {
+    const io = new IntersectionObserver(
+      (entries) => {
+        const best = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        const dk = /** @type {HTMLElement | undefined} */ (best?.target)?.dataset?.dayKey;
+        if (dk && dk !== activeSnapKey) syncScrubber(dk);
+      },
+      { root: grid, threshold: [0.6] },
+    );
+    for (const c of grid.querySelectorAll(".spread-index-card")) io.observe(c);
+    _cleanupSpreadSnapObserver = () => io.disconnect();
+  }
+
+  // Touch-Friendly Quick-Move Action Bar (coarse-pointer fallback alongside drag-and-drop)
+  if (selectedItem) {
+    const dayBtns = days.map((d) => {
+      const tk = dayTargetKey(d);
+      const isCurrentDay = tk === selectedDayTargetKey;
+      const cityShort = (d.arrival_leg_name || d.leg_name || "").split(" → ")[0];
+      return el("button", {
+        type: "button",
+        className: `btn btn-sm num${isCurrentDay ? " btn-primary" : ""}`,
+        "aria-pressed": String(isCurrentDay),
+        textContent: cityShort ? `D${d.day_index} · ${cityShort}` : `D${d.day_index}`,
+        onClick: () => callbacks.quickMoveScheduleItem(selectedItem, tk, { timeSlot: selectedCurrentSlot }),
+      });
+    });
+
+    if (selectedDayTargetKey !== "pool") {
+      dayBtns.push(
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          textContent: "Ideas Pool",
+          onClick: () => callbacks.quickMoveScheduleItem(selectedItem, "pool"),
+        }),
+      );
+    }
+
+    const slotBtns = SPREAD_SLOTS.map((slot) => {
+      const isCurrentSlot = selectedCurrentSlot === slot.key;
+      return el("button", {
+        type: "button",
+        className: "tb-chip spread-slot-move-chip",
+        "aria-pressed": String(isCurrentSlot),
+        textContent: slot.label,
+        onClick: () => {
+          const targetDay = selectedDayTargetKey === "pool" ? dayTargetKey(days[0]) : selectedDayTargetKey;
+          callbacks.quickMoveScheduleItem(selectedItem, targetDay, { timeSlot: slot.key });
+        },
+      });
+    });
+
+    const moveBarEl = el("section", { className: "spread-move-bar", role: "region", "aria-label": "Quick move activity" },
+      el("div", { className: "spread-move-bar-head" },
+        el("strong", { className: "spread-move-bar-title", textContent: `Move "${selectedItem.title}"` }),
+        el("div", { className: "spread-move-bar-utils" },
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            onClick: () => callbacks.openScheduleDialog(selectedItem),
+          }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "Done",
+            onClick: () => callbacks.setSpreadSelectedItem?.(""),
+          }),
+        ),
+      ),
+      el("div", { className: "spread-move-bar-row" },
+        el("span", { className: "spread-move-label", textContent: "Day:" }),
+        el("div", { className: "spread-move-actions" }, ...dayBtns),
+      ),
+      el("div", { className: "spread-move-bar-row" },
+        el("span", { className: "spread-move-label", textContent: "Band:" }),
+        el("div", { className: "spread-move-actions" }, ...slotBtns),
+      ),
+    );
+    container.append(moveBarEl);
+    requestAnimationFrame(() => {
+      if (moveBarEl.isConnected) {
+        scrollIntoViewSafe(moveBarEl, { behavior: "smooth", block: "nearest" });
+      }
+    });
+  }
+
+  // Pinned Ideas Pool Drop Tray beneath the Day Spread
+  const filteredPool = (ideasPool || []).filter((it) => matchesScheduleFilter(it, scheduleFilter));
+  const poolTray = el("section", { className: "spread-pool-tray", "aria-label": "Unscheduled ideas pool" },
+    el("div", { className: "spread-pool-head" },
+      el("span", { textContent: "Ideas Pool — Drag onto a day or tap to place" }),
+      el("span", { className: "num", textContent: `${filteredPool.length} unscheduled` }),
+    ),
+  );
+  poolTray.addEventListener("dragover", (ev) => {
+    if (!activeScheduleDrag || activeScheduleDrag.sourceKey === "pool") return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    poolTray.classList.add("drag-over");
+  });
+  poolTray.addEventListener("dragleave", (ev) => {
+    if (ev.relatedTarget instanceof Node && poolTray.contains(ev.relatedTarget)) return;
+    poolTray.classList.remove("drag-over");
+  });
+  poolTray.addEventListener("drop", (ev) => {
+    if (!activeScheduleDrag || activeScheduleDrag.sourceKey === "pool") return;
+    ev.preventDefault();
+    const dragged = activeScheduleDrag;
+    clearScheduleDropIndicators(container);
+    container.classList.remove("is-dragging-schedule");
+    activeScheduleDrag = null;
+    callbacks.moveScheduleItemToDay(dragged.item, "pool", null);
+  });
+
+  const poolChips = el("div", { className: "spread-pool-chips" });
+  if (!filteredPool.length) {
+    poolChips.append(
+      el("span", {
+        className: "spread-open-hint",
+        textContent: ideasPool.length
+          ? "No unscheduled ideas match this filter."
+          : "All ideas placed — drag any day slip here to unschedule.",
+      }),
+    );
+  } else {
+    for (const it of filteredPool) {
+      const isSelected = selectedItem?.id === it.id;
+      const statusKey = it.booking_status === "booked"
+        ? "booked"
+        : (it.booking_status === "to_book" ? "to_book" : "idea");
+      const chip = el("button", {
+        type: "button",
+        className: `spread-pool-chip${isSelected ? " is-selected" : ""}`,
+        draggable: "true",
+        "aria-pressed": String(isSelected),
+        onClick: () => callbacks.setSpreadSelectedItem?.(it.id),
+      },
+        el("span", { className: `spread-status-dot ${statusKey}`, "aria-hidden": "true" }),
+        el("span", { textContent: it.title }),
+      );
+      chip.addEventListener("dragstart", (ev) => {
+        activeScheduleDrag = { item: it, sourceKey: "pool" };
+        chip.classList.add("dragging");
+        container.classList.add("is-dragging-schedule");
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("text/plain", it.id);
+        }
+      });
+      chip.addEventListener("dragend", () => {
+        chip.classList.remove("dragging");
+        container.classList.remove("is-dragging-schedule");
+        clearScheduleDropIndicators(container);
+        activeScheduleDrag = null;
+      });
+      poolChips.append(chip);
+    }
+  }
+  poolTray.append(poolChips);
+  container.append(poolTray);
+}
 
 export function renderScheduleStage(container, state, callbacks) {
   if (_cleanupSchedPopoverListeners) {
     _cleanupSchedPopoverListeners();
     _cleanupSchedPopoverListeners = null;
+  }
+  if (_cleanupSpreadSnapObserver) {
+    _cleanupSpreadSnapObserver();
+    _cleanupSpreadSnapObserver = null;
   }
   destroyMap();
   container.replaceChildren();
@@ -968,12 +1477,19 @@ export function renderScheduleStage(container, state, callbacks) {
     costRollup = {},
     artifacts = [],
     scheduleSubTab = "timeline",
+    scheduleTimelineLayout = "timeline",
+    spreadSelectedItemId = "",
+    spreadActiveSnapDay = "",
     scheduleFilter = "all",
     scheduleMapDay = "all",
     scheduleMapShowStays = true,
     scheduleMapShowIdeas = true,
     checklistHideChecked = false,
     activeArtifactId = "",
+    boardSort = "default",
+    boardSortDir = "descending",
+    boardHideNo = false,
+    boardExpandedOptId = "",
   } = state;
   const isAdmin = user?.role === "admin";
   const scheduleArtifacts = artifacts.filter((a) => a.stage === "schedule");
@@ -1452,6 +1968,10 @@ export function renderScheduleStage(container, state, callbacks) {
         scheduleItems,
         days,
         viewMode: state.viewMode || "list",
+        boardSort,
+        boardSortDir,
+        boardHideNo,
+        boardExpandedOptId,
         checklistHideChecked,
         callbacks,
       });
@@ -1717,7 +2237,29 @@ export function renderScheduleStage(container, state, callbacks) {
         }),
       );
     }
-    container.append(filterRow);
+    if (scheduleSubTab === "timeline") {
+      const isSpread = scheduleTimelineLayout === "spread";
+      const layoutToggle = el("div", { className: "tb-segmented schedule-layout-segmented", role: "group", "aria-label": "Schedule layout" },
+        el("button", {
+          type: "button",
+          "aria-pressed": String(!isSpread),
+          onClick: () => callbacks.setScheduleTimelineLayout?.("timeline"),
+        }, el("span", { textContent: "Timeline" })),
+        el("button", {
+          type: "button",
+          "aria-pressed": String(isSpread),
+          onClick: () => callbacks.setScheduleTimelineLayout?.("spread"),
+        }, el("span", { textContent: "Spread" })),
+      );
+      container.append(
+        el("div", { className: "schedule-filter-layout-bar" },
+          filterRow,
+          layoutToggle,
+        ),
+      );
+    } else {
+      container.append(filterRow);
+    }
   }
 
   if (scheduleSubTab === "ideas") {
@@ -1755,7 +2297,19 @@ export function renderScheduleStage(container, state, callbacks) {
     return;
   }
 
-  // Timeline view
+  // Timeline or 3x5 Day Spread view
+  if (scheduleTimelineLayout === "spread") {
+    renderScheduleSpread(container, {
+      days,
+      ideasPool,
+      scheduleFilter,
+      spreadSelectedItemId,
+      spreadActiveSnapDay,
+      callbacks,
+    });
+    return;
+  }
+
   if (!days.length) {
     container.append(
       el("section", { className: "option-card" },

@@ -137,6 +137,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
       "stay_type": "Boutique Hotel",
       "neighborhood": "Aoyama / Omotesando",
       "address": "3-1-1 Minami-Aoyama, Minato-ku, Tokyo",
+      "local_address": "〒107-0062 東京都港区南青山3-1-1",
       "nightly_rate": 320,
       "total_estimate": 1280,
       "currency": "USD",
@@ -174,6 +175,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
       "estimated_cost": 35,
       "currency": "USD",
       "address": "609 Nishidaimonjicho, Nakagyo Ward, Kyoto",
+      "local_address": "〒604-8054 京都市中京区西大文字町609",
       "lat": 35.005,
       "lng": 135.7649,
       "booking_url": "",
@@ -210,6 +212,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
           "category": "sight",
           "location_name": "Shinjuku Gyoen",
           "address": "11 Naitomachi, Shinjuku City, Tokyo",
+          "local_address": "〒160-0014 東京都新宿区内藤町11",
           "lat": 35.6852,
           "lng": 139.71,
           "notes": "Keep moving in daylight to adjust to local time.",
@@ -484,6 +487,7 @@ def normalize_artifact_payload(
                 "stay_type": str(item.get("stay_type") or "Hotel").strip()[:60],
                 "neighborhood": str(item.get("neighborhood") or "").strip()[:100],
                 "address": str(item.get("address") or "").strip()[:220],
+                "local_address": str(item.get("local_address") or "").strip()[:260],
                 "nightly_rate": _clean_float(item.get("nightly_rate")),
                 "total_estimate": _clean_float(item.get("total_estimate")),
                 "currency": (str(item.get("currency") or "USD").strip().upper()[:8] or "USD"),
@@ -522,6 +526,7 @@ def normalize_artifact_payload(
                 "estimated_cost": _clean_float(item.get("estimated_cost")),
                 "currency": (str(item.get("currency") or "USD").strip().upper()[:8] or "USD"),
                 "address": str(item.get("address") or "").strip()[:220],
+                "local_address": str(item.get("local_address") or "").strip()[:260],
                 "lat": _clean_float(item.get("lat")),
                 "lng": _clean_float(item.get("lng")),
                 "booking_url": _clean_url(item.get("booking_url")),
@@ -554,6 +559,7 @@ def normalize_artifact_payload(
                     "category": str(blk.get("category") or "sight").strip().lower()[:30],
                     "location_name": str(blk.get("location_name") or "").strip()[:120],
                     "address": str(blk.get("address") or "").strip()[:220],
+                    "local_address": str(blk.get("local_address") or "").strip()[:260],
                     "lat": _clean_float(blk.get("lat")),
                     "lng": _clean_float(blk.get("lng")),
                     "notes": str(blk.get("notes") or "").strip()[:300],
@@ -824,6 +830,13 @@ def normalize_plan_updates_payload(
             bstatus = raw_status
         else:
             bstatus = "booked" if (conf or attach or stage in {"flights", "accommodations"}) else "decided"
+        details_obj = dict(item.get("details")) if isinstance(item.get("details"), dict) else {}
+        if item.get("address") and not details_obj.get("address"):
+            details_obj["address"] = str(item.get("address") or "").strip()[:220]
+        if item.get("local_address") and not details_obj.get("local_address"):
+            details_obj["local_address"] = str(item.get("local_address") or "").strip()[:260]
+        if "local_address" in details_obj:
+            details_obj["local_address"] = str(details_obj.get("local_address") or "").strip()[:260]
         decisions_out.append({
             "stage": stage,
             "title": title,
@@ -835,7 +848,7 @@ def normalize_plan_updates_payload(
             "estimated_cost": _clean_float(item.get("estimated_cost")),
             "currency": (str(item.get("currency") or "USD").strip().upper()[:8] or "USD"),
             "attachment_filename": attach,
-            "details": item.get("details") if isinstance(item.get("details"), dict) else {},
+            "details": details_obj,
         })
 
     schedule_out: list[dict[str, Any]] = []
@@ -872,6 +885,7 @@ def normalize_plan_updates_payload(
             "category": str(item.get("category") or "sight").strip().lower()[:32] or "sight",
             "location_name": str(item.get("location_name") or "").strip()[:120],
             "address": str(item.get("address") or "").strip()[:220],
+            "local_address": str(item.get("local_address") or "").strip()[:260],
             "lat": _clean_float(item.get("lat")),
             "lng": _clean_float(item.get("lng")),
             "notes": str(item.get("notes") or "").strip()[:400],
@@ -997,7 +1011,7 @@ def apply_plan_updates_to_db(
                 upd["estimated_cost"] = spec["estimated_cost"]
                 upd["currency"] = spec.get("currency", "USD")
             if spec.get("details"):
-                upd["details"] = spec["details"]
+                upd["details"] = {**(existing_dec.get("details") or {}), **spec["details"]}
             updated_dec = db.update_decision(trip_id, existing_dec["id"], **upd)
             if updated_dec:
                 by_dec_key[dkey] = updated_dec
@@ -1059,6 +1073,7 @@ def apply_plan_updates_to_db(
                 "category",
                 "location_name",
                 "address",
+                "local_address",
                 "notes",
                 "booking_url",
                 "confirmation_code",
@@ -1093,6 +1108,7 @@ def apply_plan_updates_to_db(
                 category=spec.get("category", "sight"),
                 location_name=spec.get("location_name", ""),
                 address=spec.get("address", ""),
+                local_address=spec.get("local_address", ""),
                 lat=spec.get("lat"),
                 lng=spec.get("lng"),
                 notes=spec.get("notes", ""),

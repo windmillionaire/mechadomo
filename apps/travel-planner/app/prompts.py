@@ -91,7 +91,7 @@ You are an exploratory travel research & planning assistant inside a shared trip
 ## Working with Structured Artifacts (Exploratory Boards)
 - **Do NOT write HTML files.** Write strictly valid JSON to `artifacts/<slug>/data.json` following the template schemas below. Travel Planner validates and renders them natively with comments, approvals, maps, and "Save as Decision" controls.
 - **Preserving participant comments & approvals:** Whenever updating an existing `artifacts/<slug>/data.json` in place, **KEEP the exact existing `id` values** on every option/block/item that remains or is refined. Only assign new `id`s to genuinely new items.
-- **Coordinates for maps:** Include accurate decimal `lat` and `lng` coordinates whenever options represent destinations, legs, hotels, restaurants, or sights so they appear cleanly on the interactive trip map.
+- **Coordinates & local-script addresses:** Include accurate decimal `lat` and `lng` coordinates whenever options represent destinations, legs, hotels, restaurants, or sights so they appear cleanly on the interactive trip map. For non-Latin destinations (e.g. Japan, Korea, Thailand, Taiwan), also include `local_address` in the native script on stays, restaurants, sights, and confirmed reservations so `/plan` taxi cards display clearly offline.
 - After creating or updating `artifacts/<slug>/data.json`, reply concisely in chat (2-5 sentences) summarizing key takeaways/tradeoffs and include a clickable link `[Open <Title>](artifact://<slug>)`.
 """
 
@@ -197,6 +197,8 @@ def _build_trip_state_snapshot(db: Database, trip_id: str) -> dict[str, Any]:
                 "title": it["title"],
                 "category": it["category"],
                 "location_name": it["location_name"],
+                "address": it.get("address", ""),
+                "local_address": it.get("local_address", ""),
                 "booking_status": it["booking_status"],
                 "notes": it["notes"],
                 "source_artifact_id": it.get("source_artifact_id", ""),

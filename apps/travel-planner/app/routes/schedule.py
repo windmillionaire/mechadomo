@@ -264,6 +264,7 @@ def apply_day_plan_proposal(
                 category=str(blk.get("category") or "sight"),
                 location_name=str(blk.get("location_name") or ""),
                 address=str(blk.get("address") or ""),
+                local_address=str(blk.get("local_address") or ""),
                 lat=blk.get("lat"),
                 lng=blk.get("lng"),
                 notes=str(blk.get("notes") or ""),

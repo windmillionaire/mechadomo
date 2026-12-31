@@ -60,6 +60,10 @@ SCHEDULE_RESPONSE_SCHEMA: dict[str, Any] = {
         },
         "location_name": {"type": "STRING", "description": "Venue, theater, museum, restaurant, or neighborhood name."},
         "address": {"type": "STRING", "description": "Full street address if visible, else empty string."},
+        "local_address": {
+            "type": "STRING",
+            "description": "Full address in local native script (e.g. Kanji, Hangul, Thai, Arabic) for non-Latin destinations if visible or known, else empty string.",
+        },
         "confirmation_code": {
             "type": "STRING",
             "description": "Order, reservation, ticket, or confirmation code only (no label prefix).",
@@ -105,6 +109,10 @@ DECISION_RESPONSE_SCHEMA: dict[str, Any] = {
         "booking_url": {"type": "STRING", "description": "Full http(s) URL if explicitly shown, else empty string."},
         "date": {"type": "STRING", "description": "Primary departure or check-in date in YYYY-MM-DD format, or empty string."},
         "address": {"type": "STRING", "description": "Property or terminal address if visible, else empty string."},
+        "local_address": {
+            "type": "STRING",
+            "description": "Property or venue address in local native script (e.g. Kanji, Hangul, Thai, Arabic) for non-Latin destinations if visible, else empty string.",
+        },
     },
     "required": ["title", "summary", "booking_status"],
 }
@@ -164,6 +172,10 @@ DECISION_PREFILL_RESPONSE_SCHEMA: dict[str, Any] = {
         "address": {
             "type": "STRING",
             "description": "Property or terminal street address if known, else empty string.",
+        },
+        "local_address": {
+            "type": "STRING",
+            "description": "Property or venue address in native local script (e.g. Kanji, Hangul, Thai, Arabic) if present in the option or chat, else empty string.",
         },
     },
     "required": ["title", "summary", "leg_id", "booking_status"],
@@ -310,6 +322,7 @@ def normalize_extracted_schedule(raw: Any) -> dict[str, Any]:
         "booking_status": status,
         "location_name": str(raw.get("location_name") or "").strip()[:120],
         "address": str(raw.get("address") or "").strip()[:220],
+        "local_address": str(raw.get("local_address") or "").strip()[:260],
         "confirmation_code": conf,
         "estimated_cost": _clean_cost(raw.get("estimated_cost")),
         "currency": _clean_currency(raw.get("currency")),
@@ -338,6 +351,7 @@ def normalize_extracted_decision(raw: Any) -> dict[str, Any]:
         "booking_url": _clean_url(raw.get("booking_url")),
         "date": _normalize_date_iso(raw.get("date")),
         "address": str(raw.get("address") or "").strip()[:220],
+        "local_address": str(raw.get("local_address") or "").strip()[:260],
     }
 
 
@@ -599,6 +613,7 @@ Rules:
 - Set `booking_status` to `"booked"` when the image shows a confirmed ticket, receipt, reservation, or confirmation number; `"to_book"` if it's an unbooked quote/cart; `"decided"` otherwise.
 - Put only the code itself in `confirmation_code` (no "Conf #" or "Locator:" label).
 - Put concise key specifics (flight times, seats, room type, check-in/out times, cancellation policy) in `summary`.
+- If the booking is in a non-Latin-script destination and a native-script address (e.g. Kanji, Hangul, Thai, Arabic) is visible, put it in `local_address` (otherwise empty string).
 - Return strictly valid JSON matching the schema."""
 
     return f"""Extract event, reservation, ticket, restaurant, museum, or activity booking details from the attached screenshot or PDF to fill a trip schedule item form.
@@ -615,6 +630,7 @@ Rules:
 - Put only the code/number itself in `confirmation_code` (no "Order #" or "Confirmation:" prefix).
 - Put total paid/quoted amount as a plain number in `estimated_cost` and 3-letter code in `currency`.
 - Put concise practical booking specifics from the screenshot into `notes` (such as seat/row numbers, auditorium, party size, ticket tier, timed-entry instructions, or cancellation window). Do not invent generic travel tips.
+- If a native local-script address (e.g. Kanji, Hangul, Thai, Arabic) is visible for a non-Latin destination, capture it in `local_address` (otherwise empty string).
 - Return strictly valid JSON matching the schema."""
 
 

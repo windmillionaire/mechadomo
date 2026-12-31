@@ -867,9 +867,317 @@
     gap: 0.25rem;
   }
 
+  /* ── TRAVEL-3: Local Script Preview, Show Card Flashcard Dialog & Bifold Pocket Print ── */
+  .local-script-preview {
+    margin-top: 0.3rem;
+    padding: 0.38rem 0.55rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .local-script-label {
+    font-size: 0.66rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+
+  .local-script-value {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.38;
+    overflow-wrap: anywhere;
+  }
+
+  .plan-show-card-btn {
+    margin-inline-start: auto;
+  }
+
+  dialog.plan-taxi-dialog {
+    inline-size: min(520px, calc(100vw - 1.5rem));
+  }
+
+  .plan-taxi-head {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .plan-taxi-head-left {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .plan-taxi-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .plan-taxi-kicker {
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+  }
+
+  .plan-taxi-venue {
+    margin: 0.14rem 0 0;
+    font-size: 1.3rem;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+  }
+
+  .plan-taxi-script-card {
+    padding: 0.95rem 1.05rem;
+    border-radius: var(--radius-sm);
+    border: 2px solid var(--text);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.48rem;
+  }
+
+  .plan-taxi-primary-text {
+    font-size: clamp(1.38rem, 4.8vw, 1.72rem);
+    font-weight: 750;
+    line-height: 1.36;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .plan-taxi-secondary-text {
+    font-size: 0.9rem;
+    color: var(--muted);
+    line-height: 1.42;
+    border-top: 1px solid var(--border);
+    padding-top: 0.48rem;
+    overflow-wrap: anywhere;
+  }
+
+  dialog.plan-taxi-dialog.is-driver-mode .plan-taxi-primary-text {
+    font-size: clamp(1.8rem, 6.8vw, 2.4rem);
+    line-height: 1.3;
+  }
+
+  dialog.plan-taxi-dialog.is-driver-mode .plan-taxi-desk-grid {
+    display: none;
+  }
+
+  .plan-taxi-desk-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 0.55rem;
+  }
+
+  .plan-taxi-desk-cell {
+    padding: 0.6rem 0.72rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    min-inline-size: 0;
+  }
+
+  .plan-taxi-desk-label {
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 0.16rem;
+  }
+
+  .plan-taxi-desk-code {
+    font-family: var(--font-mono);
+    font-size: 1.06rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .plan-taxi-desk-val {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.38;
+  }
+
+  .plan-taxi-foot {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .plan-taxi-status {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .plan-taxi-foot-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-inline-start: auto;
+  }
+
+  /* Bifold Pocket Print Sheet Layout (CORE-1 print kit) */
+  .plan-bifold-sheet {
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: #16181a;
+  }
+
+  .bifold-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    min-inline-size: 0;
+  }
+
+  .bifold-header {
+    border-bottom: 1.5px solid #a84624;
+    padding-bottom: 0.25rem;
+  }
+
+  .bifold-title {
+    font-size: 12.5px;
+    font-weight: 750;
+    color: #16181a;
+  }
+
+  .bifold-meta {
+    font-size: 9.5px;
+    color: #5c626b;
+  }
+
+  .bifold-section,
+  .bifold-day-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.16rem;
+  }
+
+  .bifold-sec-title {
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #a84624;
+    margin-bottom: 0.08rem;
+  }
+
+  .bifold-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.45rem;
+    padding: 0.15rem 0;
+    border-bottom: 1px solid #e5e2dc;
+  }
+
+  .bifold-row:last-child {
+    border-bottom: 0;
+  }
+
+  .bifold-row-main {
+    min-inline-size: 0;
+  }
+
+  .bifold-code {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .bifold-taxi-box {
+    border: 1px solid #16181a;
+    border-radius: 4px;
+    padding: 0.34rem 0.45rem;
+    background: #faf9f6;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    margin-bottom: 0.25rem;
+  }
+
+  .bifold-taxi-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.4rem;
+  }
+
+  .bifold-taxi-local {
+    font-size: 11px;
+    font-weight: 700;
+    color: #16181a;
+  }
+
+  .bifold-taxi-latin,
+  .bifold-taxi-note,
+  .bifold-prep-line {
+    font-size: 9.5px;
+    color: #4b5563;
+  }
+
+  .bifold-day-line {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 0.35rem;
+    padding: 0.14rem 0;
+    border-bottom: 1px solid #eceae4;
+  }
+
+  .bifold-day-line:last-child {
+    border-bottom: 0;
+  }
+
+  .bifold-time {
+    font-weight: 700;
+    color: #16181a;
+  }
+
+  @media (pointer: coarse) {
+    .plan-show-card-btn {
+      min-block-size: 44px;
+    }
+  }
+
   @media print {
+    @page bifold {
+      size: landscape;
+      margin: 0.35in;
+    }
+
     .no-print { display: none !important; }
     body { background: #ffffff; color: #000000; font-size: 12px; }
     .card, .day-card { break-inside: avoid; border-color: #cccccc; }
+
+    .plan-bifold-sheet:not([data-tb-print-target="true"]) {
+      display: none !important;
+    }
+
+    .plan-bifold-sheet[data-tb-print-target="true"] {
+      page: bifold;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .bifold-header,
+    .bifold-sec-title,
+    .bifold-taxi-box {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
   }
 }

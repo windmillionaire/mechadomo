@@ -170,6 +170,10 @@ for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelector
     if (!st || !state.tripDetail) return;
     state.activeStage = st;
     state.viewMode = "list";
+    state.boardSort = "default";
+    state.boardSortDir = "descending";
+    state.boardHideNo = false;
+    state.boardExpandedOptId = "";
     const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === st);
     state.activeArtifactId = stageArt ? stageArt.id : "";
     renderStageBar();
@@ -273,6 +277,10 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     state.activeStage = nextStage;
     state.viewMode = "list";
+    state.boardSort = "default";
+    state.boardSortDir = "descending";
+    state.boardHideNo = false;
+    state.boardExpandedOptId = "";
     const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === nextStage);
     state.activeArtifactId = stageArt ? stageArt.id : "";
     renderStageBar();

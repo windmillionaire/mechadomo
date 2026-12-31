@@ -36,6 +36,7 @@ import {
 export const boardCallbacks = {
   selectArtifact(id) {
     state.activeArtifactId = id;
+    state.boardExpandedOptId = "";
     renderSidebarArtifacts();
     renderBoardPane();
     syncUrlHash({ replace: false });
@@ -44,6 +45,10 @@ export const boardCallbacks = {
     if (!stage || !VALID_STAGES.has(stage) || !state.tripDetail) return;
     state.activeStage = stage;
     state.viewMode = "list";
+    state.boardSort = "default";
+    state.boardSortDir = "descending";
+    state.boardHideNo = false;
+    state.boardExpandedOptId = "";
     const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === stage);
     state.activeArtifactId = stage === "schedule" ? "" : (stageArt ? stageArt.id : "");
     if (stage === "schedule") state.scheduleSubTab = "timeline";
@@ -57,11 +62,46 @@ export const boardCallbacks = {
     state.viewMode = mode;
     renderBoardPane();
   },
+  setBoardSort(sortKey, sortDir = undefined, { rerender = true } = {}) {
+    const key = String(sortKey || "default");
+    state.boardSort = key;
+    if (sortDir === "ascending" || sortDir === "descending") {
+      state.boardSortDir = sortDir;
+    } else {
+      state.boardSortDir = key === "consensus" ? "descending" : "ascending";
+    }
+    if (rerender) renderBoardPane();
+  },
+  toggleBoardHideNo() {
+    state.boardHideNo = !state.boardHideNo;
+    renderBoardPane();
+  },
+  toggleBoardExpandedOption(optId) {
+    state.boardExpandedOptId = state.boardExpandedOptId === optId ? "" : String(optId || "");
+    renderBoardPane();
+  },
   setScheduleSubTab(tab, artId = "") {
     state.scheduleSubTab = tab;
     if (artId) state.activeArtifactId = artId;
+    state.spreadSelectedItemId = "";
     renderBoardPane();
     syncUrlHash({ replace: true });
+  },
+  setScheduleTimelineLayout(layout) {
+    const next = layout === "spread" ? "spread" : "timeline";
+    if (state.scheduleTimelineLayout === next) return;
+    state.scheduleTimelineLayout = next;
+    state.spreadSelectedItemId = "";
+    renderBoardPane();
+    syncUrlHash({ replace: true });
+  },
+  setSpreadSelectedItem(itemId) {
+    const next = String(itemId || "");
+    state.spreadSelectedItemId = state.spreadSelectedItemId === next ? "" : next;
+    renderBoardPane();
+  },
+  setSpreadActiveSnapDay(dayKey) {
+    state.spreadActiveSnapDay = String(dayKey || "");
   },
   setScheduleFilter(filter) {
     state.scheduleFilter = filter || "all";
@@ -155,6 +195,7 @@ export const boardCallbacks = {
       time_slot: opt.best_time || "anytime",
       location_name: opt.neighborhood || "",
       address: opt.address || "",
+      local_address: opt.local_address || "",
       lat: opt.lat,
       lng: opt.lng,
       notes: [opt.why_go, opt.tips].filter(Boolean).join(" — "),
@@ -505,35 +546,41 @@ export const boardCallbacks = {
       return false;
     }
   },
-  async moveScheduleItemToDay(item, targetVal, orderedIdsAfterMove = null) {
-    await this.quickMoveScheduleItem(item, targetVal);
+  async moveScheduleItemToDay(item, targetVal, orderedIdsAfterMove = null, { timeSlot = "" } = {}) {
+    await this.quickMoveScheduleItem(item, targetVal, { timeSlot });
     if (Array.isArray(orderedIdsAfterMove) && orderedIdsAfterMove.length > 1) {
       await this.reorderScheduleItems(orderedIdsAfterMove);
     }
   },
-  async quickMoveScheduleItem(item, targetVal) {
+  async quickMoveScheduleItem(item, targetVal, { timeSlot = "" } = {}) {
     const body = {};
     if (targetVal === "pool") {
       body.clear_day = true;
-    } else if (targetVal.startsWith("date:")) {
+    } else if (targetVal && targetVal.startsWith("date:")) {
       const [, dd, legId] = targetVal.split(":");
       body.day_date = dd;
       if (legId) body.leg_id = legId;
-    } else if (targetVal.startsWith("idx:")) {
+    } else if (targetVal && targetVal.startsWith("idx:")) {
       const [, idx, legId] = targetVal.split(":");
       body.day_date = "";
       body.day_index = Number(idx);
       if (legId) body.leg_id = legId;
     }
+    if (timeSlot && ["morning", "afternoon", "evening", "dinner", "anytime"].includes(timeSlot)) {
+      body.time_slot = timeSlot;
+    }
+    if (!Object.keys(body).length) return;
     try {
       const bundle = await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/schedule/items/${encodeURIComponent(item.id)}`, {
         method: "PATCH",
         body: JSON.stringify(body),
       });
+      state.spreadSelectedItemId = "";
       applyScheduleBundle(bundle);
       if (targetVal === "pool") showToast(`Moved "${item.title}" to Ideas Pool.`);
-      else if (body.day_date) showToast(`Moved "${item.title}" to ${formatPlainDate(body.day_date)}.`);
-      else if (body.day_index !== undefined) showToast(`Moved "${item.title}" to Day ${body.day_index}.`);
+      else if (body.day_date) showToast(`Moved "${item.title}" to ${formatPlainDate(body.day_date)}${timeSlot ? ` (${timeSlot})` : ""}.`);
+      else if (body.day_index !== undefined) showToast(`Moved "${item.title}" to Day ${body.day_index}${timeSlot ? ` (${timeSlot})` : ""}.`);
+      else if (timeSlot) showToast(`Moved "${item.title}" to ${timeSlot}.`);
     } catch (err) {
       showToast(err.message);
     }
@@ -595,7 +642,14 @@ export function renderBoardPane() {
     costRollup: detail.cost_rollup || {},
     activeArtifactId: state.activeArtifactId,
     viewMode: state.viewMode,
+    boardSort: state.boardSort,
+    boardSortDir: state.boardSortDir,
+    boardHideNo: state.boardHideNo,
+    boardExpandedOptId: state.boardExpandedOptId,
     scheduleSubTab: state.scheduleSubTab,
+    scheduleTimelineLayout: state.scheduleTimelineLayout,
+    spreadSelectedItemId: state.spreadSelectedItemId,
+    spreadActiveSnapDay: state.spreadActiveSnapDay,
     scheduleFilter: state.scheduleFilter,
     scheduleMapDay: state.scheduleMapDay,
     scheduleMapShowStays: state.scheduleMapShowStays,

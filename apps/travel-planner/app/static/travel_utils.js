@@ -419,6 +419,136 @@ export function buildStarterChecklistPayload(presetKey) {
   };
 }
 
+// ── Offline Taxi / Desk Show Card Helpers (TRAVEL-3) ────────────────────
+
+export function formatGroupedConfirmationCode(rawCode = "") {
+  const clean = String(rawCode || "").trim();
+  if (!clean) return "";
+  if (/[-\s·]/.test(clean)) {
+    const parts = clean.split(/[-\s·]+/).filter(Boolean);
+    return parts.length > 1 ? parts.join(" · ") : clean;
+  }
+  if (clean.length <= 4) return clean;
+  const chunks = [];
+  for (let i = 0; i < clean.length; i += 3) {
+    chunks.push(clean.slice(i, i + 3));
+  }
+  if (chunks.length > 1 && chunks[chunks.length - 1].length === 1) {
+    chunks[chunks.length - 2] += chunks.pop();
+  }
+  return chunks.join(" · ");
+}
+
+export function buildShowCardModel(kind, record, ctx = {}) {
+  if (!record || typeof record !== "object") return null;
+  const cleanKind = String(kind || "item").toLowerCase();
+  const refRaw = String(record.confirmation_code || "").trim();
+  const refGrouped = formatGroupedConfirmationCode(refRaw);
+
+  if (cleanKind === "stay") {
+    const det = record.details || {};
+    const localAddress = String(det.local_address || "").trim();
+    const latinAddress = String(det.address || "").trim();
+    if (!localAddress && !latinAddress && !refRaw) return null;
+    const leg = ctx.leg || null;
+    const legRange = leg ? formatDateRange(leg.start_date, leg.end_date) : "";
+    const nightsTxt = leg?.nights ? `${leg.nights} ${leg.nights === 1 ? "Night" : "Nights"}` : "";
+    const kicker = [leg?.name || "", legRange, nightsTxt].filter(Boolean).join(" · ") || "Accommodation";
+    const metaVal = String(record.summary || det.cancellation_policy || "").trim()
+      || (record.booking_status ? formatBookingStatusLabel(record.booking_status) : "");
+    return {
+      kind: "stay",
+      kindBadge: "Stay",
+      kicker,
+      title: String(record.title || "Stay").trim(),
+      localAddress,
+      latinAddress,
+      primaryText: localAddress || latinAddress || String(record.title || ""),
+      secondaryText: localAddress && latinAddress ? latinAddress : "",
+      refRaw,
+      refGrouped,
+      metaLabel: "Check-In & Notes",
+      metaVal,
+      copyAddressText: [localAddress, latinAddress].filter(Boolean).join("\n"),
+    };
+  }
+
+  if (cleanKind === "transit") {
+    const det = record.details || {};
+    const localAddress = String(det.local_address || "").trim();
+    const latinAddress = String(det.address || "").trim();
+    const timeStr = det.depart_time && det.arrive_time
+      ? `${det.depart_time} → ${det.arrive_time}`
+      : String(det.depart_time || "").trim();
+    const routeDetail = [
+      det.carrier,
+      timeStr,
+      det.duration,
+      det.stops,
+    ].filter(Boolean).join(" · ");
+    const displayAddr = latinAddress || routeDetail;
+    if (!localAddress && !displayAddr && !refRaw) return null;
+    const dateTxt = det.date || det.depart_date ? formatPlainDate(det.date || det.depart_date) : "";
+    const kicker = [dateTxt, det.direction_or_leg || ""].filter(Boolean).join(" · ") || "Transit";
+    const metaVal = String(record.summary || "").trim()
+      || (record.booking_status ? formatBookingStatusLabel(record.booking_status) : "");
+    return {
+      kind: "transit",
+      kindBadge: det.mode ? formatBadgeTitleCase(det.mode) : "Transit",
+      kicker,
+      title: String(record.title || "Transit").trim(),
+      localAddress,
+      latinAddress: displayAddr,
+      primaryText: localAddress || displayAddr || String(record.title || ""),
+      secondaryText: localAddress && displayAddr ? displayAddr : "",
+      refRaw,
+      refGrouped,
+      metaLabel: "Details & Seats",
+      metaVal,
+      copyAddressText: [localAddress, latinAddress || routeDetail].filter(Boolean).join("\n"),
+    };
+  }
+
+  const localAddress = String(record.local_address || "").trim();
+  const latinAddress = String(record.address || "").trim();
+  const locName = String(record.location_name || "").trim();
+  const fallbackAddr = latinAddress || locName;
+  if (!localAddress && !fallbackAddr && !refRaw) return null;
+
+  const day = ctx.day || null;
+  const timeLabel = record.start_time
+    ? (record.end_time ? `${record.start_time}–${record.end_time}` : record.start_time)
+    : (record.time_slot && record.time_slot !== "anytime" ? formatTimeSlotLabel(record.time_slot) : "");
+  const catLabel = record.category ? formatCategoryLabel(record.category) : "Stop";
+  const kindBadge = timeLabel ? `${catLabel} · ${timeLabel}` : catLabel;
+  const dayLabel = day
+    ? (day.day_date ? `Day ${day.day_index} · ${formatPlainDate(day.day_date)}` : `Day ${day.day_index}`)
+    : "";
+  const cityLabel = day?.arrival_leg_name || day?.leg_name || "";
+  const kicker = [dayLabel, cityLabel, locName && latinAddress ? locName : ""].filter(Boolean).join(" · ") || "Schedule";
+  const metaVal = [
+    timeLabel,
+    record.booking_status && record.booking_status !== "idea" ? formatBookingStatusLabel(record.booking_status) : "",
+    String(record.notes || "").trim(),
+  ].filter(Boolean).join(" · ");
+
+  return {
+    kind: "item",
+    kindBadge,
+    kicker,
+    title: String(record.title || "Stop").trim(),
+    localAddress,
+    latinAddress: fallbackAddr,
+    primaryText: localAddress || fallbackAddr || String(record.title || ""),
+    secondaryText: localAddress && fallbackAddr ? fallbackAddr : "",
+    refRaw,
+    refGrouped,
+    metaLabel: "Reservation & Note",
+    metaVal,
+    copyAddressText: [localAddress, fallbackAddr].filter(Boolean).join("\n"),
+  };
+}
+
 // ── Plain-Text / Markdown Itinerary Digest (T7) ─────────────────────────
 
 export function buildItineraryDigest(source) {
@@ -503,6 +633,7 @@ export function buildItineraryDigest(source) {
         st.confirmation_code ? `Conf: ${st.confirmation_code}` : "",
       ].filter(Boolean).join(" · ");
       lines.push(`- **${st.title}**${meta ? ` — ${meta}` : ""}`);
+      if (det.local_address) lines.push(`  Local Address: ${det.local_address}`);
       if (det.address) lines.push(`  Address: ${det.address}`);
       if (st.summary) lines.push(`  ${st.summary}`);
     }
@@ -546,6 +677,7 @@ export function buildItineraryDigest(source) {
           const place = [it.location_name, it.address].filter(Boolean).join(" · ");
           const head = [timeLabel ? `**${timeLabel}**` : "", it.title, status, conf].filter(Boolean).join(" ");
           lines.push(`- ${head}${place ? ` — ${place}` : ""}`);
+          if (it.local_address) lines.push(`  Local Address: ${it.local_address}`);
           if (it.notes) lines.push(`  ${it.notes}`);
         }
       }

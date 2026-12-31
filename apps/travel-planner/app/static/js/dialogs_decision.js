@@ -147,6 +147,8 @@ export async function runDecisionPrefill({ force = false, flipToManual = false }
     const curEl = $("dec-currency-select");
     const urlEl = $("dec-url-input");
     const attachEl = $("dec-attach-select");
+    const addrEl = $("dec-addr-input");
+    const localAddrEl = $("dec-local-addr-input");
     const startDateEl = $("dec-start-date-input");
 
     if (pf.title && canFill(titleEl) && (force || !titleEl.value.trim())) {
@@ -213,6 +215,14 @@ export async function runDecisionPrefill({ force = false, flipToManual = false }
         urlEl.value = pf.booking_url;
         filled.push({ el: urlEl, label: "Booking URL" });
       }
+      if (pf.address && canFill(addrEl) && addrEl.value.trim() !== pf.address) {
+        addrEl.value = pf.address;
+        filled.push({ el: addrEl, label: "Address" });
+      }
+      if (pf.local_address && canFill(localAddrEl) && localAddrEl.value.trim() !== pf.local_address) {
+        localAddrEl.value = pf.local_address;
+        filled.push({ el: localAddrEl, label: "Local address" });
+      }
       if (
         pf.attachment_filename
         && canFill(attachEl)
@@ -233,6 +243,7 @@ export async function runDecisionPrefill({ force = false, flipToManual = false }
       ...decisionCtx.extractedDetails,
       ...(pf.date ? { date: pf.date } : {}),
       ...(pf.address ? { address: pf.address } : {}),
+      ...(pf.local_address ? { local_address: pf.local_address } : {}),
     };
 
     const labels = filled.map((f) => f.label).filter(Boolean);
@@ -306,6 +317,8 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     $("dec-cost-input").value = "";
     setCurrencySelectValue($("dec-currency-select"), getDefaultCurrency());
     $("dec-url-input").value = "";
+    if ($("dec-addr-input")) $("dec-addr-input").value = "";
+    if ($("dec-local-addr-input")) $("dec-local-addr-input").value = "";
     fillAttachmentSelect($("dec-attach-select"), "");
     if (decBookingDetails) decBookingDetails.open = false;
   } else {
@@ -318,6 +331,8 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
       decision?.estimated_cost ?? computeFallbackOptionCost(option, matchedLeg);
     setCurrencySelectValue($("dec-currency-select"), decision?.currency || option?.currency || getDefaultCurrency());
     $("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
+    if ($("dec-addr-input")) $("dec-addr-input").value = decision?.details?.address || option?.address || "";
+    if ($("dec-local-addr-input")) $("dec-local-addr-input").value = decision?.details?.local_address || option?.local_address || "";
     fillAttachmentSelect($("dec-attach-select"), decision?.attachment_filename || "");
     // Exploratory option from a board starts collapsed; editing a saved decision or adding manually starts expanded.
     if (decBookingDetails) decBookingDetails.open = Boolean(decision) || !option;
@@ -385,6 +400,8 @@ export function initDecisionDialog() {
       const confEl = $("dec-conf-input");
       const costEl = $("dec-cost-input");
       const urlEl = $("dec-url-input");
+      const addrEl = $("dec-addr-input");
+      const localAddrEl = $("dec-local-addr-input");
       const bookingDet = $("dec-booking-details");
       let revealBookingDetails = Boolean(upload?.filename);
 
@@ -439,6 +456,16 @@ export function initDecisionDialog() {
         filled.push({ el: urlEl, label: "Booking URL" });
         revealBookingDetails = true;
       }
+      if (ext.address && addrEl && !addrEl.value.trim()) {
+        addrEl.value = ext.address;
+        filled.push({ el: addrEl, label: "Address" });
+        revealBookingDetails = true;
+      }
+      if (ext.local_address && localAddrEl && !localAddrEl.value.trim()) {
+        localAddrEl.value = ext.local_address;
+        filled.push({ el: localAddrEl, label: "Local address" });
+        revealBookingDetails = true;
+      }
       if (revealBookingDetails && bookingDet && !bookingDet.hidden) {
         bookingDet.open = true;
       }
@@ -446,6 +473,7 @@ export function initDecisionDialog() {
         ...decisionCtx.extractedDetails,
         ...(ext.date ? { date: ext.date } : {}),
         ...(ext.address ? { address: ext.address } : {}),
+        ...(ext.local_address ? { local_address: ext.local_address } : {}),
       };
       return filled;
     },
@@ -499,8 +527,21 @@ export function initDecisionDialog() {
     const prev = decisionCtx.decision;
     const costVal = $("dec-cost-input").value;
     const extraDetails = decisionCtx.extractedDetails || {};
-    const mergedDetails = Object.keys(extraDetails).length
-      ? { ...prev?.details, ...extraDetails }
+    const addrVal = ($("dec-addr-input")?.value || "").trim();
+    const localAddrVal = ($("dec-local-addr-input")?.value || "").trim();
+    const hadPrevAddr = Boolean(prev?.details?.address || prev?.details?.local_address);
+    const hasDetailsUpdate =
+      Object.keys(extraDetails).length > 0
+      || Boolean(addrVal)
+      || Boolean(localAddrVal)
+      || hadPrevAddr;
+    const mergedDetails = hasDetailsUpdate
+      ? {
+          ...prev?.details,
+          ...extraDetails,
+          address: addrVal,
+          local_address: localAddrVal,
+        }
       : undefined;
     let base;
     if (isDestinationStage) {

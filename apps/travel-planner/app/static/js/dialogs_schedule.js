@@ -105,6 +105,8 @@ export function openScheduleDialog(itemOrDefaults = null) {
   $("sched-status-select").value = scheduleSeedMeta.booking_status || "idea";
   $("sched-loc-input").value = scheduleSeedMeta.location_name || "";
   $("sched-addr-input").value = scheduleSeedMeta.address || "";
+  const localAddrEl = $("sched-local-addr-input");
+  if (localAddrEl) localAddrEl.value = scheduleSeedMeta.local_address || "";
   $("sched-conf-input").value = scheduleSeedMeta.confirmation_code || "";
   $("sched-cost-input").value = scheduleSeedMeta.estimated_cost ?? "";
   setCurrencySelectValue($("sched-currency-select"), scheduleSeedMeta.currency || getDefaultCurrency());
@@ -242,6 +244,7 @@ export function initScheduleDialogs() {
       const statusEl = $("sched-status-select");
       const locEl = $("sched-loc-input");
       const addrEl = $("sched-addr-input");
+      const localAddrEl = $("sched-local-addr-input");
       const confEl = $("sched-conf-input");
       const costEl = $("sched-cost-input");
       const urlEl = $("sched-url-input");
@@ -291,6 +294,10 @@ export function initScheduleDialogs() {
       if (ext.address && (wasBlankForm || !addrEl.value.trim())) {
         addrEl.value = ext.address;
         filled.push({ el: addrEl, label: "Address" });
+      }
+      if (ext.local_address && localAddrEl && (wasBlankForm || !localAddrEl.value.trim())) {
+        localAddrEl.value = ext.local_address;
+        filled.push({ el: localAddrEl, label: "Local address" });
       }
       if (ext.confirmation_code) {
         confEl.value = ext.confirmation_code;
@@ -359,6 +366,7 @@ export function initScheduleDialogs() {
       booking_status: $("sched-status-select").value,
       location_name: $("sched-loc-input").value.trim(),
       address: $("sched-addr-input").value.trim(),
+      local_address: ($("sched-local-addr-input")?.value || "").trim(),
       confirmation_code: $("sched-conf-input").value.trim(),
       estimated_cost: costRaw !== "" ? Number(costRaw) : null,
       currency: $("sched-currency-select").value || getDefaultCurrency(),

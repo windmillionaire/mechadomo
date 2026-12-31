@@ -158,7 +158,14 @@ export async function selectTrip(tripId, { fromHash = null, pushHash = false } =
   state.activeStage = hashStage || state.tripDetail.trip.current_stage || "destinations";
   state.activeArtifactId = "";
   state.viewMode = "list";
+  state.boardSort = "default";
+  state.boardSortDir = "descending";
+  state.boardHideNo = false;
+  state.boardExpandedOptId = "";
   state.scheduleSubTab = "timeline";
+  state.scheduleTimelineLayout = "timeline";
+  state.spreadSelectedItemId = "";
+  state.spreadActiveSnapDay = "";
   state.scheduleFilter = "all";
   state.scheduleMapDay = "all";
   state.checklistHideChecked = false;
@@ -178,6 +185,9 @@ export async function selectTrip(tripId, { fromHash = null, pushHash = false } =
       state.scheduleSubTab = fromHash.sub;
       if (fromHash.sub.startsWith("art:")) state.activeArtifactId = fromHash.sub.slice(4);
     }
+  }
+  if (state.activeStage === "schedule" && fromHash?.layout === "spread") {
+    state.scheduleTimelineLayout = "spread";
   }
 
   connectEventSource(tripId);
@@ -209,6 +219,11 @@ export async function applyHashState() {
     const nextSub = validSub ? rawSub : "timeline";
     if (nextSub !== state.scheduleSubTab) {
       state.scheduleSubTab = nextSub;
+      changed = true;
+    }
+    const nextLayout = hash.layout === "spread" ? "spread" : "timeline";
+    if (nextLayout !== state.scheduleTimelineLayout) {
+      state.scheduleTimelineLayout = nextLayout;
       changed = true;
     }
     const nextArtId = nextSub.startsWith("art:") ? nextSub.slice(4) : "";
