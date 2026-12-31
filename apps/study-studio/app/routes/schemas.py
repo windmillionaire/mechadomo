@@ -25,6 +25,10 @@ class TopicUpdateRequest(BaseModel):
     tutor_mode: str | None = None
 
 
+class TopicNotesUpdateRequest(BaseModel):
+    notes: str = ""
+
+
 class TurnCreateRequest(BaseModel):
     prompt: str
     attachments: list[str] = Field(default_factory=list)

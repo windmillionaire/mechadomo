@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.db import VALID_MISTAKE_CAUSES, VALID_MISTAKE_STATUSES
@@ -24,6 +24,7 @@ from app.practice_tests import (
     find_graded_mistake_question,
     is_valid_practice_test_slug,
     list_prior_test_paths,
+    load_practice_test_answer_key,
     load_test_and_submission,
     next_practice_test_slug,
     save_submission_and_mark_grading,
@@ -247,6 +248,45 @@ def retake_practice_test(
         "artifacts": discover_artifacts(topic_dir),
         "artifact_token": artifact_signer.sign_artifact_scope(user["id"], topic_id),
     }
+
+
+@router.get("/api/topics/{topic_id}/tests/{slug}/answer-key")
+def get_practice_test_answer_key(
+    request: Request,
+    response: Response,
+    topic_id: str,
+    slug: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+
+    if not is_valid_practice_test_slug(slug):
+        raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
+
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+
+    topic_dir = ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+    )
+
+    try:
+        payload = load_practice_test_answer_key(topic_dir, slug)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid practice test data: {exc}") from exc
+
+    response.headers["Cache-Control"] = "no-store"
+    return payload
 
 
 @router.post("/api/topics/{topic_id}/tests/{slug}/submit")

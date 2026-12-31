@@ -136,9 +136,9 @@
     flex: 1;
     min-width: 0;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.22rem;
     text-align: left;
     background: transparent;
     border: 0;
@@ -150,7 +150,15 @@
     border-radius: var(--radius-sm);
   }
 
-  .topic-row.active .topic-item {
+  .topic-item-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .topic-row.active .topic-item .topic-title {
     font-weight: 600;
   }
 
@@ -163,9 +171,137 @@
 
   .topic-time {
     flex-shrink: 0;
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     color: var(--muted);
     font-weight: 400;
+  }
+
+  .topic-item-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.36rem;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .topic-level-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.08rem 0.38rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 0.69rem;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .topic-row.active .topic-level-tag {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .topic-counts {
+    font-size: 0.72rem;
+    color: var(--muted);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .topic-level-filters {
+    gap: 0.3rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .topic-filter-chip {
+    padding: 0.18rem 0.5rem;
+    font-size: 0.74rem;
+    min-block-size: max(26px, var(--target-size));
+  }
+
+  .topic-filter-count {
+    font-size: 0.69rem;
+    opacity: 0.78;
+  }
+
+  .topic-filter-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .topic-notes-disclosure {
+    background: var(--surface);
+    border-color: var(--border);
+  }
+
+  .topic-notes-disclosure > summary {
+    padding: 0.42rem 0.6rem;
+    font-size: 0.8rem;
+    min-block-size: max(34px, var(--target-size));
+    justify-content: flex-start;
+  }
+
+  .topic-notes-summary-label {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topic-notes-body {
+    padding: 0 0.6rem 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .topic-notes-input {
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 5.5rem;
+    max-block-size: 16rem;
+    padding: 0.45rem 0.58rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: max(1rem, 1em);
+    line-height: 1.42;
+    resize: vertical;
+  }
+
+  @media (pointer: fine) {
+    .topic-notes-input {
+      font-size: 0.82rem;
+    }
+  }
+
+  .topic-notes-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .topic-notes-status {
+    font-size: 0.74rem;
+    color: var(--muted);
+    min-inline-size: 0;
+  }
+
+  .topic-notes-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin-inline-start: auto;
   }
 
   .topics-toggle-btn {
@@ -497,13 +633,17 @@
     background: var(--danger-tint);
   }
 
-  /* ===== Study Popovers (New Artifact & Pinned Turns) ===== */
+  /* ===== Study Popovers (New Artifact, Print Menu & Pinned Turns) ===== */
   #new-artifact-btn {
     anchor-name: --study-new-artifact;
   }
 
   #pinned-turns-btn {
     anchor-name: --study-pinned-turns;
+  }
+
+  #artifact-print-btn {
+    anchor-name: --study-print-menu;
   }
 
   .study-popover {
@@ -575,6 +715,13 @@
     overflow-y: auto;
   }
 
+  .practice-print-popover {
+    min-inline-size: 245px;
+    max-inline-size: min(280px, calc(100vw - 16px));
+    max-block-size: calc(var(--tb-vv-height, 100dvh) - 96px);
+    overflow-y: auto;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .study-popover,
     .study-popover:is(:popover-open, .\:popover-open) {
@@ -598,6 +745,14 @@
       position-area: block-end span-inline-end;
       position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     }
+
+    .practice-print-popover {
+      position-anchor: --study-print-menu;
+      inset: auto;
+      margin: 6px 0 0 0;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
   }
 
   @supports not (position-area: block-end) {
@@ -611,6 +766,13 @@
     .new-artifact-popover {
       position: fixed;
       inset: var(--artifact-pop-top, 200px) auto auto var(--artifact-pop-left, 12px);
+      margin: 0;
+      z-index: 60;
+    }
+
+    .practice-print-popover {
+      position: fixed;
+      inset: var(--print-pop-top, 100px) auto auto var(--print-pop-left, 12px);
       margin: 0;
       z-index: 60;
     }
@@ -2722,7 +2884,11 @@
     .hint-ladder-chip,
     .cornell-self-btn,
     .cornell-cue-link,
-    .error-log-trigger {
+    .error-log-trigger,
+    .topic-item,
+    .topic-filter-chip,
+    .topic-notes-disclosure > summary,
+    .new-artifact-option {
       min-block-size: 44px;
     }
 

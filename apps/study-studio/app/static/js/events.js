@@ -24,6 +24,7 @@ import {
   setMobileView,
   syncEffortVisibility,
   syncTutorModeControls,
+  toggleAnchoredPopover,
 } from "./dom.js";
 import { loadTopicMistakes } from "./mistakes.js";
 import {
@@ -168,6 +169,9 @@ export function initEvents() {
         body: JSON.stringify({ level }),
       });
       state.activeTopic = res.topic;
+      const listed = state.topics.find((t) => t.id === res.topic.id);
+      if (listed) listed.level = res.topic.level;
+      renderTopicList();
       const label = els.levelSelect.selectedOptions[0]?.textContent || level;
       showToast(`Level set to ${label}`);
     } catch (err) {
@@ -437,10 +441,20 @@ export function initEvents() {
     window.print();
   });
 
-  els.artifactPrintBtn?.addEventListener("click", () => {
+  els.artifactPrintBtn?.addEventListener("click", (e) => {
     if (!state.activePreviewPath) return;
     if (state.activePreviewPath === STUDY_SHEET_PATH) {
       printCornellStudySheet();
+      return;
+    }
+    const testSlug = getActivePracticeTestSlug();
+    if (testSlug && els.practicePrintPopover) {
+      e.stopPropagation();
+      const activeArt = state.artifacts.find((a) => a.slug === testSlug);
+      if (els.printGradedReportBtn) {
+        els.printGradedReportBtn.hidden = activeArt?.test_meta?.status !== "graded";
+      }
+      toggleAnchoredPopover(els.artifactPrintBtn, els.practicePrintPopover);
       return;
     }
     if (els.artifactFrame.contentWindow && state.activePreviewPath.startsWith("artifacts/")) {
@@ -449,6 +463,34 @@ export function initEvents() {
       showToast("Open a practice test or study tool to print it.");
     }
   });
+
+  for (const printOpt of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-print-test-mode]"))) {
+    printOpt.addEventListener("click", async () => {
+      closePopover(els.practicePrintPopover);
+      const mode = printOpt.dataset.printTestMode || "worksheet";
+      const slug = getActivePracticeTestSlug();
+      const topicId = state.activeTopicId;
+      if (!slug || !topicId || !els.artifactFrame.contentWindow) return;
+      if (mode === "worksheet-key") {
+        const activeArt = state.artifacts.find((a) => a.slug === slug);
+        if (activeArt?.test_meta?.status === "graded") {
+          postToArtifactFrame({ type: "study-studio:print", mode: "worksheet-key" });
+          return;
+        }
+        try {
+          const answerKey = await api(
+            `/api/topics/${encodeURIComponent(topicId)}/tests/${encodeURIComponent(slug)}/answer-key`,
+          );
+          if (state.activeTopicId !== topicId || getActivePracticeTestSlug() !== slug) return;
+          postToArtifactFrame({ type: "study-studio:print", mode: "worksheet-key", answerKey });
+        } catch (err) {
+          showToast(err?.message || "Could not load answer key for printing.", { tone: "danger" });
+        }
+        return;
+      }
+      postToArtifactFrame({ type: "study-studio:print", mode });
+    });
+  }
 
   for (const chipBtn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-create-tool]"))) {
     chipBtn.addEventListener("click", async () => {

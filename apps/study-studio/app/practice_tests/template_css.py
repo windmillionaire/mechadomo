@@ -931,21 +931,52 @@ PRACTICE_TEST_CSS = r"""    :root {
       height: auto;
       object-fit: contain;
     }
+    @media screen {
+      .tb-print-only {
+        display: none !important;
+      }
+    }
+    .tb-print-sheet {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      min-inline-size: 0;
+    }
+    .q-stem {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      min-inline-size: 0;
+    }
     @media print {
+      @page {
+        margin: 0.55in;
+      }
       :root {
         --bg: #ffffff;
         --surface: #ffffff;
         --surface-2: #f5f5f5;
         --border: #cccccc;
-        --text: #111111;
-        --muted: #444444;
+        --text: #16181a;
+        --muted: #4b525c;
       }
+      html,
       body {
+        color-scheme: light;
         padding: 0;
         background: #ffffff;
-        color: #111111;
-        font-size: 11pt;
+        color: #16181a;
+        font-size: 10.5pt;
+        line-height: 1.48;
+        height: auto;
+        overflow: visible;
       }
+      .container,
+      .tb-print-sheet {
+        max-width: none;
+        gap: 0.75rem;
+      }
+      .tb-no-print,
       .header-actions,
       .exam-timer,
       .q-nav,
@@ -958,11 +989,36 @@ PRACTICE_TEST_CSS = r"""    :root {
       dialog {
         display: none !important;
       }
+      .badge,
+      .mc-print-bubble,
+      .worksheet-work-area,
+      .worksheet-ruled-line,
+      .answer-key-answer {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .tb-print-header {
+        border: 0;
+        border-radius: 0;
+        border-bottom: 1.5px solid #16181a;
+        padding: 0 0 0.55rem;
+        break-after: avoid;
+        page-break-after: avoid;
+      }
+      .tb-print-keep,
+      .banner {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
       .test-header,
       .banner,
       .q-card {
         box-shadow: none;
-        break-inside: avoid;
+      }
+      .q-card {
+        padding: 0.75rem 0.9rem;
+        border-radius: 8px;
+        gap: 0.55rem;
       }
       .answer-textarea {
         min-block-size: 3.5rem;
@@ -978,5 +1034,227 @@ PRACTICE_TEST_CSS = r"""    :root {
         height: auto;
         max-height: 220px;
         object-fit: contain;
+      }
+
+      /* Blank Paper-Exam Worksheet Mode (default for ready tests, opt-in for graded tests) */
+      body[data-print-mode="worksheet"] .status-badge,
+      body[data-print-mode="worksheet-key"] .status-badge,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .status-badge,
+      body[data-print-mode="worksheet"] .banner,
+      body[data-print-mode="worksheet-key"] .banner,
+      body[data-print-mode="worksheet"] .feedback-box,
+      body[data-print-mode="worksheet-key"] .feedback-box,
+      body[data-print-mode="worksheet"] .solution-details,
+      body[data-print-mode="worksheet-key"] .solution-details,
+      body[data-print-mode="worksheet"] .readonly-answer,
+      body[data-print-mode="worksheet-key"] .readonly-answer,
+      body[data-print-mode="worksheet"] .photo-row,
+      body[data-print-mode="worksheet-key"] .photo-row,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .photo-row,
+      body[data-print-mode="worksheet"] .photo-grid,
+      body[data-print-mode="worksheet-key"] .photo-grid,
+      body[data-print-mode="worksheet"] .growable-textarea,
+      body[data-print-mode="worksheet-key"] .growable-textarea,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .growable-textarea,
+      body[data-print-mode="worksheet"] .graded-score-badge,
+      body[data-print-mode="worksheet-key"] .graded-score-badge,
+      body[data-print-mode="worksheet"] .choice-option input[type="radio"],
+      body[data-print-mode="worksheet-key"] .choice-option input[type="radio"],
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .choice-option input[type="radio"] {
+        display: none !important;
+      }
+
+      body[data-print-mode="worksheet"] .q-card[hidden],
+      body[data-print-mode="worksheet-key"] .q-card[hidden] {
+        display: flex !important;
+      }
+
+      body[data-print-mode="worksheet"] .q-card,
+      body[data-print-mode="worksheet-key"] .q-card,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .q-card {
+        border: 1px solid #c8c8c8;
+        border-left: 1px solid #c8c8c8;
+        background: #ffffff;
+      }
+
+      body[data-print-mode="worksheet"] .choice-option,
+      body[data-print-mode="worksheet-key"] .choice-option,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .choice-option {
+        border: 1px solid #d4d4d4;
+        background: #ffffff;
+        padding: 0.36rem 0.6rem;
+        gap: 0.55rem;
+      }
+
+      .worksheet-header-fields {
+        display: none;
+      }
+
+      body[data-print-mode="worksheet"] .worksheet-header-fields,
+      body[data-print-mode="worksheet-key"] .worksheet-header-fields,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .worksheet-header-fields {
+        display: grid !important;
+        grid-template-columns: 2fr 1.1fr 1.05fr;
+        gap: 0.35rem 0.9rem;
+        padding-top: 0.35rem;
+        font-size: 9.5pt;
+        color: #16181a;
+      }
+
+      .worksheet-field {
+        display: flex;
+        align-items: baseline;
+        gap: 0.35rem;
+        white-space: nowrap;
+      }
+
+      .worksheet-field-line {
+        flex: 1 1 auto;
+        border-bottom: 1px solid #4b525c;
+        min-block-size: 0.95em;
+      }
+
+      .worksheet-pts-badge,
+      .mc-print-bubble,
+      .worksheet-work-area {
+        display: none;
+      }
+
+      body[data-print-mode="worksheet"] .worksheet-pts-badge,
+      body[data-print-mode="worksheet-key"] .worksheet-pts-badge,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .worksheet-pts-badge {
+        display: inline-block !important;
+      }
+
+      body[data-print-mode="worksheet"] .mc-print-bubble,
+      body[data-print-mode="worksheet-key"] .mc-print-bubble,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .mc-print-bubble {
+        display: inline-block !important;
+        width: 13px;
+        height: 13px;
+        margin-top: 0.2rem;
+        border: 1.4px solid #333333;
+        border-radius: 50%;
+        background: #ffffff;
+        flex-shrink: 0;
+      }
+
+      body[data-print-mode="worksheet"] .worksheet-work-area,
+      body[data-print-mode="worksheet-key"] .worksheet-work-area,
+      body[data-test-status="ready"]:not([data-print-mode="graded"]) .worksheet-work-area {
+        display: flex !important;
+        flex-direction: column;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+
+      .worksheet-work-area.short-answer {
+        gap: 0.36in;
+        padding: 0.24in 0.1rem 0.08in;
+      }
+
+      .worksheet-ruled-line {
+        border-bottom: 1px solid #9aa0a6;
+        block-size: 1px;
+        inline-size: 100%;
+      }
+
+      .worksheet-work-area.free-response {
+        min-block-size: 2.35in;
+        border: 1px solid #9aa0a6;
+        border-radius: 6px;
+        padding: 0.38rem 0.55rem;
+        background: #ffffff;
+      }
+
+      .worksheet-work-area.free-response.is-large {
+        min-block-size: 3.05in;
+      }
+
+      .worksheet-work-label {
+        font-size: 8pt;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #6b7280;
+      }
+
+      /* Detachable Separate Answer Key (page-broken after worksheet) */
+      .answer-key-sheet {
+        display: none !important;
+      }
+
+      body[data-print-mode="worksheet-key"] .answer-key-sheet {
+        display: flex !important;
+        flex-direction: column;
+        gap: 0.65rem;
+        break-before: page;
+        page-break-before: always;
+      }
+
+      .answer-key-header {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .answer-key-title {
+        margin: 0;
+        font-size: 1.2rem;
+        line-height: 1.25;
+      }
+
+      .answer-key-sub {
+        font-size: 9pt;
+        color: #4b525c;
+      }
+
+      .answer-key-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+      }
+
+      .answer-key-item {
+        border: 1px solid #c8c8c8;
+        border-radius: 8px;
+        padding: 0.6rem 0.8rem;
+        background: #ffffff;
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+      }
+
+      .answer-key-item-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+        font-size: 9.5pt;
+      }
+
+      .answer-key-answer {
+        padding: 0.32rem 0.5rem;
+        border-radius: 6px;
+        border: 1px solid #c8c8c8;
+        background: #f5f5f5;
+        font-size: 9.5pt;
+      }
+
+      .answer-key-solution {
+        font-size: 9.5pt;
+      }
+
+      .answer-key-solution p {
+        margin: 0.25rem 0;
+      }
+
+      .answer-key-solution p:first-child {
+        margin-top: 0;
+      }
+
+      .answer-key-solution p:last-child {
+        margin-bottom: 0;
       }
     }"""

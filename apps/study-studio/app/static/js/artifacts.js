@@ -7,6 +7,7 @@ import {
 } from "toolbox-ui";
 import { api } from "./api.js";
 import {
+  closePopover,
   els,
   previewUrl,
   setArtifactExpanded,
@@ -210,6 +211,7 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
     const ok = await confirmLeavePracticeTestIfNeeded(relPath);
     if (!ok) return false;
   }
+  closePopover(els.practicePrintPopover);
   state.activePreviewPath = relPath;
   state.activeTestDraft = null;
 

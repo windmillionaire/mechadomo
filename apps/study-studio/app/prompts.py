@@ -2,10 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from toolbox_core.overrides import load_custom_prompt, merge_managed_markdown
+from toolbox_core.overrides import (
+    DEFAULT_USER_NOTES_MARKER,
+    load_custom_prompt,
+    merge_managed_markdown,
+)
 
 DEFAULT_STUDY_LEVEL = "college"
 DEFAULT_TUTOR_MODE = "explain"
+MAX_TOPIC_USER_NOTES_CHARS = 8000
 
 TUTOR_MODES: tuple[tuple[str, str], ...] = (
     ("explain", "Explain"),
@@ -147,6 +152,74 @@ def _render_agents_md(
     return rendered
 
 
+def _resolve_safe_topic_dir(users_dir: Path, user_id: str, topic_id: str) -> Path:
+    """Resolve a topic workspace directory strictly inside ``users_dir / user_id / topics``."""
+    clean_uid = str(user_id or "").strip()
+    clean_tid = str(topic_id or "").strip()
+    if (
+        not clean_uid
+        or not clean_tid
+        or "/" in clean_uid
+        or "\\" in clean_uid
+        or ".." in clean_uid
+        or "/" in clean_tid
+        or "\\" in clean_tid
+        or ".." in clean_tid
+        or clean_uid.startswith(".")
+        or clean_tid.startswith(".")
+    ):
+        raise ValueError("Invalid topic workspace identifier.")
+    topics_root = (users_dir / clean_uid / "topics").resolve()
+    raw_topic_dir = topics_root / clean_tid
+    if raw_topic_dir.is_symlink():
+        raise ValueError("Topic workspace cannot be a symlink.")
+    topic_dir = raw_topic_dir.resolve()
+    try:
+        topic_dir.relative_to(topics_root)
+    except ValueError as exc:
+        raise ValueError("Topic workspace escapes user topics root.") from exc
+    if topic_dir == topics_root:
+        raise ValueError("Invalid topic workspace path.")
+    return topic_dir
+
+
+def _resolve_safe_agents_md(topic_dir: Path) -> Path:
+    """Return ``topic_dir / 'AGENTS.md'`` only when it is not a symlink and stays inside ``topic_dir``."""
+    resolved_topic = topic_dir.resolve()
+    agents_md = resolved_topic / "AGENTS.md"
+    if agents_md.is_symlink():
+        raise ValueError("Refusing to access symlinked AGENTS.md.")
+    resolved_agents = agents_md.resolve()
+    try:
+        resolved_agents.relative_to(resolved_topic)
+    except ValueError as exc:
+        raise ValueError("AGENTS.md path escapes topic workspace.") from exc
+    return agents_md
+
+
+def extract_topic_user_notes(agents_md_text: str | None) -> str:
+    """Extract only the user-editable notes block below ``<!-- toolbox:user-notes -->``."""
+    if not agents_md_text or DEFAULT_USER_NOTES_MARKER not in agents_md_text:
+        return ""
+    tail = agents_md_text.split(DEFAULT_USER_NOTES_MARKER, 1)[1]
+    normalized = tail.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.lstrip("\n").rstrip()
+
+
+def sanitize_topic_user_notes(raw_notes: str | None) -> str:
+    """Normalize per-topic user notes while preventing marker injection and oversize writes."""
+    if raw_notes is None:
+        return ""
+    if not isinstance(raw_notes, str):
+        raise ValueError("Notes must be text.")
+    cleaned = raw_notes.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = cleaned.replace(DEFAULT_USER_NOTES_MARKER, "")
+    cleaned = cleaned.lstrip("\n").rstrip()
+    if len(cleaned) > MAX_TOPIC_USER_NOTES_CHARS:
+        raise ValueError(f"Topic notes must be at most {MAX_TOPIC_USER_NOTES_CHARS:,} characters.")
+    return cleaned
+
+
 def ensure_topic_workspace(
     users_dir: Path,
     user_id: str,
@@ -158,7 +231,7 @@ def ensure_topic_workspace(
     topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
     data_dir: Path | None = None,
 ) -> Path:
-    topic_dir = (users_dir / user_id / "topics" / topic_id).resolve()
+    topic_dir = _resolve_safe_topic_dir(users_dir, user_id, topic_id)
     (topic_dir / "uploads").mkdir(parents=True, exist_ok=True)
     (topic_dir / "artifacts").mkdir(parents=True, exist_ok=True)
     effective_data_dir = data_dir if data_dir is not None else users_dir.parent
@@ -170,12 +243,84 @@ def ensure_topic_workspace(
         topic_tutor_mode=topic_tutor_mode,
         custom_prompt=custom_prompt,
     )
-    agents_md = topic_dir / "AGENTS.md"
+    agents_md = _resolve_safe_agents_md(topic_dir)
     existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else None
     desired = merge_managed_markdown(existing, managed)
     if existing != desired:
         agents_md.write_text(desired, encoding="utf-8")
     return topic_dir
+
+
+def read_topic_user_notes(
+    users_dir: Path,
+    user_id: str,
+    topic_id: str,
+    *,
+    topic_title: str = "",
+    topic_description: str = "",
+    topic_level: str = DEFAULT_STUDY_LEVEL,
+    topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
+    data_dir: Path | None = None,
+) -> str:
+    """Ensure the topic workspace exists and return only its ``<!-- toolbox:user-notes -->`` content."""
+    topic_dir = ensure_topic_workspace(
+        users_dir,
+        user_id,
+        topic_id,
+        topic_title=topic_title,
+        topic_description=topic_description,
+        topic_level=topic_level,
+        topic_tutor_mode=topic_tutor_mode,
+        data_dir=data_dir,
+    )
+    agents_md = _resolve_safe_agents_md(topic_dir)
+    if not agents_md.is_file():
+        return ""
+    return extract_topic_user_notes(agents_md.read_text(encoding="utf-8"))
+
+
+def write_topic_user_notes(
+    users_dir: Path,
+    user_id: str,
+    topic_id: str,
+    notes: str,
+    *,
+    topic_title: str = "",
+    topic_description: str = "",
+    topic_level: str = DEFAULT_STUDY_LEVEL,
+    topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
+    data_dir: Path | None = None,
+) -> str:
+    """Update only the ``<!-- toolbox:user-notes -->`` block in a topic's ``AGENTS.md``."""
+    clean_notes = sanitize_topic_user_notes(notes)
+    topic_dir = ensure_topic_workspace(
+        users_dir,
+        user_id,
+        topic_id,
+        topic_title=topic_title,
+        topic_description=topic_description,
+        topic_level=topic_level,
+        topic_tutor_mode=topic_tutor_mode,
+        data_dir=data_dir,
+    )
+    effective_data_dir = data_dir if data_dir is not None else users_dir.parent
+    custom_prompt = load_custom_prompt(effective_data_dir)
+    managed = _render_agents_md(
+        topic_title,
+        topic_description,
+        topic_level,
+        topic_tutor_mode=topic_tutor_mode,
+        custom_prompt=custom_prompt,
+    )
+    synthetic_existing = (
+        f"{DEFAULT_USER_NOTES_MARKER}\n{clean_notes}\n"
+        if clean_notes
+        else f"{DEFAULT_USER_NOTES_MARKER}\n"
+    )
+    desired = merge_managed_markdown(synthetic_existing, managed)
+    agents_md = _resolve_safe_agents_md(topic_dir)
+    agents_md.write_text(desired, encoding="utf-8")
+    return clean_notes
 
 
 def build_turn_prompt(

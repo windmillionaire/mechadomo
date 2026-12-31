@@ -25,6 +25,14 @@ export const VISIBLE_TOPICS_LIMIT = 5;
 export const ERROR_LOG_PATH = "__error-log__";
 export const STUDY_SHEET_PATH = "__study-sheet__";
 
+export const STUDY_LEVEL_ORDER = Object.freeze([
+  "elementary",
+  "middle",
+  "high_school",
+  "college",
+  "graduate",
+]);
+
 export const STUDY_LEVEL_LABELS = Object.freeze({
   elementary: "Elementary",
   middle: "Jr High / Middle",
@@ -33,9 +41,27 @@ export const STUDY_LEVEL_LABELS = Object.freeze({
   graduate: "Grad / Research",
 });
 
-export function formatStudyLevelLabel(level) {
+export const SHORT_STUDY_LEVEL_LABELS = Object.freeze({
+  elementary: "Elem",
+  middle: "Middle",
+  high_school: "High School",
+  college: "College",
+  graduate: "Grad",
+});
+
+export function normalizeStudyLevelKey(level) {
   const key = String(level || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  return STUDY_LEVEL_LABELS[key] ? key : "";
+}
+
+export function formatStudyLevelLabel(level) {
+  const key = normalizeStudyLevelKey(level);
   return STUDY_LEVEL_LABELS[key] || "";
+}
+
+export function formatShortStudyLevelLabel(level) {
+  const key = normalizeStudyLevelKey(level);
+  return SHORT_STUDY_LEVEL_LABELS[key] || "";
 }
 
 export const state = {
@@ -64,6 +90,9 @@ export const state = {
   pendingAttachments: [],
   stagedFiles: [],
   topicSearchQuery: "",
+  topicLevelFilter: "",
+  topicCourseFilter: "",
+  activeTopicHasUserNotes: false,
   searchResults: null,
   selectionSnippet: "",
   streaming: false,

@@ -787,9 +787,208 @@ PRACTICE_TEST_SCRIPT_CORE = r"""    const DATA = JSON.parse(document.getElementB
           retakeBtnRef.textContent = retakeBtnLabel || "Retake Missed";
         }
       } else if (event.data.type === "study-studio:print") {
-        window.print();
+        const reqMode = typeof event.data.mode === "string" ? event.data.mode : "";
+        const reqKey = event.data.answerKey && typeof event.data.answerKey === "object"
+          ? event.data.answerKey
+          : null;
+        printPracticeTest(reqMode, reqKey);
       }
     });
+
+    let activePrintCleanup = null;
+
+    function buildAnswerKeyDataFromState() {
+      const test = DATA.test || {};
+      const resultsById = new Map((DATA.results?.questions || []).map((r) => [r.id, r]));
+      const questions = (test.questions || []).map((q, idx) => {
+        const res = resultsById.get(q.id) || null;
+        const rawKey = String(q.answer_key || "").trim();
+        let choiceText = "";
+        if (q.type === "multiple_choice" && rawKey) {
+          const hit = (q.choices || []).find(
+            (ch) => String(ch.id || "").trim().toUpperCase() === rawKey.toUpperCase(),
+          );
+          if (hit) choiceText = String(hit.text || "").trim();
+        }
+        return {
+          id: q.id,
+          number: idx + 1,
+          type: q.type,
+          points: q.points,
+          topic_tag: q.topic_tag || "",
+          answer_key: rawKey,
+          answer_choice_text: choiceText,
+          rubric: String(q.rubric || "").trim(),
+          solution: String(res?.solution || q.rubric || rawKey || "").trim(),
+        };
+      });
+      return {
+        slug: DATA.slug || "",
+        title: test.title || "Practice Test",
+        total_points: test.total_points || 0,
+        estimated_minutes: test.estimated_minutes || 15,
+        questions,
+      };
+    }
+
+    function renderAnswerKeySheet(keyData) {
+      const existing = document.getElementById("answer-key-sheet");
+      if (existing) existing.remove();
+      if (!keyData || !Array.isArray(keyData.questions) || keyData.questions.length === 0) {
+        return null;
+      }
+
+      const section = document.createElement("section");
+      section.id = "answer-key-sheet";
+      section.className = "answer-key-sheet tb-print-sheet tb-print-only";
+      section.setAttribute("aria-label", "Detachable answer key");
+
+      const head = document.createElement("header");
+      head.className = "answer-key-header tb-print-header";
+      const h2 = document.createElement("h2");
+      h2.className = "answer-key-title";
+      h2.textContent = `Answer Key — ${keyData.title || DATA.test?.title || "Practice Test"}`;
+      const sub = document.createElement("div");
+      sub.className = "answer-key-sub num";
+      sub.textContent = `Detach before taking exam · ${keyData.questions.length} questions · ${keyData.total_points || DATA.test?.total_points || 0} pts`;
+      head.append(h2, sub);
+      section.append(head);
+
+      const list = document.createElement("div");
+      list.className = "answer-key-list";
+      keyData.questions.forEach((item, idx) => {
+        const card = document.createElement("article");
+        card.className = "answer-key-item tb-print-keep";
+
+        const itemHead = document.createElement("div");
+        itemHead.className = "answer-key-item-head";
+        const label = document.createElement("strong");
+        label.textContent = `Question ${item.number || idx + 1}`;
+        const meta = document.createElement("span");
+        meta.className = "num";
+        meta.textContent = item.topic_tag
+          ? `${item.topic_tag} · ${item.points || 0} pts`
+          : `${item.points || 0} pts`;
+        itemHead.append(label, meta);
+        card.append(itemHead);
+
+        const ansKey = String(item.answer_key || "").trim();
+        if (ansKey) {
+          const ansRow = document.createElement("div");
+          ansRow.className = "answer-key-answer";
+          const ansLbl = document.createElement("strong");
+          ansLbl.textContent = "Answer: ";
+          ansRow.append(ansLbl);
+          if (item.type === "multiple_choice" && item.answer_choice_text) {
+            appendInline(ansRow, `${ansKey}. ${item.answer_choice_text}`);
+          } else {
+            appendInline(ansRow, ansKey);
+          }
+          card.append(ansRow);
+        }
+
+        const solText = String(item.solution || item.rubric || "").trim();
+        if (solText && solText !== ansKey) {
+          const solWrap = document.createElement("div");
+          solWrap.className = "answer-key-solution";
+          renderRichText(solWrap, solText);
+          card.append(solWrap);
+        }
+        list.append(card);
+      });
+
+      section.append(list);
+      root.append(section);
+      return section;
+    }
+
+    function printPracticeTest(requestedMode = "", externalAnswerKey = null) {
+      if (activePrintCleanup) {
+        activePrintCleanup();
+      }
+      const allowed = new Set(["worksheet", "worksheet-key", "graded"]);
+      const defaultMode = DATA.status === "graded" ? "graded" : "worksheet";
+      let mode = allowed.has(requestedMode) ? requestedMode : defaultMode;
+      let injectedKeySheet = null;
+
+      if (mode === "worksheet-key") {
+        const keySource = externalAnswerKey || (DATA.status === "graded" ? buildAnswerKeyDataFromState() : null);
+        if (keySource && Array.isArray(keySource.questions) && keySource.questions.length > 0) {
+          injectedKeySheet = renderAnswerKeySheet(keySource);
+        } else {
+          mode = "worksheet";
+        }
+      }
+
+      if (document.body) {
+        document.body.dataset.printMode = mode;
+      }
+
+      let cleaned = false;
+      let fallbackTimer = null;
+      let mql = null;
+      let sawPrintMedia = false;
+
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (activePrintCleanup === cleanup) activePrintCleanup = null;
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        window.removeEventListener("afterprint", onAfterPrint);
+        window.removeEventListener("pagehide", cleanup);
+        if (mql) {
+          if (typeof mql.removeEventListener === "function") {
+            mql.removeEventListener("change", onMediaChange);
+          } else if (typeof mql.removeListener === "function") {
+            mql.removeListener(onMediaChange);
+          }
+          mql = null;
+        }
+        if (document.body) {
+          delete document.body.dataset.printMode;
+        }
+        if (injectedKeySheet && injectedKeySheet.parentNode) {
+          injectedKeySheet.remove();
+        }
+      };
+
+      const onAfterPrint = () => cleanup();
+      const onMediaChange = (ev) => {
+        if (ev.matches) sawPrintMedia = true;
+        else if (sawPrintMedia) cleanup();
+      };
+
+      activePrintCleanup = cleanup;
+      window.addEventListener("afterprint", onAfterPrint, { once: true });
+      window.addEventListener("pagehide", cleanup, { once: true });
+      if (typeof window.matchMedia === "function") {
+        try {
+          mql = window.matchMedia("print");
+          if (mql.matches) sawPrintMedia = true;
+          if (typeof mql.addEventListener === "function") {
+            mql.addEventListener("change", onMediaChange);
+          } else if (typeof mql.addListener === "function") {
+            mql.addListener(onMediaChange);
+          }
+        } catch {
+          mql = null;
+        }
+      }
+      fallbackTimer = window.setTimeout(cleanup, 60000);
+
+      try {
+        if (typeof window.print === "function") {
+          window.print();
+        } else {
+          cleanup();
+        }
+      } catch {
+        cleanup();
+      }
+    }
 
     function buildPhotoGallery(filenames) {
       const grid = document.createElement("div");

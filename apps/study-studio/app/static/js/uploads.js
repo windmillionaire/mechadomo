@@ -15,6 +15,23 @@ import {
 } from "./dom.js";
 import { isImageFilename, state, syncUrlHash } from "./state.js";
 
+const uploadsHandlers = {
+  onUploadCountChanged: () => {},
+};
+
+export function configureUploadsHandlers(handlers = {}) {
+  Object.assign(uploadsHandlers, handlers);
+}
+
+function syncTopicUploadCount(topicId) {
+  if (!topicId || state.activeTopicId !== topicId) return;
+  const listed = state.topics.find((t) => t.id === topicId);
+  if (listed) {
+    listed.upload_count = state.uploads.length;
+    uploadsHandlers.onUploadCountChanged();
+  }
+}
+
 export function clearStagedFiles() {
   for (const item of state.stagedFiles) {
     if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
@@ -170,6 +187,7 @@ export function renderUploads() {
 
       state.uploads = state.uploads.filter((x) => x.id !== u.id);
       state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
+      syncTopicUploadCount(topicId);
       renderUploads();
       renderPendingAttachments();
 
@@ -182,6 +200,7 @@ export function renderUploads() {
         if (wasAttached && !state.pendingAttachments.includes(removedUpload.filename)) {
           state.pendingAttachments.push(removedUpload.filename);
         }
+        syncTopicUploadCount(topicId);
         renderUploads();
         renderPendingAttachments();
       };
@@ -257,6 +276,7 @@ export async function uploadFileList(fileList, { throwOnError = false } = {}) {
         state.pendingAttachments.push(u.filename);
       }
     }
+    syncTopicUploadCount(state.activeTopicId);
     renderUploads();
     renderPendingAttachments();
     els.uploadStatus.textContent = `Attached ${uploaded.length} file(s).`;

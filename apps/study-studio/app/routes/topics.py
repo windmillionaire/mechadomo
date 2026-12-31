@@ -18,10 +18,14 @@ from app.practice_tests import collect_topic_mistakes, is_valid_practice_test_sl
 from app.prompts import (
     DEFAULT_STUDY_LEVEL,
     DEFAULT_TUTOR_MODE,
+    MAX_TOPIC_USER_NOTES_CHARS,
     STUDY_LEVELS,
     ensure_topic_workspace,
+    extract_topic_user_notes,
     normalize_study_level,
     normalize_tutor_mode,
+    read_topic_user_notes,
+    write_topic_user_notes,
 )
 from app.routes.deps import (
     check_member_budget,
@@ -34,7 +38,11 @@ from app.routes.deps import (
     get_settings,
     get_suite_prefs_db,
 )
-from app.routes.schemas import TopicCreateRequest, TopicUpdateRequest
+from app.routes.schemas import (
+    TopicCreateRequest,
+    TopicNotesUpdateRequest,
+    TopicUpdateRequest,
+)
 from app.uploads import discover_artifacts
 from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.preferences import effective_suite_tz
@@ -296,15 +304,86 @@ def get_topic_detail(
     )
     artifact_token = artifact_signer.sign_artifact_scope(user["id"], topic_id)
     mistakes_data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+    agents_file = topic_dir / "AGENTS.md"
+    has_user_notes = False
+    if agents_file.is_file() and not agents_file.is_symlink():
+        has_user_notes = bool(extract_topic_user_notes(agents_file.read_text(encoding="utf-8")))
     return {
         "topic": topic,
         "turns": db.list_turns(topic_id),
         "uploads": db.list_uploads(topic_id),
         "artifacts": discover_artifacts(topic_dir),
         "mistakes_summary": mistakes_data["summary"],
+        "has_user_notes": has_user_notes,
         "artifact_token": artifact_token,
         "artifact_origin": cfg.artifact_origin,
         "running": agent_runner.is_running(topic_id),
+    }
+
+
+@router.get("/api/topics/{topic_id}/notes")
+def get_topic_notes(
+    request: Request,
+    response: Response,
+    topic_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    try:
+        notes = read_topic_user_notes(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "topic_id": topic_id,
+        "notes": notes,
+        "max_length": MAX_TOPIC_USER_NOTES_CHARS,
+    }
+
+
+@router.put("/api/topics/{topic_id}/notes")
+def put_topic_notes(
+    request: Request,
+    response: Response,
+    topic_id: str,
+    body: TopicNotesUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    try:
+        saved_notes = write_topic_user_notes(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            body.notes,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "topic_id": topic_id,
+        "notes": saved_notes,
+        "max_length": MAX_TOPIC_USER_NOTES_CHARS,
     }
 
 

@@ -9,6 +9,10 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       const status = DATA.status || "ready";
       const results = DATA.results || null;
       const resultsById = new Map((results?.questions || []).map((r) => [r.id, r]));
+      if (document.body) {
+        document.body.dataset.testStatus = status;
+      }
+      root.className = "container tb-print-sheet";
       timerInitialSec = Math.max(60, Math.round(Number(test.estimated_minutes || 15) * 60));
       timerRemainingSec = Math.max(
         0,
@@ -21,7 +25,7 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       retakeBtnLabel = "";
 
       const header = document.createElement("header");
-      header.className = "test-header";
+      header.className = "test-header tb-print-header";
       const top = document.createElement("div");
       top.className = "header-top";
       const titleWrap = document.createElement("div");
@@ -33,27 +37,28 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       metaRow.className = "meta-row";
       const statusBadge = document.createElement("span");
       if (status === "graded" && results) {
-        statusBadge.className = "badge " + (results.percent >= 80 ? "correct" : results.percent >= 60 ? "partial" : "incorrect");
+        statusBadge.className = "badge status-badge " + (results.percent >= 80 ? "correct" : results.percent >= 60 ? "partial" : "incorrect");
         statusBadge.textContent = `Graded · ${results.percent}%`;
       } else if (status === "grading") {
-        statusBadge.className = "badge accent";
+        statusBadge.className = "badge status-badge accent";
         statusBadge.textContent = "Grading…";
       } else if (status === "grading_failed") {
-        statusBadge.className = "badge partial";
+        statusBadge.className = "badge status-badge partial";
         statusBadge.textContent = "Grading Interrupted";
       } else {
-        statusBadge.className = "badge accent";
+        statusBadge.className = "badge status-badge accent";
         statusBadge.textContent = "Ready";
       }
       metaRow.append(statusBadge);
       const qSpan = document.createElement("span");
+      qSpan.className = "num";
       qSpan.textContent = `${(test.questions || []).length} questions · ${test.total_points || 0} pts · ~${test.estimated_minutes || 15} min`;
       metaRow.append(qSpan);
 
       if (status === "ready") {
         const timerWrap = document.createElement("div");
         timerWrap.id = "exam-timer";
-        timerWrap.className = "exam-timer";
+        timerWrap.className = "exam-timer tb-no-print";
         timerWrap.setAttribute("role", "group");
         timerWrap.setAttribute("aria-label", "Exam countdown timer");
 
@@ -85,16 +90,31 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       titleWrap.append(h1, metaRow);
 
       const headerActions = document.createElement("div");
-      headerActions.className = "header-actions";
+      headerActions.className = "header-actions tb-no-print";
       let isEmbedded = false;
       try { isEmbedded = window.self !== window.top; } catch { isEmbedded = true; }
       if (!isEmbedded) {
-        const printBtn = document.createElement("button");
-        printBtn.type = "button";
-        printBtn.className = "ghost-btn";
-        printBtn.textContent = "Print";
-        printBtn.addEventListener("click", () => window.print());
-        headerActions.append(printBtn);
+        const printWsBtn = document.createElement("button");
+        printWsBtn.type = "button";
+        printWsBtn.className = "ghost-btn";
+        printWsBtn.textContent = "Print Worksheet";
+        printWsBtn.addEventListener("click", () => printPracticeTest("worksheet"));
+        headerActions.append(printWsBtn);
+        if (status === "graded" && results) {
+          const printKeyBtn = document.createElement("button");
+          printKeyBtn.type = "button";
+          printKeyBtn.className = "ghost-btn";
+          printKeyBtn.textContent = "Worksheet + Key";
+          printKeyBtn.addEventListener("click", () => printPracticeTest("worksheet-key"));
+          headerActions.append(printKeyBtn);
+
+          const printRepBtn = document.createElement("button");
+          printRepBtn.type = "button";
+          printRepBtn.className = "ghost-btn";
+          printRepBtn.textContent = "Print Report";
+          printRepBtn.addEventListener("click", () => printPracticeTest("graded"));
+          headerActions.append(printRepBtn);
+        }
       }
       const newBtn = document.createElement("button");
       newBtn.type = "button";
@@ -105,6 +125,29 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
 
       top.append(titleWrap, headerActions);
       header.append(top);
+      const wsFields = document.createElement("div");
+      wsFields.className = "worksheet-header-fields tb-print-only";
+      for (const [labelText, suffix] of [
+        ["Name:", ""],
+        ["Date:", ""],
+        ["Score:", `/ ${test.total_points || 0} pts`],
+      ]) {
+        const field = document.createElement("span");
+        field.className = "worksheet-field";
+        const lbl = document.createElement("strong");
+        lbl.textContent = labelText;
+        const line = document.createElement("span");
+        line.className = "worksheet-field-line";
+        field.append(lbl, line);
+        if (suffix) {
+          const sfx = document.createElement("span");
+          sfx.className = "num";
+          sfx.textContent = suffix;
+          field.append(sfx);
+        }
+        wsFields.append(field);
+      }
+      header.append(wsFields);
       if (test.instructions) {
         const inst = document.createElement("p");
         inst.className = "instructions";
@@ -240,7 +283,7 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
       if ((test.questions || []).length > 0 && (status === "ready" || (status === "graded" && results))) {
         const nav = document.createElement("nav");
         nav.id = "question-navigator";
-        nav.className = "q-nav";
+        nav.className = "q-nav tb-no-print";
         nav.setAttribute("aria-label", "Question navigator");
 
         const pillsWrap = document.createElement("div");
@@ -309,7 +352,11 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
         const saved = DATA.submission?.answers?.[q.id] || {};
         const card = document.createElement("article");
         card.id = `q-card-${q.id}`;
-        card.className = "q-card" + (res ? ` ${res.status}` : "") + (!readonly && flagged[q.id] ? " is-flagged" : "");
+        const keepWholeCard = q.type !== "free_response" ? " tb-print-keep" : "";
+        card.className = "q-card" + keepWholeCard + (res ? ` ${res.status}` : "") + (!readonly && flagged[q.id] ? " is-flagged" : "");
+
+        const stemWrap = document.createElement("div");
+        stemWrap.className = "q-stem tb-print-keep";
 
         const qHead = document.createElement("div");
         qHead.className = "q-head";
@@ -326,7 +373,7 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
         if (!readonly) {
           const flagBtn = document.createElement("button");
           flagBtn.type = "button";
-          flagBtn.className = "flag-btn";
+          flagBtn.className = "flag-btn tb-no-print";
           flagBtn.setAttribute("aria-pressed", flagged[q.id] ? "true" : "false");
           flagBtn.textContent = flagged[q.id] ? "⚑ Flagged" : "⚑ Flag";
           flagBtn.setAttribute("aria-label", `Flag Question ${idx + 1} for review`);
@@ -344,17 +391,23 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
 
         const scoreBadge = document.createElement("span");
         if (res) {
-          scoreBadge.className = `badge num ${res.status}`;
+          scoreBadge.className = `badge num graded-score-badge ${res.status}`;
           const icon = res.status === "correct" ? "✓" : res.status === "partial" ? "◐" : "✗";
           const statusLabel = res.status === "correct" ? "Correct" : res.status === "partial" ? "Partial" : "Missed";
           scoreBadge.textContent = `${icon} ${statusLabel} · ${res.earned_points}/${res.max_points} pts`;
+          headRight.append(scoreBadge);
+
+          const wsPtsBadge = document.createElement("span");
+          wsPtsBadge.className = "badge num tb-print-only worksheet-pts-badge";
+          wsPtsBadge.textContent = `${q.points} pts`;
+          headRight.append(wsPtsBadge);
         } else {
           scoreBadge.className = "badge num";
           scoreBadge.textContent = `${q.points} pts`;
+          headRight.append(scoreBadge);
         }
-        headRight.append(scoreBadge);
         qHead.append(headRight);
-        card.append(qHead);
+        stemWrap.append(qHead);
 
         const tagsRow = document.createElement("div");
         tagsRow.className = "q-tags-row";
@@ -372,12 +425,13 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
           tag.textContent = q.topic_tag;
           tagsRow.append(tag);
         }
-        card.append(tagsRow);
+        stemWrap.append(tagsRow);
 
         const promptEl = document.createElement("div");
         promptEl.className = "q-prompt";
         renderRichText(promptEl, q.prompt);
-        card.append(promptEl);
+        stemWrap.append(promptEl);
+        card.append(stemWrap);
 
         if (q.type === "multiple_choice") {
           const fieldset = document.createElement("fieldset");
@@ -419,12 +473,15 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
               postDraftState();
             });
 
+            const bubble = document.createElement("span");
+            bubble.className = "mc-print-bubble tb-print-only";
+            bubble.setAttribute("aria-hidden", "true");
             const cid = document.createElement("span");
             cid.className = "choice-id";
             cid.textContent = `${ch.id}.`;
             const ctext = document.createElement("div");
             appendInline(ctext, ch.text);
-            label.append(radio, cid, ctext);
+            label.append(radio, bubble, cid, ctext);
             choicesWrap.append(label);
           }
           fieldset.append(choicesWrap);
@@ -547,6 +604,27 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
           }
         }
 
+        if (q.type !== "multiple_choice") {
+          const workArea = document.createElement("div");
+          workArea.setAttribute("aria-hidden", "true");
+          if (q.type === "short_answer") {
+            workArea.className = "worksheet-work-area short-answer tb-print-only";
+            for (let lineIdx = 0; lineIdx < 3; lineIdx += 1) {
+              const line = document.createElement("div");
+              line.className = "worksheet-ruled-line";
+              workArea.append(line);
+            }
+          } else {
+            const isLarge = Number(q.points || 0) >= 15;
+            workArea.className = "worksheet-work-area free-response tb-print-only" + (isLarge ? " is-large" : "");
+            const workLbl = document.createElement("span");
+            workLbl.className = "worksheet-work-label";
+            workLbl.textContent = "Show your work";
+            workArea.append(workLbl);
+          }
+          card.append(workArea);
+        }
+
         if (res) {
           if (res.feedback) {
             const fb = document.createElement("div");
@@ -608,7 +686,7 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
 
       if (!readonly) {
         const bar = document.createElement("div");
-        bar.className = "submit-bar";
+        bar.className = "submit-bar tb-no-print";
         const left = document.createElement("div");
         const prog = document.createElement("div");
         prog.id = "progress-text";

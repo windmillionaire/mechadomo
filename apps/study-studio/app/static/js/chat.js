@@ -781,6 +781,12 @@ export async function streamTurnRequest({
       }
       renderArtifacts();
       state.turns.push(liveTurn);
+      const listed = state.topics.find((t) => t.id === state.activeTopicId);
+      if (listed) {
+        listed.turn_count = state.turns.length;
+        listed.updated_at = new Date().toISOString();
+        renderTopicList();
+      }
       renderPinnedPopover();
       updateComposerPlaceholder();
       refreshMemberQuota();

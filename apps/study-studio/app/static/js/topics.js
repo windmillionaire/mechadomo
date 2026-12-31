@@ -2,6 +2,7 @@ import {
   attachAutofillPane,
   closeDialog,
   confirmDialog,
+  createQueryEpoch,
   flushPendingUndoCommits,
   showToast,
   tbIcon,
@@ -35,11 +36,14 @@ import { hideSelectionPopover } from "./markdown.js";
 import { resetMistakesViewState } from "./mistakes.js";
 import {
   ERROR_LOG_PATH,
+  STUDY_LEVEL_ORDER,
   STUDY_SHEET_PATH,
   VISIBLE_TOPICS_LIMIT,
   cleanPreviewText,
   formatRelativeTime,
+  formatShortStudyLevelLabel,
   inferTopicTitle,
+  normalizeStudyLevelKey,
   readHashState,
   state,
   syncUrlHash,
@@ -56,38 +60,251 @@ let searchDebounceTimer = null;
 let searchRequestSeq = 0;
 let _creatingTopicPromise = null;
 let _topicAutofillCtrl = null;
+const topicNotesEpoch = createQueryEpoch();
+let topicNotesLoadedTopicId = "";
+
+const GENERIC_COURSE_PREFIXES = new Set([
+  "exam",
+  "quiz",
+  "test",
+  "homework",
+  "hw",
+  "study",
+  "notes",
+  "chapter",
+  "ch",
+  "unit",
+  "week",
+  "lecture",
+  "practice",
+  "review",
+  "lab",
+  "module",
+  "problem",
+  "assignment",
+]);
+
+export function extractTopicCoursePrefix(title) {
+  const raw = String(title || "").trim();
+  if (!raw) return "";
+  const match = raw.match(/^([^:—–-]{2,24}?)(?:\s*[:—–]\s*|\s+-\s+).+$/);
+  if (!match) return "";
+  const prefix = match[1].replace(/\s+/g, " ").trim();
+  if (prefix.length < 2 || prefix.length > 24) return "";
+  const words = prefix.split(/\s+/);
+  if (words.length > 3) return "";
+  if (GENERIC_COURSE_PREFIXES.has(prefix.toLowerCase())) return "";
+  return prefix;
+}
+
+export function extractTopicFilterFacets(topics) {
+  const levelCounts = new Map();
+  const courseCounts = new Map();
+  const courseLabels = new Map();
+
+  for (const t of topics || []) {
+    const lvl = normalizeStudyLevelKey(t?.level);
+    if (lvl) {
+      levelCounts.set(lvl, (levelCounts.get(lvl) || 0) + 1);
+    }
+    const prefix = extractTopicCoursePrefix(t?.title);
+    if (prefix) {
+      const key = prefix.toLowerCase();
+      if (!courseLabels.has(key)) courseLabels.set(key, prefix);
+      courseCounts.set(key, (courseCounts.get(key) || 0) + 1);
+    }
+  }
+
+  const levels = STUDY_LEVEL_ORDER
+    .filter((id) => levelCounts.has(id))
+    .map((id) => ({
+      id,
+      label: formatShortStudyLevelLabel(id),
+      count: levelCounts.get(id) || 0,
+    }));
+
+  const courses = [...courseCounts.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 6)
+    .map(([key, count]) => ({
+      id: key,
+      label: courseLabels.get(key) || key,
+      count,
+    }));
+
+  return {
+    levels: levels.length >= 2 ? levels : [],
+    courses,
+  };
+}
+
+export function filterTopicsList(topics, { query = "", level = "", course = "" } = {}) {
+  const cleanQuery = String(query || "").trim().toLowerCase();
+  const cleanLevel = normalizeStudyLevelKey(level);
+  const cleanCourse = String(course || "").trim().toLowerCase();
+
+  return (topics || []).filter((t) => {
+    if (cleanLevel && normalizeStudyLevelKey(t?.level) !== cleanLevel) {
+      return false;
+    }
+    if (cleanCourse && extractTopicCoursePrefix(t?.title).toLowerCase() !== cleanCourse) {
+      return false;
+    }
+    if (cleanQuery) {
+      const hayTitle = String(t?.title || "").toLowerCase();
+      const hayDesc = String(t?.description || "").toLowerCase();
+      const hayLevel = formatShortStudyLevelLabel(t?.level).toLowerCase();
+      if (!hayTitle.includes(cleanQuery) && !hayDesc.includes(cleanQuery) && !hayLevel.includes(cleanQuery)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function formatTopicCountsLabel(turnCount, uploadCount) {
+  const turns = Math.max(0, Number(turnCount) || 0);
+  const uploads = Math.max(0, Number(uploadCount) || 0);
+  const parts = [`${turns} turn${turns === 1 ? "" : "s"}`];
+  if (uploads > 0) {
+    parts.push(`${uploads} file${uploads === 1 ? "" : "s"}`);
+  }
+  return parts.join(" · ");
+}
 
 export function bumpSelectTopicSeq() {
   selectTopicSeq += 1;
 }
 
+function renderTopicFilterBar() {
+  const bar = els.topicLevelFilters;
+  if (!bar) return;
+  bar.replaceChildren();
+
+  const { levels, courses } = extractTopicFilterFacets(state.topics);
+
+  // Clear stale filters if topics were edited or deleted
+  if (state.topicLevelFilter && !levels.some((l) => l.id === state.topicLevelFilter)) {
+    state.topicLevelFilter = "";
+  }
+  if (state.topicCourseFilter && !courses.some((c) => c.id === state.topicCourseFilter)) {
+    state.topicCourseFilter = "";
+  }
+
+  if (levels.length === 0 && courses.length === 0) {
+    bar.hidden = true;
+    return;
+  }
+
+  const allActive = !state.topicLevelFilter && !state.topicCourseFilter;
+  const allChip = document.createElement("button");
+  allChip.type = "button";
+  allChip.className = "tb-chip topic-filter-chip";
+  allChip.setAttribute("aria-pressed", String(allActive));
+  const allLbl = document.createElement("span");
+  allLbl.textContent = "All";
+  const allCnt = document.createElement("span");
+  allCnt.className = "topic-filter-count num";
+  allCnt.textContent = String(state.topics.length);
+  allChip.append(allLbl, allCnt);
+  allChip.addEventListener("click", () => {
+    state.topicLevelFilter = "";
+    state.topicCourseFilter = "";
+    renderTopicList();
+  });
+  bar.append(allChip);
+
+  for (const lvl of levels) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tb-chip topic-filter-chip";
+    chip.dataset.filterLevel = lvl.id;
+    const pressed = state.topicLevelFilter === lvl.id;
+    chip.setAttribute("aria-pressed", String(pressed));
+    const lbl = document.createElement("span");
+    lbl.textContent = lvl.label;
+    const cnt = document.createElement("span");
+    cnt.className = "topic-filter-count num";
+    cnt.textContent = String(lvl.count);
+    chip.append(lbl, cnt);
+    chip.addEventListener("click", () => {
+      state.topicLevelFilter = state.topicLevelFilter === lvl.id ? "" : lvl.id;
+      renderTopicList();
+    });
+    bar.append(chip);
+  }
+
+  for (const course of courses) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tb-chip topic-filter-chip";
+    chip.dataset.filterCourse = course.id;
+    const pressed = state.topicCourseFilter === course.id;
+    chip.setAttribute("aria-pressed", String(pressed));
+    const lbl = document.createElement("span");
+    lbl.textContent = course.label;
+    const cnt = document.createElement("span");
+    cnt.className = "topic-filter-count num";
+    cnt.textContent = String(course.count);
+    chip.append(lbl, cnt);
+    chip.addEventListener("click", () => {
+      state.topicCourseFilter = state.topicCourseFilter === course.id ? "" : course.id;
+      renderTopicList();
+    });
+    bar.append(chip);
+  }
+
+  bar.hidden = false;
+}
+
 export function renderTopicList() {
+  renderTopicFilterBar();
   els.topicList.replaceChildren();
   const query = String(state.topicSearchQuery || "").trim().toLowerCase();
-  const filtered = query
-    ? state.topics.filter((t) =>
-      String(t.title || "").toLowerCase().includes(query)
-      || String(t.description || "").toLowerCase().includes(query))
-    : state.topics;
+  const hasFacetFilter = Boolean(state.topicLevelFilter || state.topicCourseFilter);
+  const filtered = filterTopicsList(state.topics, {
+    query,
+    level: state.topicLevelFilter,
+    course: state.topicCourseFilter,
+  });
 
-  if (query && filtered.length === 0) {
+  if ((query || hasFacetFilter) && filtered.length === 0) {
     const hasRemoteHits = Boolean(
-      state.searchResults
+      query
+      && !hasFacetFilter
+      && state.searchResults
       && state.searchResults.query.toLowerCase() === query
       && ((state.searchResults.turns?.length || 0) > 0 || (state.searchResults.uploads?.length || 0) > 0),
     );
     if (!hasRemoteHits) {
       const emptyLi = document.createElement("li");
-      emptyLi.className = "sidebar-empty-hint";
-      emptyLi.textContent = state.searchResults?.loading ? "Searching…" : "No matching topics";
+      emptyLi.className = "sidebar-empty-hint topic-filter-empty";
+      const txt = document.createElement("span");
+      txt.textContent = state.searchResults?.loading ? "Searching…" : "No matching topics";
+      emptyLi.append(txt);
+      if (hasFacetFilter) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "text-btn";
+        clearBtn.textContent = "Clear filter";
+        clearBtn.addEventListener("click", () => {
+          state.topicLevelFilter = "";
+          state.topicCourseFilter = "";
+          renderTopicList();
+        });
+        emptyLi.append(clearBtn);
+      }
       els.topicList.append(emptyLi);
     }
     return;
   }
 
   const total = filtered.length;
-  let visible = (query || state.showAllTopics) ? filtered : filtered.slice(0, VISIBLE_TOPICS_LIMIT);
-  if (!query && !state.showAllTopics && state.activeTopicId && !visible.some((t) => t.id === state.activeTopicId)) {
+  let visible = (query || hasFacetFilter || state.showAllTopics)
+    ? filtered
+    : filtered.slice(0, VISIBLE_TOPICS_LIMIT);
+  if (!query && !hasFacetFilter && !state.showAllTopics && state.activeTopicId && !visible.some((t) => t.id === state.activeTopicId)) {
     const active = filtered.find((t) => t.id === state.activeTopicId);
     if (active) visible = [...visible, active];
   }
@@ -99,20 +316,40 @@ export function renderTopicList() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "topic-item";
-    btn.title = `${t.title} — ${t.turn_count || 0} turns · ${t.upload_count || 0} files`;
+    const levelShort = formatShortStudyLevelLabel(t.level);
+    const countsLabel = formatTopicCountsLabel(t.turn_count, t.upload_count);
+    btn.title = [t.title, levelShort, countsLabel, t.description].filter(Boolean).join(" — ");
+
+    const topRow = document.createElement("span");
+    topRow.className = "topic-item-top";
 
     const titleSpan = document.createElement("span");
     titleSpan.className = "topic-title";
     titleSpan.textContent = t.title;
-    btn.append(titleSpan);
+    topRow.append(titleSpan);
 
     const timeText = formatRelativeTime(t.updated_at || t.created_at);
     if (timeText) {
       const timeSpan = document.createElement("span");
-      timeSpan.className = "topic-time";
+      timeSpan.className = "topic-time num";
       timeSpan.textContent = timeText;
-      btn.append(timeSpan);
+      topRow.append(timeSpan);
     }
+
+    const metaRow = document.createElement("span");
+    metaRow.className = "topic-item-meta";
+    if (levelShort) {
+      const lvlTag = document.createElement("span");
+      lvlTag.className = "topic-level-tag";
+      lvlTag.textContent = levelShort;
+      metaRow.append(lvlTag);
+    }
+    const countsSpan = document.createElement("span");
+    countsSpan.className = "topic-counts num";
+    countsSpan.textContent = countsLabel;
+    metaRow.append(countsSpan);
+
+    btn.append(topRow, metaRow);
 
     btn.addEventListener("click", async () => {
       const switched = await selectTopic(t.id, { pushHistory: true });
@@ -127,7 +364,7 @@ export function renderTopicList() {
   }
 
   const hiddenCount = total - visible.length;
-  if (!query && (hiddenCount > 0 || (state.showAllTopics && total > VISIBLE_TOPICS_LIMIT))) {
+  if (!query && !hasFacetFilter && (hiddenCount > 0 || (state.showAllTopics && total > VISIBLE_TOPICS_LIMIT))) {
     const toggleLi = document.createElement("li");
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
@@ -140,6 +377,117 @@ export function renderTopicList() {
     toggleLi.append(toggleBtn);
     els.topicList.append(toggleLi);
   }
+}
+
+function syncTopicNotesBadge(hasNotes) {
+  state.activeTopicHasUserNotes = Boolean(hasNotes);
+  if (els.topicNotesBadge) {
+    els.topicNotesBadge.hidden = !state.activeTopicHasUserNotes;
+  }
+  if (els.topicNotesClearBtn) {
+    els.topicNotesClearBtn.hidden = !state.activeTopicHasUserNotes;
+  }
+}
+
+export function resetTopicNotesEditor({ hasNotes = false } = {}) {
+  topicNotesEpoch.next();
+  topicNotesLoadedTopicId = "";
+  if (els.topicNotesDisclosure) {
+    els.topicNotesDisclosure.open = false;
+  }
+  if (els.topicNotesInput) {
+    els.topicNotesInput.value = "";
+    els.topicNotesInput.disabled = false;
+  }
+  if (els.topicNotesStatus) {
+    els.topicNotesStatus.textContent = "";
+  }
+  if (els.topicNotesSaveBtn) {
+    els.topicNotesSaveBtn.disabled = false;
+  }
+  syncTopicNotesBadge(hasNotes);
+}
+
+async function loadActiveTopicNotes({ force = false } = {}) {
+  const topicId = state.activeTopicId;
+  if (!topicId || !els.topicNotesInput) return;
+  if (!force && topicNotesLoadedTopicId === topicId) return;
+  const token = topicNotesEpoch.next();
+  if (els.topicNotesStatus) els.topicNotesStatus.textContent = "Loading…";
+  els.topicNotesInput.disabled = true;
+  if (els.topicNotesSaveBtn) els.topicNotesSaveBtn.disabled = true;
+  try {
+    const res = await api(`/api/topics/${encodeURIComponent(topicId)}/notes`);
+    if (!token.isCurrent() || state.activeTopicId !== topicId) return;
+    const notes = String(res?.notes || "");
+    topicNotesLoadedTopicId = topicId;
+    els.topicNotesInput.value = notes;
+    syncTopicNotesBadge(Boolean(notes.trim()));
+    if (els.topicNotesStatus) els.topicNotesStatus.textContent = "";
+  } catch (err) {
+    if (!token.isCurrent() || state.activeTopicId !== topicId) return;
+    if (els.topicNotesStatus) els.topicNotesStatus.textContent = err?.message || "Could not load rules.";
+  } finally {
+    if (token.isCurrent() && state.activeTopicId === topicId) {
+      els.topicNotesInput.disabled = false;
+      if (els.topicNotesSaveBtn) els.topicNotesSaveBtn.disabled = false;
+    }
+  }
+}
+
+async function saveActiveTopicNotes(nextNotes, { cleared = false } = {}) {
+  const topicId = state.activeTopicId;
+  if (!topicId || !els.topicNotesInput) return;
+  const token = topicNotesEpoch.next();
+  if (els.topicNotesSaveBtn) els.topicNotesSaveBtn.disabled = true;
+  if (els.topicNotesClearBtn) els.topicNotesClearBtn.disabled = true;
+  if (els.topicNotesStatus) els.topicNotesStatus.textContent = "Saving…";
+  try {
+    const res = await api(`/api/topics/${encodeURIComponent(topicId)}/notes`, {
+      method: "PUT",
+      body: JSON.stringify({ notes: String(nextNotes ?? "") }),
+    });
+    if (!token.isCurrent() || state.activeTopicId !== topicId) return;
+    const saved = String(res?.notes || "");
+    topicNotesLoadedTopicId = topicId;
+    els.topicNotesInput.value = saved;
+    syncTopicNotesBadge(Boolean(saved.trim()));
+    if (els.topicNotesStatus) els.topicNotesStatus.textContent = cleared ? "Cleared" : "Saved";
+    showToast(cleared ? "Cleared topic rules" : "Saved topic rules", { tone: "ok", durationMs: 2400 });
+  } catch (err) {
+    if (!token.isCurrent() || state.activeTopicId !== topicId) return;
+    const msg = err?.message || "Could not save rules.";
+    if (els.topicNotesStatus) els.topicNotesStatus.textContent = msg;
+    showToast(msg, { tone: "danger" });
+  } finally {
+    if (token.isCurrent() && state.activeTopicId === topicId) {
+      if (els.topicNotesSaveBtn) els.topicNotesSaveBtn.disabled = false;
+      if (els.topicNotesClearBtn) els.topicNotesClearBtn.disabled = false;
+    }
+  }
+}
+
+export function initTopicNotesEditor() {
+  els.topicNotesDisclosure?.addEventListener("toggle", () => {
+    if (els.topicNotesDisclosure.open && state.activeTopicId) {
+      void loadActiveTopicNotes();
+    }
+  });
+
+  els.topicNotesInput?.addEventListener("input", () => {
+    if (els.topicNotesStatus && els.topicNotesStatus.textContent) {
+      els.topicNotesStatus.textContent = "";
+    }
+  });
+
+  els.topicNotesForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void saveActiveTopicNotes(els.topicNotesInput?.value || "");
+  });
+
+  els.topicNotesClearBtn?.addEventListener("click", () => {
+    void saveActiveTopicNotes("", { cleared: true });
+  });
 }
 
 function appendHighlightedText(container, text, query) {
@@ -314,7 +662,9 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   hideSelectionPopover();
   closePopover(els.pinnedTurnsPopover);
   closePopover(els.newArtifactPopover);
+  closePopover(els.practicePrintPopover);
   resetMistakesViewState();
+  resetTopicNotesEditor({ hasNotes: false });
   state.activeTopicId = topicId;
   state.activeTopic = null;
   state.activePreviewPath = "";
@@ -333,6 +683,7 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   state.mistakesSummary = data.mistakes_summary || null;
   state.artifactToken = data.artifact_token;
   state.artifactOrigin = data.artifact_origin;
+  resetTopicNotesEditor({ hasNotes: Boolean(data.has_user_notes) });
 
   els.emptyState.hidden = true;
   els.topicBar.hidden = false;
@@ -439,6 +790,7 @@ export async function deleteTopicById(topicId, title) {
         state.turns = [];
         state.mistakesSummary = null;
         resetMistakesViewState();
+        resetTopicNotesEditor({ hasNotes: false });
         state.pendingAttachments = [];
         clearStagedFiles();
         state.activePreviewPath = "";

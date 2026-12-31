@@ -113,6 +113,7 @@
               data-form-type="other"
             >
           </div>
+          <div id="topic-level-filters" class="tb-chip-bar topic-level-filters" role="group" aria-label="Filter topics" hidden></div>
           <ul id="topic-list" class="topic-list"></ul>
           <div id="search-results-panel" class="search-results-panel" aria-live="polite" hidden></div>
         </section>
@@ -129,6 +130,35 @@
               <button id="delete-topic-btn" type="button" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
             </div>
           </div>
+
+          <details id="topic-notes-disclosure" class="tb-disclosure topic-notes-disclosure">
+            <summary>
+              <span class="topic-notes-summary-label">Tutor Rules &amp; Rubric</span>
+              <span id="topic-notes-badge" class="tb-badge tb-badge-accent" hidden>Active</span>
+            </summary>
+            <form id="topic-notes-form" class="topic-notes-body" autocomplete="off">
+              <label for="topic-notes-input" class="visually-hidden">Per-topic tutor rules and rubric</label>
+              <textarea
+                id="topic-notes-input"
+                class="topic-notes-input"
+                rows="4"
+                maxlength="8000"
+                placeholder="Teacher rubric, calculator rules, or focus…"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+              <div class="topic-notes-foot">
+                <span id="topic-notes-status" class="topic-notes-status" role="status" aria-live="polite"></span>
+                <div class="topic-notes-actions">
+                  <button id="topic-notes-clear-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Clear</span></button>
+                  <button id="topic-notes-save-btn" type="submit" class="btn btn-primary btn-sm"><span>Save Rules</span></button>
+                </div>
+              </div>
+            </form>
+          </details>
 
           <section id="sidebar-tests-section" class="sidebar-section">
             <div class="section-row">
@@ -363,6 +393,23 @@
             <button id="artifact-attach-btn" type="button" class="btn btn-ghost btn-sm" title="Attach this uploaded file to your next chat message" hidden><span>Attach to Chat</span></button>
             <a id="artifact-download-btn" class="btn btn-ghost btn-sm" download hidden><span>Download</span></a>
             <button id="artifact-print-btn" type="button" class="btn btn-ghost btn-sm" title="Print current study tool" hidden><span>Print</span></button>
+            <div id="practice-print-popover" class="study-popover practice-print-popover" popover="auto" aria-label="Print practice test options">
+              <div class="study-popover-header">Print Practice Test</div>
+              <div class="new-artifact-list">
+                <button type="button" class="new-artifact-option" data-print-test-mode="worksheet">
+                  <strong>Blank Paper Worksheet</strong>
+                  <span>Clean exam sheet with write-in space</span>
+                </button>
+                <button type="button" class="new-artifact-option" data-print-test-mode="worksheet-key">
+                  <strong>Worksheet + Answer Key</strong>
+                  <span>Blank exam + detachable answer key page</span>
+                </button>
+                <button id="print-graded-report-btn" type="button" class="new-artifact-option" data-print-test-mode="graded" hidden>
+                  <strong>Graded Report</strong>
+                  <span>Your answers, score &amp; tutor feedback</span>
+                </button>
+              </div>
+            </div>
             <button id="artifact-expand-btn" type="button" class="btn btn-ghost btn-sm desktop-only" aria-pressed="false" hidden><span>Expand</span></button>
             <button id="artifact-reload-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Reload</span></button>
             <button id="artifact-collapse-btn" type="button" class="btn btn-ghost btn-sm desktop-only" title="Collapse Study Tool pane"><span>Hide</span></button>

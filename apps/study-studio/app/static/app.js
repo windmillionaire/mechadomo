@@ -27,10 +27,11 @@ import { configureStudySheetHandlers } from "./js/study_sheet.js";
 import {
   bumpSelectTopicSeq,
   initTopicDialog,
+  initTopicNotesEditor,
   loadInitialTopics,
   renderTopicList,
 } from "./js/topics.js";
-import { clearStagedFiles } from "./js/uploads.js";
+import { clearStagedFiles, configureUploadsHandlers } from "./js/uploads.js";
 
 // ── Boot & Acyclic Cross-Module Wiring ──────────────────────────────────
 
@@ -38,8 +39,14 @@ initSentry();
 wireStudioSplitPane("study", 50);
 wireAnchoredPopover(els.pinnedTurnsBtn, els.pinnedTurnsPopover, "pinned-pop", { alignEnd: true, maxWidth: 360 });
 wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
+wireAnchoredPopover(els.artifactPrintBtn, els.practicePrintPopover, "print-pop", {
+  alignEnd: true,
+  maxWidth: 280,
+  manualTrigger: true,
+});
 initShortcuts();
 initTopicDialog();
+initTopicNotesEditor();
 initSettingsModal({
   appShell: els.appShell,
   onSuiteSaved: (suitePrefs) => {
@@ -76,6 +83,10 @@ configureArtifactsHandlers({
 
 configureChatHandlers({
   renderTopicList,
+});
+
+configureUploadsHandlers({
+  onUploadCountChanged: renderTopicList,
 });
 
 configureMistakesHandlers({

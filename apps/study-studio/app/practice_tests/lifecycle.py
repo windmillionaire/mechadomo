@@ -373,3 +373,72 @@ def render_existing_practice_test_html(test_dir: Path, slug: str) -> str | None:
         submission=submission,
         results=results,
     )
+
+
+def load_practice_test_answer_key(topic_dir: Path, slug: str) -> dict[str, Any]:
+    """Load structured answer keys and solutions for detachable paper-exam printing."""
+    artifacts_root = (topic_dir / "artifacts").resolve()
+    test_dir = (artifacts_root / slug).resolve()
+    try:
+        test_dir.relative_to(artifacts_root)
+    except ValueError as exc:
+        raise ValueError("Practice test path escapes artifacts directory.") from exc
+
+    test_file = test_dir / "test.json"
+    if not test_file.is_file() or test_file.is_symlink():
+        raise FileNotFoundError(f"Practice test '{slug}' not found.")
+
+    test_number = test_number_from_slug(slug)
+    test_data = normalize_test_data(
+        json.loads(test_file.read_text(encoding="utf-8")),
+        test_number=test_number,
+    )
+
+    results_by_id: dict[str, dict[str, Any]] = {}
+    res_file = test_dir / "results.json"
+    if res_file.is_file() and not res_file.is_symlink():
+        try:
+            normalized_res = normalize_results_data(
+                json.loads(res_file.read_text(encoding="utf-8")),
+                test_data,
+            )
+            results_by_id = {
+                str(entry["id"]): entry
+                for entry in (normalized_res.get("questions") or [])
+                if isinstance(entry, dict) and entry.get("id")
+            }
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
+            results_by_id = {}
+
+    key_questions: list[dict[str, Any]] = []
+    for idx, q in enumerate(test_data.get("questions") or [], start=1):
+        qid = str(q["id"])
+        answer_key = str(q.get("answer_key") or "").strip()
+        choice_text = ""
+        if q.get("type") == "multiple_choice" and answer_key:
+            for ch in q.get("choices") or []:
+                if str(ch.get("id") or "").strip().upper() == answer_key.upper():
+                    choice_text = str(ch.get("text") or "").strip()
+                    break
+        graded_entry = results_by_id.get(qid) or {}
+        rubric = str(q.get("rubric") or "").strip()
+        solution = str(graded_entry.get("solution") or rubric or answer_key).strip()
+        key_questions.append({
+            "id": qid,
+            "number": idx,
+            "type": q["type"],
+            "points": q["points"],
+            "topic_tag": str(q.get("topic_tag") or "").strip(),
+            "answer_key": answer_key,
+            "answer_choice_text": choice_text,
+            "rubric": rubric,
+            "solution": solution,
+        })
+
+    return {
+        "slug": slug,
+        "title": test_data["title"],
+        "total_points": test_data["total_points"],
+        "estimated_minutes": test_data["estimated_minutes"],
+        "questions": key_questions,
+    }

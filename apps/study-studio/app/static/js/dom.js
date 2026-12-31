@@ -27,11 +27,19 @@ export const els = {
   mobileNewTopicBtn: $("mobile-new-topic-btn"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
   topicSearchInput: $("topic-search-input"),
+  topicLevelFilters: $("topic-level-filters"),
   topicList: $("topic-list"),
   searchResultsPanel: $("search-results-panel"),
   sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
   sidebarActiveTopicName: $("sidebar-active-topic-name"),
   sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
+  topicNotesDisclosure: $("topic-notes-disclosure"),
+  topicNotesBadge: $("topic-notes-badge"),
+  topicNotesForm: $("topic-notes-form"),
+  topicNotesInput: $("topic-notes-input"),
+  topicNotesStatus: $("topic-notes-status"),
+  topicNotesClearBtn: $("topic-notes-clear-btn"),
+  topicNotesSaveBtn: $("topic-notes-save-btn"),
   exportTopicBtn: $("export-topic-btn"),
   printTopicBtn: $("print-topic-btn"),
   sidebarTestsSection: $("sidebar-tests-section"),
@@ -90,6 +98,8 @@ export const els = {
   artifactAttachBtn: $("artifact-attach-btn"),
   artifactDownloadBtn: $("artifact-download-btn"),
   artifactPrintBtn: $("artifact-print-btn"),
+  practicePrintPopover: $("practice-print-popover"),
+  printGradedReportBtn: $("print-graded-report-btn"),
   artifactExpandBtn: $("artifact-expand-btn"),
   artifactReloadBtn: $("artifact-reload-btn"),
   artifactCollapseBtn: $("artifact-collapse-btn"),
@@ -322,7 +332,12 @@ export function closePopover(pop) {
   pop.classList.remove(":popover-open");
 }
 
-export function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth = 320 } = {}) {
+export function wireAnchoredPopover(
+  btn,
+  pop,
+  cssPrefix,
+  { alignEnd = false, maxWidth = 320, manualTrigger = false } = {},
+) {
   if (!btn || !pop || pop.dataset.anchoredWired === "1") return;
   pop.dataset.anchoredWired = "1";
 
@@ -344,6 +359,7 @@ export function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, max
     pop.style.setProperty(`--${cssPrefix}-top`, `${Math.round(top)}px`);
     pop.style.setProperty(`--${cssPrefix}-left`, `${Math.round(left)}px`);
   };
+  pop._positionFallback = positionFallback;
   const throttledPosition = rafThrottle(() => {
     if (pop.matches(":popover-open") || pop.classList.contains(":popover-open")) {
       positionFallback();
@@ -367,12 +383,14 @@ export function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, max
     btn.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) positionFallback();
   };
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setOpen(!pop.classList.contains(":popover-open"));
-  });
+  if (!manualTrigger) {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setOpen(!pop.classList.contains(":popover-open"));
+    });
+  }
   document.addEventListener("click", (e) => {
-    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
+    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) {
       setOpen(false);
     }
   });
@@ -382,6 +400,23 @@ export function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, max
       btn.focus();
     }
   });
+}
+
+export function toggleAnchoredPopover(btn, pop) {
+  if (!pop) return;
+  if (typeof pop.togglePopover === "function") {
+    try {
+      pop.togglePopover();
+      if (pop.matches(":popover-open") && !CSS.supports("position-area: block-end")) {
+        pop._positionFallback?.();
+      }
+      return;
+    } catch { /* fall through */ }
+  }
+  const nextOpen = !pop.classList.contains(":popover-open");
+  pop.classList.toggle(":popover-open", nextOpen);
+  btn?.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  if (nextOpen) pop._positionFallback?.();
 }
 
 export function wireStudioSplitPane(appPrefix, defaultChatPct) {
