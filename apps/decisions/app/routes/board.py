@@ -103,7 +103,44 @@ def patch_option(
 ) -> dict[str, Any]:
     db = get_db(request)
     uid = user["id"]
-    opt = db.update_option(uid, decision_id, option_id, req.model_dump(exclude_unset=True))
+    try:
+        opt = db.update_option(uid, decision_id, option_id, req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not opt:
+        raise HTTPException(status_code=404, detail="Option not found.")
+    bundle = db.get_decision_bundle(uid, decision_id)
+    assert bundle is not None
+    return {"option": opt, **bundle_response(bundle)}
+
+
+@router.post("/api/decisions/{decision_id}/options/{option_id}/eliminate")
+def eliminate_option(
+    request: Request,
+    decision_id: str,
+    option_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    uid = user["id"]
+    opt = db.eliminate_option(uid, decision_id, option_id)
+    if not opt:
+        raise HTTPException(status_code=404, detail="Option not found.")
+    bundle = db.get_decision_bundle(uid, decision_id)
+    assert bundle is not None
+    return {"option": opt, **bundle_response(bundle)}
+
+
+@router.post("/api/decisions/{decision_id}/options/{option_id}/restore")
+def restore_option(
+    request: Request,
+    decision_id: str,
+    option_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    uid = user["id"]
+    opt = db.restore_option(uid, decision_id, option_id)
     if not opt:
         raise HTTPException(status_code=404, detail="Option not found.")
     bundle = db.get_decision_bundle(uid, decision_id)

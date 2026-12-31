@@ -13,6 +13,8 @@ export async function api(path, opts = {}) {
   if (body && typeof body === "object" && !(body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(body);
+  } else if (typeof body === "string" && !headers["Content-Type"] && !headers["content-type"]) {
+    headers["Content-Type"] = "application/json";
   }
   const resp = await fetch(path, {
     method: opts.method || "GET",

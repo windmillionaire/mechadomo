@@ -1,6 +1,6 @@
 /* Decisions — Global Event Wiring, Shell Controls & Keyboard Shortcuts */
 
-import { closeDialog, initShortcutsDialog, showToast } from "toolbox-ui";
+import { closeDialog, initShortcutsDialog, openShareModal, showToast } from "toolbox-ui";
 import { initAdvisorControllers, renderAdvisorQuickChips } from "./advisor.js";
 import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
@@ -120,6 +120,17 @@ export function bindEvents() {
     if (!state.currentDecision) return;
     state.worriesJarOpen = !state.worriesJarOpen;
     renderWorriesJarTray($("worries-jar-slot"), state.currentDecision);
+  });
+  $("dec-share-btn")?.addEventListener("click", () => {
+    const dec = state.currentDecision;
+    if (!dec) return;
+    void openShareModal({
+      itemType: "decision",
+      itemId: dec.id,
+      itemTitle: dec.title,
+      itemSubtitle: dec.core_question && dec.core_question !== dec.title ? dec.core_question : "",
+      apiFetch: api,
+    });
   });
   $("dec-print-btn")?.addEventListener("click", () => {
     if (!state.currentDecision) return;

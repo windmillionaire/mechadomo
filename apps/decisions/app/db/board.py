@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from app.db.schema import (
@@ -101,13 +102,15 @@ class BoardMixin(BaseDecisionsDB):
             status = cur["status"]
             if "status" in updates and updates["status"] is not None:
                 cand = str(updates["status"]).strip().lower()
-                if cand in VALID_OPTION_STATUSES:
-                    status = cand
+                if cand not in VALID_OPTION_STATUSES:
+                    raise ValueError("Option status must be 'active' or 'eliminated'.")
+                status = cand
             gut_reaction = cur["gut_reaction"]
             if "gut_reaction" in updates and updates["gut_reaction"] is not None:
                 cand_gut = str(updates["gut_reaction"]).strip().lower()
-                if cand_gut in VALID_GUT_REACTIONS:
-                    gut_reaction = cand_gut
+                if cand_gut not in VALID_GUT_REACTIONS:
+                    raise ValueError("Gut reaction must be 'relief', 'neutral', 'dread', or empty.")
+                gut_reaction = cand_gut
             gut_note = (
                 str(updates["gut_note"]).strip()[:300]
                 if "gut_note" in updates and updates["gut_note"] is not None
@@ -135,10 +138,24 @@ class BoardMixin(BaseDecisionsDB):
                     user_id,
                 ),
             )
+            if status == "eliminated":
+                conn.execute(
+                    """
+                    UPDATE decisions SET chosen_option_id = ''
+                     WHERE id = ? AND user_id = ? AND chosen_option_id = ? AND status = 'active'
+                    """,
+                    (decision_id, user_id, option_id),
+                )
             self._touch_decision(conn, user_id, decision_id)
             updated = conn.execute("SELECT * FROM decision_options WHERE id = ?", (option_id,)).fetchone()
             assert updated is not None
             return self._row_to_option(updated)
+
+    def eliminate_option(self, user_id: str, decision_id: str, option_id: str) -> dict[str, Any] | None:
+        return self.update_option(user_id, decision_id, option_id, {"status": "eliminated"})
+
+    def restore_option(self, user_id: str, decision_id: str, option_id: str) -> dict[str, Any] | None:
+        return self.update_option(user_id, decision_id, option_id, {"status": "active"})
 
     def delete_option(self, user_id: str, decision_id: str, option_id: str) -> bool:
         with self._connect() as conn:
@@ -513,6 +530,84 @@ class BoardMixin(BaseDecisionsDB):
                   JOIN decisions d ON d.id = o.decision_id
                  WHERE o.user_id = ?
                  ORDER BY o.reviewed_at DESC, o.rowid DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── Revisit-Due Web Push Tracking ────────────────────────────────────────
+
+    def list_users_with_push_subscriptions(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT u.id, u.email, COALESCE(p.timezone, '') AS timezone
+                  FROM users u
+                  JOIN push_subscriptions ps ON LOWER(u.email) = ps.user_email
+                  LEFT JOIN user_profiles p ON p.user_id = u.id
+                 ORDER BY u.email ASC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_unnotified_revisit_due(self, user_id: str, today_iso: str) -> list[dict[str, Any]]:
+        day = str(today_iso or "").strip()[:10]
+        if not day:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT d.id, d.title, d.revisit_date, d.decided_at, d.chosen_option_id
+                  FROM decisions d
+                 WHERE d.user_id = ?
+                   AND d.status = 'decided'
+                   AND d.revisit_date != ''
+                   AND substr(d.revisit_date, 1, 10) <= ?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM decision_outcomes o
+                        WHERE o.decision_id = d.id AND o.user_id = d.user_id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM revisit_push_log l
+                        WHERE l.decision_id = d.id
+                          AND l.revisit_date = substr(d.revisit_date, 1, 10)
+                   )
+                 ORDER BY substr(d.revisit_date, 1, 10) ASC, d.decided_at ASC
+                """,
+                (user_id, day),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_revisit_push_sent(self, user_id: str, items: Sequence[tuple[str, str]]) -> int:
+        clean = [
+            (str(dec_id).strip(), str(rev_date).strip()[:10])
+            for dec_id, rev_date in items
+            if str(dec_id).strip() and str(rev_date).strip()[:10]
+        ]
+        if not clean:
+            return 0
+        now = utc_now_iso()
+        inserted = 0
+        with self._connect() as conn:
+            for dec_id, rev_date in clean:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO revisit_push_log (decision_id, user_id, revisit_date, notified_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (dec_id, user_id, rev_date, now),
+                )
+                inserted += int(cur.rowcount or 0)
+        return inserted
+
+    def list_revisit_push_log(self, user_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT decision_id, user_id, revisit_date, notified_at
+                  FROM revisit_push_log
+                 WHERE user_id = ?
+                 ORDER BY notified_at DESC
                 """,
                 (user_id,),
             ).fetchall()

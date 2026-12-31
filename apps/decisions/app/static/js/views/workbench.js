@@ -20,7 +20,7 @@ import {
   setLabelWithIcon,
   setLabelWithRobotIcon,
 } from "../dom.js";
-import { openPairwiseDialog } from "../modals/dialogs.js";
+import { openOutcomeDialog, openPairwiseDialog } from "../modals/dialogs.js";
 import { guideKey, modeLabel, REVERSIBILITY_META, runtime, state, stepsForMode } from "../state.js";
 import { renderCommitStep } from "./commit.js";
 import { flushGuidedStep1Saves, rankQuestionsComplete } from "./guided_core.js";
@@ -68,6 +68,7 @@ export async function applyUrlHash({ resetDefaults = false } = {}) {
   const params = new URLSearchParams(raw);
   const tab = params.get("tab") || (resetDefaults ? "work" : state.activeTab);
   const decId = params.get("id") || "";
+  const checkinId = params.get("checkin") || "";
   const stepParam = parseInt(params.get("step") || "", 10);
 
   if (tab === "settings") {
@@ -79,6 +80,20 @@ export async function applyUrlHash({ resetDefaults = false } = {}) {
   }
   if (["work", "list", "journal"].includes(tab)) {
     setActiveTab(tab, { skipHash: true });
+  }
+  if (tab === "journal" && checkinId) {
+    const match = (state.decisions || []).find((d) => d.id === checkinId);
+    if (match) {
+      openOutcomeDialog(match);
+    } else {
+      try {
+        const res = await api(`/api/decisions/${encodeURIComponent(checkinId)}`);
+        if (res?.decision) openOutcomeDialog(res.decision);
+      } catch {
+        // Ignore stale or unknown checkin deep-link cleanly
+      }
+    }
+    return;
   }
   if (decId) {
     if (!state.currentDecision || state.currentDecision.id !== decId) {
@@ -354,6 +369,8 @@ export function renderWorkbench() {
         pinnedEl.hidden = !pinnedEl.textContent;
 
         $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
+        const shareBtn = $("dec-share-btn");
+        if (shareBtn) shareBtn.hidden = !state.capabilities?.share_enabled;
 
         // Step rail (preserve horizontal scroll; only scroll horizontally when the active step changed)
         const rail = $("step-rail");

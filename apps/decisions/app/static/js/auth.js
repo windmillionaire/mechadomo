@@ -1,6 +1,13 @@
 /* Decisions — Auth, Dark-Mode Google Sign-In & Session Lifecycle */
 
-import { flushPendingUndoCommits, initGoogleSignIn, initToolboxTimezone, purgeOnSignOut } from "toolbox-ui";
+import {
+  disablePushOnThisDevice,
+  flushPendingUndoCommits,
+  initGoogleSignIn,
+  initToolboxTimezone,
+  purgeOnSignOut,
+  syncPushSubscriptionOnLoad,
+} from "toolbox-ui";
 import { api, refreshDecisions } from "./api.js";
 import { $ } from "./dom.js";
 import { appHooks, runtime, state } from "./state.js";
@@ -44,6 +51,7 @@ export function showAuthGate() {
   state.user = null;
   state.suite = null;
   state.suitePrefs = null;
+  state.capabilities = {};
   state.currentDecision = null;
   state.currentAnalysis = null;
   state.guideCache.clear();
@@ -69,11 +77,10 @@ export function showAuthGate() {
     runtime.guidedSaveTimer = null;
     runtime.guidedPendingTitle = null;
   }
-  if (runtime.guidedDumpTimer) {
-    clearTimeout(runtime.guidedDumpTimer);
-    runtime.guidedDumpTimer = null;
-    runtime.guidedPendingDump = null;
-  }
+  for (const entry of runtime.guidedFieldTimers.values()) clearTimeout(entry.timer);
+  runtime.guidedFieldTimers.clear();
+  for (const entry of runtime.gutNoteTimers.values()) clearTimeout(entry.timer);
+  runtime.gutNoteTimers.clear();
   for (const entry of runtime.frameNoteTimers.values()) clearTimeout(entry.timer);
   runtime.frameNoteTimers.clear();
   $("app-shell").hidden = true;
@@ -85,6 +92,7 @@ export function showAuthGate() {
 
 export async function signOut() {
   flushPendingUndoCommits({ keepalive: true });
+  await disablePushOnThisDevice({ silent: true }).catch(() => {});
   try {
     await api("/api/auth/logout", { method: "POST", allowUnauth: true });
   } catch {
@@ -100,6 +108,7 @@ export async function onAuthenticated(payload) {
   state.profile = payload?.profile || raw.profile || {};
   state.suite = payload?.suite || raw.suite || null;
   state.suitePrefs = raw.suite_prefs || payload?.suite_prefs || null;
+  state.capabilities = payload?.capabilities || raw.capabilities || {};
   initToolboxTimezone(state.suitePrefs);
   state.today = payload?.today || raw.today || new Date().toISOString().slice(0, 10);
   state.startMode = state.profile.default_mode || "guided";
@@ -128,4 +137,7 @@ export async function onAuthenticated(payload) {
 
   await appHooks.applyUrlHash({ resetDefaults: false });
   appHooks.renderWorkbench();
+  if (state.capabilities?.push_configured) {
+    syncPushSubscriptionOnLoad().catch(() => {});
+  }
 }

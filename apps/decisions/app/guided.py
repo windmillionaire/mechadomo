@@ -80,6 +80,10 @@ def _decision_context(bundle: dict[str, Any], *, include_board: bool = True) -> 
         lines.append(f"Reversibility: {rev}")
     if bundle.get("deadline"):
         lines.append(f"Deadline: {bundle['deadline']}")
+    if bundle.get("good_enough_bar"):
+        lines.append(f"Good-enough bar: {bundle['good_enough_bar']}")
+    if bundle.get("out_of_scope"):
+        lines.append(f"Out of scope: {bundle['out_of_scope']}")
     if bundle.get("brain_dump"):
         lines.append(f"User notes:\n{str(bundle['brain_dump'])[:2000]}")
     clar = clarification_lines(bundle)
@@ -96,6 +100,8 @@ def _decision_context(bundle: dict[str, Any], *, include_board: bool = True) -> 
                     entry += f" | User upsides: {'; '.join(o['pros'])}"
                 if o.get("cons"):
                     entry += f" | User downsides/worries: {'; '.join(o['cons'])}"
+                if o.get("gut_note"):
+                    entry += f" | Gut note: {o['gut_note']}"
                 lines.append(entry)
         crits = bundle.get("criteria") or []
         if crits:
@@ -125,6 +131,8 @@ def step_fingerprint(bundle: dict[str, Any], step: str) -> str:
         "dump": bundle.get("brain_dump"),
         "rev": bundle.get("reversibility"),
         "deadline": bundle.get("deadline"),
+        "good_enough_bar": bundle.get("good_enough_bar"),
+        "out_of_scope": bundle.get("out_of_scope"),
     }
     if step != "frame":
         parts["frame"] = guided.get("frame_answers") or {}
@@ -154,7 +162,10 @@ def step_fingerprint(bundle: dict[str, Any], step: str) -> str:
     if step == "check":
         parts["answered"] = sorted(guided.get("check_answered") or [])
     if step == "decide":
-        parts["gut"] = sorted((o["id"], o.get("gut_reaction") or "") for o in (bundle.get("options") or []))
+        parts["gut"] = sorted(
+            (o["id"], o.get("gut_reaction") or "", o.get("gut_note") or "")
+            for o in (bundle.get("options") or [])
+        )
     raw = json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

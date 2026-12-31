@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from toolbox_core.push import build_push_schema_sql
+from toolbox_core.shares import build_share_schema_sql
 from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 VALID_MODES = frozenset({"guided", "quick", "deep"})
@@ -292,8 +294,27 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
     ensure_columns(conn, "usage_events", (("est_usd", "REAL NOT NULL DEFAULT 0.0"),))
 
 
+def _migrate_v2_push_and_share_tables(conn: sqlite3.Connection) -> None:
+    conn.executescript(build_push_schema_sql("user_email"))
+    conn.executescript(build_share_schema_sql("user_email"))
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS revisit_push_log (
+            decision_id TEXT NOT NULL REFERENCES decisions(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            revisit_date TEXT NOT NULL,
+            notified_at TEXT NOT NULL,
+            PRIMARY KEY (decision_id, revisit_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_revisit_push_log_user
+            ON revisit_push_log(user_id, notified_at DESC);
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "push_share_and_revisit_log_tables", _migrate_v2_push_and_share_tables),
 )
 
 

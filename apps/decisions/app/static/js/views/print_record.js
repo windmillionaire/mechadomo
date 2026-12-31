@@ -197,11 +197,12 @@ export function renderDecisionPrintSheet(slot, dec, analysis) {
         const r = rankById.get(opt.id);
         const parts = [opt.title];
         if (opt.id === dec.chosen_option_id) parts.push("[Chosen]");
-        if (opt.status === "eliminated") parts.push("[Eliminated]");
+        if (opt.status === "eliminated") parts.push("[Ruled out]");
         if (r?.weighted_score !== null && r?.weighted_score !== undefined) {
           parts.push(`— ${Number(r.weighted_score).toFixed(1)}/100`);
         }
         if (r?.dealbreaker_failed) parts.push("(Fails must-have)");
+        if (opt.gut_note) parts.push(`· Gut: ${opt.gut_note}`);
         li.textContent = parts.join(" ");
         ul.append(li);
       }

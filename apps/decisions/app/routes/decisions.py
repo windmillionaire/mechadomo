@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from app.analytics import build_calibration_summary
 from app.db import DEFAULT_MODE, max_step_for_mode
 from app.guided import ai_context_bundle
+from app.push_reminders import schedule_revisit_push_check
 from app.routes.deps import (
     bundle_response,
     check_usage_limits,
@@ -16,6 +17,7 @@ from app.routes.deps import (
     get_db,
     get_priority_generator,
     get_settings,
+    get_suite_prefs_db,
     user_tz,
     validate_date,
 )
@@ -26,6 +28,7 @@ from app.routes.schemas import (
     GenerateCommitDraftRequest,
 )
 from app.templates_catalog import TEMPLATES_BY_KEY
+from toolbox_core.shares import revoke_item_share_best_effort
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
@@ -126,6 +129,15 @@ def patch_decision(
     bundle = db.update_decision(user["id"], decision_id, payload)
     if not bundle:
         raise HTTPException(status_code=404, detail="Decision not found.")
+    if bundle.get("status") == "decided" and bundle.get("revisit_date"):
+        schedule_revisit_push_check(
+            db,
+            getattr(request.app.state, "push_client", None),
+            getattr(request.app.state, "push_dispatcher", None),
+            get_suite_prefs_db(request),
+            user,
+            tz_override=user_tz(request, db, user["id"], user=user),
+        )
     return bundle_response(bundle)
 
 
@@ -157,9 +169,14 @@ def commit_decision(
 
     chosen_id = req.chosen_option_id.strip()
     if chosen_id:
-        valid_ids = {o["id"] for o in existing["options"]}
-        if chosen_id not in valid_ids:
+        opt_by_id = {o["id"]: o for o in existing["options"]}
+        if chosen_id not in opt_by_id:
             raise HTTPException(status_code=400, detail="Chosen option does not belong to this decision.")
+        if opt_by_id[chosen_id].get("status", "active") != "active":
+            raise HTTPException(
+                status_code=400,
+                detail="Chosen option is ruled out; restore it before committing.",
+            )
 
     revisit = validate_date(req.revisit_date) if req.revisit_date.strip() else ""
     if req.revisit_date.strip() and not revisit:
@@ -181,6 +198,15 @@ def commit_decision(
         },
     )
     assert bundle is not None
+    if revisit:
+        schedule_revisit_push_check(
+            db,
+            getattr(request.app.state, "push_client", None),
+            getattr(request.app.state, "push_dispatcher", None),
+            get_suite_prefs_db(request),
+            user,
+            tz_override=user_tz(request, db, uid, user=user),
+        )
     return bundle_response(bundle)
 
 
@@ -234,4 +260,11 @@ def delete_decision(
     db = get_db(request)
     if not db.delete_decision(user["id"], decision_id):
         raise HTTPException(status_code=404, detail="Decision not found.")
+    revoke_item_share_best_effort(
+        request.app,
+        getattr(request.app.state, "share_client", None),
+        str(user["email"]).strip().lower(),
+        "decision",
+        decision_id,
+    )
     return {"ok": True}

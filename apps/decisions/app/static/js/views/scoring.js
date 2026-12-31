@@ -3,13 +3,15 @@
 import { ariaNotify, showToast, tbIcon } from "toolbox-ui";
 import { api, generateScoresForDecision, setCurrentBundle } from "../api.js";
 import {
+  $,
   makeGeneratingCard,
   makeInput,
   makeTextarea,
   setLabelWithIcon,
   setLabelWithRobotIcon,
 } from "../dom.js";
-import { appHooks, state } from "../state.js";
+import { appHooks, runtime, state } from "../state.js";
+import { renderDecisionPrintSheet } from "./print_record.js";
 import {
   clampWeight,
   evaluateWhatIf,
@@ -826,6 +828,79 @@ export function renderGutCheckCard(container, dec) {
     seg.className = "tb-segmented tb-segmented-full";
     seg.setAttribute("role", "group");
     seg.setAttribute("aria-label", `Gut reaction for ${opt.title}`);
+
+    const noteWrap = document.createElement("div");
+    noteWrap.className = "gut-note-field";
+    const noteId = `gut-note-${dec.id}-${opt.id}`;
+    const noteLbl = document.createElement("label");
+    noteLbl.className = "visually-hidden";
+    noteLbl.htmlFor = noteId;
+    noteLbl.textContent = `Gut-check note for ${opt.title}`;
+    const noteIn = makeInput("text", "One-line gut note (optional)");
+    noteIn.id = noteId;
+    noteIn.name = "gut_note";
+    noteIn.className = "gut-note-input";
+    noteIn.maxLength = 300;
+    noteIn.enterKeyHint = "done";
+    noteIn.value = opt.gut_note || "";
+
+    let lastSavedNote = (opt.gut_note || "").trim();
+    let inFlightNote = null;
+    const persistGutNote = async (rawVal) => {
+      const clean = String(rawVal || "").trim().slice(0, 300);
+      if (clean === lastSavedNote || clean === inFlightNote) return;
+      inFlightNote = clean;
+      opt.gut_note = clean;
+      try {
+        const data = await api(
+          `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`,
+          {
+            method: "PATCH",
+            body: { gut_note: clean },
+          },
+        );
+        lastSavedNote = clean;
+        if (state.currentDecision?.id === dec.id) {
+          const keepStep = state.currentDecision.current_step;
+          setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+          renderDecisionPrintSheet($("decision-print-sheet"), state.currentDecision, state.currentAnalysis);
+        }
+      } catch (err) {
+        showToast(err.message || "Could not save gut note.");
+      } finally {
+        if (inFlightNote === clean) inFlightNote = null;
+      }
+    };
+
+    const queueGutNoteSave = (immediate = false) => {
+      const val = noteIn.value;
+      opt.gut_note = val.trim().slice(0, 300);
+      const prev = runtime.gutNoteTimers.get(opt.id);
+      if (prev) clearTimeout(prev.timer);
+      if (immediate) {
+        runtime.gutNoteTimers.delete(opt.id);
+        void persistGutNote(val);
+      } else {
+        const timer = window.setTimeout(() => {
+          runtime.gutNoteTimers.delete(opt.id);
+          void persistGutNote(noteIn.value);
+        }, 450);
+        runtime.gutNoteTimers.set(opt.id, { decId: dec.id, timer });
+      }
+    };
+
+    noteIn.addEventListener("input", () => queueGutNoteSave(false));
+    noteIn.addEventListener("change", () => queueGutNoteSave(true));
+    noteIn.addEventListener("blur", () => queueGutNoteSave(true));
+    noteIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        queueGutNoteSave(true);
+        noteIn.blur();
+      }
+    });
+    noteWrap.append(noteLbl, noteIn);
+
     for (const [val, label, tone] of [
       ["relief", "Relief", "ok"],
       ["neutral", "Neutral", ""],
@@ -840,17 +915,27 @@ export function renderGutCheckCard(container, dec) {
       sp.textContent = label;
       b.append(sp);
       b.addEventListener("click", async () => {
+        const pending = runtime.gutNoteTimers.get(opt.id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          runtime.gutNoteTimers.delete(opt.id);
+        }
         const nextVal = active ? "" : val;
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
-          method: "PATCH",
-          body: { gut_reaction: nextVal },
-        });
-        setCurrentBundle(data.decision, data.analysis);
-        appHooks.renderWorkbench();
+        const cleanNote = noteIn.value.trim().slice(0, 300);
+        try {
+          const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
+            method: "PATCH",
+            body: { gut_reaction: nextVal, gut_note: cleanNote },
+          });
+          setCurrentBundle(data.decision, data.analysis);
+          appHooks.renderWorkbench();
+        } catch (err) {
+          showToast(err.message || "Could not update gut check.");
+        }
       });
       seg.append(b);
     }
-    gc.append(title, seg);
+    gc.append(title, seg, noteWrap);
     grid.append(gc);
   }
   card.append(grid);

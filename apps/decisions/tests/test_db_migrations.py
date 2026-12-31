@@ -26,7 +26,7 @@ def test_decisions_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> N
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -146,7 +146,7 @@ def test_decisions_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Pa
     assert "est_usd" in _table_cols(db, "usage_events")
 
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
         modes = {
             r["user_id"]: r["default_mode"]
             for r in conn.execute("SELECT user_id, default_mode FROM user_profiles").fetchall()
@@ -159,6 +159,50 @@ def test_decisions_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Pa
     assert db2.get_profile("u1")["default_mode"] == "quick"
     bundle = db2.get_decision_bundle("u1", "dec_old")
     assert bundle is not None and bundle["title"] == "Legacy Decision"
+
+
+def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_share_tables(tmp_path: Path) -> None:
+    """Pre-existing v1 DB upgrades cleanly to v2 adding push, share, and revisit log tables."""
+    from app.db.schema import SCHEMA_SQL
+
+    db_path = tmp_path / "v1_decisions.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.execute("PRAGMA user_version = 1;")
+        conn.execute(
+            "INSERT INTO users VALUES ('u1', 'alice@example.com', 'Alice', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO decisions (id, user_id, title, status, revisit_date, created_at, updated_at) "
+            "VALUES ('dec_v1', 'u1', 'Existing V1 Choice', 'decided', '2026-05-01', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO decision_options (id, decision_id, user_id, title, status, gut_note, created_at, updated_at) "
+            "VALUES ('opt_v1', 'dec_v1', 'u1', 'Option One', 'active', 'Feels calm', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = DecisionsDB(db_path)
+    with db._connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {
+            str(r["name"])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+    assert {"push_preferences", "push_subscriptions", "public_shares", "revisit_push_log"} <= tables
+
+    bundle = db.get_decision_bundle("u1", "dec_v1")
+    assert bundle is not None
+    assert bundle["title"] == "Existing V1 Choice"
+    assert bundle["options"][0]["gut_note"] == "Feels calm"
+
+    # Idempotent re-init on already-v2 DB
+    db.mark_revisit_push_sent("u1", [("dec_v1", "2026-05-01")])
+    db_reopened = DecisionsDB(db_path)
+    assert len(db_reopened.list_revisit_push_log("u1")) == 1
 
 
 def test_decisions_advisor_store_contract(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 /* Decisions — Quick Mode Step 2: Compare & Gut-Check View */
 
-import { showToast } from "toolbox-ui";
+import { ariaNotify, showToast, tbIcon } from "toolbox-ui";
 import {
   api,
   generateOptionsForDecision,
@@ -72,96 +72,175 @@ export function renderQuickCompareStep(container, dec, analysis) {
     );
   }
 
-  if (allOpts.length > 0) {
-    const optList = document.createElement("div");
-    optList.className = "stack-sm";
-    for (const opt of allOpts) {
-      const row = document.createElement("div");
-      row.className = "option-item";
-      if (state.editingOptionId === opt.id) {
-        const editForm = makeForm("stack-sm");
-        const titleEdit = makeTextarea("Option description", 2);
-        titleEdit.value = opt.title || "";
-        const editActs = document.createElement("div");
-        editActs.className = "action-row";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "submit";
-        saveBtn.className = "btn btn-primary btn-sm";
-        saveBtn.textContent = "Save";
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "btn btn-ghost btn-sm";
-        cancelBtn.textContent = "Cancel";
-        cancelBtn.addEventListener("click", () => {
+  const renderQuickOptRow = (opt) => {
+    const isEliminated = opt.status === "eliminated";
+    const row = document.createElement("div");
+    row.className = `option-item${isEliminated ? " eliminated" : ""}`;
+    if (!isEliminated && state.editingOptionId === opt.id) {
+      const editForm = makeForm("stack-sm");
+      const titleEdit = makeTextarea("Option description", 2);
+      titleEdit.value = opt.title || "";
+      const editActs = document.createElement("div");
+      editActs.className = "action-row";
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "btn btn-primary btn-sm";
+      saveBtn.textContent = "Save";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        state.editingOptionId = "";
+        appHooks.renderWorkbench();
+      });
+      editActs.append(saveBtn, cancelBtn);
+      editForm.append(titleEdit, editActs);
+      editForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nextTitle = titleEdit.value.trim();
+        if (!nextTitle) {
+          titleEdit.focus();
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
+            method: "PATCH",
+            body: { title: nextTitle },
+          });
           state.editingOptionId = "";
+          setCurrentBundle(data.decision, data.analysis);
           appHooks.renderWorkbench();
-        });
-        editActs.append(saveBtn, cancelBtn);
-        editForm.append(titleEdit, editActs);
-        editForm.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const nextTitle = titleEdit.value.trim();
-          if (!nextTitle) {
-            titleEdit.focus();
-            return;
-          }
-          saveBtn.disabled = true;
-          try {
-            const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
-              method: "PATCH",
-              body: { title: nextTitle },
-            });
-            state.editingOptionId = "";
-            setCurrentBundle(data.decision, data.analysis);
-            appHooks.renderWorkbench();
-          } catch (err) {
-            saveBtn.disabled = false;
-            showToast(err.message || "Could not update option.");
-          }
-        });
-        row.append(editForm);
-        optList.append(row);
-        continue;
-      }
+        } catch (err) {
+          saveBtn.disabled = false;
+          showToast(err.message || "Could not update option.");
+        }
+      });
+      row.append(editForm);
+      return row;
+    }
 
-      const rHead = document.createElement("div");
-      rHead.className = "item-head";
-      const t = document.createElement("span");
-      t.className = "item-title";
-      t.textContent = opt.title;
-      const right = document.createElement("div");
-      right.className = "inline-row";
+    const rHead = document.createElement("div");
+    rHead.className = "item-head";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "inline-row";
+    const t = document.createElement("span");
+    t.className = "item-title";
+    t.textContent = opt.title;
+    titleWrap.append(t);
+    if (isEliminated) {
+      const elimBadge = document.createElement("span");
+      elimBadge.className = "badge";
+      elimBadge.textContent = "Ruled out";
+      titleWrap.append(elimBadge);
+    }
+
+    const right = document.createElement("div");
+    right.className = "inline-row";
+    if (isEliminated) {
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "btn btn-secondary btn-sm";
+      restoreBtn.setAttribute("aria-label", `Restore ${opt.title}`);
+      const restoreSpan = document.createElement("span");
+      restoreSpan.textContent = "Restore";
+      restoreBtn.append(tbIcon("undo", "sm"), restoreSpan);
+      restoreBtn.addEventListener("click", async () => {
+        restoreBtn.disabled = true;
+        try {
+          const data = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/restore`,
+            { method: "POST" },
+          );
+          setCurrentBundle(data.decision, data.analysis);
+          appHooks.renderWorkbench();
+          ariaNotify(`Restored ${opt.title}.`);
+        } catch (err) {
+          restoreBtn.disabled = false;
+          showToast(err.message || "Could not restore option.");
+        }
+      });
+      right.append(restoreBtn);
+    } else {
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn btn-ghost btn-sm";
-      editBtn.textContent = "Edit";
+      editBtn.setAttribute("aria-label", `Edit ${opt.title}`);
+      const editSpan = document.createElement("span");
+      editSpan.textContent = "Edit";
+      editBtn.append(editSpan);
       editBtn.addEventListener("click", () => {
         state.editingOptionId = opt.id;
         appHooks.renderWorkbench();
       });
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-icon btn-icon-danger";
-      delBtn.setAttribute("aria-label", `Remove ${opt.title}`);
-      delBtn.title = "Delete option";
-      delBtn.append(makeUiIcon("close"));
-      delBtn.addEventListener("click", async () => {
+
+      const elimBtn = document.createElement("button");
+      elimBtn.type = "button";
+      elimBtn.className = "btn btn-ghost btn-sm";
+      elimBtn.setAttribute("aria-label", `Rule out ${opt.title}`);
+      const elimSpan = document.createElement("span");
+      elimSpan.textContent = "Rule out";
+      elimBtn.append(elimSpan);
+      elimBtn.addEventListener("click", async () => {
+        elimBtn.disabled = true;
         try {
-          const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
-            method: "DELETE",
-          });
+          if (state.editingOptionId === opt.id) state.editingOptionId = "";
+          const data = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/eliminate`,
+            { method: "POST" },
+          );
           setCurrentBundle(data.decision, data.analysis);
           appHooks.renderWorkbench();
+          ariaNotify(`Ruled out ${opt.title}.`);
         } catch (err) {
-          showToast(err.message || "Could not delete option.");
+          elimBtn.disabled = false;
+          showToast(err.message || "Could not rule out option.");
         }
       });
-      right.append(editBtn, delBtn);
-      rHead.append(t, right);
-      row.append(rHead);
-      optList.append(row);
+      right.append(editBtn, elimBtn);
     }
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.setAttribute("aria-label", `Remove ${opt.title}`);
+    delBtn.title = "Delete option";
+    delBtn.append(makeUiIcon("close"));
+    delBtn.addEventListener("click", async () => {
+      try {
+        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
+          method: "DELETE",
+        });
+        setCurrentBundle(data.decision, data.analysis);
+        appHooks.renderWorkbench();
+      } catch (err) {
+        showToast(err.message || "Could not delete option.");
+      }
+    });
+    right.append(delBtn);
+    rHead.append(titleWrap, right);
+    row.append(rHead);
+    return row;
+  };
+
+  const activeOpts = allOpts.filter((o) => o.status !== "eliminated");
+  const eliminatedOpts = allOpts.filter((o) => o.status === "eliminated");
+  if (activeOpts.length > 0) {
+    const optList = document.createElement("div");
+    optList.className = "stack-sm";
+    for (const opt of activeOpts) optList.append(renderQuickOptRow(opt));
     optCard.append(optList);
+  }
+  if (eliminatedOpts.length > 0) {
+    const elimGroup = document.createElement("div");
+    elimGroup.className = "eliminated-options-group stack-sm";
+    const elimLabel = document.createElement("span");
+    elimLabel.className = "eyebrow";
+    elimLabel.textContent = `Ruled Out (${eliminatedOpts.length})`;
+    elimGroup.append(elimLabel);
+    for (const opt of eliminatedOpts) elimGroup.append(renderQuickOptRow(opt));
+    optCard.append(elimGroup);
   }
 
   const addOptForm = makeForm("textarea-add-form");

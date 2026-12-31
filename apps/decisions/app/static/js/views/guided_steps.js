@@ -87,32 +87,90 @@ export function renderGuidedFrameStep(container, dec) {
   card.append(revWrap);
 
   const extra = document.createElement("details");
-  extra.className = "disclosure-card";
+  extra.className = "tb-disclosure";
   extra.open = Boolean((dec.brain_dump || "").trim());
   const sum = document.createElement("summary");
-  sum.textContent = "Anything else on your mind about it? (optional)";
+  sum.textContent = "Optional details · notes, deadline, boundaries";
   const body = document.createElement("div");
   body.className = "disclosure-body";
-  const dumpTa = makeTextarea("Half-formed thoughts, constraints, gut feelings…", 3);
-  dumpTa.setAttribute("aria-label", "Additional notes about this decision");
+
+  const queueGuidedFieldSave = (fieldName, val, { immediate = false } = {}) => {
+    dec[fieldName] = val;
+    const prev = runtime.guidedFieldTimers.get(fieldName);
+    if (prev) clearTimeout(prev.timer);
+    if (immediate) {
+      runtime.guidedFieldTimers.delete(fieldName);
+      trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { [fieldName]: val }).catch(() => {}));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      runtime.guidedFieldTimers.delete(fieldName);
+      trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { [fieldName]: val }).catch(() => {}));
+    }, 500);
+    runtime.guidedFieldTimers.set(fieldName, { decId: dec.id, val, timer });
+  };
+
+  const dumpField = document.createElement("div");
+  dumpField.className = "field";
+  const dumpId = `guided-dump-${dec.id}`;
+  const dumpLbl = document.createElement("label");
+  dumpLbl.htmlFor = dumpId;
+  dumpLbl.textContent = "Notes or context";
+  const dumpTa = makeTextarea("Thoughts, constraints, or gut feelings", 3);
+  dumpTa.id = dumpId;
+  dumpTa.name = "brain_dump";
   dumpTa.value = dec.brain_dump || "";
-  dumpTa.addEventListener("input", () => {
-    if (runtime.guidedDumpTimer) clearTimeout(runtime.guidedDumpTimer);
-    const val = dumpTa.value;
-    runtime.guidedPendingDump = { decId: dec.id, val };
-    runtime.guidedDumpTimer = window.setTimeout(() => {
-      runtime.guidedDumpTimer = null;
-      runtime.guidedPendingDump = null;
-      trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { brain_dump: val }).catch(() => {}));
-    }, 600);
-  });
-  const dlIn = makeInput("text", "Deadline (e.g. March 15)");
-  dlIn.setAttribute("aria-label", "Decision deadline");
-  dlIn.value = dec.deadline || "";
-  dlIn.addEventListener("change", () =>
-    trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { deadline: dlIn.value }).catch(() => {})),
+  dumpTa.addEventListener("input", () => queueGuidedFieldSave("brain_dump", dumpTa.value));
+  dumpTa.addEventListener("change", () => queueGuidedFieldSave("brain_dump", dumpTa.value, { immediate: true }));
+  dumpField.append(dumpLbl, dumpTa);
+
+  const barField = document.createElement("div");
+  barField.className = "field";
+  const barId = `guided-good-enough-${dec.id}`;
+  const barLbl = document.createElement("label");
+  barLbl.htmlFor = barId;
+  barLbl.textContent = 'What would feel "good enough"?';
+  const barIn = makeInput("text", "e.g. Workable for one year");
+  barIn.id = barId;
+  barIn.name = "good_enough_bar";
+  barIn.value = dec.good_enough_bar || "";
+  barIn.addEventListener("input", () => queueGuidedFieldSave("good_enough_bar", barIn.value));
+  barIn.addEventListener("change", () =>
+    queueGuidedFieldSave("good_enough_bar", barIn.value, { immediate: true }),
   );
-  body.append(dumpTa, dlIn);
+  barField.append(barLbl, barIn);
+
+  const dlField = document.createElement("div");
+  dlField.className = "field";
+  const dlId = `guided-deadline-${dec.id}`;
+  const dlLbl = document.createElement("label");
+  dlLbl.htmlFor = dlId;
+  dlLbl.textContent = "Deadline";
+  const dlIn = makeInput("text", "e.g. March 15");
+  dlIn.id = dlId;
+  dlIn.name = "deadline";
+  dlIn.value = dec.deadline || "";
+  dlIn.addEventListener("input", () => queueGuidedFieldSave("deadline", dlIn.value));
+  dlIn.addEventListener("change", () => queueGuidedFieldSave("deadline", dlIn.value, { immediate: true }));
+  dlField.append(dlLbl, dlIn);
+
+  const oosField = document.createElement("div");
+  oosField.className = "field";
+  const oosId = `guided-out-of-scope-${dec.id}`;
+  const oosLbl = document.createElement("label");
+  oosLbl.htmlFor = oosId;
+  oosLbl.textContent = "Not trying to solve right now";
+  const oosIn = makeInput("text", "e.g. Long-term 10-year plan");
+  oosIn.id = oosId;
+  oosIn.name = "out_of_scope";
+  oosIn.value = dec.out_of_scope || "";
+  oosIn.addEventListener("input", () => queueGuidedFieldSave("out_of_scope", oosIn.value));
+  oosIn.addEventListener("change", () =>
+    queueGuidedFieldSave("out_of_scope", oosIn.value, { immediate: true }),
+  );
+  oosField.append(oosLbl, oosIn);
+
+  body.append(dumpField, barField, dlField, oosField);
   extra.append(sum, body);
   card.append(extra);
   container.append(card);

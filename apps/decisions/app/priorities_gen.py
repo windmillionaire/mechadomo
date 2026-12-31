@@ -417,7 +417,7 @@ class GeminiPriorityGenerator:
         existing_names = {str(c.get("name") or "").strip().lower() for c in existing if c.get("name")}
         target_count = max(2, min(6, int(count or 5)))
 
-        options = bundle.get("options") or []
+        options = [o for o in (bundle.get("options") or []) if o.get("status", "active") == "active"]
         parked = [p for p in (bundle.get("parked") or []) if not p.get("resolved")]
 
         lines = [
@@ -585,7 +585,9 @@ class GeminiPriorityGenerator:
         *,
         chosen_option_id: str = "",
     ) -> tuple[dict[str, str], str, dict[str, int]]:
-        options = bundle.get("options") or []
+        options = [o for o in (bundle.get("options") or []) if o.get("status", "active") == "active"] or (
+            bundle.get("options") or []
+        )
         chosen = next((o for o in options if o["id"] == chosen_option_id), None) or (options[0] if options else None)
         chosen_title = chosen["title"] if chosen else str(bundle.get("title") or "this choice")
 

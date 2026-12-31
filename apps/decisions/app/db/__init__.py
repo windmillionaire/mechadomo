@@ -30,9 +30,22 @@ from app.db.schema import (
     utc_now_iso,
 )
 from app.db.users import UsersMixin
+from toolbox_core.push import PushStoreMixin
+from toolbox_core.shares import ShareStoreMixin
 
 
-class DecisionsDB(UsersMixin, DecisionsMixin, GuidedMixin, BoardMixin, AdvisorMixin):
+class DecisionsDB(
+    UsersMixin,
+    DecisionsMixin,
+    GuidedMixin,
+    BoardMixin,
+    AdvisorMixin,
+    PushStoreMixin,
+    ShareStoreMixin,
+):
+    push_owner_col = "user_email"
+    share_owner_col = "user_email"
+
     def __init__(self, db_path: Path) -> None:
         super().__init__(db_path)
         self._init_schema()

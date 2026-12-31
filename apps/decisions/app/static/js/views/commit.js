@@ -1,6 +1,6 @@
 /* Decisions — Final Step: Commit, Sealed Decision Record & Guided Premortem */
 
-import { showToast } from "toolbox-ui";
+import { openShareModal, showToast, tbIcon } from "toolbox-ui";
 import { api, draftCommitForDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   addDaysIso,
@@ -220,6 +220,27 @@ export function renderCommitStep(container, dec, analysis) {
     printBtn.append(prSpan);
     printBtn.addEventListener("click", () => printDecisionRecord(dec, analysis));
 
+    actions.append(checkInBtn, printBtn);
+
+    if (state.capabilities?.share_enabled) {
+      const shareBtn = document.createElement("button");
+      shareBtn.type = "button";
+      shareBtn.className = "btn btn-secondary";
+      const shSpan = document.createElement("span");
+      shSpan.textContent = "Share Brief";
+      shareBtn.append(tbIcon("share", "sm"), shSpan);
+      shareBtn.addEventListener("click", () => {
+        void openShareModal({
+          itemType: "decision",
+          itemId: dec.id,
+          itemTitle: dec.title,
+          itemSubtitle: dec.core_question && dec.core_question !== dec.title ? dec.core_question : "",
+          apiFetch: api,
+        });
+      });
+      actions.append(shareBtn);
+    }
+
     const archiveBtn = document.createElement("button");
     archiveBtn.type = "button";
     archiveBtn.className = "btn btn-secondary";
@@ -258,7 +279,7 @@ export function renderCommitStep(container, dec, analysis) {
       appHooks.renderWorkbench();
     });
 
-    actions.append(checkInBtn, printBtn, archiveBtn, reopenBtn);
+    actions.append(archiveBtn, reopenBtn);
     lockedCard.append(actions);
     container.append(lockedCard);
     return;

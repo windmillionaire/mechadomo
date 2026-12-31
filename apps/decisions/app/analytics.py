@@ -418,8 +418,15 @@ def render_decision_markdown(bundle: dict[str, Any], analysis: dict[str, Any]) -
                 lines.append("- **Upsides:** " + "; ".join(opt["pros"]))
             if opt.get("cons"):
                 lines.append("- **Downsides:** " + "; ".join(opt["cons"]))
-            if opt.get("gut_reaction"):
-                lines.append(f"- **Gut check:** {GUT_LABELS.get(opt['gut_reaction'], opt['gut_reaction'])}")
+            if opt.get("gut_reaction") or opt.get("gut_note"):
+                gut_lbl = GUT_LABELS.get(opt.get("gut_reaction", ""), opt.get("gut_reaction", ""))
+                gut_note = str(opt.get("gut_note") or "").strip()
+                if gut_lbl and gut_note:
+                    lines.append(f"- **Gut check:** {gut_lbl} — {gut_note}")
+                elif gut_lbl:
+                    lines.append(f"- **Gut check:** {gut_lbl}")
+                elif gut_note:
+                    lines.append(f"- **Gut note:** {gut_note}")
             lines.append("")
 
     criteria = bundle.get("criteria") or []

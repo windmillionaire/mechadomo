@@ -227,11 +227,19 @@ def public_config_payload(cfg: Settings, request: Request | None = None) -> dict
     }
 
 
-def capabilities_for_user(cfg: Settings, user: dict[str, Any]) -> dict[str, Any]:
+def capabilities_for_user(
+    cfg: Settings,
+    user: dict[str, Any],
+    *,
+    push_configured: bool | None = None,
+    share_enabled: bool | None = None,
+) -> dict[str, Any]:
     return {
         "gemini_configured": bool(cfg.gemini_api_key),
         "guided_mode": True,
         "extract_supported": True,
+        "push_configured": bool(cfg.push_configured if push_configured is None else push_configured),
+        "share_enabled": bool(cfg.share_configured if share_enabled is None else share_enabled),
         "admin_subscription_active": user.get("role") == "admin" and cfg.admin_auth_mode != "api_key",
     }
 

@@ -199,6 +199,9 @@ def guided_check(
     bundle = db.get_decision_bundle(uid, decision_id)
     if not bundle:
         raise HTTPException(status_code=404, detail="Decision not found.")
+    active_opt_ids = {o["id"] for o in (bundle.get("options") or []) if o.get("status", "active") == "active"}
+    if req.option_a not in active_opt_ids or req.option_b not in active_opt_ids:
+        raise HTTPException(status_code=400, detail="Restore ruled-out options before comparing them.")
     score_rows = {(s["option_id"], s["criterion_id"]): s for s in bundle.get("scores") or []}
     row_a = score_rows.get((req.option_a, req.criterion_id))
     row_b = score_rows.get((req.option_b, req.criterion_id))

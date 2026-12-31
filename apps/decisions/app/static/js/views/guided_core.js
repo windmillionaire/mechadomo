@@ -16,6 +16,8 @@ export function clientGuideSig(dec, step) {
     dec.brain_dump || "",
     dec.reversibility || "",
     dec.deadline || "",
+    dec.good_enough_bar || "",
+    dec.out_of_scope || "",
     Object.entries(dec.guided?.frame_answers || {}).sort(),
   ]);
   if (step === "options") return framePart;
@@ -67,13 +69,14 @@ export async function flushGuidedStep1Saves(dec) {
     }
     runtime.guidedPendingTitle = null;
   }
-  if (runtime.guidedDumpTimer) {
-    clearTimeout(runtime.guidedDumpTimer);
-    runtime.guidedDumpTimer = null;
-    if (runtime.guidedPendingDump && runtime.guidedPendingDump.decId === dec.id) {
-      patch.brain_dump = runtime.guidedPendingDump.val;
+  if (runtime.guidedFieldTimers.size > 0) {
+    for (const [fieldName, entry] of runtime.guidedFieldTimers.entries()) {
+      clearTimeout(entry.timer);
+      if (entry.decId === dec.id) {
+        patch[fieldName] = entry.val;
+      }
     }
-    runtime.guidedPendingDump = null;
+    runtime.guidedFieldTimers.clear();
   }
   if (runtime.frameNoteTimers.size > 0) {
     const flushedAnswers = {};

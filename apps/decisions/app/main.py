@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +19,13 @@ from app.db.schema import VALID_MODES
 from app.guided import GuidedAdvisor
 from app.priorities_gen import GeminiPriorityGenerator
 from app.proposals import build_proposal_registry
+from app.push_reminders import (
+    DECISIONS_PUSH_SLOTS,
+    build_decisions_reminder_rules,
+    build_decisions_test_payload,
+    dispatch_all_due_revisit_pushes,
+    schedule_revisit_push_check,
+)
 from app.routes import ALL_ROUTERS, register_decisions_advisor_routes
 from app.routes.deps import (
     SESSION_COOKIE,
@@ -24,12 +35,14 @@ from app.routes.deps import (
     extra_bootstrap_for_user,
     public_config_payload,
     suite_for_user,
+    user_tz,
 )
 from app.routes.schemas import (
     DECISION_EXTRACT_SCHEMA,
     DECISION_EXTRACT_SYSTEM_PROMPT,
     postprocess_extracted_decision,
 )
+from app.shares import build_decisions_share_handlers
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
@@ -39,6 +52,16 @@ from toolbox_core.app_routes import (
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.push import (
+    PushBackgroundDispatcher,
+    PushClientError,
+    WorkerPushClient,
+    bind_push_dispatcher,
+    register_push_routes,
+)
+from toolbox_core.shares import WorkerShareClient, register_share_routes
+
+logger = logging.getLogger("decisions.main")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -49,6 +72,9 @@ def create_decisions_app(
     priorities_generator: Any | None = None,
     guided_advisor: Any | None = None,
     proposal_undo_window_seconds: float = 10.0,
+    push_client: Any | None = None,
+    share_client: Any | None = None,
+    revisit_check_interval_seconds: float = 900.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = DecisionsDB(cfg.db_path)
@@ -63,8 +89,48 @@ def create_decisions_app(
     coach = coach_runner or DecisionsAgentRunner(cfg, proposal_registry=proposal_registry)
     prio_gen = priorities_generator or GeminiPriorityGenerator(cfg)
     guide = guided_advisor or GuidedAdvisor(cfg)
+    eff_push_client = push_client or WorkerPushClient(
+        cfg,
+        app_key="decisions",
+        slots=DECISIONS_PUSH_SLOTS,
+    )
+    push_dispatcher = PushBackgroundDispatcher(max_workers=2, thread_name_prefix="decisions-push")
+    bind_push_dispatcher(eff_push_client, push_dispatcher)
+    eff_share_client = share_client or WorkerShareClient(cfg, app_key="decisions")
 
-    app = FastAPI(title="Decisions", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        push_dispatcher.reopen()
+        bg_task: asyncio.Task[None] | None = None
+
+        async def _revisit_loop() -> None:
+            interval = max(30.0, float(revisit_check_interval_seconds))
+            while True:
+                try:
+                    await asyncio.to_thread(
+                        dispatch_all_due_revisit_pushes,
+                        db,
+                        eff_push_client,
+                        suite_prefs_db,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Revisit push check tick skipped: %s", exc)
+                await asyncio.sleep(interval)
+
+        if revisit_check_interval_seconds > 0 and getattr(eff_push_client, "configured", False):
+            bg_task = asyncio.create_task(_revisit_loop())
+        try:
+            yield
+        finally:
+            if bg_task is not None:
+                bg_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await bg_task
+            await asyncio.to_thread(push_dispatcher.shutdown, wait=True)
+
+    app = FastAPI(title="Decisions", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     app.state.settings = cfg
     app.state.db = db
     app.state.suite_prefs_db = suite_prefs_db
@@ -73,6 +139,9 @@ def create_decisions_app(
     app.state.coach = coach
     app.state.prio_gen = prio_gen
     app.state.guide = guide
+    app.state.push_client = eff_push_client
+    app.state.push_dispatcher = push_dispatcher
+    app.state.share_client = eff_share_client
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.app_origin,))
 
@@ -84,6 +153,10 @@ def create_decisions_app(
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
         sw_cacheable_api_paths=["/api/decisions", "/api/templates", "/api/calibration"],
         auto_precache_static=True,
+        enable_push=True,
+        push_default_title="Decisions",
+        push_default_url="/#tab=journal",
+        push_default_badge="/static/icon.svg",
     )
 
     @app.get("/favicon.ico")
@@ -128,7 +201,12 @@ def create_decisions_app(
         settings=cfg,
         signer=signer,
         get_current_user=_current_user,
-        capabilities=lambda user: capabilities_for_user(cfg, user),
+        capabilities=lambda user: capabilities_for_user(
+            cfg,
+            user,
+            push_configured=bool(getattr(eff_push_client, "configured", False)),
+            share_enabled=bool(getattr(eff_share_client, "configured", False)),
+        ),
         extra_builder=lambda user, request: extra_bootstrap_for_user(cfg, db, user, request),
         suite_builder=lambda user: suite_for_user(cfg, user),
         on_login=_on_login,
@@ -136,6 +214,40 @@ def create_decisions_app(
         include_dev_login=True,
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    push_status_builder = register_push_routes(
+        app,
+        settings=cfg,
+        get_current_user=_current_user,
+        push_client=eff_push_client,
+        store=db,
+        slots=DECISIONS_PUSH_SLOTS,
+        resolve_tz=lambda req, user: user_tz(req, db, user["id"], user=user),
+        build_rules=build_decisions_reminder_rules,
+        on_after_sync=lambda user, tz, _req: schedule_revisit_push_check(
+            db,
+            eff_push_client,
+            push_dispatcher,
+            suite_prefs_db,
+            user,
+            tz_override=tz,
+        ),
+        build_test_payload=lambda user, tz, _req: build_decisions_test_payload(db, user, tz),
+        user_key_fn=lambda u: str(u["email"]).strip().lower(),
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    decisions_card_builders, decisions_preview_builders = build_decisions_share_handlers(db)
+    share_status_builder = register_share_routes(
+        app,
+        settings=cfg,
+        get_current_user=_current_user,
+        share_client=eff_share_client,
+        store=db,
+        card_builders=decisions_card_builders,
+        preview_builders=decisions_preview_builders,
         suite_prefs_db=suite_prefs_db,
     )
 
@@ -199,16 +311,24 @@ def create_decisions_app(
     def _on_suite_prefs_changed(
         user: dict[str, Any],
         _suite_prefs: dict[str, Any],
-        _request: Request,
+        request: Request,
     ) -> None:
         # Clear any legacy per-app timezone pin so suite timezone/auto mode takes effect cleanly
         db.update_profile(user["id"], timezone="")
+        resync_fn = getattr(app.state, "_push_resync_user", None)
+        if callable(resync_fn):
+            try:
+                resync_fn(user, request)
+            except (PushClientError, Exception) as exc:  # noqa: BLE001
+                logger.warning("Decisions push resync after suite settings update skipped: %s", exc)
 
     register_settings_routes(
         app,
         settings=cfg,
         get_current_user=_current_user,
         suite_prefs_db=suite_prefs_db,
+        push_status_builder=push_status_builder,
+        share_status_builder=share_status_builder,
         app_schema=[
             {
                 "key": "default_mode",

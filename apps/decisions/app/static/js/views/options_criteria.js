@@ -1,6 +1,6 @@
 /* Decisions — Deep / Guided Options & Priorities (Criteria) Step Views */
 
-import { focusIfFinePointer, showToast, tbIcon } from "toolbox-ui";
+import { ariaNotify, focusIfFinePointer, showToast, tbIcon } from "toolbox-ui";
 import {
   api,
   clarifyCriterionForDecision,
@@ -92,10 +92,11 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
   }
 
   const renderOptBlock = (opt) => {
+    const isEliminated = opt.status === "eliminated";
     const item = document.createElement("div");
-    item.className = "option-item";
+    item.className = `option-item${isEliminated ? " eliminated" : ""}`;
 
-    if (state.editingOptionId === opt.id) {
+    if (!isEliminated && state.editingOptionId === opt.id) {
       const editForm = makeForm("stack-sm");
       const titleEdit = makeTextarea("Option description", 2);
       titleEdit.value = opt.title || "";
@@ -145,10 +146,19 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     const rHead = document.createElement("div");
     rHead.className = "item-head";
     const tWrap = document.createElement("div");
+    const titleRow = document.createElement("div");
+    titleRow.className = "inline-row";
     const t = document.createElement("div");
     t.className = "item-title";
     t.textContent = opt.title;
-    tWrap.append(t);
+    titleRow.append(t);
+    if (isEliminated) {
+      const elimBadge = document.createElement("span");
+      elimBadge.className = "badge";
+      elimBadge.textContent = "Ruled out";
+      titleRow.append(elimBadge);
+    }
+    tWrap.append(titleRow);
     if (opt.summary) {
       const s = document.createElement("p");
       s.className = "muted tiny";
@@ -158,15 +168,71 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
 
     const right = document.createElement("div");
     right.className = "inline-row";
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", () => {
-      state.editingOptionId = opt.id;
-      state.addingNoteFor = null;
-      appHooks.renderWorkbench();
-    });
+
+    if (isEliminated) {
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "btn btn-secondary btn-sm";
+      restoreBtn.setAttribute("aria-label", `Restore ${opt.title}`);
+      const restoreSpan = document.createElement("span");
+      restoreSpan.textContent = "Restore";
+      restoreBtn.append(tbIcon("undo", "sm"), restoreSpan);
+      restoreBtn.addEventListener("click", async () => {
+        restoreBtn.disabled = true;
+        try {
+          const data = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/restore`,
+            { method: "POST" },
+          );
+          setCurrentBundle(data.decision, data.analysis);
+          appHooks.renderWorkbench();
+          ariaNotify(`Restored ${opt.title}.`);
+        } catch (err) {
+          restoreBtn.disabled = false;
+          showToast(err.message || "Could not restore option.");
+        }
+      });
+      right.append(restoreBtn);
+    } else {
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.setAttribute("aria-label", `Edit ${opt.title}`);
+      const editSpan = document.createElement("span");
+      editSpan.textContent = "Edit";
+      editBtn.append(editSpan);
+      editBtn.addEventListener("click", () => {
+        state.editingOptionId = opt.id;
+        state.addingNoteFor = null;
+        appHooks.renderWorkbench();
+      });
+
+      const elimBtn = document.createElement("button");
+      elimBtn.type = "button";
+      elimBtn.className = "btn btn-ghost btn-sm";
+      elimBtn.setAttribute("aria-label", `Rule out ${opt.title}`);
+      const elimSpan = document.createElement("span");
+      elimSpan.textContent = "Rule out";
+      elimBtn.append(elimSpan);
+      elimBtn.addEventListener("click", async () => {
+        elimBtn.disabled = true;
+        try {
+          if (state.editingOptionId === opt.id) state.editingOptionId = "";
+          if (state.addingNoteFor?.optionId === opt.id) state.addingNoteFor = null;
+          const data = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/eliminate`,
+            { method: "POST" },
+          );
+          setCurrentBundle(data.decision, data.analysis);
+          appHooks.renderWorkbench();
+          ariaNotify(`Ruled out ${opt.title}.`);
+        } catch (err) {
+          elimBtn.disabled = false;
+          showToast(err.message || "Could not rule out option.");
+        }
+      });
+      right.append(editBtn, elimBtn);
+    }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
@@ -185,7 +251,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
         showToast(err.message || "Could not delete option.");
       }
     });
-    right.append(editBtn, delBtn);
+    right.append(delBtn);
     rHead.append(tWrap, right);
     item.append(rHead);
 
@@ -238,6 +304,10 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       addChipRows(pros, "pros");
       addChipRows(cons, "cons");
       item.append(notesList);
+    }
+
+    if (isEliminated) {
+      return item;
     }
 
     const activeKind = state.addingNoteFor?.optionId === opt.id ? state.addingNoteFor.kind : "";
@@ -317,12 +387,24 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     return item;
   };
 
-  // Drafted / existing options list FIRST
-  if (allOpts.length > 0) {
+  // Active contenders first, then soft-eliminated options clearly documented below
+  const activeOpts = allOpts.filter((o) => o.status !== "eliminated");
+  const eliminatedOpts = allOpts.filter((o) => o.status === "eliminated");
+  if (activeOpts.length > 0) {
     const stack = document.createElement("div");
     stack.className = "stack-sm";
-    for (const o of allOpts) stack.append(renderOptBlock(o));
+    for (const o of activeOpts) stack.append(renderOptBlock(o));
     card.append(stack);
+  }
+  if (eliminatedOpts.length > 0) {
+    const elimGroup = document.createElement("div");
+    elimGroup.className = "eliminated-options-group stack-sm";
+    const elimLabel = document.createElement("span");
+    elimLabel.className = "eyebrow";
+    elimLabel.textContent = `Ruled Out (${eliminatedOpts.length})`;
+    elimGroup.append(elimLabel);
+    for (const o of eliminatedOpts) elimGroup.append(renderOptBlock(o));
+    card.append(elimGroup);
   }
 
   // Add your own option

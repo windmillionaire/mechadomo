@@ -94,6 +94,8 @@ def test_toolbox_ui_assets_importmap_and_sw(tmp_path: Path) -> None:
     cfg_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw.text)
     assert cfg_match is not None
     sw_cfg = json.loads(cfg_match.group(1))
+    assert sw_cfg.get("enablePush") is True
+    assert sw_cfg.get("pushDefaultUrl") == "/#tab=journal"
     precached = list(sw_cfg.get("uiAssets") or []) + list(sw_cfg.get("extraPrecache") or [])
     assert precached
     for url in precached:
@@ -250,6 +252,11 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     assert st_body["app"]["ai_notes"]["supported"] is True
     assert st_body["app"]["ai_notes"]["label"] == "Personal decision principles"
     assert st_body["usage"]["supported"] is True
+    assert st_body["push"]["supported"] is True
+    assert [s["id"] for s in st_body["push"]["slots"]] == ["revisit"]
+    assert st_body["push"]["slots"][0]["enabled"] is False
+    assert st_body["shares"]["supported"] is True
+    assert st_body["shares"]["item_types"] == ["decision"]
     assert st_body["data_actions"]["exports"] == [
         {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"}
     ]

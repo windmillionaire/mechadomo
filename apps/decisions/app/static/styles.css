@@ -591,7 +591,19 @@
   }
 
   .option-item.eliminated {
-    opacity: 0.68;
+    opacity: 0.72;
+    border-style: dashed;
+    background: var(--surface-2);
+  }
+
+  .option-item.eliminated .item-title {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+
+  .eliminated-options-group {
+    padding-top: 0.45rem;
+    border-top: 1px dashed var(--border);
   }
 
   .item-head {
@@ -881,7 +893,8 @@
   }
 
   /* What-If Weight Sensitivity Sandbox & Native Range Sliders (Modern Web Guidance) */
-  .whatif-disclosure {
+  .whatif-disclosure,
+  .card > .tb-disclosure {
     background: var(--bg);
   }
 
@@ -1363,6 +1376,15 @@
     gap: 0.5rem;
   }
 
+  .gut-note-field {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .gut-note-input {
+    inline-size: 100%;
+  }
+
   /* Choice Radio Cards on Commit Step */
   .choice-cards {
     display: flex;
@@ -1750,6 +1772,10 @@
   }
 
   @container main-pane (max-width: 480px) {
+    .item-head > .inline-row {
+      flex-wrap: wrap;
+    }
+
     .rank-row {
       grid-template-columns: minmax(0, 1fr) 2.6rem;
       gap: 0.3rem 0.6rem;
