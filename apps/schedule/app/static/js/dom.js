@@ -93,27 +93,80 @@ export function allLoadedTasks() {
   return map;
 }
 
-export function applyCapacityBar(prefix, summary) {
-  const bar = $(`${prefix}-bar`);
-  const fMust = $(`${prefix}-fill-must`);
-  const fShould = $(`${prefix}-fill-should`);
-  const fWant = $(`${prefix}-fill-want`);
-  if (!bar || !fMust || !fShould || !fWant) return;
+/**
+ * Render a CORE-4 `.tb-stacked-bar` segment list for day capacity (leading Done + open Must/Should/Want).
+ * @param {HTMLElement | null} bar
+ * @param {{ doneEl?: HTMLElement | null, mustEl: HTMLElement | null, shouldEl: HTMLElement | null, wantEl: HTMLElement | null }} segs
+ * @param {{ usable_mins?: number, planned_mins?: number, done_mins?: number, total_mins?: number, must_mins?: number, should_mins?: number, want_mins?: number, status?: string, load_pct?: number }} summary
+ */
+export function setStackedCapacityBar(bar, { doneEl = null, mustEl, shouldEl, wantEl }, summary) {
+  if (!bar || !mustEl || !shouldEl || !wantEl) return;
 
-  const usable = Math.max(1, summary.usable_mins || 0);
-  const denom = Math.max(usable, summary.planned_mins || 0);
-  const mPct = Math.min(100, Math.round(((summary.must_mins || 0) / denom) * 100));
-  const sPct = Math.min(100 - mPct, Math.round(((summary.should_mins || 0) / denom) * 100));
-  const wPct = Math.min(100 - mPct - sPct, Math.round(((summary.want_mins || 0) / denom) * 100));
+  const doneMins = Math.max(0, Number(summary.done_mins) || 0);
+  const mustMins = Math.max(0, Number(summary.must_mins) || 0);
+  const shouldMins = Math.max(0, Number(summary.should_mins) || 0);
+  const wantMins = Math.max(0, Number(summary.want_mins) || 0);
+  const openSum = mustMins + shouldMins + wantMins;
+  const totalMins = Math.max(
+    Number(summary.total_mins) || 0,
+    (doneEl ? doneMins : 0) + Math.max(Number(summary.planned_mins) || 0, openSum),
+  );
+  const usable = Math.max(1, Number(summary.usable_mins) || 0);
+  const denom = Math.max(usable, totalMins);
 
-  fMust.style.setProperty("--seg-start", "0%");
-  fMust.style.setProperty("--seg-scale", String(mPct / 100));
-  fShould.style.setProperty("--seg-start", `${mPct}%`);
-  fShould.style.setProperty("--seg-scale", String(sPct / 100));
-  fWant.style.setProperty("--seg-start", `${mPct + sPct}%`);
-  fWant.style.setProperty("--seg-scale", String(wPct / 100));
+  let rem = 100;
+  const alloc = (mins, el) => {
+    if (!el) return;
+    const rawPct = mins > 0 ? Math.max(1, Math.round((mins / denom) * 100)) : 0;
+    const pct = Math.min(rem, rawPct);
+    rem -= pct;
+    el.hidden = pct <= 0;
+    el.style.setProperty("--seg", `${pct}%`);
+  };
+
+  alloc(doneEl ? doneMins : 0, doneEl);
+  alloc(mustMins, mustEl);
+  alloc(shouldMins, shouldEl);
+  alloc(wantMins, wantEl);
+
   bar.classList.toggle("over", summary.status === "over");
-  bar.setAttribute("aria-valuenow", String(Math.min(100, summary.load_pct || 0)));
+  bar.setAttribute("aria-valuenow", String(Math.min(100, Number(summary.load_pct) || 0)));
+}
+
+/**
+ * Create a self-contained CORE-4 `.tb-stacked-bar` element for day capacity (used in Matrix headers & Board columns).
+ * @param {{ usable_mins?: number, planned_mins?: number, done_mins?: number, total_mins?: number, must_mins?: number, should_mins?: number, want_mins?: number, status?: string, load_pct?: number }} summary
+ * @param {{ compact?: boolean }} [opts]
+ * @returns {HTMLDivElement}
+ */
+export function buildStackedCapacityBar(summary, { compact = false } = {}) {
+  const bar = document.createElement("div");
+  bar.className = `tb-stacked-bar capacity-bar${compact ? " capacity-bar-compact" : ""}`;
+  const doneEl = document.createElement("span");
+  doneEl.className = "tb-stacked-seg seg-done";
+  doneEl.dataset.series = "done";
+  const mustEl = document.createElement("span");
+  mustEl.className = "tb-stacked-seg seg-must";
+  const shouldEl = document.createElement("span");
+  shouldEl.className = "tb-stacked-seg seg-should";
+  const wantEl = document.createElement("span");
+  wantEl.className = "tb-stacked-seg seg-want";
+  bar.append(doneEl, mustEl, shouldEl, wantEl);
+  setStackedCapacityBar(bar, { doneEl, mustEl, shouldEl, wantEl }, summary);
+  return bar;
+}
+
+export function applyCapacityBar(prefix, summary) {
+  setStackedCapacityBar(
+    $(`${prefix}-bar`),
+    {
+      doneEl: $(`${prefix}-fill-done`),
+      mustEl: $(`${prefix}-fill-must`),
+      shouldEl: $(`${prefix}-fill-should`),
+      wantEl: $(`${prefix}-fill-want`),
+    },
+    summary,
+  );
 }
 
 export function statusBadgeMeta(status, overByMins) {

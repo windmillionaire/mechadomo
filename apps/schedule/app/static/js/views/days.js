@@ -1,9 +1,19 @@
-/* Schedule — Tab 2: Upcoming Multi-Day Board, Backlog & Drag-and-Drop */
+/* Schedule — Tab 2: Upcoming Alastair Matrix, Rolling Multi-Day Board, Backlog & Drag-and-Drop */
 
 import { preserveViewportState, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
-import { $, formatMins, formatShortDay, statusBadgeMeta } from "../dom.js";
+import { $, buildStackedCapacityBar, formatMins, formatShortDay, statusBadgeMeta } from "../dom.js";
 import { SLOT_LABELS, TIER_LABELS, appHooks, state } from "../state.js";
 import { handleDropTaskOnDate, moveTaskInOrder, toggleTaskDone } from "../tasks.js";
+import {
+  collectUpcomingOpenTasks,
+  getDueSoonCutoff,
+  isPastDueConflict,
+  isUnscheduledDueSoon,
+  matchesUpcomingFilter,
+  renderAlastairMatrix,
+  renderUpcomingFilterStrip,
+  renderUpcomingTriageAlert,
+} from "./matrix.js";
 
 export function syncMobileSelectedDayUi() {
   const strip = $("mobile-day-strip");
@@ -35,20 +45,46 @@ export function syncMobileSelectedDayUi() {
 }
 
 export function renderDaysView() {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-upcoming-view]"))) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.upcomingView === state.upcomingView));
+  }
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-board-span]"))) {
     const active = Number(btn.dataset.boardSpan) === state.boardSpan;
     btn.setAttribute("aria-pressed", String(active));
   }
+
+  const isMatrix = state.upcomingView === "matrix";
+  const matrixWrap = $("matrix-view-wrap");
   const wrap = $("days-board-wrap");
-  wrap.classList.toggle("backlog-hidden", !state.backlogOpen);
-  $("board-toggle-backlog-btn").setAttribute("aria-pressed", String(state.backlogOpen));
+  const strip = $("mobile-day-strip");
+  const blToggleBtn = $("board-toggle-backlog-btn");
+
+  if (matrixWrap) matrixWrap.hidden = !isMatrix;
+  if (wrap) {
+    wrap.hidden = isMatrix;
+    wrap.classList.toggle("backlog-hidden", !state.backlogOpen);
+  }
+  if (strip) strip.hidden = isMatrix;
+  if (blToggleBtn) {
+    blToggleBtn.hidden = isMatrix;
+    blToggleBtn.setAttribute("aria-pressed", String(state.backlogOpen));
+  }
 
   const visibleDays = state.days.slice(0, state.boardSpan);
   if (!visibleDays.some((d) => d.date === state.mobileSelectedDate) && state.mobileSelectedDate !== "__backlog__") {
     state.mobileSelectedDate = visibleDays[0]?.date || state.today;
   }
 
-  const strip = $("mobile-day-strip");
+  const allOpenTasks = collectUpcomingOpenTasks(visibleDays, state.backlog || []);
+  renderUpcomingFilterStrip(allOpenTasks);
+  renderUpcomingTriageAlert(allOpenTasks, visibleDays);
+
+  if (isMatrix) {
+    renderAlastairMatrix(visibleDays, allOpenTasks);
+    return;
+  }
+
+  const cutoff = getDueSoonCutoff(state.today);
   const mainScroller = $("workspace-main");
 
   preserveViewportState(
@@ -69,12 +105,12 @@ export function renderDaysView() {
           lbl.textContent = formatShortDay(day.date, state.today);
           const cnt = document.createElement("span");
           cnt.className = "tiny muted num";
-          cnt.textContent = formatMins(day.summary.planned_mins);
+          cnt.textContent = formatMins(day.summary?.total_mins ?? day.summary?.planned_mins ?? 0);
           const bar = document.createElement("span");
           bar.className = "mobile-day-pill-bar";
           const fill = document.createElement("span");
-          fill.className = `mobile-day-pill-fill${day.summary.status === "over" ? " over" : ""}`;
-          fill.style.setProperty("--load-scale", String(Math.min(1, Math.max(0, (day.summary.load_pct || 0) / 100))));
+          fill.className = `mobile-day-pill-fill${day.summary?.status === "over" ? " over" : ""}`;
+          fill.style.setProperty("--load-scale", String(Math.min(1, Math.max(0, (day.summary?.load_pct || 0) / 100))));
           bar.append(fill);
           pill.append(lbl, cnt, bar);
           pill.addEventListener("click", () => {
@@ -123,19 +159,20 @@ export function renderDaysView() {
         titleRow.className = "day-col-title-row";
         const h3 = document.createElement("h3");
         h3.textContent = formatShortDay(day.date, state.today);
-        const meta = statusBadgeMeta(day.summary.status, day.summary.over_by_mins);
+        const meta = statusBadgeMeta(day.summary?.status, day.summary?.over_by_mins);
         const badge = document.createElement("span");
         badge.className = meta.cls;
-        badge.textContent = day.summary.status === "empty" ? formatMins(day.capacity.usable_mins) : meta.text;
+        badge.textContent = day.summary?.status === "empty" ? formatMins(day.capacity?.usable_mins) : meta.text;
         titleRow.append(h3, badge);
 
+        const totalMins = Number(day.summary?.total_mins ?? day.summary?.planned_mins ?? 0);
         const sub = document.createElement("div");
         sub.className = "muted tiny num";
-        sub.textContent = day.capacity.is_off
+        sub.textContent = day.capacity?.is_off
           ? "Day off"
-          : `${formatMins(day.summary.planned_mins)} / ${formatMins(day.capacity.usable_mins)}`;
+          : `${formatMins(totalMins)} / ${formatMins(day.capacity?.usable_mins)}`;
         headLeft.append(titleRow, sub);
-        if (day.capacity.anchors?.length || day.capacity.note) {
+        if (day.capacity?.anchors?.length || day.capacity?.note) {
           const noteEl = document.createElement("div");
           noteEl.className = "muted tiny";
           noteEl.textContent = [day.capacity.anchors?.join(", "), day.capacity.note].filter(Boolean).join(" · ");
@@ -162,43 +199,30 @@ export function renderDaysView() {
         headRight.append(adjBtn, addBtn);
         head.append(headLeft, headRight);
 
-        const bar = document.createElement("div");
-        bar.className = `capacity-bar${day.summary.status === "over" ? " over" : ""}`;
-        const denom = Math.max(1, day.capacity.usable_mins || 1, day.summary.planned_mins || 0);
-        const mPct = Math.min(100, Math.round(((day.summary.must_mins || 0) / denom) * 100));
-        const sPct = Math.min(100 - mPct, Math.round(((day.summary.should_mins || 0) / denom) * 100));
-        const wPct = Math.min(100 - mPct - sPct, Math.round(((day.summary.want_mins || 0) / denom) * 100));
-        const segM = document.createElement("div");
-        segM.className = "capacity-seg seg-must";
-        segM.style.setProperty("--seg-start", "0%");
-        segM.style.setProperty("--seg-scale", String(mPct / 100));
-        const segS = document.createElement("div");
-        segS.className = "capacity-seg seg-should";
-        segS.style.setProperty("--seg-start", `${mPct}%`);
-        segS.style.setProperty("--seg-scale", String(sPct / 100));
-        const segW = document.createElement("div");
-        segW.className = "capacity-seg seg-want";
-        segW.style.setProperty("--seg-start", `${mPct + sPct}%`);
-        segW.style.setProperty("--seg-scale", String(wPct / 100));
-        bar.append(segM, segS, segW);
+        const bar = buildStackedCapacityBar(day.summary || {});
 
         const list = document.createElement("div");
         list.className = "day-col-list";
         list.dataset.dropDate = day.date;
 
-        const openTasks = (day.tasks || []).filter((t) => t.status === "todo");
-        const doneTasks = (day.tasks || []).filter((t) => t.status === "done");
+        const openTasks = (day.tasks || []).filter(
+          (t) => t.status === "todo" && matchesUpcomingFilter(t, state.upcomingFilter, cutoff),
+        );
+        const doneTasks = (day.tasks || []).filter(
+          (t) => t.status === "done" && matchesUpcomingFilter(t, state.upcomingFilter, cutoff),
+        );
         if (!openTasks.length && !doneTasks.length) {
           const empty = document.createElement("div");
           empty.className = "day-col-empty";
-          empty.textContent = "Drop a task here or add one";
+          empty.textContent =
+            state.upcomingFilter === "all" ? "Drop a task here or add one" : "No matching tasks";
           list.append(empty);
         } else {
           openTasks.forEach((task, idx) => {
-            list.append(buildBoardTaskCard(task, idx, openTasks, day.date));
+            list.append(buildBoardTaskCard(task, idx, openTasks, day.date, cutoff));
           });
           for (const task of doneTasks) {
-            list.append(buildBoardTaskCard(task, 0, doneTasks, day.date));
+            list.append(buildBoardTaskCard(task, 0, doneTasks, day.date, cutoff));
           }
         }
         col.append(head, bar, list);
@@ -211,14 +235,17 @@ export function renderDaysView() {
       wireColumnDropEvents(blCol, "");
       const blList = $("backlog-list");
       blList.replaceChildren();
-      if (!state.backlog.length) {
+      const filteredBacklog = (state.backlog || []).filter((t) =>
+        matchesUpcomingFilter(t, state.upcomingFilter, cutoff),
+      );
+      if (!filteredBacklog.length) {
         const empty = document.createElement("div");
         empty.className = "day-col-empty";
-        empty.textContent = "No backlog items";
+        empty.textContent = state.upcomingFilter === "all" ? "No backlog items" : "No matching backlog items";
         blList.append(empty);
       } else {
-        state.backlog.forEach((task, idx) => {
-          blList.append(buildBoardTaskCard(task, idx, state.backlog, ""));
+        filteredBacklog.forEach((task, idx) => {
+          blList.append(buildBoardTaskCard(task, idx, filteredBacklog, "", cutoff));
         });
       }
     },
@@ -226,9 +253,12 @@ export function renderDaysView() {
   );
 }
 
-export function buildBoardTaskCard(task, idx, siblings, dateIso) {
+export function buildBoardTaskCard(task, idx, siblings, dateIso, cutoffIso = "") {
+  const conflict = isPastDueConflict(task);
+  const unschedDue = isUnscheduledDueSoon(task, cutoffIso || getDueSoonCutoff(state.today));
+
   const card = document.createElement("article");
-  card.className = `task-card board-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}`;
+  card.className = `task-card board-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}${conflict ? " is-conflict" : ""}`;
   card.dataset.taskId = task.id;
   card.dataset.dateIso = dateIso;
 
@@ -300,9 +330,62 @@ export function buildBoardTaskCard(task, idx, siblings, dateIso) {
   const parts = [TIER_LABELS[task.tier] || "Should", formatMins(task.est_minutes)];
   if (task.tag) parts.push(task.tag);
   if (task.time_slot && task.time_slot !== "anytime") parts.push(SLOT_LABELS[task.time_slot]);
-  if (task.due_date) parts.push(`Due ${formatShortDay(task.due_date, state.today)}`);
-  meta.textContent = parts.join(" · ");
+  if (task.due_date && !conflict && !unschedDue) {
+    parts.push(`Due ${formatShortDay(task.due_date, state.today)}`);
+  }
+  const metaText = document.createElement("span");
+  metaText.className = "num";
+  metaText.textContent = parts.join(" · ");
+  meta.append(metaText);
+
+  if (task.effort === "deep") {
+    const deepBadge = document.createElement("span");
+    deepBadge.className = "badge";
+    deepBadge.textContent = "Deep";
+    meta.append(deepBadge);
+  }
+  if (task.notes) {
+    const isOpen = state.expandedNoteTaskId === task.id;
+    const noteBtn = document.createElement("button");
+    noteBtn.type = "button";
+    noteBtn.className = "badge matrix-note-btn";
+    noteBtn.dataset.focusKey = `board-note:${task.id}`;
+    noteBtn.setAttribute("aria-expanded", String(isOpen));
+    noteBtn.setAttribute("aria-label", `Toggle notes for ${task.title}`);
+    const noteLbl = document.createElement("span");
+    noteLbl.textContent = "Note";
+    noteBtn.append(tbIcon("info", "sm"), noteLbl);
+    noteBtn.addEventListener("click", () => {
+      state.expandedNoteTaskId = state.expandedNoteTaskId === task.id ? "" : task.id;
+      appHooks.renderDaysView();
+    });
+    meta.append(noteBtn);
+  }
+  if (Number(task.rollover_count || 0) >= 2) {
+    const rollBadge = document.createElement("span");
+    rollBadge.className = "badge badge-warn num";
+    rollBadge.textContent = `Moved ${task.rollover_count}x`;
+    meta.append(rollBadge);
+  }
+  if (conflict) {
+    const dueBadge = document.createElement("span");
+    dueBadge.className = "badge badge-danger";
+    dueBadge.textContent = `Past due ${formatShortDay(task.due_date, state.today)}`;
+    meta.append(dueBadge);
+  } else if (unschedDue) {
+    const dueBadge = document.createElement("span");
+    dueBadge.className = "badge badge-warn";
+    dueBadge.textContent = `Due ${formatShortDay(task.due_date, state.today)}`;
+    meta.append(dueBadge);
+  }
   main.append(meta);
+
+  if (task.notes && state.expandedNoteTaskId === task.id) {
+    const preview = document.createElement("div");
+    preview.className = "task-note-preview";
+    preview.textContent = task.notes;
+    main.append(preview);
+  }
 
   if (isTodo) {
     const row = document.createElement("div");

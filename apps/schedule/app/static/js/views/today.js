@@ -40,7 +40,8 @@ export function renderCarryoverStrip() {
     title.textContent = task.title;
     const meta = document.createElement("div");
     meta.className = "muted tiny";
-    meta.textContent = `${formatMins(task.est_minutes)} · from ${formatShortDay(task.scheduled_date, state.today)}`;
+    const rollText = Number(task.rollover_count || 0) >= 2 ? ` · Moved ${task.rollover_count}x` : "";
+    meta.textContent = `${formatMins(task.est_minutes)} · from ${formatShortDay(task.scheduled_date, state.today)}${rollText}`;
     info.append(title, meta);
 
     const actions = document.createElement("div");
@@ -87,11 +88,20 @@ export function renderTodayView() {
     anchorsRow.hidden = parts.length === 0;
   }
 
+  const doneMins = Number(summ.done_mins || 0);
+  const totalMins = Number(summ.total_mins ?? ((Number(summ.planned_mins) || 0) + doneMins));
+  const deepCount = Number(summ.deep_count || 0);
+
   const labelEl = $("today-capacity-label");
   if (labelEl) {
     labelEl.textContent = cap.is_off
-      ? `${formatMins(summ.total_mins)} planned · Day off`
-      : `${formatMins(summ.total_mins)} / ${formatMins(cap.usable_mins)} usable`;
+      ? `${formatMins(totalMins)} planned · Day off`
+      : `${formatMins(totalMins)} / ${formatMins(cap.usable_mins)} usable`;
+  }
+  const doneDeltaEl = $("today-done-delta");
+  if (doneDeltaEl) {
+    doneDeltaEl.hidden = doneMins <= 0;
+    doneDeltaEl.textContent = `${formatMins(doneMins)} done`;
   }
   const statusEl = $("today-capacity-status");
   if (statusEl) {
@@ -104,18 +114,50 @@ export function renderTodayView() {
 
   const bd = $("today-capacity-breakdown");
   if (bd) {
-    const parts = [];
-    if (summ.must_mins) parts.push(`Must ${formatMins(summ.must_mins)}`);
-    if (summ.should_mins) parts.push(`Should ${formatMins(summ.should_mins)}`);
-    if (summ.want_mins) parts.push(`Want ${formatMins(summ.want_mins)}`);
-    if (!cap.is_off && summ.remaining_mins > 0) parts.push(`${formatMins(summ.remaining_mins)} room left`);
-    if (cap.buffer_pct > 0 && !cap.is_off) parts.push(`${cap.buffer_pct}% buffer built in`);
-    bd.textContent = parts.join(" · ");
+    bd.replaceChildren();
+    const addLegend = (text, colorClass = "") => {
+      const span = document.createElement("span");
+      span.className = "capacity-legend-item num";
+      if (colorClass) {
+        const dot = document.createElement("span");
+        dot.className = `capacity-legend-dot ${colorClass}`;
+        dot.setAttribute("aria-hidden", "true");
+        span.append(dot);
+      }
+      span.append(document.createTextNode(text));
+      bd.append(span);
+    };
+    if (doneMins > 0) addLegend(`Done ${formatMins(doneMins)}`, "seg-done");
+    if (summ.must_mins) addLegend(`Must ${formatMins(summ.must_mins)}`, "seg-must");
+    if (summ.should_mins) addLegend(`Should ${formatMins(summ.should_mins)}`, "seg-should");
+    if (summ.want_mins) addLegend(`Want ${formatMins(summ.want_mins)}`, "seg-want");
+    if (deepCount >= 2) {
+      const deepBadge = document.createElement("span");
+      deepBadge.className = "badge badge-warn num";
+      deepBadge.textContent = `${deepCount} deep blocks`;
+      bd.append(deepBadge);
+    }
+    if (!cap.is_off && Number(summ.remaining_mins || 0) > 0) {
+      addLegend(`${formatMins(summ.remaining_mins)} room left`);
+    }
+    if (Number(cap.buffer_pct || 0) > 0 && !cap.is_off) {
+      addLegend(`${cap.buffer_pct}% buffer built in`);
+    }
   }
 
   const allTasks = todayObj.tasks || [];
   const openTasks = allTasks.filter((t) => t.status === "todo");
   const doneTasks = allTasks.filter((t) => t.status === "done");
+
+  const wrapupBtn = $("today-wrapup-btn");
+  const wrapupLabel = $("today-wrapup-label");
+  if (wrapupLabel) {
+    wrapupLabel.textContent =
+      openTasks.length > 0 ? `Wrap Up Day (${openTasks.length} open)` : "Wrap Up Day";
+  }
+  if (wrapupBtn) {
+    wrapupBtn.classList.toggle("btn-accent-soft", openTasks.length > 0);
+  }
 
   const groupsWrap = $("today-task-groups");
   groupsWrap.replaceChildren();
@@ -211,7 +253,7 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   infoText.textContent = infoParts.join(" · ");
   meta.append(infoText);
 
-  if (task.status === "todo" && Number(task.rollover_count || 0) >= 3) {
+  if (task.status === "todo" && Number(task.rollover_count || 0) >= 2) {
     const splitBtn = document.createElement("button");
     splitBtn.type = "button";
     splitBtn.className = "stuck-split-btn";

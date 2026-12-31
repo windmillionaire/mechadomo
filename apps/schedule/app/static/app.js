@@ -11,10 +11,11 @@ import {
   wireEvents,
 } from "./js/events.js";
 import { openDayDialog, openMoveDialog, openTaskDialog, refreshTaskTagSuggestions } from "./js/modals/dialogs.js";
+import { openWrapUpDialog } from "./js/modals/wrapup.js";
 import { appHooks } from "./js/state.js";
 import { renderDaysView } from "./js/views/days.js";
 import { initOrResumePlan } from "./js/views/plan.js";
-import { openPresetDialog } from "./js/views/routine.js";
+import { loadRhythm, openPresetDialog } from "./js/views/routine.js";
 
 Object.assign(appHooks, {
   loadBoard: loadBoardImpl,
@@ -29,6 +30,8 @@ Object.assign(appHooks, {
   openMoveDialog,
   openDayDialog,
   openPresetDialog,
+  openWrapUpDialog,
+  loadRhythm,
   openAdvisorWithPrompt,
   ensureAdvisorThreadsLoaded,
   renderDaysView,

@@ -33,6 +33,7 @@ import {
   saveDayDialog,
   saveTaskDialog,
 } from "./modals/dialogs.js";
+import { openWrapUpDialog, wireWrapUpEvents } from "./modals/wrapup.js";
 import { runtime, state } from "./state.js";
 import {
   createQuickTask,
@@ -54,11 +55,15 @@ import {
   setPlanDumpFile,
 } from "./views/plan.js";
 import {
+  addPresetAnchorRow,
+  applySuggestedCalibration,
   initRoutineTagInput,
+  loadRhythm,
   openPresetDialog,
   renderRoutineView,
   savePresetDialog,
   saveProfileForm,
+  updatePresetDialogNetPreviews,
 } from "./views/routine.js";
 import { renderTodayView } from "./views/today.js";
 
@@ -75,6 +80,7 @@ export function syncHash({ push = true } = {}) {
   const params = new URLSearchParams();
   if (state.activeTab && state.activeTab !== "today") params.set("tab", state.activeTab);
   if (state.boardSpan !== 3) params.set("span", String(state.boardSpan));
+  if (state.upcomingView && state.upcomingView !== "matrix") params.set("view", state.upcomingView);
   const nextHash = params.toString() ? `#${params.toString()}` : "";
   const nextUrl = `${window.location.pathname}${nextHash}`;
   const currentUrl = `${window.location.pathname}${window.location.hash}`;
@@ -99,6 +105,12 @@ export function readHash({ resetDefaults = false } = {}) {
   } else if (resetDefaults) {
     state.boardSpan = 3;
   }
+  const view = params.get("view");
+  if (view === "board" || view === "matrix") {
+    state.upcomingView = view;
+  } else if (resetDefaults) {
+    state.upcomingView = "matrix";
+  }
 }
 
 export function switchTab(tabName, { updateHash = true } = {}) {
@@ -120,6 +132,9 @@ export function switchTab(tabName, { updateHash = true } = {}) {
   });
   if (tabName === "plan" && !state.plan.sessionId) {
     initOrResumePlan();
+  }
+  if (tabName === "routine" && state.user) {
+    loadRhythm({ silent: true });
   }
   if (updateHash) syncHash();
 }
@@ -189,6 +204,7 @@ export function wireEvents() {
   initToolboxTimezone();
   initTaskAutofillController();
   initRoutineTagInput();
+  wireWrapUpEvents();
   initAdvisor();
 
   runtime.settingsCtrl = initSettingsModal({
@@ -197,9 +213,11 @@ export function wireEvents() {
       state.suitePrefs = prefs;
       initToolboxTimezone(prefs);
       loadBoardImpl({ silent: true });
+      if (state.activeTab === "routine") loadRhythm({ silent: true });
     },
     onAppSaved: () => {
       loadBoardImpl({ silent: true });
+      if (state.activeTab === "routine") loadRhythm({ silent: true });
     },
     onDeepLink: (detail) => {
       if (detail.tab) {
@@ -282,6 +300,7 @@ export function wireEvents() {
     const todayObj = state.todayDay || state.days.find((d) => d.date === state.today);
     if (todayObj) openDayDialog(todayObj);
   });
+  $("today-wrapup-btn")?.addEventListener("click", () => openWrapUpDialog());
   $("today-rebalance-btn").addEventListener("click", () => {
     openAdvisorWithPrompt(
       "Today is over my usable time budget. Suggest which tasks to move to tomorrow or Backlog so today fits comfortably.",
@@ -309,7 +328,20 @@ export function wireEvents() {
     });
   }
 
-  // Days Board Controls
+  // Days / Matrix Controls
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-upcoming-view]"))) {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.upcomingView;
+      if (next !== "matrix" && next !== "board") return;
+      state.upcomingView = next;
+      syncHash();
+      renderDaysView();
+    });
+  }
+  $("upcoming-sort")?.addEventListener("change", (e) => {
+    state.upcomingSort = e.target.value || "due";
+    renderDaysView();
+  });
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-board-span]"))) {
     btn.addEventListener("click", () => {
       state.boardSpan = Number(btn.dataset.boardSpan);
@@ -434,8 +466,20 @@ export function wireEvents() {
   });
   $("plan-apply-btn").addEventListener("click", runPlanApply);
 
-  // Routine & Profile
+  // Routine, Rhythm Calibration & Profile
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-rhythm-days]"))) {
+    btn.addEventListener("click", () => {
+      const d = Number(btn.dataset.rhythmDays) === 30 ? 30 : 14;
+      loadRhythm({ days: d, silent: false });
+    });
+  }
+  $("rhythm-apply-btn")?.addEventListener("click", () => applySuggestedCalibration());
   $("preset-new-btn").addEventListener("click", () => openPresetDialog(null));
+  $("pd-add-anchor-btn")?.addEventListener("click", () => addPresetAnchorRow());
+  $("pd-buffer")?.addEventListener("input", () => updatePresetDialogNetPreviews());
+  for (let i = 0; i < 7; i += 1) {
+    $(`pd-wd-${i}`)?.addEventListener("input", () => updatePresetDialogNetPreviews());
+  }
   $("profile-form").addEventListener("submit", saveProfileForm);
 
   // Task Modal
@@ -511,6 +555,7 @@ export function wireEvents() {
     try {
       await apiFetch(`/api/presets/${encodeURIComponent(id)}`, { method: "DELETE" });
       await loadBoardImpl({ silent: true });
+      if (state.activeTab === "routine") loadRhythm({ silent: true });
       showToast("Routine deleted.", { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Could not delete routine.", { tone: "danger" });

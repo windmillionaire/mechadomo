@@ -7,11 +7,30 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.routes.deps import active_preset, get_current_user, get_runtime
+from app.routes.deps import active_preset, get_current_user, get_runtime, user_today
 from app.routes.schemas import PresetCreateRequest, PresetPatchRequest, ProfilePatchRequest
 from toolbox_core.tz import validate_tz
 
 router = APIRouter()
+
+
+@router.get("/api/rhythm")
+def get_rhythm(
+    request: Request,
+    days: int = Query(default=14, ge=7, le=60),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_runtime(request).db
+    today_iso = user_today(request, db, user["id"])
+    prof = db.get_profile(user["id"])
+    active, _ = active_preset(db, user["id"], prof)
+    return db.get_rhythm_summary(
+        user["id"],
+        today_iso=today_iso,
+        days=days,
+        profile=prof,
+        active_preset=active,
+    )
 
 
 @router.get("/api/profile")

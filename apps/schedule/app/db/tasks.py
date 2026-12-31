@@ -1,8 +1,10 @@
-"""Tasks CRUD, ordering, rollover, split, and snapshot restore DB mixin."""
+"""Tasks CRUD, ordering, rollover, split, rhythm calibration, and snapshot restore DB mixin."""
 
 from __future__ import annotations
 
+import math
 import sqlite3
+from datetime import date, timedelta
 from typing import Any
 
 from app.db.schema import (
@@ -17,6 +19,7 @@ from app.db.schema import (
     new_id,
     utc_now_iso,
 )
+from app.planner import WEEKDAY_NAMES, format_minutes_short
 
 
 class TasksMixin(BaseScheduleDB):
@@ -417,3 +420,244 @@ class TasksMixin(BaseScheduleDB):
         if created and replace_original:
             self.update_task(user_id, task_id, {"status": "dropped"}, count_rollover=False)
         return created
+
+    def get_rhythm_summary(
+        self,
+        user_id: str,
+        *,
+        today_iso: str,
+        days: int = 14,
+        profile: dict[str, Any] | None = None,
+        active_preset: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate empirical planned/completed/rollover rhythm over a lookback window."""
+        clean_days = _clamp_int(days, 7, 60, 14)
+        end_dt = date.fromisoformat(today_iso)
+        start_dt = end_dt - timedelta(days=clean_days - 1)
+        window_start = start_dt.isoformat()
+        window_end = end_dt.isoformat()
+
+        prof = profile or {}
+        preset = active_preset or {}
+        raw_buffer = preset.get("buffer_pct") if preset.get("buffer_pct") is not None else prof.get("buffer_pct", 20)
+        buffer_pct = _clamp_int(raw_buffer, 0, 50, 20)
+        default_daily = _clamp_int(prof.get("default_daily_mins", 240), 0, 720, 240)
+        raw_wd = preset.get("weekday_mins")
+        preset_wd: dict[str, Any] = raw_wd if isinstance(raw_wd, dict) else {}
+
+        with self._connect() as conn:
+            window_rows = conn.execute(
+                """
+                SELECT id, title, tier, est_minutes, scheduled_date, status, rollover_count, completed_at
+                FROM tasks
+                WHERE user_id = ?
+                  AND scheduled_date >= ?
+                  AND scheduled_date <= ?
+                  AND status IN ('todo', 'done', 'dropped')
+                ORDER BY scheduled_date ASC, sort_order ASC
+                """,
+                (user_id, window_start, window_end),
+            ).fetchall()
+            dropped_rows = conn.execute(
+                """
+                SELECT id, title, notes, tier, tag, effort, est_minutes, due_date, scheduled_date, updated_at
+                FROM tasks
+                WHERE user_id = ? AND status = 'dropped'
+                ORDER BY updated_at DESC
+                LIMIT 10
+                """,
+                (user_id,),
+            ).fetchall()
+
+        day_planned: dict[str, int] = {}
+        day_done: dict[str, int] = {}
+        wd_rollovers: list[int] = [0] * 7
+        tier_stats: dict[str, dict[str, int]] = {
+            "must": {"done": 0, "total": 0},
+            "should": {"done": 0, "total": 0},
+            "want": {"done": 0, "total": 0},
+        }
+        rollover_friction_count = 0
+        total_active_tasks = 0
+
+        for row in window_rows:
+            sdate = str(row["scheduled_date"] or "")
+            if not sdate:
+                continue
+            try:
+                wd = date.fromisoformat(sdate).weekday()
+            except ValueError:
+                continue
+            status = str(row["status"] or "todo")
+            mins = max(0, int(row["est_minutes"] or 0))
+            roll = max(0, int(row["rollover_count"] or 0))
+            tier = str(row["tier"] or "should")
+            if tier not in tier_stats:
+                tier = "should"
+
+            if roll >= 2:
+                rollover_friction_count += 1
+            if roll >= 1:
+                wd_rollovers[wd] += 1
+
+            if status in ("todo", "done"):
+                total_active_tasks += 1
+                day_planned[sdate] = day_planned.get(sdate, 0) + mins
+                tier_stats[tier]["total"] += 1
+                if status == "done":
+                    day_done[sdate] = day_done.get(sdate, 0) + mins
+                    tier_stats[tier]["done"] += 1
+                else:
+                    day_done.setdefault(sdate, 0)
+
+        dates_by_wd: list[list[str]] = [[] for _ in range(7)]
+        for sdate in sorted(day_planned.keys()):
+            dates_by_wd[date.fromisoformat(sdate).weekday()].append(sdate)
+
+        usable_factor = max(0.5, (100 - buffer_pct) / 100.0)
+        weekdays: list[dict[str, Any]] = []
+        suggested_weekday_mins: dict[str, int] = {}
+
+        for wd in range(7):
+            current_raw = _clamp_int(preset_wd.get(str(wd), default_daily), 0, 720, default_daily)
+            current_usable = 0 if current_raw == 0 else max(15, int(round(current_raw * usable_factor)))
+            sample_dates = dates_by_wd[wd]
+            sample_days = len(sample_dates)
+            has_data = sample_days > 0
+
+            if has_data:
+                avg_done = int(round(sum(day_done.get(d, 0) for d in sample_dates) / sample_days))
+                avg_plan = int(round(sum(day_planned.get(d, 0) for d in sample_dates) / sample_days))
+                if avg_done > 0:
+                    raw_needed = avg_done / usable_factor
+                    suggested_raw = max(30, min(720, int(math.ceil(raw_needed / 15.0)) * 15))
+                elif current_raw == 0:
+                    suggested_raw = 0
+                else:
+                    suggested_raw = max(30, min(current_raw, int(math.ceil((current_raw * 0.75) / 15.0)) * 15))
+            else:
+                avg_done = 0
+                avg_plan = 0
+                suggested_raw = current_raw
+
+            suggested_weekday_mins[str(wd)] = suggested_raw
+            weekdays.append(
+                {
+                    "weekday": wd,
+                    "name": WEEKDAY_NAMES[wd],
+                    "sample_days": sample_days,
+                    "avg_completed_mins": avg_done,
+                    "avg_planned_mins": avg_plan,
+                    "rollover_count": wd_rollovers[wd],
+                    "current_raw_mins": current_raw,
+                    "current_usable_mins": current_usable,
+                    "suggested_raw_mins": suggested_raw,
+                    "has_data": has_data,
+                }
+            )
+
+        active_dates = sorted(day_planned.keys())
+        active_days_count = len(active_dates)
+        avg_completed_mins = (
+            int(round(sum(day_done.get(d, 0) for d in active_dates) / active_days_count))
+            if active_days_count > 0
+            else 0
+        )
+        avg_planned_mins = (
+            int(round(sum(day_planned.get(d, 0) for d in active_dates) / active_days_count))
+            if active_days_count > 0
+            else 0
+        )
+        avg_target_usable_mins = int(round(sum(w["current_usable_mins"] for w in weekdays) / 7.0))
+
+        tier_completion: dict[str, dict[str, Any]] = {}
+        for tier_key, counts in tier_stats.items():
+            tot = counts["total"]
+            dn = counts["done"]
+            tier_completion[tier_key] = {
+                "done": dn,
+                "total": tot,
+                "rate_pct": int(round((dn / tot) * 100)) if tot > 0 else None,
+            }
+
+        has_calibration_delta = active_days_count > 0 and any(
+            w["has_data"] and w["suggested_raw_mins"] != w["current_raw_mins"] for w in weekdays
+        )
+
+        # Build calm factual summary
+        if active_days_count == 0:
+            summary = f"No scheduled task history in the last {clean_days} days yet."
+        else:
+            under_days = [
+                w for w in weekdays if w["has_data"] and w["current_usable_mins"] > 0 and w["avg_completed_mins"] < w["current_usable_mins"] - 15
+            ]
+            over_days = [
+                w for w in weekdays if w["has_data"] and w["avg_completed_mins"] > w["current_usable_mins"] + 15
+            ]
+
+            def _join_names(items: list[dict[str, Any]]) -> str:
+                names = [str(w["name"]) for w in items]
+                if len(names) <= 1:
+                    return "".join(names)
+                if len(names) == 2:
+                    return f"{names[0]} and {names[1]}"
+                return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+            if under_days:
+                avg_u_done = int(round(sum(w["avg_completed_mins"] for w in under_days) / len(under_days)))
+                avg_u_tgt = int(round(sum(w["current_usable_mins"] for w in under_days) / len(under_days)))
+                roll_note = (
+                    f" ({rollover_friction_count} item{'s' if rollover_friction_count != 1 else ''} rolled 2x+)"
+                    if rollover_friction_count > 0
+                    else ""
+                )
+                summary = (
+                    f"{_join_names(under_days)} averaged {format_minutes_short(avg_u_done)} completed "
+                    f"vs. {format_minutes_short(avg_u_tgt)} target{roll_note}."
+                )
+            elif over_days:
+                avg_o_done = int(round(sum(w["avg_completed_mins"] for w in over_days) / len(over_days)))
+                avg_o_tgt = int(round(sum(w["current_usable_mins"] for w in over_days) / len(over_days)))
+                summary = (
+                    f"{_join_names(over_days)} averaged {format_minutes_short(avg_o_done)} completed, "
+                    f"above your {format_minutes_short(avg_o_tgt)} target."
+                )
+            else:
+                summary = f"Completed pace tracks close to your routine targets over the last {clean_days} days."
+
+        dropped_tasks = [
+            {
+                "id": str(r["id"]),
+                "title": str(r["title"]),
+                "notes": str(r["notes"]),
+                "tier": str(r["tier"]),
+                "tag": str(r["tag"]),
+                "effort": str(r["effort"]),
+                "est_minutes": int(r["est_minutes"]),
+                "due_date": str(r["due_date"]),
+                "scheduled_date": str(r["scheduled_date"]),
+                "updated_at": str(r["updated_at"]),
+            }
+            for r in dropped_rows
+        ]
+
+        return {
+            "days_window": clean_days,
+            "window_start": window_start,
+            "window_end": window_end,
+            "active_preset_id": str(preset.get("id") or ""),
+            "active_preset_name": str(preset.get("name") or "Routine"),
+            "buffer_pct": buffer_pct,
+            "active_days_count": active_days_count,
+            "total_tasks": total_active_tasks,
+            "avg_completed_mins": avg_completed_mins,
+            "avg_planned_mins": avg_planned_mins,
+            "avg_target_usable_mins": avg_target_usable_mins,
+            "tier_completion": tier_completion,
+            "rollover_friction_count": rollover_friction_count,
+            "weekdays": weekdays,
+            "suggested_weekday_mins": suggested_weekday_mins,
+            "has_calibration_delta": has_calibration_delta,
+            "summary": summary,
+            "dropped_tasks": dropped_tasks,
+        }

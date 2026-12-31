@@ -191,6 +191,10 @@
                     <tb-icon name="settings" size="sm"></tb-icon>
                     <span>Adjust Day</span>
                   </button>
+                  <button type="button" id="today-wrapup-btn" class="btn btn-secondary btn-sm">
+                    <tb-icon name="check" size="sm"></tb-icon>
+                    <span id="today-wrapup-label">Wrap Up Day</span>
+                  </button>
                   <button type="button" id="today-rebalance-btn" class="btn btn-ai btn-sm" hidden>
                     <tb-icon name="robot"></tb-icon>
                     <span>Rebalance with AI</span>
@@ -201,14 +205,18 @@
               <div class="capacity-meter-block">
                 <div class="capacity-meter-head">
                   <span id="today-capacity-label" class="num">0m / 3h 12m</span>
-                  <span id="today-capacity-status" class="badge">Open</span>
+                  <div class="capacity-meter-badges">
+                    <span id="today-done-delta" class="tb-delta tb-delta-pos" hidden></span>
+                    <span id="today-capacity-status" class="badge">Open</span>
+                  </div>
                 </div>
-                <div class="capacity-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="today-capacity-bar">
-                  <div id="today-capacity-fill-must" class="capacity-seg seg-must"></div>
-                  <div id="today-capacity-fill-should" class="capacity-seg seg-should"></div>
-                  <div id="today-capacity-fill-want" class="capacity-seg seg-want"></div>
+                <div class="tb-stacked-bar capacity-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="today-capacity-bar">
+                  <div id="today-capacity-fill-done" class="tb-stacked-seg seg-done" data-series="done" hidden></div>
+                  <div id="today-capacity-fill-must" class="tb-stacked-seg seg-must" hidden></div>
+                  <div id="today-capacity-fill-should" class="tb-stacked-seg seg-should" hidden></div>
+                  <div id="today-capacity-fill-want" class="tb-stacked-seg seg-want" hidden></div>
                 </div>
-                <div id="today-capacity-breakdown" class="capacity-breakdown muted tiny"></div>
+                <div id="today-capacity-breakdown" class="capacity-breakdown tb-stacked-legend muted tiny"></div>
               </div>
             </section>
 
@@ -276,10 +284,14 @@
           </div>
         </section>
 
-        <!-- Tab 2: Upcoming (Rolling Multi-Day Board + Backlog) -->
+        <!-- Tab 2: Upcoming (Alastair Matrix + Rolling Multi-Day Board + Backlog) -->
         <section id="tab-upcoming" class="tab-panel" aria-label="Upcoming" hidden>
           <div class="days-toolbar no-print">
             <div class="days-toolbar-left">
+              <div class="tb-segmented" role="group" aria-label="Upcoming view mode">
+                <button type="button" data-upcoming-view="matrix" aria-pressed="true"><span>Matrix</span></button>
+                <button type="button" data-upcoming-view="board" aria-pressed="false"><span>Board</span></button>
+              </div>
               <div class="tb-segmented" role="group" aria-label="Number of days">
                 <button type="button" data-board-span="3" aria-pressed="true"><span>3 Days</span></button>
                 <button type="button" data-board-span="5" aria-pressed="false"><span>5 Days</span></button>
@@ -307,11 +319,46 @@
             </div>
           </div>
 
-          <!-- Mobile Day Strip Selector (visible <= 960px) -->
-          <div id="mobile-day-strip" class="mobile-day-strip no-print" role="tablist" aria-label="Choose day"></div>
+          <!-- Tag / Urgency / Focus Filter Bar & Sort -->
+          <div id="upcoming-filter-strip" class="upcoming-filter-strip no-print">
+            <div id="upcoming-filter-chips" class="tb-chip-bar" role="group" aria-label="Filter upcoming tasks"></div>
+            <div id="upcoming-sort-wrap" class="upcoming-sort-wrap">
+              <label for="upcoming-sort" class="tiny muted">Sort</label>
+              <select id="upcoming-sort" class="compact-select" aria-label="Sort upcoming tasks">
+                <option value="due">Due &amp; Priority</option>
+                <option value="backlog">Backlog First</option>
+                <option value="day">Scheduled Day</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Deadline & Unscheduled-Due Guardrail Banner -->
+          <div id="upcoming-triage-alert" class="triage-alert no-print" role="status" hidden></div>
+
+          <!-- Alastair Week Matrix Mode -->
+          <div id="matrix-view-wrap" class="matrix-shell">
+            <div id="matrix-mobile-cap-summary" class="matrix-mobile-cap-summary" aria-label="Day capacity summary"></div>
+            <div class="matrix-region" tabindex="0" role="region" aria-label="Alastair multi-day scheduling matrix">
+              <table class="alastair-table">
+                <caption class="visually-hidden">Alastair multi-day scheduling matrix</caption>
+                <thead id="matrix-head"></thead>
+                <tbody id="matrix-body"></tbody>
+              </table>
+            </div>
+            <div class="matrix-legend muted tiny">
+              <div class="matrix-legend-items">
+                <span class="matrix-legend-swatch"><span class="matrix-swatch-dot" aria-hidden="true"></span><span>Assigned day</span></span>
+                <span class="matrix-legend-swatch"><span class="matrix-swatch-hatch" aria-hidden="true"></span><span>Past due date</span></span>
+              </div>
+              <span>Tap a cell to reschedule · Tap a day header to adjust capacity</span>
+            </div>
+          </div>
+
+          <!-- Mobile Day Strip Selector (Board mode, visible <= 960px) -->
+          <div id="mobile-day-strip" class="mobile-day-strip no-print" role="tablist" aria-label="Choose day" hidden></div>
 
           <!-- Multi-Column Board + Collapsible Backlog -->
-          <div id="days-board-wrap" class="days-board-wrap">
+          <div id="days-board-wrap" class="days-board-wrap" hidden>
             <div id="days-columns" class="days-columns"></div>
             <aside id="backlog-column" class="day-column backlog-column" data-drop-date="" aria-label="Backlog">
               <div class="day-col-head">
@@ -490,10 +537,10 @@
                   <span id="plan-reality-numbers" class="num">0m / 0m</span>
                   <span id="plan-reality-gap" class="tiny muted num"></span>
                 </div>
-                <div class="capacity-bar" id="plan-reality-bar">
-                  <div id="plan-reality-fill-must" class="capacity-seg seg-must"></div>
-                  <div id="plan-reality-fill-should" class="capacity-seg seg-should"></div>
-                  <div id="plan-reality-fill-want" class="capacity-seg seg-want"></div>
+                <div class="tb-stacked-bar capacity-bar" id="plan-reality-bar">
+                  <div id="plan-reality-fill-must" class="tb-stacked-seg seg-must" hidden></div>
+                  <div id="plan-reality-fill-should" class="tb-stacked-seg seg-should" hidden></div>
+                  <div id="plan-reality-fill-want" class="tb-stacked-seg seg-want" hidden></div>
                 </div>
               </div>
 
@@ -556,9 +603,47 @@
           </div>
         </section>
 
-        <!-- Tab 4: Routine Presets & Tags -->
+        <!-- Tab 4: Routine Calibration, Presets & Tags -->
         <section id="tab-routine" class="tab-panel" aria-label="Routine" hidden>
           <div class="panel-container">
+            <section id="rhythm-card" class="card routine-section" aria-label="Capacity calibration">
+              <div class="section-head">
+                <div>
+                  <span class="eyebrow">Capacity Calibration</span>
+                  <h3>Actual Rhythm vs. Routine Target</h3>
+                </div>
+                <div class="tb-segmented" role="group" aria-label="Lookback window">
+                  <button type="button" data-rhythm-days="14" aria-pressed="true"><span>14 Days</span></button>
+                  <button type="button" data-rhythm-days="30" aria-pressed="false"><span>30 Days</span></button>
+                </div>
+              </div>
+
+              <div id="rhythm-stats-grid" class="rhythm-stats-grid"></div>
+
+              <div id="rhythm-chart-wrap" class="rhythm-chart-wrap">
+                <div class="rhythm-chart-legend">
+                  <span class="tiny muted">Tap any weekday to inspect averages</span>
+                  <div class="rhythm-chart-keys tiny muted">
+                    <span class="rhythm-key-item"><span class="rhythm-key-box rhythm-key-done" aria-hidden="true"></span><span>Completed</span></span>
+                    <span class="rhythm-key-item"><span class="rhythm-key-box rhythm-key-planned" aria-hidden="true"></span><span>Planned</span></span>
+                    <span class="rhythm-key-item"><span class="rhythm-key-dash" aria-hidden="true"></span><span>Preset target</span></span>
+                  </div>
+                </div>
+                <div id="rhythm-chart" class="rhythm-chart" role="group" aria-label="Weekday actual versus target capacity"></div>
+                <div id="rhythm-inspect" class="rhythm-inspect"></div>
+              </div>
+
+              <div id="rhythm-calib-bar" class="rhythm-calib-bar">
+                <span id="rhythm-calib-text">Loading recent rhythm...</span>
+                <button type="button" id="rhythm-apply-btn" class="btn btn-primary btn-sm" hidden><span>Apply Suggested Minutes</span></button>
+              </div>
+
+              <details id="rhythm-dropped-details" class="tb-disclosure dropped-details" hidden>
+                <summary id="rhythm-dropped-summary">Recently dropped tasks (0)</summary>
+                <div id="rhythm-dropped-list" class="dropped-list"></div>
+              </details>
+            </section>
+
             <section class="card routine-section">
               <div class="section-head">
                 <div>
@@ -998,7 +1083,7 @@
   </dialog>
 
   <!-- Routine Preset Modal -->
-  <dialog id="preset-dialog" class="tb-dialog" closedby="any" aria-labelledby="preset-dialog-title">
+  <dialog id="preset-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="preset-dialog-title">
     <form id="preset-dialog-form" class="tb-dialog-shell" autocomplete="off">
       <div class="tb-dialog-head">
         <h2 id="preset-dialog-title" class="tb-dialog-title">Routine Preset</h2>
@@ -1061,27 +1146,25 @@
         <div class="field">
           <label>Default open minutes per weekday (before buffer)</label>
           <div id="pd-weekdays" class="weekday-grid">
-            <label><span>Mon</span><input type="number" id="pd-wd-0" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
-            <label><span>Tue</span><input type="number" id="pd-wd-1" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
-            <label><span>Wed</span><input type="number" id="pd-wd-2" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
-            <label><span>Thu</span><input type="number" id="pd-wd-3" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
-            <label><span>Fri</span><input type="number" id="pd-wd-4" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
-            <label><span>Sat</span><input type="number" id="pd-wd-5" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
-            <label><span>Sun</span><input type="number" id="pd-wd-6" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Mon</span><input type="number" id="pd-wd-0" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-0" class="tiny muted num"></span></label>
+            <label><span>Tue</span><input type="number" id="pd-wd-1" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-1" class="tiny muted num"></span></label>
+            <label><span>Wed</span><input type="number" id="pd-wd-2" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-2" class="tiny muted num"></span></label>
+            <label><span>Thu</span><input type="number" id="pd-wd-3" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-3" class="tiny muted num"></span></label>
+            <label><span>Fri</span><input type="number" id="pd-wd-4" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-4" class="tiny muted num"></span></label>
+            <label><span>Sat</span><input type="number" id="pd-wd-5" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-5" class="tiny muted num"></span></label>
+            <label><span>Sun</span><input type="number" id="pd-wd-6" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"><span id="pd-wd-net-6" class="tiny muted num"></span></label>
           </div>
         </div>
         <div class="field">
-          <label for="pd-anchors">Recurring fixed commitments (optional, one per line)</label>
-          <textarea
-            id="pd-anchors"
-            rows="2"
-            placeholder="School 08:30–15:30&#10;Practice Tue/Thu 16:00"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          ></textarea>
+          <div class="anchors-editor-head">
+            <span class="anchors-editor-label">Recurring fixed commitments</span>
+            <button type="button" id="pd-add-anchor-btn" class="btn btn-secondary btn-sm">
+              <tb-icon name="plus" size="sm"></tb-icon>
+              <span>Add Block</span>
+            </button>
+          </div>
+          <div id="pd-anchor-rows" class="anchor-rows"></div>
+          <div id="pd-anchor-preview" class="anchor-preview"></div>
         </div>
       </div>
       <div class="tb-dialog-foot tb-dialog-foot-split">
@@ -1089,6 +1172,89 @@
         <div class="modal-foot-right">
           <button type="button" id="pd-cancel-btn" class="btn btn-ghost" commandfor="preset-dialog" command="close"><span>Cancel</span></button>
           <button type="submit" class="btn btn-primary"><span>Save Routine</span></button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Evening Wrap-Up & Daily Migration Modal -->
+  <dialog id="wrapup-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="wrapup-dialog-title">
+    <form id="wrapup-dialog-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <div class="wrapup-head-copy">
+          <span class="eyebrow">Daily Migration</span>
+          <h2 id="wrapup-dialog-title" class="tb-dialog-title">Wrap Up Today</h2>
+        </div>
+        <div class="wrapup-head-right">
+          <span id="wrapup-ledger-badge" class="badge badge-ok num">0 completed</span>
+          <button type="button" id="wrapup-dialog-close" class="btn-icon" commandfor="wrapup-dialog" command="close" aria-label="Close">
+            <tb-icon name="close"></tb-icon>
+          </button>
+        </div>
+      </div>
+      <div class="tb-dialog-body wrapup-body">
+        <details id="wrapup-done-details" class="tb-disclosure wrapup-done-details" hidden>
+          <summary id="wrapup-done-summary">Completed today (0)</summary>
+          <ul id="wrapup-done-list" class="wrapup-done-list"></ul>
+        </details>
+
+        <section class="wrapup-tmrw-well" aria-label="Tomorrow capacity preview">
+          <div class="wrapup-tmrw-top">
+            <div>
+              <strong id="wrapup-tmrw-heading">Tomorrow</strong>
+              <div id="wrapup-tmrw-anchors" class="muted tiny"></div>
+            </div>
+            <div class="tb-segmented" role="group" aria-label="Tomorrow energy pace">
+              <button type="button" data-wrapup-energy="light" aria-pressed="false"><span>Light</span></button>
+              <button type="button" data-wrapup-energy="normal" aria-pressed="true"><span>Normal</span></button>
+              <button type="button" data-wrapup-energy="high" aria-pressed="false"><span>High</span></button>
+            </div>
+          </div>
+          <div class="capacity-meter-block">
+            <div class="capacity-meter-head">
+              <span id="wrapup-tmrw-cap-label" class="num">0m / 0m usable</span>
+              <span id="wrapup-tmrw-delta" class="tb-delta tb-delta-flat">Balanced</span>
+            </div>
+            <div class="tb-stacked-bar capacity-bar" id="wrapup-tmrw-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Tomorrow projected capacity">
+              <div id="wrapup-tmrw-fill-existing" class="tb-stacked-seg seg-should" hidden></div>
+              <div id="wrapup-tmrw-fill-incoming" class="tb-stacked-seg seg-must" hidden></div>
+            </div>
+            <div id="wrapup-tmrw-cap-sub" class="muted tiny num"></div>
+          </div>
+          <div class="wrapup-tmrw-note-row">
+            <label for="wrapup-tmrw-note" class="tiny muted">Tomorrow note</label>
+            <input
+              type="text"
+              id="wrapup-tmrw-note"
+              class="tb-input"
+              maxlength="300"
+              placeholder="e.g. Focus before 2pm"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </section>
+
+        <div class="wrapup-items-section">
+          <div class="wrapup-items-head">
+            <span class="eyebrow">Remaining Open Items</span>
+            <span class="tiny muted">Assign each item so tomorrow starts clear</span>
+          </div>
+          <div id="wrapup-mig-list" class="wrapup-mig-list"></div>
+          <p id="wrapup-all-done" class="muted tiny wrapup-all-done" hidden>All scheduled items for today are complete.</p>
+        </div>
+      </div>
+      <div class="tb-dialog-foot tb-dialog-foot-split">
+        <span id="wrapup-summary" class="tiny muted num"></span>
+        <div class="modal-foot-right">
+          <button type="button" id="wrapup-cancel-btn" class="btn btn-ghost" commandfor="wrapup-dialog" command="close"><span>Cancel</span></button>
+          <button type="submit" id="wrapup-commit-btn" class="btn btn-primary btn-loadable" data-loading="false">
+            <span class="btn-content"><span>Finish Wrap-Up</span></span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Saving wrap-up"></progress>
+          </button>
         </div>
       </div>
     </form>

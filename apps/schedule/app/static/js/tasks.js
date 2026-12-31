@@ -151,15 +151,40 @@ export async function toggleTaskDone(task) {
   }
 }
 
-export async function moveTaskToDate(task, targetDate, slot = null) {
+export async function moveTaskToDate(task, targetDate, slot = null, { undo = false } = {}) {
   const owner = state.user?.id || "";
   const headers = { "X-Toolbox-Queue-Owner": owner };
+  const prevDate = task.scheduled_date || "";
+  const prevSlot = task.time_slot || "anytime";
   const body = { scheduled_date: targetDate };
   if (slot) body.time_slot = slot;
   try {
     await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", headers, body });
     await loadBoard({ silent: true });
-    showToast(`Moved "${task.title}" to ${formatDayLabel(targetDate, state.today)}.`, { tone: "ok" });
+    const msg = targetDate
+      ? `Moved "${task.title}" to ${formatDayLabel(targetDate, state.today)}.`
+      : `Parked "${task.title}" in Backlog.`;
+    if (undo) {
+      showUndoToast(msg, {
+        tone: "ok",
+        durationMs: 5000,
+        onUndo: async () => {
+          try {
+            await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, {
+              method: "PATCH",
+              headers,
+              body: { scheduled_date: prevDate, time_slot: prevSlot },
+            });
+            await loadBoard({ silent: true });
+            ariaNotify(`Restored "${task.title}" to ${formatDayLabel(prevDate, state.today)}.`);
+          } catch (undoErr) {
+            showToast(undoErr.message || "Could not undo move.", { tone: "danger" });
+          }
+        },
+      });
+    } else {
+      showToast(msg, { tone: "ok" });
+    }
   } catch (err) {
     if (err.offline) {
       await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, body, owner);
@@ -167,6 +192,49 @@ export async function moveTaskToDate(task, targetDate, slot = null) {
     } else {
       showToast(err.message || "Could not move task.", { tone: "danger" });
     }
+  }
+}
+
+export async function batchMoveTasksWithUndo(moves, summaryMsg) {
+  if (!moves.length) return;
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
+  const snapshots = moves.map(({ task, targetDate }) => ({
+    id: task.id,
+    prevDate: task.scheduled_date || "",
+    prevSlot: task.time_slot || "anytime",
+    targetDate,
+  }));
+  try {
+    for (const snap of snapshots) {
+      await apiFetch(`/api/tasks/${encodeURIComponent(snap.id)}`, {
+        method: "PATCH",
+        headers,
+        body: { scheduled_date: snap.targetDate },
+      });
+    }
+    await loadBoard({ silent: true });
+    showUndoToast(summaryMsg, {
+      tone: "ok",
+      durationMs: 5000,
+      onUndo: async () => {
+        try {
+          for (const snap of snapshots) {
+            await apiFetch(`/api/tasks/${encodeURIComponent(snap.id)}`, {
+              method: "PATCH",
+              headers,
+              body: { scheduled_date: snap.prevDate, time_slot: snap.prevSlot },
+            });
+          }
+          await loadBoard({ silent: true });
+          ariaNotify("Restored previous task dates.");
+        } catch (undoErr) {
+          showToast(undoErr.message || "Could not undo schedule change.", { tone: "danger" });
+        }
+      },
+    });
+  } catch (err) {
+    showToast(err.message || "Could not reschedule tasks.", { tone: "danger" });
   }
 }
 
