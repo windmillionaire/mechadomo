@@ -10,6 +10,7 @@ import {
   createPortalSignIn,
   disableAutofill,
   openDialog,
+  purgePortalCachesOnSignOut,
   scrollIntoViewSafe,
   setCountPill,
   showToast,
@@ -17,6 +18,14 @@ import {
   wirePortalDialogs,
   wireToggleAllControl,
 } from "./portal_common.js";
+import {
+  clearPendingShares,
+  combineSharedText,
+  deletePendingShare,
+  inferAppKeyFromShared,
+  listPendingShares,
+  loadPendingShare,
+} from "./share_target.js";
 
 const APP_ACCENT_VARS = /** @type {const} */ (["--app-accent-light", "--app-accent-dark"]);
 
@@ -82,12 +91,17 @@ const state = {
   pendingAttachments: /** @type {Array<{ localId: string, filename: string, contentType: string, sizeBytes: number, dataBase64: string, previewUrl: string }>} */ ([]),
   submittingIssue: false,
   localAttachmentSeq: 0,
+  incomingShareId: "",
+  incomingShareError: "",
 };
+
+let _drainingShares = false;
 
 const els = {
   announcer: document.getElementById("live-announcer"),
   signinView: document.getElementById("signin-view"),
   signinTitle: document.getElementById("signin-title"),
+  signinShareNote: document.getElementById("signin-share-note"),
   gsiSlot: document.getElementById("gsi-slot"),
   signinError: document.getElementById("signin-error"),
   forbiddenView: document.getElementById("forbidden-view"),
@@ -166,6 +180,47 @@ function showView(name) {
   els.signinView.hidden = name !== "signin";
   els.forbiddenView.hidden = name !== "forbidden";
   els.feedbackView.hidden = name !== "feedback";
+  if (name === "signin") {
+    void updateSigninShareNote();
+  }
+}
+
+function captureShareQueryParams() {
+  try {
+    const url = new URL(window.location.href);
+    const shareId = (url.searchParams.get("share_id") || "").trim();
+    const shareErr = (url.searchParams.get("share_error") || "").trim();
+    if (shareId) state.incomingShareId = shareId;
+    if (shareErr) state.incomingShareError = shareErr;
+    if (url.searchParams.has("share_id") || url.searchParams.has("share_error")) {
+      url.searchParams.delete("share_id");
+      url.searchParams.delete("share_error");
+      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    // ignore URL parse issues
+  }
+}
+
+async function updateSigninShareNote() {
+  const noteEl = els.signinShareNote;
+  if (!noteEl) return;
+  const pending = await listPendingShares();
+  if (!pending.length) {
+    noteEl.hidden = true;
+    noteEl.textContent = "";
+    return;
+  }
+  const totalImages = pending.reduce((sum, item) => sum + Number(item.file_count || 0), 0);
+  if (totalImages > 0) {
+    noteEl.textContent =
+      totalImages === 1
+        ? "1 shared screenshot waiting — sign in to attach it."
+        : `${totalImages} shared screenshots waiting — sign in to attach them.`;
+  } else {
+    noteEl.textContent = "Shared feedback note waiting — sign in to continue.";
+  }
+  noteEl.hidden = false;
 }
 
 function appDisplayName(appKey) {
@@ -590,15 +645,15 @@ function renderPendingAttachments() {
   }
 }
 
-async function addPendingFiles(fileList, { fromPaste = false } = {}) {
+async function addPendingFiles(fileList, { fromPaste = false, silent = false } = {}) {
   const files = [...(fileList || [])].filter(Boolean);
-  if (files.length === 0) return;
+  if (files.length === 0) return 0;
 
   showAddIssueError("");
   const remaining = MAX_ATTACHMENTS - state.pendingAttachments.length;
   if (remaining <= 0) {
     showAddIssueError(`You can attach up to ${MAX_ATTACHMENTS} screenshots per issue.`);
-    return;
+    return 0;
   }
 
   const batch = files.slice(0, remaining);
@@ -629,26 +684,163 @@ async function addPendingFiles(fileList, { fromPaste = false } = {}) {
   }
   if (errors.length > 0) {
     showAddIssueError(errors.join(" "));
-  } else if (added > 0) {
+  } else if (added > 0 && !silent) {
     const msg = fromPaste
       ? "Screenshot pasted."
       : `Attached ${added} screenshot${added === 1 ? "" : "s"}.`;
     announce(msg, els.announcer);
     if (fromPaste) showToast(msg, { tone: "ok", durationMs: 2200 });
   }
+  return added;
 }
 
-function openAddIssueDialog() {
+async function openAddIssueDialog(options = {}) {
   if (!els.addIssueDialog || !els.addIssueForm) return;
+  const opts = options && !(options instanceof Event) ? options : {};
+  const { appKey = "", detail = "", files = [], warning = "" } = opts;
+
   els.addIssueForm.reset();
   clearPendingAttachments();
   showAddIssueError("");
   if (els.issueDetail) els.issueDetail.setAttribute("aria-invalid", "false");
-  populateIssueAppSelect(state.filters.app || "suite");
+  populateIssueAppSelect(appKey || state.filters.app || "suite");
   if (els.issueCategory && state.filters.category) {
     els.issueCategory.value = state.filters.category;
   }
+  if (els.issueDetail && detail) {
+    els.issueDetail.value = detail;
+  }
   openDialog(els.addIssueDialog, { initialFocus: els.issueDetail });
+  if (files.length > 0) {
+    await addPendingFiles(files, { silent: true });
+  }
+  if (warning) {
+    const existingErr =
+      els.addIssueError && !els.addIssueError.hidden ? els.addIssueError.textContent : "";
+    showAddIssueError(existingErr ? `${existingErr} ${warning}` : warning);
+  }
+}
+
+async function drainPendingShares() {
+  if (_drainingShares || !state.session?.is_super_admin) return;
+  _drainingShares = true;
+  try {
+    if (state.incomingShareError) {
+      const code = state.incomingShareError;
+      state.incomingShareError = "";
+      const errMap = {
+        sw_not_ready: "Wake Hub just updated — share the screenshot again.",
+        too_large: "Shared image exceeded the 12 MB limit.",
+        no_image: "No supported image was found in the shared item.",
+        read_failed: "Could not read the shared screenshot — try sharing again.",
+      };
+      showToast(errMap[code] || "Could not receive the shared item.", { tone: "warm" });
+    }
+
+    const pendingMetas = await listPendingShares();
+    const targetShareId = state.incomingShareId;
+    state.incomingShareId = "";
+    if (!pendingMetas.length && !targetShareId) return;
+
+    const orderedIds = [];
+    if (targetShareId) orderedIds.push(targetShareId);
+    for (const meta of pendingMetas) {
+      if (meta.share_id && !orderedIds.includes(meta.share_id)) {
+        orderedIds.push(meta.share_id);
+      }
+    }
+
+    const collectedFiles = [];
+    const detailParts = [];
+    let inferredApp = "";
+    let skippedTooLarge = 0;
+    let truncatedCount = 0;
+
+    for (const shareId of orderedIds) {
+      const share = await loadPendingShare(shareId);
+      await deletePendingShare(shareId);
+      if (!share) continue;
+
+      if (Array.isArray(share.files) && share.files.length > 0) {
+        collectedFiles.push(...share.files);
+      }
+      const combined = combineSharedText(share.title, share.text, share.url);
+      if (combined && !detailParts.includes(combined)) {
+        detailParts.push(combined);
+      }
+      if (!inferredApp) {
+        inferredApp = inferAppKeyFromShared(share.url, share.text, state.session?.all_apps);
+      }
+      skippedTooLarge += Number(share.skipped_too_large || 0);
+      truncatedCount += Number(share.truncated_count || 0);
+    }
+
+    const combinedDetail = detailParts.join("\n\n");
+    if (!collectedFiles.length && !combinedDetail) {
+      if (skippedTooLarge > 0) {
+        showToast("Shared image exceeded the 12 MB limit.", { tone: "warm" });
+      }
+      return;
+    }
+
+    const warnings = [];
+    if (skippedTooLarge > 0) {
+      warnings.push(
+        skippedTooLarge === 1
+          ? "Skipped 1 image over 12 MB."
+          : `Skipped ${skippedTooLarge} images over 12 MB.`,
+      );
+    }
+    if (truncatedCount > 0) {
+      warnings.push(`Only the first ${MAX_ATTACHMENTS} images fit per issue.`);
+    }
+    const warning = warnings.join(" ");
+
+    let addedCount = 0;
+    if (els.addIssueDialog?.open) {
+      if (inferredApp && els.issueApp && els.issueApp.value === "suite") {
+        els.issueApp.value = inferredApp;
+      }
+      if (combinedDetail && els.issueDetail) {
+        const prev = els.issueDetail.value.trim();
+        if (!prev) {
+          els.issueDetail.value = combinedDetail;
+        } else if (!prev.includes(combinedDetail)) {
+          els.issueDetail.value = `${prev}\n\n${combinedDetail}`;
+        }
+      }
+      if (collectedFiles.length > 0) {
+        addedCount = await addPendingFiles(collectedFiles, { silent: true });
+      }
+      if (warning) {
+        const existingErr =
+          els.addIssueError && !els.addIssueError.hidden ? els.addIssueError.textContent : "";
+        showAddIssueError(existingErr ? `${existingErr} ${warning}` : warning);
+      }
+    } else {
+      await openAddIssueDialog({
+        appKey: inferredApp,
+        detail: combinedDetail,
+        files: collectedFiles,
+        warning,
+      });
+      addedCount = state.pendingAttachments.length;
+    }
+
+    if (addedCount > 0) {
+      const msg =
+        addedCount === 1
+          ? "Shared screenshot attached."
+          : `${addedCount} shared screenshots attached.`;
+      showToast(msg, { tone: "ok" });
+      announce(msg, els.announcer);
+    } else if (combinedDetail) {
+      showToast("Shared details ready in Add Issue.", { tone: "ok" });
+      announce("Shared details ready in Add Issue.", els.announcer);
+    }
+  } finally {
+    _drainingShares = false;
+  }
 }
 
 function makeBadge(text, modifier = "") {
@@ -1273,6 +1465,7 @@ async function loadFeedback() {
 
 async function enterFeedbackIfAllowed() {
   if (!state.session?.is_super_admin) {
+    await clearPendingShares();
     showView("forbidden");
     return;
   }
@@ -1280,12 +1473,16 @@ async function enterFeedbackIfAllowed() {
   showView("feedback");
   await loadFeedback();
 
+  await drainPendingShares();
+
   const params = new URLSearchParams(window.location.search);
   if (params.get("new") === "1") {
     params.delete("new");
     const nextSearch = params.toString();
     window.history.replaceState({}, "", `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`);
-    openAddIssueDialog();
+    if (!els.addIssueDialog?.open) {
+      await openAddIssueDialog();
+    }
   }
 }
 
@@ -1332,7 +1529,15 @@ els.copyVisibleBtn.addEventListener("click", () => {
 });
 
 els.refreshBtn.addEventListener("click", loadFeedback);
-els.addIssueBtn?.addEventListener("click", openAddIssueDialog);
+els.addIssueBtn?.addEventListener("click", () => {
+  void openAddIssueDialog();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.session?.is_super_admin) {
+    void drainPendingShares();
+  }
+});
 
 // Add Issue Modal interactions
 els.addIssueClose?.addEventListener("click", () => {
@@ -1565,12 +1770,14 @@ els.deleteDialog.addEventListener("close", async () => {
 
 els.signoutBtn.addEventListener("click", async () => {
   await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  await purgePortalCachesOnSignOut().catch(() => {});
   state.session = null;
   showView("signin");
   signIn.render();
 });
 
 async function init() {
+  captureShareQueryParams();
   try {
     const cfgResp = await fetch("/api/public-config", { cache: "no-store" });
     if (cfgResp.ok) {

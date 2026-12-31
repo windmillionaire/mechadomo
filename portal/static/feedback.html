@@ -7,7 +7,9 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Feedback | Wake Hub</title>
+  <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
   <!-- TOOLBOX_UI_HEAD -->
   <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -21,6 +23,7 @@
     <main class="card center-card">
       <h1 id="signin-title">Feedback Sign-In</h1>
       <p class="muted">Super-admin access required.</p>
+      <p id="signin-share-note" class="banner" data-tone="accent" role="status" hidden></p>
       <div id="gsi-slot" class="gsi-slot"></div>
       <div id="signin-error" class="banner" data-tone="danger" role="alert" hidden></div>
     </main>

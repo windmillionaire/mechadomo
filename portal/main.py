@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
@@ -42,6 +43,7 @@ from toolbox_core.ui import (
     mount_app_static,
     mount_toolbox_ui,
     rewrite_static_asset_attrs,
+    sw_response,
     toolbox_modulepreload_tags,
     toolbox_ui_head_tags,
 )
@@ -51,6 +53,42 @@ logger = logging.getLogger("wake_hub.portal")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 PORTAL_CSP_POLICY = CSPPolicy()
+
+
+def _build_portal_manifest_response(
+    cfg: Settings,
+    static_url: Callable[[str], str],
+) -> Response:
+    data = json.loads((STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))
+    hub_title = (cfg.hub_title or "Wake Hub").strip() or "Wake Hub"
+    data["name"] = hub_title
+    data["short_name"] = hub_title if len(hub_title) <= 16 else "Wake Hub"
+
+    def _rewrite_icons(icon_list: Any) -> None:
+        if not isinstance(icon_list, list):
+            return
+        for icon in icon_list:
+            if not isinstance(icon, dict):
+                continue
+            src = str(icon.get("src") or "")
+            if src.startswith("/static/") and not src.startswith("/static/v/"):
+                icon["src"] = static_url(src.removeprefix("/static/"))
+
+    _rewrite_icons(data.get("icons"))
+    shortcuts = data.get("shortcuts")
+    if isinstance(shortcuts, list):
+        for shortcut in shortcuts:
+            if isinstance(shortcut, dict):
+                _rewrite_icons(shortcut.get("icons"))
+
+    return Response(
+        content=json.dumps(data, indent=2) + "\n",
+        media_type="application/manifest+json",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _render_portal_html(
@@ -430,6 +468,42 @@ def create_app(
             content=(STATIC_DIR / "icon.svg").read_bytes(),
             media_type="image/svg+xml",
             headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/manifest.json", include_in_schema=False)
+    def manifest() -> Response:
+        return _build_portal_manifest_response(cfg, static_url)
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker() -> Response:
+        return sw_response(
+            "wake-hub",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/feedback",
+                "/admin",
+                "/manifest.json",
+            ],
+            extra_sw_routes_file="sw-extra.js",
+            static_url=static_url,
+            auto_precache_static=True,
+        )
+
+    @app.post("/share-target", include_in_schema=False)
+    def share_target_post_fallback() -> Response:
+        # Normally intercepted client-side by /sw.js so mobile shares land directly in /feedback.
+        # Fallback 303 prevents a 405 if a share lands before the Service Worker controls the page.
+        return Response(
+            status_code=303,
+            headers={"Location": "/feedback?share_error=sw_not_ready"},
+        )
+
+    @app.get("/share-target", include_in_schema=False)
+    def share_target_get_fallback() -> Response:
+        return Response(
+            status_code=303,
+            headers={"Location": "/feedback"},
         )
 
     @app.get("/")

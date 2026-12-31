@@ -5,6 +5,7 @@ import {
   apiFetch,
   createAccentStore,
   createPortalSignIn,
+  purgePortalCachesOnSignOut,
   renderVmStatusBadge,
   setCountPill,
   showToast,
@@ -451,6 +452,7 @@ els.wakeVmBtn.addEventListener("click", async () => {
 els.signoutBtn.addEventListener("click", async () => {
   stopPolling();
   await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  await purgePortalCachesOnSignOut().catch(() => {});
   state.session = null;
   showView("signin");
   signIn.render();

@@ -8,6 +8,8 @@ import {
   disableAutofill,
   initGoogleSignIn,
   openDialog,
+  purgeOnSignOut,
+  registerToolboxServiceWorker,
   scrollIntoViewSafe,
   showToast,
   tbIcon,
@@ -25,6 +27,20 @@ export {
 };
 
 const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
+
+let _swRegistered = false;
+
+export function registerPortalServiceWorker() {
+  if (_swRegistered) return;
+  _swRegistered = true;
+  void registerToolboxServiceWorker("/sw.js", { scope: "/" });
+}
+
+export async function purgePortalCachesOnSignOut() {
+  await purgeOnSignOut({ dataCachePrefix: "wake-hub-share-" });
+}
+
+registerPortalServiceWorker();
 
 export function createAccentStore() {
   const accents = {};

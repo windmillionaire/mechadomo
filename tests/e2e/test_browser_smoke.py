@@ -391,6 +391,64 @@ def test_portal_boot_csp_gzip_modulepreload_and_navigation(open_page: Any, porta
         assert "Sample E2E feedback item" in page.locator("#feedback-view").inner_text()
         _assert_importmap_modulepreload_and_gzip(harness, expected_csp_tokens=("default-src 'self'",))
         _assert_no_horizontal_overflow(page, label="portal-feedback-desktop")
+
+        # Verify Service Worker registration, Cache-First reload, and Feedback Web Share Target handoff.
+        page.goto(portal_server.base_url, wait_until="networkidle")
+        _assert_sw_registration_and_cache_first_reload(harness)
+
+        # Stage a shared screenshot directly in wake-hub-share-v1 and navigate to /feedback?share_id=...
+        page.evaluate(
+            """async () => {
+              const png = new Uint8Array([
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+                0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+                0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+                0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+                0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+                0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+                0x42, 0x60, 0x82,
+              ]);
+              const cache = await caches.open("wake-hub-share-v1");
+              const shareId = "fbshr_e2e_1";
+              await cache.put(
+                `/_share-cache/${shareId}/file/0`,
+                new Response(png, { headers: { "Content-Type": "image/png" } }),
+              );
+              await cache.put(
+                `/_share-cache/${shareId}/meta`,
+                new Response(
+                  JSON.stringify({
+                    share_id: shareId,
+                    shared_at_ms: Date.now(),
+                    title: "",
+                    text: "Mobile layout bug",
+                    url: "https://radar.example.com/",
+                    file_count: 1,
+                    skipped_too_large: 0,
+                    truncated_count: 0,
+                    files: [
+                      {
+                        key: `/_share-cache/${shareId}/file/0`,
+                        name: "phone-shot.png",
+                        type: "image/png",
+                        size: png.byteLength,
+                        last_modified: Date.now(),
+                      },
+                    ],
+                  }),
+                  { headers: { "Content-Type": "application/json" } },
+                ),
+              );
+            }"""
+        )
+        page.goto(f"{portal_server.base_url}/feedback?share_id=fbshr_e2e_1", wait_until="networkidle")
+        page.locator("#add-issue-dialog[open]").wait_for(state="visible")
+        assert page.locator("#issue-app").input_value() == "radar"
+        assert "Mobile layout bug" in page.locator("#issue-detail").input_value()
+        assert page.locator("#issue-attachments-preview .fb-attachment-card").count() == 1
+        assert "share_id" not in page.url
         harness.assert_clean(label="portal-all-pages")
 
 

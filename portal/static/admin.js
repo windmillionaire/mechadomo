@@ -9,6 +9,7 @@ import {
   createPortalSignIn,
   disableAutofill,
   openDialog,
+  purgePortalCachesOnSignOut,
   renderVmStatusBadge,
   scrollIntoViewSafe,
   setCountPill,
@@ -995,6 +996,7 @@ els.wakeVmBtn.addEventListener("click", async () => {
 
 els.signoutBtn.addEventListener("click", async () => {
   await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  await purgePortalCachesOnSignOut().catch(() => {});
   state.session = null;
   setDirty(false);
   showView("signin");

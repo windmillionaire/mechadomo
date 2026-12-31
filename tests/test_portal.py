@@ -2020,3 +2020,355 @@ def test_portal_sample_launch_ticket_and_super_admins_allowlist_sync(tmp_path: P
     assert verified["role"] == "member"
     assert verified["scenario"] == "rich"
 
+
+def test_portal_pwa_manifest_service_worker_and_feedback_share_target(tmp_path: Path) -> None:
+    import re
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[1]
+    static_dir = repo_root / "portal" / "static"
+
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path, hub_title="Mechadomo Hub"),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+
+    # 1. All portal HTML pages link to /manifest.json and versioned apple-touch-icon
+    for route in ("/", "/admin", "/feedback"):
+        page_resp = client.get(route)
+        assert page_resp.status_code == 200
+        assert '<link rel="manifest" href="/manifest.json">' in page_resp.text
+        assert re.search(
+            r'<link rel="apple-touch-icon" href="/static/v/[0-9a-f]{12}/icon-192\.png">',
+            page_resp.text,
+        ), f"Missing versioned apple-touch-icon on {route}"
+
+    # /feedback includes #signin-share-note for unauthenticated share handoff
+    fb_html = client.get("/feedback").text
+    assert 'id="signin-share-note"' in fb_html
+    assert re.search(
+        r'<link rel="modulepreload" href="/static/v/[0-9a-f]{12}/share_target\.js">',
+        fb_html,
+    )
+
+    # 2. /manifest.json honors hub_title, serves hashed icons, and declares Feedback share_target
+    m_resp = client.get("/manifest.json")
+    assert m_resp.status_code == 200
+    assert "application/manifest+json" in m_resp.headers["content-type"]
+    assert m_resp.headers["cache-control"] == "no-cache"
+    assert m_resp.headers["x-content-type-options"] == "nosniff"
+    manifest = m_resp.json()
+    assert manifest["name"] == "Mechadomo Hub"
+    assert manifest["short_name"] == "Mechadomo Hub"
+    assert manifest["start_url"] == "/"
+    assert manifest["scope"] == "/"
+    assert manifest["display"] == "standalone"
+
+    # All manifest icons & shortcut icons resolve to 200 with valid content
+    icon_urls: list[tuple[str, str]] = [
+        (icon["src"], icon.get("type", "")) for icon in manifest["icons"]
+    ]
+    for sc in manifest.get("shortcuts", []):
+        for icon in sc.get("icons", []):
+            icon_urls.append((icon["src"], icon.get("type", "")))
+    assert any(src.endswith("/icon-192.png") for src, _ in icon_urls)
+    assert any(src.endswith("/icon-512.png") for src, _ in icon_urls)
+    for src, expected_type in icon_urls:
+        assert src.startswith("/static/v/"), f"Expected versioned icon URL, got {src}"
+        ir = client.get(src)
+        assert ir.status_code == 200, f"Manifest icon {src} returned {ir.status_code}"
+        assert "immutable" in ir.headers["cache-control"]
+        if expected_type == "image/png":
+            assert ir.content.startswith(b"\x89PNG\r\n\x1a\n")
+        elif expected_type == "image/svg+xml":
+            assert b"<svg" in ir.content
+
+    st = manifest.get("share_target")
+    assert isinstance(st, dict)
+    assert st["action"] == "/share-target"
+    assert st["method"] == "POST"
+    assert st["enctype"] == "multipart/form-data"
+    params = st["params"]
+    assert params["title"] == "title"
+    assert params["text"] == "text"
+    assert params["url"] == "url"
+    assert len(params["files"]) == 1
+    file_spec = params["files"][0]
+    assert file_spec["name"] == "screenshots"
+    assert "image/*" in file_spec["accept"]
+    assert ".png" in file_spec["accept"]
+    assert ".jpg" in file_spec["accept"]
+    assert ".svg" not in file_spec["accept"]
+    assert "application/pdf" not in file_spec["accept"]
+
+    # 3. Fallback /share-target routes redirect cleanly to /feedback (303) instead of 405/404
+    post_fb = client.post("/share-target", follow_redirects=False)
+    assert post_fb.status_code == 303
+    assert post_fb.headers["location"] == "/feedback?share_error=sw_not_ready"
+
+    get_fb = client.get("/share-target", follow_redirects=False)
+    assert get_fb.status_code == 303
+    assert get_fb.headers["location"] == "/feedback"
+
+    # 4. /sw.js is valid JS, precaches portal shells & hashed assets, and wires share_target + cleanup
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert "application/javascript" in sw_resp.headers["content-type"]
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert "no-store" in sw_resp.headers["cache-control"]
+    sw_js = sw_resp.text
+
+    sw_tmp = tmp_path / "wake_hub_sw.js"
+    sw_tmp.write_text(sw_js, encoding="utf-8")
+    syntax_check = subprocess.run(
+        ["node", "--check", str(sw_tmp)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert syntax_check.returncode == 0, f"Generated /sw.js failed node --check: {syntax_check.stderr}"
+
+    sw_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw_js)
+    assert sw_match is not None
+    sw_cfg = json.loads(sw_match.group(1))
+    assert sw_cfg["appKey"] == "wake-hub"
+    extra_precache = sw_cfg["extraPrecache"]
+    for shell_path in ("/", "/feedback", "/admin", "/manifest.json"):
+        assert shell_path in extra_precache
+    assert not any(u.endswith("/sw-extra.js") for u in extra_precache)
+    for asset in sorted(static_dir.glob("*")):
+        if asset.is_file() and asset.suffix in {".js", ".css", ".svg", ".png"} and asset.name != "sw-extra.js":
+            assert any(u.endswith("/" + asset.name) for u in extra_precache), (
+                f"{asset.name} missing from /sw.js extraPrecache"
+            )
+    for url in extra_precache:
+        assert client.get(url).status_code == 200, f"Precached asset failed: {url}"
+
+    assert 'const SHARE_CACHE = "wake-hub-share-v1"' in sw_js
+    assert "extraKeepCaches = [SHARE_CACHE]" in sw_js
+    assert "caches.delete(SHARE_CACHE)" in sw_js
+    assert 'req.method === "POST" && url.pathname === "/share-target"' in sw_js
+    assert "isCrossSiteShareAttempt" in sw_js
+    assert "image/svg+xml" in sw_js
+
+    # 5. Client code registers /sw.js, purges only share/data caches on sign-out, and never auto-submits shares
+    common_js = (static_dir / "portal_common.js").read_text(encoding="utf-8")
+    fb_js = (static_dir / "feedback.js").read_text(encoding="utf-8")
+    assert 'registerToolboxServiceWorker("/sw.js"' in common_js
+    assert 'dataCachePrefix: "wake-hub-share-"' in common_js
+    drain_src = fb_js[fb_js.index("async function drainPendingShares") :].split("function makeBadge")[0]
+    assert "openAddIssueDialog" in drain_src
+    assert 'apiFetch("/api/admin/feedback"' not in drain_src
+
+    # 6. Execute /sw.js share-target fetch handler & share_target.js helpers in Node.js
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    sw_runtime_path = UI_STATIC_DIR / "sw-runtime.js"
+    share_target_mod = static_dir / "share_target.js"
+    harness = tmp_path / "test_sw_share.mjs"
+    harness.write_text(
+        f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import {{
+  SHARE_CACHE_NAME,
+  combineSharedText,
+  inferAppKeyFromShared,
+  listPendingShares,
+  loadPendingShare,
+  deletePendingShare,
+  clearPendingShares,
+}} from {json.dumps(share_target_mod.as_uri())};
+
+// Pure helper checks
+assert.equal(combineSharedText("Spending", "Chart clips", "https://spending.example.com"), "Spending\\nChart clips\\nhttps://spending.example.com");
+assert.equal(combineSharedText("https://radar.example.com", "https://radar.example.com", ""), "https://radar.example.com");
+globalThis.window = {{ location: {{ hostname: "wake.example.com" }} }};
+const knownApps = [
+  {{ key: "spending", url: "https://spending.example.com" }},
+  {{ key: "radar", url: "https://radar.example.com" }},
+];
+assert.equal(inferAppKeyFromShared("https://spending.example.com/chart", "", knownApps), "spending");
+assert.equal(inferAppKeyFromShared("", "Look at https://radar.example.com/saved.", knownApps), "radar");
+assert.equal(inferAppKeyFromShared("https://wake.example.com/admin", "", knownApps), "wake-hub");
+assert.equal(inferAppKeyFromShared("https://other.example.org", "", knownApps), "");
+
+// Mock CacheStorage shared between SW sandbox and client helpers
+const cacheMap = new Map();
+function makeCache(name) {{
+  if (!cacheMap.has(name)) cacheMap.set(name, new Map());
+  const store = cacheMap.get(name);
+  const norm = (req) => {{
+    const raw = typeof req === "string" ? req : req.url;
+    return new URL(raw, "https://wake.example.com").href;
+  }};
+  return {{
+    async put(req, resp) {{ store.set(norm(req), resp.clone()); }},
+    async match(req) {{
+      const hit = store.get(norm(req));
+      return hit ? hit.clone() : undefined;
+    }},
+    async keys() {{ return [...store.keys()].map((u) => new Request(u)); }},
+    async delete(req) {{ return store.delete(norm(req)); }},
+    async add() {{}},
+  }};
+}}
+const mockCaches = {{
+  async open(name) {{ return makeCache(name); }},
+  async keys() {{ return [...cacheMap.keys()]; }},
+  async delete(name) {{ return cacheMap.delete(name); }},
+  async match(req) {{
+    for (const name of cacheMap.keys()) {{
+      const hit = await makeCache(name).match(req);
+      if (hit) return hit;
+    }}
+    return undefined;
+  }},
+}};
+globalThis.caches = mockCaches;
+
+// Load generated /sw.js inside an isolated VM context
+const listeners = new Map();
+const swScope = {{
+  location: new URL("https://wake.example.com/sw.js"),
+  caches: mockCaches,
+  URL,
+  Request,
+  Response,
+  Headers,
+  FormData,
+  File,
+  Blob,
+  Set,
+  Map,
+  Date,
+  Math,
+  Array,
+  Object,
+  String,
+  Number,
+  Boolean,
+  JSON,
+  Promise,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  encodeURIComponent,
+  addEventListener(type, fn) {{
+    if (!listeners.has(type)) listeners.set(type, []);
+    listeners.get(type).push(fn);
+  }},
+  clients: {{ async claim() {{}}, async matchAll() {{ return []; }} }},
+  async skipWaiting() {{}},
+  importScripts() {{
+    const rtCode = fs.readFileSync({json.dumps(str(sw_runtime_path))}, "utf8");
+    vm.runInContext(rtCode, ctx);
+  }},
+}};
+swScope.self = swScope;
+const ctx = vm.createContext(swScope);
+vm.runInContext(fs.readFileSync({json.dumps(str(sw_tmp))}, "utf8"), ctx);
+
+async function dispatchFetch(req) {{
+  let respPromise = null;
+  const ev = {{
+    request: req,
+    respondWith(p) {{ respPromise = p; }},
+  }};
+  for (const fn of listeners.get("fetch") || []) {{
+    fn(ev);
+    if (respPromise) break;
+  }}
+  assert.ok(respPromise, "Expected SW fetch handler to intercept request");
+  return await respPromise;
+}}
+
+function makeShareReq(formData, {{ mode = "navigate", secFetchSite = "none", referrer = "" }} = {{}}) {{
+  const headers = new Headers();
+  if (secFetchSite) headers.set("sec-fetch-site", secFetchSite);
+  return {{
+    url: "https://wake.example.com/share-target",
+    method: "POST",
+    mode,
+    referrer,
+    headers,
+    async formData() {{ return formData; }},
+  }};
+}}
+
+// a) Cross-site share attempt is blocked without writing to CacheStorage
+const evilFd = new FormData();
+evilFd.append("screenshots", new File([new Uint8Array([1, 2, 3])], "evil.png", {{ type: "image/png" }}));
+const evilResp = await dispatchFetch(makeShareReq(evilFd, {{ secFetchSite: "cross-site" }}));
+assert.equal(evilResp.status, 303);
+assert.equal(evilResp.headers.get("location"), "https://wake.example.com/feedback");
+assert.equal((await listPendingShares()).length, 0);
+
+// b) SVG share is rejected cleanly
+const svgFd = new FormData();
+svgFd.append("screenshots", new File(["<svg/>"], "xss.svg", {{ type: "image/svg+xml" }}));
+const svgResp = await dispatchFetch(makeShareReq(svgFd));
+assert.equal(svgResp.status, 303);
+assert.equal(svgResp.headers.get("location"), "https://wake.example.com/feedback?share_error=no_image");
+assert.equal((await listPendingShares()).length, 0);
+
+// c) Valid multi-screenshot share (5 images -> capped at 4 + truncated_count=1 + text/url preserved)
+const okFd = new FormData();
+okFd.append("title", "Mobile spacing");
+okFd.append("text", "Header clips on phone");
+okFd.append("url", "https://spending.example.com/");
+for (let i = 0; i < 5; i += 1) {{
+  okFd.append("screenshots", new File([new Uint8Array([137, 80, 78, 71, i])], `shot-${{i + 1}}.png`, {{ type: "image/png" }}));
+}}
+const okResp = await dispatchFetch(makeShareReq(okFd));
+assert.equal(okResp.status, 303);
+const loc = new URL(okResp.headers.get("location"));
+assert.equal(loc.pathname, "/feedback");
+const shareId = loc.searchParams.get("share_id");
+assert.ok(shareId && shareId.startsWith("fbshr_"));
+
+const metas = await listPendingShares();
+assert.equal(metas.length, 1);
+assert.equal(metas[0].file_count, 4);
+assert.equal(metas[0].truncated_count, 1);
+
+const loaded = await loadPendingShare(shareId);
+assert.equal(loaded.files.length, 4);
+assert.equal(loaded.files[0].name, "shot-1.png");
+assert.equal(loaded.url, "https://spending.example.com/");
+assert.equal(inferAppKeyFromShared(loaded.url, loaded.text, knownApps), "spending");
+
+await deletePendingShare(shareId);
+assert.equal((await listPendingShares()).length, 0);
+
+// d) CLEAR_USER_CACHES message wipes SHARE_CACHE
+const fd2 = new FormData();
+fd2.append("screenshots", new File([new Uint8Array([1, 2, 3, 4])], "later.png", {{ type: "image/png" }}));
+await dispatchFetch(makeShareReq(fd2));
+assert.equal((await listPendingShares()).length, 1);
+const waitPromises = [];
+for (const fn of listeners.get("message") || []) {{
+  fn({{ data: {{ type: "CLEAR_USER_CACHES" }}, waitUntil(p) {{ waitPromises.push(p); }} }});
+}}
+await Promise.all(waitPromises);
+assert.equal(cacheMap.has(SHARE_CACHE_NAME), false);
+await clearPendingShares();
+console.log("SW_SHARE_TARGET_OK");
+""",
+        encoding="utf-8",
+    )
+    node_res = subprocess.run(
+        ["node", str(harness)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert node_res.returncode == 0, f"Node SW share target harness failed:\n{node_res.stdout}\n{node_res.stderr}"
+    assert "SW_SHARE_TARGET_OK" in node_res.stdout
+
+
