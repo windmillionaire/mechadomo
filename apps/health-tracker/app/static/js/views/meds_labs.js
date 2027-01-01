@@ -140,6 +140,26 @@ export function askAdvisorAboutLab(biomarker, draws) {
   );
 }
 
+function makeInlineArrow() {
+  const wrap = document.createElement("span");
+  wrap.className = "inline-arrow-icon";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.append(tbIcon("arrow-right", 13));
+  return wrap;
+}
+
+/**
+ * Append text segments separated by an optically centered arrow-right icon.
+ * @param {HTMLElement} parent
+ * @param {string[]} parts
+ */
+function appendArrowParts(parent, parts) {
+  parts.forEach((part, idx) => {
+    if (idx > 0) parent.append(makeInlineArrow());
+    parent.append(document.createTextNode(part));
+  });
+}
+
 function fmtShortMonthDay(iso) {
   const s = String(iso || "").slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
@@ -696,8 +716,11 @@ export function renderLabsTable() {
           const chip = document.createElement("div");
           chip.className = "lab-interval-chip";
           const spanBadge = document.createElement("span");
-          spanBadge.className = `pill num${intervalEvents.length ? " pill-accent" : ""}`;
-          spanBadge.textContent = `${fmtShortMonthDay(prev.test_date)} → ${fmtShortMonthDay(d.test_date)}${spanDays != null ? ` (${spanDays}d)` : ""}`;
+          spanBadge.className = `pill num inline-arrow-seq${intervalEvents.length ? " pill-accent" : ""}`;
+          appendArrowParts(spanBadge, [
+            fmtShortMonthDay(prev.test_date),
+            `${fmtShortMonthDay(d.test_date)}${spanDays != null ? ` (${spanDays}d)` : ""}`,
+          ]);
           const desc = document.createElement("span");
           desc.className = intervalEvents.length ? "lab-interval-text" : "muted lab-interval-text";
           desc.textContent = intervalEvents.length
@@ -1101,10 +1124,14 @@ function buildMarBarcode(med, medEvents, anyLogDates) {
   if (inWinSteps.length) {
     const lastStepDate = inWinSteps[inWinSteps.length - 1];
     const stInfo = stepByDate.get(lastStepDate);
-    const stepLabel = stInfo.prevDose
-      ? `${fmtShortMonthDay(lastStepDate)} step (${stInfo.prevDose} → ${stInfo.nextDose})`
-      : `${fmtShortMonthDay(lastStepDate)} step (${stInfo.nextDose})`;
-    headLeft.append(document.createTextNode(` · purple tick marks ${stepLabel}`));
+    headLeft.classList.add("inline-arrow-seq");
+    if (stInfo.prevDose) {
+      headLeft.append(document.createTextNode(` · purple tick marks ${fmtShortMonthDay(lastStepDate)} step (`));
+      appendArrowParts(headLeft, [String(stInfo.prevDose), String(stInfo.nextDose)]);
+      headLeft.append(document.createTextNode(")"));
+    } else {
+      headLeft.append(document.createTextNode(` · purple tick marks ${fmtShortMonthDay(lastStepDate)} step (${stInfo.nextDose})`));
+    }
   }
   const headRight = document.createElement("span");
   headRight.className = "tiny muted num";
@@ -1166,7 +1193,14 @@ function buildMarBarcode(med, medEvents, anyLogDates) {
     left.append(dtStrong, document.createTextNode(detail));
     const right = document.createElement("span");
     if (info.stepInfo) {
-      right.textContent = `Dose step: ${info.stepInfo.prevDose ? `${info.stepInfo.prevDose} → ` : ""}${info.stepInfo.nextDose}${info.stepInfo.reason ? ` (${info.stepInfo.reason})` : ""}`;
+      right.className = "inline-arrow-seq";
+      if (info.stepInfo.prevDose) {
+        right.append(document.createTextNode("Dose step: "));
+        appendArrowParts(right, [String(info.stepInfo.prevDose), String(info.stepInfo.nextDose)]);
+        if (info.stepInfo.reason) right.append(document.createTextNode(` (${info.stepInfo.reason})`));
+      } else {
+        right.textContent = `Dose step: ${info.stepInfo.nextDose}${info.stepInfo.reason ? ` (${info.stepInfo.reason})` : ""}`;
+      }
     } else {
       right.textContent = info.ds;
     }
@@ -1566,11 +1600,14 @@ function buildDoseResponseWorkbench(med, prof) {
     head.className = "row-between";
     const titleWrap = document.createElement("div");
     const h4 = document.createElement("h4");
-    h4.className = "dr-heading";
-    const stepLabel = activeStep.is_start
-      ? `Started ${activeStep.new_dose}`
-      : `${activeStep.prev_dose} → ${activeStep.new_dose}`;
-    h4.textContent = `Before vs. After · ${med.name} ${stepLabel} (${fmtShortMonthDay(activeStep.effective_on)})`;
+    h4.className = "dr-heading inline-arrow-seq";
+    if (activeStep.is_start) {
+      h4.textContent = `Before vs. After · ${med.name} Started ${activeStep.new_dose} (${fmtShortMonthDay(activeStep.effective_on)})`;
+    } else {
+      h4.append(document.createTextNode(`Before vs. After · ${med.name} `));
+      appendArrowParts(h4, [String(activeStep.prev_dose || ""), String(activeStep.new_dose || "")]);
+      h4.append(document.createTextNode(` (${fmtShortMonthDay(activeStep.effective_on)})`));
+    }
     const subMeta = document.createElement("div");
     subMeta.className = "tiny muted num";
     if (win) {
@@ -1610,9 +1647,13 @@ function buildDoseResponseWorkbench(med, prof) {
         chip.className = "tb-chip num";
         chip.setAttribute("aria-pressed", String(st.effective_on === activeStep.effective_on));
         const sp = document.createElement("span");
-        sp.textContent = st.is_start
-          ? `${fmtShortMonthDay(st.effective_on)}: Start ${st.new_dose}`
-          : `${fmtShortMonthDay(st.effective_on)}: ${st.prev_dose} → ${st.new_dose}`;
+        sp.className = "inline-arrow-seq";
+        if (st.is_start) {
+          sp.textContent = `${fmtShortMonthDay(st.effective_on)}: Start ${st.new_dose}`;
+        } else {
+          sp.append(document.createTextNode(`${fmtShortMonthDay(st.effective_on)}: `));
+          appendArrowParts(sp, [String(st.prev_dose || ""), String(st.new_dose || "")]);
+        }
         chip.append(sp);
         chip.addEventListener("click", () => {
           entry.stepDate = st.effective_on;
@@ -1678,9 +1719,13 @@ function buildDoseResponseWorkbench(med, prof) {
       labStrip.append(labLbl);
       for (const lb of activeStep.labs_spanning) {
         const chip = document.createElement("span");
-        chip.className = "pill";
+        chip.className = "pill inline-arrow-seq";
         const sign = lb.delta > 0 ? "+" : "";
-        chip.textContent = `${lb.biomarker}: ${lb.pre_text} (${fmtShortMonthDay(lb.pre_date)}) → ${lb.post_text} (${fmtShortMonthDay(lb.post_date)})${lb.delta != null ? ` · ${sign}${lb.delta}${lb.unit ? ` ${lb.unit}` : ""}` : ""}`;
+        chip.append(document.createTextNode(`${lb.biomarker}: `));
+        appendArrowParts(chip, [
+          `${lb.pre_text} (${fmtShortMonthDay(lb.pre_date)})`,
+          `${lb.post_text} (${fmtShortMonthDay(lb.post_date)})${lb.delta != null ? ` · ${sign}${lb.delta}${lb.unit ? ` ${lb.unit}` : ""}` : ""}`,
+        ]);
         labStrip.append(chip);
       }
       sub.append(labStrip);
@@ -1781,8 +1826,12 @@ function buildDoseResponseWorkbench(med, prof) {
     titleWrap.append(h4, subTxt);
 
     const badge = document.createElement("span");
-    badge.className = "pill pill-accent";
-    badge.textContent = isBed ? "Bedtime Timing → Next-AM Sleep" : "Daytime BP + Symptom Windows";
+    badge.className = "pill pill-accent inline-arrow-seq";
+    if (isBed) {
+      appendArrowParts(badge, ["Bedtime Timing", "Next-AM Sleep"]);
+    } else {
+      badge.textContent = "Daytime BP + Symptom Windows";
+    }
     head.append(titleWrap, badge);
 
     const chartHost = document.createElement("div");
@@ -2391,17 +2440,17 @@ export function renderMedsLabsProfile(prof) {
         const c1 = document.createElement("div");
         c1.className = "effect-cell";
         const k1 = document.createElement("span");
-        k1.className = "effect-k";
-        k1.textContent = `Pre → Post · ${lo.biomarker}`;
+        k1.className = "effect-k inline-arrow-seq";
+        appendArrowParts(k1, ["Pre", `Post · ${lo.biomarker}`]);
         const v1 = document.createElement("span");
-        v1.className = "effect-v num";
+        v1.className = "effect-v num inline-arrow-seq";
         const preTxt = lo.pre_draw
           ? `${lo.pre_draw.value_text}${lo.unit ? ` ${lo.unit}` : ""} (${fmtShortMonthDay(lo.pre_draw.test_date)})`
           : "No pre-start draw";
         const postTxt = lo.post_draw
           ? `${lo.post_draw.value_text}${lo.unit ? ` ${lo.unit}` : ""} (${fmtShortMonthDay(lo.post_draw.test_date)})`
           : "Awaiting follow-up";
-        v1.textContent = `${preTxt} → ${postTxt}`;
+        appendArrowParts(v1, [preTxt, postTxt]);
         const s1 = document.createElement("span");
         s1.className = "effect-sub";
         s1.textContent = `Linked to Lab Results · ${lo.biomarker}`;
@@ -2454,7 +2503,7 @@ export function renderMedsLabsProfile(prof) {
         k1.className = "effect-k";
         k1.textContent = `${linkedTrial.metric_label}${lagTxt}`;
         const v1 = document.createElement("span");
-        v1.className = "effect-v num";
+        v1.className = "effect-v num inline-arrow-seq";
         const bTxt =
           linkedTrial.baseline_avg != null
             ? `${formatTrialMetricVal(linkedTrial.baseline_avg, linkedTrial.metric_unit)} (n=${linkedTrial.baseline_n})`
@@ -2463,7 +2512,7 @@ export function renderMedsLabsProfile(prof) {
           linkedTrial.during_avg != null
             ? `${formatTrialMetricVal(linkedTrial.during_avg, linkedTrial.metric_unit)} (n=${linkedTrial.during_n})`
             : "Gathering data";
-        v1.textContent = `${bTxt} → ${dTxt}`;
+        appendArrowParts(v1, [bTxt, dTxt]);
         const s1 = document.createElement("span");
         s1.className = "effect-sub";
         s1.textContent = `Auto-detected from Today's ${schedLabel} med log`;

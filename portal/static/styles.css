@@ -463,7 +463,7 @@
     .disclosure-trail {
       inline-size: 100%;
       justify-content: flex-start;
-      padding-inline-start: 1.5rem;
+      padding-inline-start: 0;
     }
 
     .disclosure-body {

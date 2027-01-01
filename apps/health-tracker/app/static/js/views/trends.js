@@ -8,6 +8,26 @@ import { formatStatusLabel, formatWeight, inferOutcomeLagDaysClient, isMetric, l
 import { entryAutofillControllers } from "../modals/editors.js";
 import { CORRELATION_EXPERIMENT_PRESETS, LB_PER_KG, LOWER_IS_BETTER_METRICS, appHooks, state } from "../state.js";
 
+function makeInlineArrow() {
+  const wrap = document.createElement("span");
+  wrap.className = "inline-arrow-icon";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.append(tbIcon("arrow-right", 13));
+  return wrap;
+}
+
+/**
+ * Append text segments separated by an optically centered arrow-right icon.
+ * @param {HTMLElement} parent
+ * @param {string[]} parts
+ */
+function appendArrowParts(parent, parts) {
+  parts.forEach((part, idx) => {
+    if (idx > 0) parent.append(makeInlineArrow());
+    parent.append(document.createTextNode(part));
+  });
+}
+
 function fmtShortDate(iso) {
   const s = String(iso || "").slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
@@ -68,7 +88,9 @@ function computePhaseSummary(band, series, prof) {
       const favorable = diff === 0 ? null : sp.good === "higher" ? diff > 0 : diff < 0;
       metrics.push({
         label: sp.label,
-        text: `${preV}${sp.unit} → ${durV}${sp.unit}`,
+        preText: `${preV}${sp.unit}`,
+        durText: `${durV}${sp.unit}`,
+        text: `${preV}${sp.unit} to ${durV}${sp.unit}`,
         deltaText: `${diff > 0 ? "+" : ""}${diff}${sp.unit}`,
         tone: favorable === true ? "pos" : favorable === false ? "neg" : "flat",
         nText: `n=${pre.n} vs ${dur.n}`,
@@ -241,12 +263,15 @@ export function renderFlowsheetBandStrip(dash) {
     const subEl = document.createElement("span");
     subEl.className = "flowsheet-band-sub num";
     const segs = sp.segments || [];
-    const doseTrail =
-      sp.kind === "med" && segs.length > 1
-        ? segs.map((s) => s.dose).filter(Boolean).join(" → ")
-        : sp.dose || (sp.kind === "habit" ? "Proven habit" : "Active trial");
     const originPrefix = sp.started_before_window ? `Since ${fmtShortDate(sp.started_on)}` : `Started ${fmtShortDate(sp.started_on)}`;
-    subEl.textContent = doseTrail ? `${originPrefix} · ${doseTrail}` : originPrefix;
+    if (sp.kind === "med" && segs.length > 1) {
+      const doses = segs.map((s) => s.dose).filter(Boolean);
+      subEl.append(document.createTextNode(doses.length ? `${originPrefix} · ` : originPrefix));
+      appendArrowParts(subEl, doses);
+    } else {
+      const doseTrail = sp.dose || (sp.kind === "habit" ? "Proven habit" : "Active trial");
+      subEl.textContent = doseTrail ? `${originPrefix} · ${doseTrail}` : originPrefix;
+    }
     metaBtn.append(nameEl, subEl);
 
     const track = document.createElement("div");
@@ -319,7 +344,12 @@ export function renderFlowsheetBandStrip(dash) {
           const item = document.createElement("span");
           item.className = "flowsheet-phase-item";
           const lbl = document.createElement("span");
-          lbl.textContent = `${m.label} ${m.text} `;
+          lbl.className = "inline-arrow-seq";
+          if (m.preText && m.durText) {
+            lbl.append(document.createTextNode(`${m.label} ${m.preText}`), makeInlineArrow(), document.createTextNode(`${m.durText} `));
+          } else {
+            lbl.textContent = `${m.label} ${m.text} `;
+          }
           const delta = document.createElement("span");
           delta.className = `tb-delta tb-delta-${m.tone} num`;
           delta.textContent = m.deltaText;
@@ -526,7 +556,8 @@ export function renderTrendsTab(dash) {
       const top = document.createElement("div");
       top.className = "row-between";
       const title = document.createElement("strong");
-      title.textContent = `${c.factor} → ${c.outcome_label}`;
+      title.className = "corr-title";
+      appendArrowParts(title, [String(c.factor || ""), String(c.outcome_label || "")]);
       const pill = document.createElement("span");
       pill.className = `pill num ${c.favorable ? "pill-ok" : "pill-warn"}`;
       const unitSep = String(c.unit || "").startsWith("/") ? "" : " ";

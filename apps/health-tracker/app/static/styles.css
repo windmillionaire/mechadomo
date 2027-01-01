@@ -4149,6 +4149,28 @@
     text-overflow: ellipsis;
   }
 
+  .corr-title,
+  .inline-arrow-seq {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.28rem;
+  }
+
+  .inline-arrow-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    flex-shrink: 0;
+    line-height: 1;
+  }
+
+  .flowsheet-band-sub .inline-arrow-icon {
+    vertical-align: -0.15em;
+    margin-inline: 0.18rem;
+  }
+
   .flowsheet-band-track {
     position: relative;
     block-size: 24px;
