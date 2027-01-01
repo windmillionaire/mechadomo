@@ -2764,17 +2764,21 @@ def register_settings_routes(
         if is_admin:
             admin_block = await asyncio.to_thread(_build_admin_section, user, request)
 
+        app_block: dict[str, Any] = {
+            "key": app_key,
+            "name": app_name,
+            "schema": schema_list,
+            "values": app_values,
+            "ai_notes": ai_notes_block,
+            "deep_links": resolved_links,
+        }
+        if is_admin and admin_block is not None:
+            app_block["custom_hooks"] = list(admin_block.get("custom_hooks") or [])
+
         payload: dict[str, Any] = {
             "suite_prefs": suite_prefs,
             "show_finance_defaults": show_finance,
-            "app": {
-                "key": app_key,
-                "name": app_name,
-                "schema": schema_list,
-                "values": app_values,
-                "ai_notes": ai_notes_block,
-                "deep_links": resolved_links,
-            },
+            "app": app_block,
             "push": push_block,
             "shares": shares_block,
             "bridges": bridges_block,

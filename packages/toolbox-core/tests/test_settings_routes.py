@@ -178,6 +178,7 @@ def test_settings_routes_admin_vs_member_security_and_crud(tmp_path: Path) -> No
     assert m_data["app"]["values"]["llc_label"] == "LLC"
     assert m_data["app"]["values"]["opaque_threshold_usd"] == 250
     assert m_data["app"]["ai_notes"]["supported"] is True
+    assert "custom_hooks" not in m_data["app"]
     assert m_data["push"] == {"supported": False}
 
     # 3. Member forbidden from admin prompt and CSV usage export
@@ -198,7 +199,9 @@ def test_settings_routes_admin_vs_member_security_and_crud(tmp_path: Path) -> No
     assert a_data["admin"]["wake_feedback_url"] == "https://wake.example.com/feedback"
     assert a_data["admin"]["custom_prompt"]["exists"] is False
     assert a_data["admin"]["custom_prompt"]["editable"] is True
+    assert any(h["filename"] == "custom_bank_parser.py" for h in a_data["app"]["custom_hooks"])
     assert any(h["filename"] == "custom_bank_parser.py" for h in a_data["admin"]["custom_hooks"])
+    assert a_data["app"]["custom_hooks"] == a_data["admin"]["custom_hooks"]
     assert a_data["usage"]["app"]["total_tokens"] == 45000
     assert len(a_data["usage"]["app"]["by_user"]) == 2
 

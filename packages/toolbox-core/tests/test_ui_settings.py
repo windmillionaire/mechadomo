@@ -922,6 +922,7 @@ const mockSettingsPayload = {{
     deep_links: [
       {{ label: "Rules & Categories", description: "Manage categories and rules", tab: "rules" }},
     ],
+    custom_hooks: [{{ filename: "custom_bank_parser.py", status: "ok", error: "" }}],
   }},
   push: {{
     supported: true,
@@ -972,7 +973,7 @@ const mockSettingsPayload = {{
     wake_admin_url: "https://wake.example.test/admin",
     wake_feedback_url: "https://wake.example.test/feedback",
     custom_prompt: {{ exists: true, content: "Be concise.", editable: true }},
-    custom_hooks: [{{ filename: "custom_bank.py", status: "ok", error: "" }}],
+    custom_hooks: [{{ filename: "custom_bank_parser.py", status: "ok", error: "" }}],
     cli_hints: [{{ label: "Test hooks", command: "./setup.sh customize test-hooks spending" }}],
   }},
 }};
@@ -1042,6 +1043,23 @@ globalThis.document.dispatchEvent(new CustomEvent("tb-settings", {{ bubbles: tru
 await new Promise((r) => setTimeout(r, 25));
 assert.equal(ctrl.dialog.open, true);
 assert.equal(ctrl.element.querySelector("#tb-settings-tab-admin").hidden, false);
+
+// 2b. Custom Hooks renders inside This App (#tb-settings-panel-app), NOT inside Admin (#tb-settings-panel-admin)
+const appPanel = ctrl.element.querySelector("#tb-settings-panel-app");
+const adminPanel = ctrl.element.querySelector("#tb-settings-panel-admin");
+assert.ok(appPanel, "Expected #tb-settings-panel-app");
+assert.ok(adminPanel, "Expected #tb-settings-panel-admin");
+assert.ok(
+  appPanel.findAll((n) => n.tagName === "H3" && n.textContent === "Custom Hooks").length === 1,
+  "Expected Custom Hooks heading inside #tb-settings-panel-app",
+);
+assert.equal(appPanel.querySelector(".tb-settings-hook-name")?.textContent, "custom_bank_parser.py");
+assert.equal(
+  adminPanel.findAll((n) => n.tagName === "H3" && n.textContent === "Custom Hooks").length,
+  0,
+  "Custom Hooks must NOT render inside #tb-settings-panel-admin",
+);
+assert.equal(adminPanel.querySelector(".tb-settings-hook-name"), null);
 
 // 3. Every form & text/number/time/month/textarea input has mandatory autofill-suppression attrs
 const forms = ctrl.element.findAll((n) => n.tagName === "FORM");
@@ -1191,20 +1209,52 @@ assert.ok(promptPut);
 assert.equal(promptPut.body.content, "Always show monthly totals.");
 assert.equal(savedEvents.at(-1)?.scope, "prompt");
 
-// 11. Non-admin hides Admin tab cleanly and hides finance defaults when show_finance_defaults is false
+// 11. Legacy/fallback payload (admin.custom_hooks only, app.custom_hooks omitted) & hooks-only empty-state guard
+const savedAppPayload = mockSettingsPayload.app;
+const savedPushPayload = mockSettingsPayload.push;
+mockSettingsPayload.app = {{
+  key: "spending",
+  name: "Spending Tracker",
+  schema: [],
+  values: {{}},
+  ai_notes: {{ supported: false }},
+  deep_links: [],
+}};
+mockSettingsPayload.push = {{ supported: false }};
+await ctrl.refresh();
+assert.ok(
+  appPanel.findAll((n) => n.tagName === "H3" && n.textContent === "Custom Hooks").length === 1,
+  "Custom Hooks should fall back to admin.custom_hooks inside #tb-settings-panel-app",
+);
+assert.equal(
+  appPanel.querySelector(".empty-state"),
+  null,
+  "This App must not render empty-state when custom hooks are present",
+);
+assert.equal(
+  adminPanel.findAll((n) => n.tagName === "H3" && n.textContent === "Custom Hooks").length,
+  0,
+  "Legacy admin.custom_hooks must still NOT render inside #tb-settings-panel-admin",
+);
+mockSettingsPayload.app = savedAppPayload;
+mockSettingsPayload.push = savedPushPayload;
+
+// 12. Non-admin hides Admin tab cleanly, omits Custom Hooks, and hides finance defaults when show_finance_defaults is false
 mockSettingsPayload.admin = null;
+delete mockSettingsPayload.app.custom_hooks;
 mockSettingsPayload.show_finance_defaults = false;
 await ctrl.refresh();
 assert.equal(ctrl.element.querySelector("#tb-settings-tab-admin").hidden, true);
+assert.equal(appPanel.findAll((n) => n.tagName === "H3" && n.textContent === "Custom Hooks").length, 0);
 assert.equal(ctrl.element.querySelector('[data-tb-finance-defaults="true"]'), null);
 
-// 12. Calling openSettingsModal({{ tab: "suite" }}) reuses existing modal without duplicates
+// 13. Calling openSettingsModal({{ tab: "suite" }}) reuses existing modal without duplicates
 openSettingsModal({{ tab: "suite" }});
 assert.equal(docBody.querySelectorAll("tb-settings-modal").length, 1);
 
 ctrl.destroy();
 
-// 13. Declarative <tb-settings-modal id="settings-modal"> already present in HTML is reused
+// 14. Declarative <tb-settings-modal id="settings-modal"> already present in HTML is reused
 docBody.replaceChildren();
 const preExisting = globalThis.document.createElement("tb-settings-modal");
 preExisting.id = "settings-modal";
@@ -1214,7 +1264,7 @@ assert.equal(ctrl2.element, preExisting);
 assert.equal(docBody.querySelectorAll("tb-settings-modal").length, 1);
 ctrl2.destroy();
 
-// 14. push.js syncPushSubscriptionOnLoad & disablePushOnThisDevice
+// 15. push.js syncPushSubscriptionOnLoad & disablePushOnThisDevice
 let unsubCount = 0;
 let deletedUrl = "";
 Object.defineProperty(globalThis, "navigator", {{

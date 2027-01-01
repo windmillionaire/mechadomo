@@ -605,6 +605,7 @@ export class TbSettingsModalElement extends BaseElement {
 
     for (const def of tabDefs) {
       const panel = document.createElement("section");
+      panel.id = `tb-settings-panel-${def.id}`;
       panel.className = "tb-settings-panel tb-panel-swap";
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-labelledby", `tb-settings-tab-${def.id}`);
@@ -891,7 +892,8 @@ export class TbSettingsModalElement extends BaseElement {
   }
 
   /**
-   * Render Tab 1: `This App` (declarative app schema, Per-App AI Notes, Push Reminders, Deep Links).
+   * Render Tab 1: `This App` (declarative app schema, Per-App AI Notes, Push Reminders,
+   * Public Shares, Deep Links, Custom Hooks).
    * @param {Record<string, any>} data
    * @returns {void}
    */
@@ -905,10 +907,16 @@ export class TbSettingsModalElement extends BaseElement {
     this._appSubmitHandler = null;
 
     const appData = (data.app && typeof data.app === "object" && data.app) || {};
+    const adminData = (data.admin && typeof data.admin === "object" && data.admin) || {};
     const schema = Array.isArray(appData.schema) ? appData.schema : [];
     const values = (appData.values && typeof appData.values === "object" && appData.values) || {};
     const aiNotes = (appData.ai_notes && typeof appData.ai_notes === "object" && appData.ai_notes) || {};
     const deepLinks = Array.isArray(appData.deep_links) ? appData.deep_links : [];
+    const customHooks = Array.isArray(appData.custom_hooks)
+      ? appData.custom_hooks
+      : Array.isArray(adminData.custom_hooks)
+        ? adminData.custom_hooks
+        : [];
     const pushData = (data.push && typeof data.push === "object" && data.push) || {};
     const shareData = (data.shares && typeof data.shares === "object" && data.shares) || {};
 
@@ -917,6 +925,7 @@ export class TbSettingsModalElement extends BaseElement {
     const hasPush = Boolean(pushData.supported);
     const hasShares = Boolean(shareData.supported);
     const hasDeepLinks = deepLinks.length > 0;
+    const hasCustomHooks = customHooks.length > 0;
     this._hasAppSaveable = hasSchema || hasAiNotes;
 
     const frag = document.createDocumentFragment();
@@ -1251,7 +1260,51 @@ export class TbSettingsModalElement extends BaseElement {
       frag.append(dlSec);
     }
 
-    if (!hasSchema && !hasAiNotes && !hasPush && !hasShares && !hasDeepLinks) {
+    if (hasCustomHooks) {
+      const hooksSec = document.createElement("section");
+      hooksSec.className = "tb-settings-section";
+      hooksSec.dataset.tbCustomHooks = "true";
+      const h = document.createElement("h3");
+      h.className = "tb-settings-heading";
+      h.textContent = "Custom Hooks";
+      hooksSec.append(h);
+
+      for (const hook of customHooks) {
+        if (!hook || typeof hook !== "object") continue;
+        const row = document.createElement("div");
+        row.className = "tb-settings-row";
+
+        const copy = document.createElement("div");
+        copy.className = "tb-settings-row-copy";
+        const code = document.createElement("code");
+        code.className = "tb-settings-hook-name";
+        code.textContent = String(hook.filename || "hook");
+        copy.append(code);
+        if (hook.error) {
+          const errEl = document.createElement("span");
+          errEl.className = "tb-settings-help tb-text-danger tiny";
+          errEl.textContent = String(hook.error);
+          copy.append(errEl);
+        }
+
+        const st = String(hook.status || "ok").toLowerCase();
+        const pill = document.createElement("span");
+        pill.className =
+          st === "ok" || st === "loaded"
+            ? "pill pill-ok"
+            : st === "error" || st === "failed"
+              ? "pill pill-danger"
+              : "pill";
+        pill.textContent = st;
+
+        row.append(copy, pill);
+        hooksSec.append(row);
+      }
+
+      frag.append(hooksSec);
+    }
+
+    if (!hasSchema && !hasAiNotes && !hasPush && !hasShares && !hasDeepLinks && !hasCustomHooks) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const p = document.createElement("p");
@@ -2145,7 +2198,7 @@ export class TbSettingsModalElement extends BaseElement {
 
   /**
    * Render Tab 4: `Admin` (Monthly per-user usage table + CSV export, `data/custom_prompt.md` editor,
-   * `data/custom_*` hook status/errors, Wake Hub `/admin` & `/feedback` links or CLI hints).
+   * Wake Hub `/admin` & `/feedback` links or CLI hints).
    * @param {Record<string, any>} data
    * @returns {void}
    */
@@ -2159,7 +2212,6 @@ export class TbSettingsModalElement extends BaseElement {
     const customPrompt =
       (admin.custom_prompt && typeof admin.custom_prompt === "object" && admin.custom_prompt) ||
       null;
-    const customHooks = Array.isArray(admin.custom_hooks) ? admin.custom_hooks : [];
     const cliHints = Array.isArray(admin.cli_hints) ? admin.cli_hints : [];
 
     this._hasAdminPromptEditable = Boolean(customPrompt && customPrompt.editable !== false);
@@ -2381,51 +2433,7 @@ export class TbSettingsModalElement extends BaseElement {
       frag.append(promptSec);
     }
 
-    // 3. Custom Hooks Status & Errors
-    if (customHooks.length > 0) {
-      const hooksSec = document.createElement("section");
-      hooksSec.className = "tb-settings-section";
-      const h = document.createElement("h3");
-      h.className = "tb-settings-heading";
-      h.textContent = "Custom Hooks";
-      hooksSec.append(h);
-
-      for (const hook of customHooks) {
-        if (!hook || typeof hook !== "object") continue;
-        const row = document.createElement("div");
-        row.className = "tb-settings-row";
-
-        const copy = document.createElement("div");
-        copy.className = "tb-settings-row-copy";
-        const code = document.createElement("code");
-        code.className = "tb-settings-hook-name";
-        code.textContent = String(hook.filename || "hook");
-        copy.append(code);
-        if (hook.error) {
-          const errEl = document.createElement("span");
-          errEl.className = "tb-settings-help tb-text-danger tiny";
-          errEl.textContent = String(hook.error);
-          copy.append(errEl);
-        }
-
-        const st = String(hook.status || "ok").toLowerCase();
-        const pill = document.createElement("span");
-        pill.className =
-          st === "ok" || st === "loaded"
-            ? "pill pill-ok"
-            : st === "error" || st === "failed"
-              ? "pill pill-danger"
-              : "pill";
-        pill.textContent = st;
-
-        row.append(copy, pill);
-        hooksSec.append(row);
-      }
-
-      frag.append(hooksSec);
-    }
-
-    // 4. Wake Hub Links & CLI Hints
+    // 3. Wake Hub Links & CLI Hints
     const wakeAdminUrl = safeHttpUrl(admin.wake_admin_url || "");
     const wakeFeedbackUrl = safeHttpUrl(admin.wake_feedback_url || "");
     if (wakeAdminUrl || wakeFeedbackUrl || cliHints.length > 0) {
