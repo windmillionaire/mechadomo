@@ -102,6 +102,17 @@ export function renderTimeline() {
   if (clearBtn) {
     clearBtn.hidden = !(searchQ || state.timelineStart || state.timelineEnd);
   }
+  const hasDateFilter = Boolean(state.timelineStart || state.timelineEnd);
+  const controlsEl = $("timeline-controls");
+  const datesToggle = $("timeline-dates-toggle");
+  const datesVisible = Boolean(state.timelineDatesOpen || hasDateFilter);
+  if (controlsEl) {
+    controlsEl.dataset.datesOpen = String(datesVisible);
+  }
+  if (datesToggle) {
+    datesToggle.setAttribute("aria-expanded", String(datesVisible));
+    datesToggle.dataset.active = String(hasDateFilter);
+  }
 
   const combined = [];
   for (const e of state.entries) {

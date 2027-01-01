@@ -1,4 +1,5 @@
 import {
+  closeDialog,
   confirmDialog,
   preserveViewportState,
   scrollIntoViewSafe,
@@ -20,6 +21,7 @@ import {
   clearSavedTestDraft,
   compactPracticeTestLabel,
   ERROR_LOG_PATH,
+  getActivePracticeTestSlug,
   isImageFilename,
   state,
   STUDY_SHEET_PATH,
@@ -171,6 +173,253 @@ export function syncUploadPreviewActions() {
       els.artifactDownloadBtn.setAttribute("download", rec?.original_name || fname);
     }
   }
+  syncArtifactMobileHeader();
+}
+
+function getActiveToolDisplayTitle() {
+  const p = state.activePreviewPath || "";
+  if (!p) return "Study Tools";
+  if (p === ERROR_LOG_PATH) return "Error Log";
+  if (p === STUDY_SHEET_PATH) return "Pinned Study Sheet";
+  if (p.startsWith("uploads/")) return p.slice("uploads/".length);
+  const art = state.artifacts.find((a) => a.path === p);
+  return art?.title || "Study Tool";
+}
+
+export function syncArtifactMobileHeader() {
+  const p = state.activePreviewPath || "";
+  const pinnedCount = getPinnedTurns().length;
+  const totalMistakes = Number(state.mistakesSummary?.total || 0);
+  const toolCount = state.artifacts.length
+    + (totalMistakes > 0 || p === ERROR_LOG_PATH ? 1 : 0)
+    + (pinnedCount > 0 || p === STUDY_SHEET_PATH ? 1 : 0)
+    + (p.startsWith("uploads/") ? 1 : 0);
+
+  if (els.artifactSwitcherLabel) {
+    els.artifactSwitcherLabel.textContent = getActiveToolDisplayTitle();
+  }
+  if (els.artifactSwitcherBtn) {
+    els.artifactSwitcherBtn.disabled = toolCount === 0;
+  }
+
+  const isUpload = p.startsWith("uploads/");
+  const isErrorLog = p === ERROR_LOG_PATH;
+  const isStudySheet = p === STUDY_SHEET_PATH;
+  const testSlug = getActivePracticeTestSlug();
+  const activeTestArt = testSlug ? state.artifacts.find((a) => a.slug === testSlug) : null;
+  const isGradedTest = activeTestArt?.test_meta?.status === "graded";
+  const isGenericHtmlArtifact = p.startsWith("artifacts/") && p.toLowerCase().endsWith(".html") && !testSlug;
+
+  if (els.artifactMoreAttach) {
+    els.artifactMoreAttach.hidden = !isUpload;
+    if (isUpload) {
+      const fname = p.slice("uploads/".length);
+      const attached = state.pendingAttachments.includes(fname);
+      const sp = els.artifactMoreAttach.querySelector("span");
+      if (sp) sp.textContent = attached ? "Attached to Chat" : "Attach to Chat";
+    }
+  }
+  if (els.artifactMoreDownload) {
+    els.artifactMoreDownload.hidden = !isUpload;
+    if (isUpload && els.artifactDownloadBtn) {
+      els.artifactMoreDownload.href = els.artifactDownloadBtn.href || "#";
+      const dlAttr = els.artifactDownloadBtn.getAttribute("download");
+      if (dlAttr) els.artifactMoreDownload.setAttribute("download", dlAttr);
+    }
+  }
+  if (els.artifactMorePrint) {
+    els.artifactMorePrint.hidden = !(isStudySheet || isGenericHtmlArtifact);
+  }
+  if (els.artifactMorePrintWorksheet) {
+    els.artifactMorePrintWorksheet.hidden = !testSlug;
+  }
+  if (els.artifactMorePrintKey) {
+    els.artifactMorePrintKey.hidden = !testSlug;
+  }
+  if (els.artifactMorePrintGraded) {
+    els.artifactMorePrintGraded.hidden = !(testSlug && isGradedTest);
+  }
+  if (els.artifactMoreExportPinned) {
+    els.artifactMoreExportPinned.hidden = !(isStudySheet && pinnedCount > 0);
+  }
+  if (els.artifactMoreReload) {
+    els.artifactMoreReload.hidden = !p || isStudySheet;
+  }
+
+  const hasAnyAction = Boolean(
+    isUpload || isErrorLog || isStudySheet || testSlug || isGenericHtmlArtifact || (p && !isStudySheet),
+  );
+  if (els.artifactMoreBtn) {
+    els.artifactMoreBtn.hidden = !hasAnyAction;
+    if (!hasAnyAction) closePopover(els.artifactMorePopover);
+  }
+}
+
+export function renderArtifactPickerDialog() {
+  const body = els.artifactPickerBody;
+  if (!body) return;
+  body.replaceChildren();
+
+  const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
+  const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
+  const pinnedCount = getPinnedTurns().length;
+  const totalMistakes = Number(state.mistakesSummary?.total || 0);
+  const openMistakes = Number(state.mistakesSummary?.open_count || 0);
+  const showErrorLog = totalMistakes > 0 || state.activePreviewPath === ERROR_LOG_PATH;
+  const showStudySheet = pinnedCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
+  const hasActiveUpload = Boolean(state.activePreviewPath && state.activePreviewPath.startsWith("uploads/"));
+  const totalCount = state.artifacts.length
+    + (showErrorLog ? 1 : 0)
+    + (showStudySheet ? 1 : 0)
+    + (hasActiveUpload ? 1 : 0);
+
+  if (els.artifactPickerTitle) {
+    els.artifactPickerTitle.textContent = totalCount > 0
+      ? `Switch Study Tool (${totalCount})`
+      : "Switch Study Tool";
+  }
+
+  const makeGroup = (heading) => {
+    const sec = document.createElement("section");
+    sec.className = "artifact-picker-group";
+    const lbl = document.createElement("h3");
+    lbl.className = "artifact-picker-group-label";
+    lbl.textContent = heading;
+    const list = document.createElement("div");
+    list.className = "artifact-picker-list";
+    sec.append(lbl, list);
+    return { sec, list };
+  };
+
+  const makeRow = ({ title, subtitle = "", badgeText = "", badgeCls = "", active = false, onSelect }) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "artifact-picker-row" + (active ? " active" : "");
+    btn.setAttribute("aria-current", active ? "true" : "false");
+    const copy = document.createElement("span");
+    copy.className = "artifact-picker-row-copy";
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    copy.append(strong);
+    if (subtitle) {
+      const sub = document.createElement("span");
+      sub.className = "artifact-picker-row-sub";
+      sub.textContent = subtitle;
+      copy.append(sub);
+    }
+    btn.append(copy);
+
+    const trailing = document.createElement("span");
+    trailing.className = "artifact-picker-row-trailing";
+    if (badgeText) {
+      const pill = document.createElement("span");
+      pill.className = badgeCls || "tb-badge";
+      pill.textContent = badgeText;
+      trailing.append(pill);
+    }
+    if (active) {
+      trailing.append(tbIcon("check", "sm"));
+    }
+    if (trailing.childNodes.length > 0) {
+      btn.append(trailing);
+    }
+    btn.addEventListener("click", async () => {
+      closeDialog(els.artifactPickerDialog);
+      await onSelect();
+    });
+    return btn;
+  };
+
+  if (showErrorLog || showStudySheet) {
+    const { sec, list } = makeGroup("Review Tools");
+    if (showErrorLog) {
+      list.append(makeRow({
+        title: "Error Log",
+        subtitle: "Mistakes across graded tests",
+        badgeText: openMistakes > 0 ? `${openMistakes} open` : "All cleared",
+        badgeCls: openMistakes > 0 ? "tb-badge tb-badge-warm num" : "tb-badge tb-badge-ok",
+        active: state.activePreviewPath === ERROR_LOG_PATH,
+        onSelect: () => openPreview(ERROR_LOG_PATH, "Error Log"),
+      }));
+    }
+    if (showStudySheet) {
+      list.append(makeRow({
+        title: "Pinned Cornell Study Sheet",
+        subtitle: "Cue-and-cover active recall",
+        badgeText: `${pinnedCount} pinned`,
+        badgeCls: "tb-badge tb-badge-warm num",
+        active: state.activePreviewPath === STUDY_SHEET_PATH,
+        onSelect: () => openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet"),
+      }));
+    }
+    body.append(sec);
+  }
+
+  if (practiceTests.length > 0) {
+    const { sec, list } = makeGroup("Practice Tests");
+    for (const art of practiceTests) {
+      const tm = art.test_meta || {};
+      const parts = [];
+      if (tm.question_count) parts.push(`${tm.question_count} questions`);
+      if (tm.status === "graded" && tm.missed_count !== null && tm.missed_count !== undefined) {
+        parts.push(`${tm.missed_count} missed`);
+      } else if (tm.estimated_minutes) {
+        parts.push(`~${tm.estimated_minutes} min`);
+      }
+      let badgeText = "Ready";
+      let badgeCls = "test-status-pill ready";
+      if (tm.status === "graded" && tm.percent !== null && tm.percent !== undefined) {
+        badgeText = `${tm.percent}%`;
+        badgeCls = `test-status-pill ${tm.percent >= 80 ? "correct" : tm.percent >= 60 ? "partial" : "incorrect"}`;
+      } else if (tm.status === "grading") {
+        badgeText = "Grading…";
+      } else if (tm.status === "grading_failed") {
+        badgeText = "Retry";
+        badgeCls = "test-status-pill partial";
+      }
+      list.append(makeRow({
+        title: art.title || compactPracticeTestLabel(art, { forTab: false }),
+        subtitle: parts.join(" · "),
+        badgeText,
+        badgeCls,
+        active: state.activePreviewPath === art.path,
+        onSelect: () => openPreview(art.path, art.title, art.updated_at),
+      }));
+    }
+    body.append(sec);
+  }
+
+  if (otherArtifacts.length > 0) {
+    const { sec, list } = makeGroup("Study Tools");
+    for (const art of otherArtifacts) {
+      list.append(makeRow({
+        title: art.title,
+        subtitle: art.summary || art.kind || "",
+        active: state.activePreviewPath === art.path,
+        onSelect: () => openPreview(art.path, art.title, art.updated_at),
+      }));
+    }
+    body.append(sec);
+  }
+
+  if (hasActiveUpload) {
+    const fname = state.activePreviewPath.slice("uploads/".length);
+    const { sec, list } = makeGroup("Uploaded File");
+    list.append(makeRow({
+      title: fname,
+      subtitle: "Current file preview",
+      active: true,
+      onSelect: () => openPreview(state.activePreviewPath, fname),
+    }));
+    body.append(sec);
+  }
+
+  if (body.childNodes.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No study tools created for this topic yet.";
+    body.append(empty);
+  }
 }
 
 export function isNativeToolPath(relPath) {
@@ -212,6 +461,7 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
     if (!ok) return false;
   }
   closePopover(els.practicePrintPopover);
+  closePopover(els.artifactMorePopover);
   state.activePreviewPath = relPath;
   state.activeTestDraft = null;
 
@@ -430,6 +680,9 @@ export function renderTestMasteryStrip(practiceTests) {
     svg.append(line);
   }
 
+  const isTouchOrMobile = Boolean(
+    window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth <= 960,
+  );
   for (const pt of pts) {
     const color = pt.score >= 80 ? "var(--ok)" : pt.score >= 60 ? "var(--warm)" : "var(--danger)";
     const circle = document.createElementNS(svgNS, "circle");
@@ -440,26 +693,28 @@ export function renderTestMasteryStrip(practiceTests) {
     circle.setAttribute("stroke", "var(--surface)");
     circle.setAttribute("stroke-width", "1.4");
     circle.setAttribute("class", "mastery-spark-dot");
-    circle.setAttribute("tabindex", "0");
-    circle.setAttribute("role", "button");
-    circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
     const titleEl = document.createElementNS(svgNS, "title");
     titleEl.textContent = `${pt.art.title}: ${pt.score}%`;
     circle.append(titleEl);
-    const openThis = async () => {
-      const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
-      if (opened) {
-        setDrawerOpen(false);
-        setMobileView("artifact");
-      }
-    };
-    circle.addEventListener("click", openThis);
-    circle.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openThis();
-      }
-    });
+    if (!isTouchOrMobile) {
+      circle.setAttribute("tabindex", "0");
+      circle.setAttribute("role", "button");
+      circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
+      const openThis = async () => {
+        const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
+        if (opened) {
+          setDrawerOpen(false);
+          setMobileView("artifact");
+        }
+      };
+      circle.addEventListener("click", openThis);
+      circle.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openThis();
+        }
+      });
+    }
     svg.append(circle);
   }
   container.append(svg);
@@ -692,7 +947,7 @@ export function renderArtifacts() {
       sheetTab.className = "artifact-tab" + (state.activePreviewPath === STUDY_SHEET_PATH ? " active" : "");
       sheetTab.dataset.artifactPath = STUDY_SHEET_PATH;
       const sheetText = document.createElement("span");
-      sheetText.textContent = "Pinned Sheet";
+      sheetText.textContent = "Pinned";
       const sheetCount = document.createElement("span");
       sheetCount.className = "tb-badge tb-badge-warm num artifact-tab-badge";
       sheetCount.textContent = String(pinnedCount);
@@ -795,5 +1050,9 @@ export function renderArtifacts() {
   } else if (state.activePreviewPath === ERROR_LOG_PATH && state.mistakesNeedsRefresh) {
     state.mistakesNeedsRefresh = false;
     void loadTopicMistakes(state.activeTopicId, { force: true });
+  }
+  syncArtifactMobileHeader();
+  if (els.artifactPickerDialog?.open) {
+    renderArtifactPickerDialog();
   }
 }

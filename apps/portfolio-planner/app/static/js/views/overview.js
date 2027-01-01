@@ -318,6 +318,11 @@ export function renderOverviewTab() {
     }
   });
   renderDonutChart($("overview-donut"), ov.leaf_allocations, ov.allocation_base_usd || ov.total_value_usd);
+  const donutCount = $("overview-donut-count");
+  if (donutCount) {
+    const nLeaves = (ov.leaf_allocations || []).length;
+    donutCount.textContent = nLeaves ? `${nLeaves} ${nLeaves === 1 ? "sleeve" : "sleeves"}` : "";
+  }
   renderTaxBucketSection(ov);
   renderTaxOpportunitiesCard(ov);
   renderFixedIncomeCard(ov);
@@ -524,7 +529,7 @@ function renderPortfolioXRayFees(ov) {
     tbody,
   );
   wrap.append(
-    el("div", { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Fund expense ratios and annual fee drag" }, table),
+    el("div", { className: "tb-table-wrapper stackable compact-table xray-fees-table", tabIndex: 0, role: "region", "aria-label": "Fund expense ratios and annual fee drag" }, table),
   );
   _xraySortControllers.push(wireSortableTable(table));
 }
@@ -633,18 +638,78 @@ function renderPortfolioXRayStocks(ov) {
       el(
         "tr",
         {},
-        makeSortHeader("Underlying Stock", { key: "ticker", type: "text" }),
+        makeSortHeader("Stock", { key: "ticker", type: "text" }),
         el("th", { scope: "col", textContent: "Effective Mix" }),
         makeSortHeader("Direct", { key: "direct", type: "number", numeric: true, defaultDir: "descending" }),
-        makeSortHeader("Indirect ETFs", { key: "indirect", type: "number", numeric: true, defaultDir: "descending" }),
+        makeSortHeader("Indirect", { key: "indirect", type: "number", numeric: true, defaultDir: "descending" }),
         makeSortHeader("Effective Total", { key: "effective", type: "number", numeric: true, defaultDir: "descending", initialSort: "descending" }),
         el("th", { scope: "col", textContent: "Sources" }),
       ),
     ),
     tbody,
   );
+  const mobileCards = el(
+    "div",
+    { className: "xray-stocks-mobile" },
+    stocks.map((s) => {
+      const dirW = Math.min(100, (Number(s.direct_pct || 0) / maxEff) * 100);
+      const indW = Math.min(100 - dirW, (Number(s.indirect_pct || 0) / maxEff) * 100);
+      const capPill = s.exceeds_single_stock_cap
+        ? el("span", { className: "pill pill-warm num", textContent: `> ${maxSingleCap.toFixed(1)}% cap` })
+        : s.approaching_single_stock_cap
+          ? el("span", { className: "pill pill-warm", textContent: "Near cap" })
+          : null;
+      const breakdownParts = [];
+      if (Number(s.direct_usd) > 0) breakdownParts.push(`Direct ${fmtUsd(s.direct_usd)}`);
+      if (Number(s.indirect_usd) > 0) {
+        breakdownParts.push(
+          Number(s.direct_usd) > 0 ? `Indirect ${fmtUsd(s.indirect_usd)}` : `Indirect ${fmtUsd(s.indirect_usd)} (ETF overlap)`,
+        );
+      }
+      return el(
+        "div",
+        { className: "xray-stock-card" },
+        el(
+          "div",
+          { className: "xray-stock-card-head" },
+          el(
+            "div",
+            { className: "row-inline", style: { minWidth: "0" } },
+            el("strong", { textContent: s.ticker }),
+            capPill || (s.name && s.name !== s.ticker ? el("span", { className: "muted xray-stock-name", textContent: s.name }) : null),
+          ),
+          el(
+            "div",
+            { className: "num", style: { flexShrink: 0 } },
+            el("strong", { textContent: `${fmtPct(s.effective_pct)} ` }),
+            el("span", { className: "muted", textContent: `(${fmtUsd(s.effective_usd)})` }),
+          ),
+        ),
+        el(
+          "div",
+          {
+            className: "tb-stacked-bar xray-mix-bar-full",
+            title: `Direct ${fmtPct(s.direct_pct)} + Indirect ${fmtPct(s.indirect_pct)}`,
+          },
+          dirW > 0
+            ? el("span", { className: "tb-stacked-seg", dataset: { series: "1" }, style: { "--seg": `${dirW.toFixed(1)}%` } })
+            : null,
+          indW > 0
+            ? el("span", { className: "tb-stacked-seg", dataset: { series: "2" }, style: { "--seg": `${indW.toFixed(1)}%` } })
+            : null,
+        ),
+        el(
+          "div",
+          { className: "xray-stock-card-meta muted" },
+          el("span", { className: "num", textContent: breakdownParts.join(" · ") }),
+          (s.sources || []).length ? el("span", { className: "xray-stock-sources", textContent: (s.sources || []).join(", ") }) : null,
+        ),
+      );
+    }),
+  );
   wrap.append(
-    el("div", { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Look-through top underlying stocks" }, table),
+    el("div", { className: "tb-table-wrapper stackable compact-table xray-stocks-desktop", tabIndex: 0, role: "region", "aria-label": "Look-through top underlying stocks" }, table),
+    mobileCards,
   );
   _xraySortControllers.push(wireSortableTable(table));
 }

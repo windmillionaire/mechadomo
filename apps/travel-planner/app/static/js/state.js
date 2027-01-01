@@ -56,6 +56,7 @@ export const state = {
   spreadSelectedItemId: "",
   spreadActiveSnapDay: "",
   scheduleFilter: "all",
+  scheduleMobileFiltersOpen: false,
   scheduleMapDay: "all",
   scheduleMapShowStays: true,
   scheduleMapShowIdeas: true,

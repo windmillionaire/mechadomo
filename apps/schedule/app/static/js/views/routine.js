@@ -400,6 +400,72 @@ export async function applySuggestedCalibration() {
   }
 }
 
+/**
+ * Format minutes concisely for range summaries (e.g., 150 -> "2.5h", 240 -> "4h", 45 -> "45m").
+ * @param {number} mins
+ * @returns {string}
+ */
+function formatCompactRangeMins(mins) {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  if (m === 0) return "Off";
+  if (m < 60) return `${m}m`;
+  if (m % 60 === 0) return `${m / 60}h`;
+  const hrs = Number((m / 60).toFixed(1));
+  return `${hrs}h`;
+}
+
+/**
+ * Summarize a 7-weekday preset into 1 or 2 clean mobile-friendly blocks (Daily, Mon–Fri / Sat–Sun, or Mon–Thu / Fri–Sun).
+ * @param {Record<string, number>} weekdayMins
+ * @param {number} bufferPct
+ * @returns {Array<{ label: string, rawText: string, netText: string, isOff: boolean }>}
+ */
+export function summarizePresetWeekGroups(weekdayMins, bufferPct) {
+  const wd = weekdayMins || {};
+  const raws = [];
+  for (let i = 0; i < 7; i += 1) {
+    raws.push(Math.max(0, Number(wd[String(i)] ?? 240) || 0));
+  }
+  const buildGroup = (label, indices) => {
+    const vals = indices.map((i) => raws[i]);
+    const minRaw = Math.min(...vals);
+    const maxRaw = Math.max(...vals);
+    const nets = vals.map((v) => computeNetUsableMins(v, bufferPct));
+    const minNet = Math.min(...nets);
+    const maxNet = Math.max(...nets);
+    if (minRaw === maxRaw) {
+      return {
+        label,
+        rawText: minRaw === 0 ? "Day off" : `${formatMins(minRaw)} raw`,
+        netText: minRaw === 0 ? "0m net" : `${formatMins(minNet)} net`,
+        isOff: minRaw === 0,
+      };
+    }
+    return {
+      label,
+      rawText: `${formatCompactRangeMins(minRaw)}–${formatCompactRangeMins(maxRaw)} raw`,
+      netText: `${formatCompactRangeMins(minNet)}–${formatCompactRangeMins(maxNet)} net`,
+      isOff: false,
+    };
+  };
+
+  if (raws.every((v) => v === raws[0])) {
+    return [buildGroup("Daily", [0, 1, 2, 3, 4, 5, 6])];
+  }
+  const monFriSame = raws.slice(0, 5).every((v) => v === raws[0]);
+  const satSunSame = raws[5] === raws[6];
+  if (monFriSame && satSunSame) {
+    return [
+      buildGroup("Mon – Fri", [0, 1, 2, 3, 4]),
+      buildGroup("Sat – Sun", [5, 6]),
+    ];
+  }
+  return [
+    buildGroup("Mon – Thu", [0, 1, 2, 3]),
+    buildGroup("Fri – Sun", [4, 5, 6]),
+  ];
+}
+
 // ── Routine Presets List & Structured Anchor Editor ──────────────────────────
 
 export function renderRoutineView() {
@@ -419,7 +485,14 @@ export function renderRoutineView() {
       name.textContent = preset.name;
       const badge = document.createElement("span");
       badge.className = isActive ? "badge badge-must" : "badge";
-      badge.textContent = isActive ? `Active · ${preset.buffer_pct}% Buffer` : `${preset.buffer_pct}% Buffer`;
+      const badgeFull = document.createElement("span");
+      badgeFull.className = "lbl-full";
+      badgeFull.textContent = isActive ? `Active · ${preset.buffer_pct}% Buffer` : `${preset.buffer_pct}% Buffer`;
+      const badgeShort = document.createElement("span");
+      badgeShort.className = "lbl-short";
+      badgeShort.setAttribute("aria-hidden", "true");
+      badgeShort.textContent = isActive ? `Active · ${preset.buffer_pct}% buf` : `${preset.buffer_pct}% buf`;
+      badge.append(badgeFull, badgeShort);
       head.append(name, badge);
 
       // All 7 weekdays strip (raw & net usable)
@@ -442,6 +515,24 @@ export function renderRoutineView() {
         nLbl.textContent = raw === 0 ? "0m" : `${formatMins(net)} net`;
         cell.append(dLbl, rLbl, nLbl);
         weekStrip.append(cell);
+      }
+
+      // Grouped Weekday/Weekend summary blocks (shown on mobile <= 640px)
+      const groupsWrap = document.createElement("div");
+      groupsWrap.className = "preset-week-groups";
+      const groups = summarizePresetWeekGroups(wd, preset.buffer_pct);
+      if (groups.length === 1) groupsWrap.classList.add("is-single");
+      for (const grp of groups) {
+        const box = document.createElement("div");
+        box.className = `preset-group-box${grp.isOff ? " is-off" : ""}`;
+        const gLbl = document.createElement("span");
+        gLbl.className = "tiny muted";
+        gLbl.textContent = grp.label;
+        const gVal = document.createElement("strong");
+        gVal.className = "preset-group-val num";
+        gVal.textContent = `${grp.rawText} · ${grp.netText}`;
+        box.append(gLbl, gVal);
+        groupsWrap.append(box);
       }
 
       const anc = document.createElement("div");
@@ -475,7 +566,7 @@ export function renderRoutineView() {
       editBtn.addEventListener("click", () => openPresetDialog(preset));
       actions.append(editBtn);
 
-      card.append(head, weekStrip, anc, actions);
+      card.append(head, weekStrip, groupsWrap, anc, actions);
       grid.append(card);
     }
   }

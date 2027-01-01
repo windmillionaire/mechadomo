@@ -310,15 +310,21 @@ export function renderErrorLogView() {
   if (creatingDrill) drillBtn.dataset.loading = "true";
   const drillContent = document.createElement("span");
   drillContent.className = "btn-content";
-  const drillLbl = document.createElement("span");
+  const drillLblFull = document.createElement("span");
+  drillLblFull.className = "drill-label-full";
+  const drillLblShort = document.createElement("span");
+  drillLblShort.className = "drill-label-short";
   if (drillTarget.length === 0) {
-    drillLbl.textContent = "All Mistakes Cleared";
+    drillLblFull.textContent = "All Mistakes Cleared";
+    drillLblShort.textContent = "Cleared";
   } else if (drillTarget.length > MAX_DRILL_QUESTIONS) {
-    drillLbl.textContent = `Drill ${drillCount} of ${drillTarget.length} · 0 tokens`;
+    drillLblFull.textContent = `Drill ${drillCount} of ${drillTarget.length} · 0 tokens`;
+    drillLblShort.textContent = `Drill (${drillCount})`;
   } else {
-    drillLbl.textContent = `Drill Open Mistakes (${drillCount}) · 0 tokens`;
+    drillLblFull.textContent = `Drill Open Mistakes (${drillCount}) · 0 tokens`;
+    drillLblShort.textContent = `Drill (${drillCount})`;
   }
-  drillContent.append(tbIcon("retry", "sm"), drillLbl);
+  drillContent.append(tbIcon("retry", "sm"), drillLblFull, drillLblShort);
   const drillSpinner = document.createElement("progress");
   drillSpinner.className = "tb-spinner tb-spinner-sm";
   drillSpinner.setAttribute("aria-label", "Creating mistake drill");
@@ -501,6 +507,33 @@ export function renderErrorLogView() {
         causeRow.append(chip);
       }
 
+      const causeSelectWrap = document.createElement("div");
+      causeSelectWrap.className = "mistake-cause-select-wrap";
+      const causeSelectId = `mistake-cause-${m.test_slug}-${m.question_id}`;
+      const causeSelectLbl = document.createElement("label");
+      causeSelectLbl.className = "mistake-row-label";
+      causeSelectLbl.htmlFor = causeSelectId;
+      causeSelectLbl.textContent = "Why missed";
+      const causeSelect = document.createElement("select");
+      causeSelect.id = causeSelectId;
+      causeSelect.className = "mistake-cause-select";
+      causeSelect.setAttribute("aria-label", "Why missed");
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "Unclassified";
+      causeSelect.append(noneOpt);
+      for (const c of MISTAKE_CAUSES) {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = c.label;
+        causeSelect.append(opt);
+      }
+      causeSelect.value = m.cause && CAUSE_LABEL_BY_ID[m.cause] ? m.cause : "";
+      causeSelect.addEventListener("change", () => {
+        void patchMistake(m, { cause: causeSelect.value });
+      });
+      causeSelectWrap.append(causeSelectLbl, causeSelect);
+
       const prevRow = document.createElement("div");
       prevRow.className = "mistake-prevention-row";
       const inputId = `mistake-rule-${m.test_slug}-${m.question_id}`;
@@ -609,9 +642,13 @@ export function renderErrorLogView() {
       const askBtn = document.createElement("button");
       askBtn.type = "button";
       askBtn.className = "btn btn-sm";
-      const askSpan = document.createElement("span");
-      askSpan.textContent = "Ask Tutor in Chat";
-      askBtn.append(askSpan);
+      const askFull = document.createElement("span");
+      askFull.className = "mistake-ask-full";
+      askFull.textContent = "Ask Tutor in Chat";
+      const askShort = document.createElement("span");
+      askShort.className = "mistake-ask-short";
+      askShort.textContent = "Ask Tutor";
+      askBtn.append(askFull, askShort);
       askBtn.addEventListener("click", () => {
         const causeNote = m.cause && CAUSE_LABEL_BY_ID[m.cause]
           ? ` (tagged: ${CAUSE_LABEL_BY_ID[m.cause]})`
@@ -633,7 +670,7 @@ export function renderErrorLogView() {
       });
 
       actions.append(askBtn, openTestBtn);
-      card.append(cardHead, promptBox, causeRow, prevRow, details, actions);
+      card.append(cardHead, promptBox, causeRow, causeSelectWrap, prevRow, details, actions);
       listForm.append(card);
     }
   }

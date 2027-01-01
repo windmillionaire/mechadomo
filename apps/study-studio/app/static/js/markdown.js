@@ -117,10 +117,14 @@ export function renderStudyMarkdown(container, source) {
       }
     }
 
-    // Add responsive mobile card-stacking labels on wide tables (4+ columns)
+    // Add responsive mobile card-stacking labels on 3+ column markdown tables
     for (const wrap of root.querySelectorAll(".table-wrapper")) {
+      wrap.classList.add("tb-table-wrapper");
+      if (!wrap.hasAttribute("tabindex")) wrap.setAttribute("tabindex", "0");
+      if (!wrap.hasAttribute("role")) wrap.setAttribute("role", "region");
+      if (!wrap.hasAttribute("aria-label")) wrap.setAttribute("aria-label", "Reference table");
       const headers = Array.from(wrap.querySelectorAll("thead th")).map((th) => (th.textContent || "").trim());
-      if (headers.length >= 4) {
+      if (headers.length >= 3) {
         wrap.classList.add("stackable");
         for (const tr of wrap.querySelectorAll("tbody tr")) {
           Array.from(tr.querySelectorAll("td")).forEach((td, idx) => {

@@ -12,7 +12,7 @@ import {
 import { renderDoctorFlowsheetSvg, renderMiniSparkline, renderPostDoseObjectiveChart } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { apiJson, loadAllData, loadMedResponse, scheduleUndoableDelete } from "../api.js";
-import { $, activeTodayIso, addIsoDays, confirmAction, localIsoDate, setText } from "../dom.js";
+import { $, activeTodayIso, addIsoDays, confirmAction, localIsoDate, setText, weekdayMetaForIso } from "../dom.js";
 import {
   computeLabDeltaMagnitude,
   currentProfile,
@@ -276,8 +276,8 @@ export function renderLabsTable() {
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "btn-icon btn-icon-ghost btn-icon-danger";
-    del.append(makeUiIcon("close"));
+    del.className = "btn-icon btn-icon-ghost btn-icon-danger lab-del-btn";
+    del.append(tbIcon("trash", "sm"));
     del.setAttribute("aria-label", `Delete ${lb.biomarker}`);
     del.addEventListener("click", () => {
       const snapshot = lb;
@@ -386,6 +386,11 @@ export function renderLabsTable() {
     },
   });
 
+  const bioTabLbl = $("labs-subview-bio-label");
+  if (bioTabLbl) {
+    bioTabLbl.textContent = rowsToRender.length ? `Biomarkers (${rowsToRender.length})` : "Biomarkers";
+  }
+
   if (!rowsToRender.length) {
     const p = document.createElement("p");
     p.className = "muted";
@@ -401,20 +406,24 @@ export function renderLabsTable() {
   wrap.setAttribute("aria-labelledby", "labs-table-caption");
 
   const dateColLabel = latestOnly ? "Latest Date" : "Date";
+  // 5 semantic desktop columns so Actions never clips beside the open AI Advisor
   const columns = [
     { label: "Biomarker", sortKey: "biomarker", sortType: "text", defaultDir: "ascending" },
-    { label: dateColLabel, sortKey: "date", sortType: "date", defaultDir: "descending" },
-    { label: "Panel" },
-    { label: "Value", num: true },
-    { label: "Delta", sortKey: "delta", sortType: "number", defaultDir: "descending", num: true },
+    { label: "Value", sortKey: "delta", sortType: "number", defaultDir: "descending", num: true },
     { label: "Ref Range", num: true },
     { label: "Flag", sortKey: "flag", sortType: "number", defaultDir: "descending" },
     { label: "", actions: true },
   ];
+  const sortSpecs = [
+    { label: "Biomarker", sortKey: "biomarker", sortType: "text", defaultDir: "ascending" },
+    { label: dateColLabel, sortKey: "date", sortType: "date", defaultDir: "descending" },
+    { label: "Delta", sortKey: "delta", sortType: "number", defaultDir: "descending" },
+    { label: "Flag", sortKey: "flag", sortType: "number", defaultDir: "descending" },
+  ];
 
   // Compact narrow-viewport sort chip bar (shown only when @container < 560px hides thead)
   const mobileSortBar = document.createElement("div");
-  mobileSortBar.className = "tb-chip-bar labs-mobile-sort";
+  mobileSortBar.className = "tb-chip-bar h-scroll-fade labs-mobile-sort";
   mobileSortBar.setAttribute("role", "group");
   mobileSortBar.setAttribute("aria-label", "Sort lab results");
   const mobileSortLbl = document.createElement("span");
@@ -424,21 +433,6 @@ export function renderLabsTable() {
 
   /** @type {HTMLButtonElement[]} */
   const mobileSortChips = [];
-  for (const col of columns) {
-    if (!col.sortKey) continue;
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "tb-chip";
-    chip.dataset.sortKey = col.sortKey;
-    const txt = document.createElement("span");
-    txt.textContent = col.label;
-    chip.append(txt, tbIcon("chevron-down", { size: "sm", className: "tb-sort-icon" }));
-    chip.addEventListener("click", () => {
-      labsTableSortCtrl?.sortBy(col.sortKey);
-    });
-    mobileSortChips.push(chip);
-    mobileSortBar.append(chip);
-  }
   const syncMobileSortChips = () => {
     for (const chip of mobileSortChips) {
       const isAct = chip.dataset.sortKey === state.labsSort.key;
@@ -447,6 +441,31 @@ export function renderLabsTable() {
       else delete chip.dataset.sortDir;
     }
   };
+
+  /** @type {(key: string, direction: "ascending" | "descending", type: string) => void} */
+  let applyDomSort = () => {};
+
+  for (const col of sortSpecs) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tb-chip";
+    chip.dataset.sortKey = col.sortKey;
+    const txt = document.createElement("span");
+    txt.textContent = col.label;
+    chip.append(txt, tbIcon("chevron-down", { size: "sm", className: "tb-sort-icon" }));
+    chip.addEventListener("click", () => {
+      if (labsTableSortCtrl?.sortBy(col.sortKey)) return;
+      const nextDir =
+        state.labsSort.key === col.sortKey
+          ? state.labsSort.direction === "ascending"
+            ? "descending"
+            : "ascending"
+          : /** @type {"ascending" | "descending"} */ (col.defaultDir);
+      applyDomSort(col.sortKey, nextDir, col.sortType);
+    });
+    mobileSortChips.push(chip);
+    mobileSortBar.append(chip);
+  }
   syncMobileSortChips();
 
   const table = document.createElement("table");
@@ -516,14 +535,19 @@ export function renderLabsTable() {
     tr.dataset.sortDate = String(lb.test_date || "");
     tr.dataset.sortFlag = String(item.flagSeverity);
     tr.dataset.sortDelta = item.deltaMag !== null ? String(item.deltaMag) : "";
+    const flagToneCls = getLabFlagToneClass(lb.flag);
+    if (flagToneCls === "pill-warn" || flagToneCls === "pill-danger") {
+      tr.dataset.flagged = flagToneCls === "pill-danger" ? "danger" : "warn";
+    }
     if (isExpanded) tr.className = "lab-row-expanded";
 
     const thBio = document.createElement("th");
     thBio.scope = "row";
+    thBio.className = "lab-bio-cell";
     const bioHead = document.createElement("div");
     bioHead.className = "lab-bio-head";
     const bioName = document.createElement("span");
-    bioName.className = "strong";
+    bioName.className = "strong lab-bio-name";
     bioName.textContent = lb.biomarker;
     bioHead.append(bioName);
     if (hasHistory) {
@@ -539,6 +563,16 @@ export function renderLabsTable() {
       bioHead.append(expBtn);
     }
     thBio.append(bioHead);
+
+    const bioSub = document.createElement("div");
+    bioSub.className = "muted lab-bio-sub num";
+    const panelTxt = lb.panel_name || "General";
+    const timeEl = document.createElement("time");
+    timeEl.dateTime = String(lb.test_date || "");
+    timeEl.textContent = fmtShortIsoDate(lb.test_date);
+    bioSub.append(document.createTextNode(`${panelTxt} · `), timeEl);
+    thBio.append(bioSub);
+
     if (lb.notes) {
       const noteEl = document.createElement("div");
       noteEl.className = "muted lab-note";
@@ -546,21 +580,8 @@ export function renderLabsTable() {
       thBio.append(noteEl);
     }
 
-    const tdDate = document.createElement("td");
-    tdDate.className = "num lab-date-cell";
-    tdDate.dataset.label = dateColLabel;
-    const timeEl = document.createElement("time");
-    timeEl.dateTime = String(lb.test_date || "");
-    timeEl.textContent = lb.test_date;
-    tdDate.append(timeEl);
-
-    const tdPanel = document.createElement("td");
-    tdPanel.className = "muted";
-    tdPanel.dataset.label = "Panel";
-    tdPanel.textContent = lb.panel_name || "General";
-
     const tdVal = document.createElement("td");
-    tdVal.className = "num";
+    tdVal.className = "num lab-value-cell";
     tdVal.dataset.label = "Value";
     const valWrap = document.createElement("div");
     valWrap.className = "lab-val-cell";
@@ -570,6 +591,13 @@ export function renderLabsTable() {
     const valStr = lb.value_text || (lb.value_num !== null && lb.value_num !== undefined ? String(lb.value_num) : "");
     valSpan.textContent = `${valStr} ${lb.unit || ""}`.trim() || "—";
     valMain.append(valSpan);
+    if (item.deltaTxt && item.prevDraw) {
+      const dEl = document.createElement("span");
+      dEl.className = "lab-delta num";
+      dEl.textContent = item.deltaTxt;
+      dEl.title = `Change since ${item.prevDraw.test_date} (${item.prevDraw.value_text || item.prevDraw.value_num})`;
+      valMain.append(dEl);
+    }
     valWrap.append(valMain);
 
     if (hasHistory) {
@@ -605,38 +633,32 @@ export function renderLabsTable() {
     }
     tdVal.append(valWrap);
 
-    const tdDelta = document.createElement("td");
-    tdDelta.className = "num lab-delta-cell";
-    tdDelta.dataset.label = "Delta";
-    if (item.deltaTxt && item.prevDraw) {
-      const dEl = document.createElement("span");
-      dEl.className = "lab-delta num";
-      dEl.textContent = item.deltaTxt;
-      dEl.title = `Change since ${item.prevDraw.test_date} (${item.prevDraw.value_text || item.prevDraw.value_num})`;
-      tdDelta.append(dEl);
-    } else {
-      const emptyDelta = document.createElement("span");
-      emptyDelta.className = "muted";
-      emptyDelta.textContent = "—";
-      tdDelta.append(emptyDelta);
-    }
-
     const tdRef = document.createElement("td");
-    tdRef.className = "num muted";
+    tdRef.className = "num muted lab-ref-td";
     tdRef.dataset.label = "Ref Range";
     const refCell = document.createElement("div");
     refCell.className = "lab-ref-cell";
+    const refStr = formatRefRange(lb);
     const refTxt = document.createElement("span");
-    refTxt.textContent = formatRefRange(lb);
+    refTxt.className = "lab-ref-text";
+    if (refStr !== "—") {
+      const refPref = document.createElement("span");
+      refPref.className = "lab-ref-prefix";
+      refPref.textContent = "Ref ";
+      refTxt.append(refPref, document.createTextNode(refStr));
+    } else {
+      refTxt.textContent = refStr;
+    }
     refCell.append(refTxt);
     const rangeBar = buildLabRangeBar(lb);
     if (rangeBar) refCell.append(rangeBar);
     tdRef.append(refCell);
 
     const tdFlag = document.createElement("td");
+    tdFlag.className = "lab-flag-cell";
     tdFlag.dataset.label = "Flag";
     const pill = document.createElement("span");
-    pill.className = `pill ${getLabFlagToneClass(lb.flag)}`;
+    pill.className = `pill ${flagToneCls}`;
     pill.textContent = formatLabFlagLabel(lb.flag);
     tdFlag.append(pill);
 
@@ -645,7 +667,7 @@ export function renderLabsTable() {
     tdAct.dataset.label = "Actions";
     tdAct.append(makeLabActionWrap(lb, draws));
 
-    tr.append(thBio, tdDate, tdPanel, tdVal, tdDelta, tdRef, tdFlag, tdAct);
+    tr.append(thBio, tdVal, tdRef, tdFlag, tdAct);
     tbody.append(tr);
 
     if (isExpanded) {
@@ -740,47 +762,51 @@ export function renderLabsTable() {
   wrap.append(mobileSortBar, table);
   labsEl.append(wrap);
 
+  applyDomSort = (key, direction, type) => {
+    state.labsSort = { key, direction };
+    const parentRows = Array.from(
+      /** @type {NodeListOf<HTMLTableRowElement>} */ (tbody.querySelectorAll("tr[data-lab-parent]")),
+    );
+    /** @type {Map<HTMLTableRowElement, HTMLTableRowElement | null>} */
+    const detailByParent = new Map();
+    for (const row of parentRows) {
+      const next = row.nextElementSibling;
+      detailByParent.set(
+        row,
+        next instanceof HTMLTableRowElement && next.classList.contains("lab-history-row") ? next : null,
+      );
+    }
+    const sortedParents = sortRows(parentRows, {
+      type,
+      direction,
+      getValue: (row) => {
+        if (key === "biomarker") return row.dataset.sortBiomarker ?? "";
+        if (key === "date") return row.dataset.sortDate ?? "";
+        if (key === "flag") return row.dataset.sortFlag ?? "";
+        if (key === "delta") return row.dataset.sortDelta === "" ? null : Number(row.dataset.sortDelta);
+        return "";
+      },
+    });
+    const moveFn = /** @type {((node: Node, before: Node | null) => void) | undefined} */ (
+      /** @type {any} */ (tbody).moveBefore
+    );
+    const moveToEnd = (node) => {
+      if (typeof moveFn === "function") moveFn.call(tbody, node, null);
+      else tbody.append(node);
+    };
+    for (const row of sortedParents) {
+      moveToEnd(row);
+      const detailRow = detailByParent.get(row);
+      if (detailRow) moveToEnd(detailRow);
+    }
+    syncMobileSortChips();
+  };
+
   labsTableSortCtrl = wireSortableTable(table, {
     domSort: false,
     announce: true,
     onSort: ({ key, direction, type }) => {
-      state.labsSort = { key, direction };
-      const parentRows = Array.from(
-        /** @type {NodeListOf<HTMLTableRowElement>} */ (tbody.querySelectorAll("tr[data-lab-parent]")),
-      );
-      /** @type {Map<HTMLTableRowElement, HTMLTableRowElement | null>} */
-      const detailByParent = new Map();
-      for (const row of parentRows) {
-        const next = row.nextElementSibling;
-        detailByParent.set(
-          row,
-          next instanceof HTMLTableRowElement && next.classList.contains("lab-history-row") ? next : null,
-        );
-      }
-      const sortedParents = sortRows(parentRows, {
-        type,
-        direction,
-        getValue: (row) => {
-          if (key === "biomarker") return row.dataset.sortBiomarker ?? "";
-          if (key === "date") return row.dataset.sortDate ?? "";
-          if (key === "flag") return row.dataset.sortFlag ?? "";
-          if (key === "delta") return row.dataset.sortDelta === "" ? null : Number(row.dataset.sortDelta);
-          return "";
-        },
-      });
-      const moveFn = /** @type {((node: Node, before: Node | null) => void) | undefined} */ (
-        /** @type {any} */ (tbody).moveBefore
-      );
-      const moveToEnd = (node) => {
-        if (typeof moveFn === "function") moveFn.call(tbody, node, null);
-        else tbody.append(node);
-      };
-      for (const row of sortedParents) {
-        moveToEnd(row);
-        const detailRow = detailByParent.get(row);
-        if (detailRow) moveToEnd(detailRow);
-      }
-      syncMobileSortChips();
+      applyDomSort(key, direction, type);
     },
   });
 }
@@ -1035,29 +1061,29 @@ function renderRegimenSummaryStrip(activeMedsAll, trialsByRegimen) {
 
   const splitBits = [];
   if (medCnt) splitBits.push(`${medCnt} med${medCnt === 1 ? "" : "s"}`);
-  if (suppCnt) splitBits.push(`${suppCnt} supplement${suppCnt === 1 ? "" : "s"}`);
+  if (suppCnt) splitBits.push(`${suppCnt} supp`);
   host.append(
     makeTile(
-      "Active Regimen",
+      "Active",
       `${activeMedsAll.length} item${activeMedsAll.length === 1 ? "" : "s"}`,
       splitBits.length ? splitBits.join(" · ") : "None active",
     ),
     makeTile(
-      "30d Scheduled Adherence",
+      "30d Rate",
       adhPct != null ? `${adhPct}%` : "—",
-      expectedTotal > 0 ? `${takenTotal} of ${expectedTotal} scheduled doses` : "No scheduled doses",
+      expectedTotal > 0 ? `${takenTotal}/${expectedTotal} doses` : "No scheduled doses",
     ),
     makeTile(
-      "Linked Trials",
-      `${activeTrialCnt} active`,
+      "Trials",
+      `${activeTrialCnt}`,
       activeTrialCnt
         ? [
             vitalTrialCnt ? `${vitalTrialCnt} vital` : "",
-            labTrialCnt ? `${labTrialCnt} lab biomarker` : "",
+            labTrialCnt ? `${labTrialCnt} lab` : "",
           ]
             .filter(Boolean)
             .join(" · ")
-        : "Use Track as Trial on any item",
+        : "None active",
     ),
   );
 }
@@ -1110,52 +1136,10 @@ function buildMarBarcode(med, medEvents, anyLogDates) {
   const startedOn = String(med.started_on || "").slice(0, 10);
   const isDailyScheduled = !["prn", "weekly"].includes(String(med.schedule_slot || "morning"));
 
-  const box = document.createElement("div");
-  box.className = "mar-box";
-
-  const head = document.createElement("div");
-  head.className = "mar-head";
-  const headLeft = document.createElement("span");
-  headLeft.className = "muted";
-  const strongHead = document.createElement("strong");
-  strongHead.textContent = "30-Day MAR Adherence";
-  headLeft.append(strongHead);
-  const inWinSteps = days.filter((d) => stepByDate.has(d));
-  if (inWinSteps.length) {
-    const lastStepDate = inWinSteps[inWinSteps.length - 1];
-    const stInfo = stepByDate.get(lastStepDate);
-    headLeft.classList.add("inline-arrow-seq");
-    if (stInfo.prevDose) {
-      headLeft.append(document.createTextNode(` · purple tick marks ${fmtShortMonthDay(lastStepDate)} step (`));
-      appendArrowParts(headLeft, [String(stInfo.prevDose), String(stInfo.nextDose)]);
-      headLeft.append(document.createTextNode(")"));
-    } else {
-      headLeft.append(document.createTextNode(` · purple tick marks ${fmtShortMonthDay(lastStepDate)} step (${stInfo.nextDose})`));
-    }
-  }
-  const headRight = document.createElement("span");
-  headRight.className = "tiny muted num";
-  headRight.textContent = `${fmtShortMonthDay(days[0])} – ${fmtShortMonthDay(days[days.length - 1])}`;
-  head.append(headLeft, headRight);
-
-  const strip = document.createElement("div");
-  strip.className = "mar-strip";
-  strip.setAttribute("role", "group");
-  strip.setAttribute("aria-label", `30-day adherence for ${med.name}`);
-
-  const readout = document.createElement("div");
-  readout.className = "mar-readout num";
-  readout.setAttribute("role", "status");
-  readout.setAttribute("aria-live", "polite");
-
-  const defaultReadout = () => {
-    readout.replaceChildren();
-    const l = document.createElement("span");
-    l.textContent = "Select any day cell to inspect dose and logged time.";
-    const r = document.createElement("span");
-    r.textContent = "Green = taken · rose = missed · hollow = unlogged";
-    readout.append(l, r);
-  };
+  const isCoarsePointer =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
 
   const cellInfos = days.map((ds) => {
     const dayEvs = eventsByDate.get(ds) || [];
@@ -1175,6 +1159,65 @@ function buildMarBarcode(med, medEvents, anyLogDates) {
     return { ds, cellState, doseTxt, clockTxt, stepInfo };
   });
 
+  const takenDaysCnt = cellInfos.filter((c) => c.cellState === "taken").length;
+  const activeDaysCnt = cellInfos.filter((c) => c.cellState !== "pre").length;
+
+  const box = document.createElement("div");
+  box.className = "mar-box";
+
+  const head = document.createElement("div");
+  head.className = "mar-head";
+  const headLeft = document.createElement("span");
+  headLeft.className = "muted mar-head-title";
+  const strongHead = document.createElement("strong");
+  strongHead.textContent = isCoarsePointer
+    ? `30-Day Adherence (${fmtShortMonthDay(days[0])} – ${fmtShortMonthDay(days[days.length - 1])})`
+    : "30-Day MAR Adherence";
+  headLeft.append(strongHead);
+  const inWinSteps = days.filter((d) => stepByDate.has(d));
+  if (!isCoarsePointer && inWinSteps.length) {
+    const lastStepDate = inWinSteps[inWinSteps.length - 1];
+    const stInfo = stepByDate.get(lastStepDate);
+    headLeft.classList.add("inline-arrow-seq");
+    if (stInfo.prevDose) {
+      headLeft.append(document.createTextNode(` · purple tick marks ${fmtShortMonthDay(lastStepDate)} step (`));
+      appendArrowParts(headLeft, [String(stInfo.prevDose), String(stInfo.nextDose)]);
+      headLeft.append(document.createTextNode(")"));
+    } else {
+      headLeft.append(document.createTextNode(` · purple tick marks ${fmtShortMonthDay(lastStepDate)} step (${stInfo.nextDose})`));
+    }
+  }
+  const headRight = document.createElement("span");
+  headRight.className = "tiny muted num";
+  headRight.textContent = isCoarsePointer
+    ? `${takenDaysCnt}/${activeDaysCnt}d`
+    : `${fmtShortMonthDay(days[0])} – ${fmtShortMonthDay(days[days.length - 1])}`;
+  head.append(headLeft, headRight);
+
+  const strip = document.createElement("div");
+  strip.className = `mar-strip${isCoarsePointer ? " is-visual" : ""}`;
+  strip.setAttribute("role", isCoarsePointer ? "img" : "group");
+  strip.setAttribute(
+    "aria-label",
+    isCoarsePointer
+      ? `30-day adherence for ${med.name}: ${takenDaysCnt} of ${activeDaysCnt} days taken`
+      : `30-day adherence for ${med.name}`,
+  );
+
+  const readout = document.createElement("div");
+  readout.className = "mar-readout num";
+  readout.setAttribute("role", "status");
+  readout.setAttribute("aria-live", "polite");
+
+  const defaultReadout = () => {
+    readout.replaceChildren();
+    const l = document.createElement("span");
+    l.textContent = "Select any day cell to inspect dose and logged time.";
+    const r = document.createElement("span");
+    r.textContent = "Green = taken · rose = missed · hollow = unlogged";
+    readout.append(l, r);
+  };
+
   const renderCellReadout = (info) => {
     readout.replaceChildren();
     const left = document.createElement("span");
@@ -1182,13 +1225,13 @@ function buildMarBarcode(med, medEvents, anyLogDates) {
     dtStrong.textContent = fmtShortMonthDay(info.ds);
     let detail = "";
     if (info.cellState === "taken") {
-      detail = ` · Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`;
+      detail = `: Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`;
     } else if (info.cellState === "missed") {
-      detail = ` · Missed${info.doseTxt ? ` (${info.doseTxt} phase)` : ""}`;
+      detail = `: Missed${info.doseTxt ? ` (${info.doseTxt})` : ""}`;
     } else if (info.cellState === "pre") {
-      detail = " · Before regimen start";
+      detail = ": Before regimen start";
     } else {
-      detail = info.ds === todayStr ? " · Not yet logged today" : ` · Unlogged${info.doseTxt ? ` (${info.doseTxt})` : ""}`;
+      detail = info.ds === todayStr ? ": Not yet logged today" : `: Unlogged${info.doseTxt ? ` (${info.doseTxt})` : ""}`;
     }
     left.append(dtStrong, document.createTextNode(detail));
     const right = document.createElement("span");
@@ -1201,61 +1244,117 @@ function buildMarBarcode(med, medEvents, anyLogDates) {
       } else {
         right.textContent = `Dose step: ${info.stepInfo.nextDose}${info.stepInfo.reason ? ` (${info.stepInfo.reason})` : ""}`;
       }
-    } else {
+    } else if (!isCoarsePointer) {
       right.textContent = info.ds;
     }
-    readout.append(left, right);
+    readout.append(left);
+    if (right.textContent || right.childNodes.length) readout.append(right);
   };
 
-  const selectedDate = state.medMarSelected[med.id] || "";
-  const buttons = [];
-  cellInfos.forEach((info, idx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `mar-cell is-${info.cellState}${info.stepInfo ? " has-step" : ""}`;
-    const ariaStatus =
-      info.cellState === "taken"
-        ? `Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`
-        : info.cellState === "missed"
-          ? "Missed"
-          : info.cellState === "pre"
-            ? "Pre-start"
-            : "Unlogged";
-    btn.setAttribute(
-      "aria-label",
-      `${fmtShortMonthDay(info.ds)}: ${ariaStatus}${info.stepInfo ? `, dose changed to ${info.stepInfo.nextDose}` : ""}`,
-    );
-    const isSel = selectedDate === info.ds;
-    btn.setAttribute("aria-pressed", String(isSel));
-    const selectCell = () => {
-      state.medMarSelected[med.id] = info.ds;
-      for (const b of buttons) b.setAttribute("aria-pressed", String(b === btn));
-      renderCellReadout(info);
-    };
-    btn.addEventListener("click", selectCell);
-    btn.addEventListener("pointerenter", (ev) => {
-      if (ev.pointerType === "mouse") renderCellReadout(info);
+  const selectedDate = state.medMarSelected[med.id] || (isCoarsePointer ? todayStr : "");
+  let sevenDayRow = null;
+
+  if (isCoarsePointer) {
+    // Non-interactive 30-day visual spark-strip + 7-day interactive 44px tap row
+    for (const info of cellInfos) {
+      const bar = document.createElement("span");
+      bar.className = `mar-cell is-${info.cellState}${info.stepInfo ? " has-step" : ""}`;
+      bar.setAttribute("aria-hidden", "true");
+      strip.append(bar);
+    }
+
+    sevenDayRow = document.createElement("div");
+    sevenDayRow.className = "mar-7d-row";
+    sevenDayRow.setAttribute("role", "group");
+    sevenDayRow.setAttribute("aria-label", `Last 7 days for ${med.name}`);
+    const recent7 = cellInfos.slice(-7);
+    const dayBtns = [];
+    for (const info of recent7) {
+      const isToday = info.ds === todayStr;
+      const isSel = selectedDate === info.ds;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `mar-day-btn${isToday ? " is-today" : ""}`;
+      btn.setAttribute("aria-pressed", String(isSel));
+      const ariaStatus =
+        info.cellState === "taken"
+          ? `Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`
+          : info.cellState === "missed"
+            ? "Missed"
+            : info.cellState === "pre"
+              ? "Pre-start"
+              : "Unlogged";
+      btn.setAttribute("aria-label", `${isToday ? "Today" : fmtShortMonthDay(info.ds)}: ${ariaStatus}`);
+
+      const dayLbl = document.createElement("span");
+      dayLbl.className = "mar-day-lbl";
+      dayLbl.textContent = isToday ? "Today" : weekdayMetaForIso(info.ds).short;
+
+      const sq = document.createElement("span");
+      sq.className = `mar-day-sq is-${info.cellState}`;
+      sq.setAttribute("aria-hidden", "true");
+
+      btn.append(dayLbl, sq);
+      btn.addEventListener("click", () => {
+        state.medMarSelected[med.id] = info.ds;
+        for (const b of dayBtns) b.setAttribute("aria-pressed", String(b === btn));
+        renderCellReadout(info);
+      });
+      dayBtns.push(btn);
+      sevenDayRow.append(btn);
+    }
+  } else {
+    const buttons = [];
+    cellInfos.forEach((info, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `mar-cell is-${info.cellState}${info.stepInfo ? " has-step" : ""}`;
+      const ariaStatus =
+        info.cellState === "taken"
+          ? `Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`
+          : info.cellState === "missed"
+            ? "Missed"
+            : info.cellState === "pre"
+              ? "Pre-start"
+              : "Unlogged";
+      btn.setAttribute(
+        "aria-label",
+        `${fmtShortMonthDay(info.ds)}: ${ariaStatus}${info.stepInfo ? `, dose changed to ${info.stepInfo.nextDose}` : ""}`,
+      );
+      const isSel = selectedDate === info.ds;
+      btn.setAttribute("aria-pressed", String(isSel));
+      const selectCell = () => {
+        state.medMarSelected[med.id] = info.ds;
+        for (const b of buttons) b.setAttribute("aria-pressed", String(b === btn));
+        renderCellReadout(info);
+      };
+      btn.addEventListener("click", selectCell);
+      btn.addEventListener("pointerenter", (ev) => {
+        if (ev.pointerType === "mouse") renderCellReadout(info);
+      });
+      btn.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowRight" && idx + 1 < buttons.length) {
+          ev.preventDefault();
+          buttons[idx + 1].focus();
+          buttons[idx + 1].click();
+        } else if (ev.key === "ArrowLeft" && idx > 0) {
+          ev.preventDefault();
+          buttons[idx - 1].focus();
+          buttons[idx - 1].click();
+        }
+      });
+      buttons.push(btn);
+      strip.append(btn);
     });
-    btn.addEventListener("keydown", (ev) => {
-      if (ev.key === "ArrowRight" && idx + 1 < buttons.length) {
-        ev.preventDefault();
-        buttons[idx + 1].focus();
-        buttons[idx + 1].click();
-      } else if (ev.key === "ArrowLeft" && idx > 0) {
-        ev.preventDefault();
-        buttons[idx - 1].focus();
-        buttons[idx - 1].click();
-      }
-    });
-    buttons.push(btn);
-    strip.append(btn);
-  });
+  }
 
   const activeInfo = selectedDate ? cellInfos.find((c) => c.ds === selectedDate) : null;
   if (activeInfo) renderCellReadout(activeInfo);
   else defaultReadout();
 
-  box.append(head, strip, readout);
+  box.append(head, strip);
+  if (sevenDayRow) box.append(sevenDayRow);
+  box.append(readout);
   return box;
 }
 
@@ -1956,10 +2055,10 @@ export function renderMedsLabsProfile(prof) {
     card.dataset.medId = m.id;
 
     const top = document.createElement("div");
-    top.className = "row-between";
+    top.className = "row-between med-card-top";
 
     const left = document.createElement("div");
-    left.className = "row-inline";
+    left.className = "row-inline med-head-left";
     const name = document.createElement("strong");
     name.className = "ledger-med-name";
     name.textContent = m.name;
@@ -1975,7 +2074,7 @@ export function renderMedsLabsProfile(prof) {
     const kindLabel = m.kind === "supplement" ? "Supplement" : "Medication";
     const schedLabel = formatMedScheduleLabel(m.schedule_slot, m.schedule_day);
     const slotBadge = document.createElement("span");
-    slotBadge.className = "pill";
+    slotBadge.className = "pill med-slot-pill-desktop";
     slotBadge.textContent = `${kindLabel} · ${schedLabel}`;
     left.append(slotBadge);
 
@@ -1983,11 +2082,18 @@ export function renderMedsLabsProfile(prof) {
       const adh = computeMedAdherence30d(m, state.medEvents);
       const adhPill = document.createElement("span");
       adhPill.className = `pill med-adherence-badge num${adh.cls ? ` ${adh.cls}` : ""}`;
-      adhPill.textContent = adh.text;
+      const pctMatch = adh.text.match(/\((\d+%)\)/);
+      const fullAdh = document.createElement("span");
+      fullAdh.className = "label-full";
+      fullAdh.textContent = adh.text;
+      const shortAdh = document.createElement("span");
+      shortAdh.className = "label-short";
+      shortAdh.textContent = pctMatch ? pctMatch[1] : adh.text.replace(/^30d:\s*/, "");
+      adhPill.append(fullAdh, shortAdh);
       left.append(adhPill);
     } else {
       const stoppedPill = document.createElement("span");
-      stoppedPill.className = "pill";
+      stoppedPill.className = "pill med-adherence-badge";
       stoppedPill.textContent = m.ended_on ? `Stopped ${m.ended_on}` : "Stopped";
       left.append(stoppedPill);
     }
@@ -2005,61 +2111,12 @@ export function renderMedsLabsProfile(prof) {
       left.append(vPill);
     }
 
-    const actions = document.createElement("div");
-    actions.className = "row-inline";
-    const isRespOpen = state.expandedResponseMedId === m.id;
-    const respBtn = document.createElement("button");
-    respBtn.type = "button";
-    respBtn.className = `btn btn-sm${isRespOpen ? " btn-secondary" : ""}`;
-    respBtn.setAttribute("aria-expanded", String(isRespOpen));
-    respBtn.textContent = isRespOpen ? "Hide Response" : "Dose Response";
-    respBtn.addEventListener("click", () => {
-      if (isRespOpen) {
-        state.expandedResponseMedId = "";
-        renderMedsLabsProfile(currentProfile());
-      } else {
-        state.expandedResponseMedId = m.id;
-        renderMedsLabsProfile(currentProfile());
-        loadMedResponse(m.id).catch(() => {});
-      }
-    });
-    actions.append(respBtn);
-
-    if (m.active) {
-      const doseBtn = document.createElement("button");
-      doseBtn.type = "button";
-      doseBtn.className = "btn btn-sm";
-      doseBtn.textContent = isFormDose ? "Close" : "Log Dose Change";
-      doseBtn.addEventListener("click", () => {
-        state.medInlineForm = isFormDose ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "dose", trialId: null };
-        renderMedsLabsProfile(currentProfile());
-      });
-      actions.append(doseBtn);
-
-      if (!linkedTrial || linkedTrial.status === "archived") {
-        const trialBtn = document.createElement("button");
-        trialBtn.type = "button";
-        trialBtn.className = "btn btn-ghost btn-sm";
-        trialBtn.textContent = isFormTrial ? "Cancel" : "Track as Trial";
-        trialBtn.addEventListener("click", () => {
-          state.medInlineForm = isFormTrial ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "trial", trialId: null };
-          renderMedsLabsProfile(currentProfile());
-        });
-        actions.append(trialBtn);
-      }
-    }
-
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", () => openEditMedDialog(m));
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "btn btn-ghost btn-sm";
-    toggleBtn.textContent = m.active ? "Stop" : "Reactivate";
-    toggleBtn.addEventListener("click", async () => {
+    const handleTrialToggle = () => {
+      state.medInlineForm = isFormTrial ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "trial", trialId: null };
+      renderMedsLabsProfile(currentProfile());
+    };
+    const handleEditMed = () => openEditMedDialog(m);
+    const handleToggleActive = async () => {
       try {
         await apiJson(`/api/meds/${m.id}`, {
           method: "PATCH",
@@ -2070,13 +2127,8 @@ export function renderMedsLabsProfile(prof) {
       } catch (err) {
         showToast(`Could not update medication: ${err.message}`, { tone: "danger" });
       }
-    });
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger";
-    delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", () => {
+    };
+    const handleDeleteMed = () => {
       const snapshot = m;
       scheduleUndoableDelete({
         key: `med:${m.id}`,
@@ -2094,15 +2146,128 @@ export function renderMedsLabsProfile(prof) {
         },
         onCommitted: () => loadAllData(),
       });
+    };
+
+    const canTrackTrial = m.active && (!linkedTrial || linkedTrial.status === "archived");
+
+    const actions = document.createElement("div");
+    actions.className = "row-inline med-card-actions";
+    const isRespOpen = state.expandedResponseMedId === m.id;
+    const respBtn = document.createElement("button");
+    respBtn.type = "button";
+    respBtn.className = `btn btn-sm med-primary-btn${isRespOpen ? " btn-secondary" : ""}`;
+    respBtn.setAttribute("aria-expanded", String(isRespOpen));
+    const respSpan = document.createElement("span");
+    respSpan.textContent = isRespOpen ? "Hide Response" : "Dose Response";
+    respBtn.append(respSpan);
+    respBtn.addEventListener("click", () => {
+      if (isRespOpen) {
+        state.expandedResponseMedId = "";
+        renderMedsLabsProfile(currentProfile());
+      } else {
+        state.expandedResponseMedId = m.id;
+        renderMedsLabsProfile(currentProfile());
+        loadMedResponse(m.id).catch(() => {});
+      }
     });
-    actions.append(editBtn, toggleBtn, delBtn);
+    actions.append(respBtn);
+
+    if (m.active) {
+      const doseBtn = document.createElement("button");
+      doseBtn.type = "button";
+      doseBtn.className = "btn btn-sm med-primary-btn";
+      const dFull = document.createElement("span");
+      dFull.className = "label-full";
+      dFull.textContent = isFormDose ? "Close" : "Log Dose Change";
+      const dShort = document.createElement("span");
+      dShort.className = "label-short";
+      dShort.textContent = isFormDose ? "Close" : "Log Dose";
+      doseBtn.append(dFull, dShort);
+      doseBtn.addEventListener("click", () => {
+        state.medInlineForm = isFormDose ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "dose", trialId: null };
+        renderMedsLabsProfile(currentProfile());
+      });
+      actions.append(doseBtn);
+    }
+
+    // Desktop inline secondary actions
+    const desktopSec = document.createElement("div");
+    desktopSec.className = "row-inline med-secondary-inline";
+    if (canTrackTrial) {
+      const trialBtn = document.createElement("button");
+      trialBtn.type = "button";
+      trialBtn.className = "btn btn-ghost btn-sm";
+      trialBtn.textContent = isFormTrial ? "Cancel" : "Track as Trial";
+      trialBtn.addEventListener("click", handleTrialToggle);
+      desktopSec.append(trialBtn);
+    }
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", handleEditMed);
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "btn btn-ghost btn-sm";
+    toggleBtn.textContent = m.active ? "Stop" : "Reactivate";
+    toggleBtn.addEventListener("click", handleToggleActive);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-ghost btn-sm text-danger";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", handleDeleteMed);
+    desktopSec.append(editBtn, toggleBtn, delBtn);
+    actions.append(desktopSec);
+
+    // Mobile 44x44 overflow menu consolidating secondary actions
+    const overflowDetails = document.createElement("details");
+    overflowDetails.className = "med-overflow-menu";
+    const overflowSummary = document.createElement("summary");
+    overflowSummary.className = "btn btn-secondary btn-icon med-overflow-trigger";
+    overflowSummary.setAttribute("aria-label", `More actions for ${m.name}`);
+    overflowSummary.append(tbIcon("more"));
+    const overflowPopover = document.createElement("div");
+    overflowPopover.className = "med-overflow-popover";
+
+    const addOverflowItem = (label, iconName, onClick, { danger = false } = {}) => {
+      const itemBtn = document.createElement("button");
+      itemBtn.type = "button";
+      itemBtn.className = `btn btn-ghost btn-sm med-overflow-item${danger ? " text-danger" : ""}`;
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      itemBtn.append(tbIcon(iconName, "sm"), lbl);
+      itemBtn.addEventListener("click", () => {
+        overflowDetails.removeAttribute("open");
+        onClick();
+      });
+      overflowPopover.append(itemBtn);
+    };
+
+    if (canTrackTrial) {
+      addOverflowItem(isFormTrial ? "Cancel Trial Form" : "Track as Trial", "flask", handleTrialToggle);
+    }
+    addOverflowItem("Edit", "edit", handleEditMed);
+    addOverflowItem(m.active ? "Stop" : "Reactivate", m.active ? "close" : "check", handleToggleActive);
+    addOverflowItem("Delete", "trash", handleDeleteMed, { danger: true });
+    overflowDetails.append(overflowSummary, overflowPopover);
+    actions.append(overflowDetails);
+
     top.append(left, actions);
     card.append(top);
 
-    // Intended effect & dosing notes
+    // Compact mobile metadata subtitle (Supplement · Bedtime · Intended effect)
+    const metaSubBits = [kindLabel, schedLabel, (m.intended_effect || "").trim()].filter(Boolean);
+    const metaLine = document.createElement("div");
+    metaLine.className = "muted med-meta-line-mobile";
+    metaLine.textContent = metaSubBits.join(" · ");
+    card.append(metaLine);
+
+    // Intended effect & dosing notes (desktop)
     if ((m.intended_effect || "").trim()) {
       const intentEl = document.createElement("div");
-      intentEl.className = "intent-strip";
+      intentEl.className = "intent-strip med-intent-desktop";
       const lbl = document.createElement("span");
       lbl.className = "intent-label";
       lbl.textContent = "Intended effect";
@@ -2647,10 +2812,11 @@ export function renderDoctorSummary(doc) {
   }
 
   const prof = doc.profile || currentProfile();
-  const labsSel = $("doctor-labs-select");
-  if (labsSel) {
-    const abnCnt = Number(doc.labs_abnormal_count || 0);
-    const totCnt = Number(doc.labs_total_count || 0);
+  const abnCnt = Number(doc.labs_abnormal_count || 0);
+  const totCnt = Number(doc.labs_total_count || 0);
+  for (const labsSel of [$("doctor-labs-select"), $("doctor-labs-mobile-select")]) {
+    if (!labsSel) continue;
+    labsSel.value = doc.labs_mode || state.doctorLabsMode || "none";
     const abnOpt = labsSel.querySelector('option[value="abnormal"]');
     const allOpt = labsSel.querySelector('option[value="all"]');
     if (abnOpt) abnOpt.textContent = abnCnt ? `Flagged only (${abnCnt})` : "Flagged only";
@@ -2694,7 +2860,7 @@ export function renderDoctorSummary(doc) {
   }
   host.append(head);
 
-  // 1b. HEALTH-3: Synchronized Powsner-Tufte Visual Clinical Flowsheet SVG
+  // 1b. HEALTH-3: Synchronized Powsner-Tufte Visual Clinical Flowsheet SVG (desktop & print)
   if (viewMode === "visual" && doc.flowsheet) {
     const flowWrap = document.createElement("div");
     flowWrap.className = "doctor-flowsheet-wrap tb-print-keep";
@@ -2857,17 +3023,32 @@ export function renderDoctorSummary(doc) {
   if (questions.length) {
     const ul = document.createElement("ul");
     ul.className = "doctor-q-list";
-    for (const q of questions) {
+    questions.forEach((q, qIdx) => {
       const li = document.createElement("li");
       li.className = "doctor-q-item";
+      const lbl = document.createElement("label");
+      lbl.className = "doctor-q-label";
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.className = "doctor-q-check";
+      chk.id = `doctor-q-chk-${qIdx}`;
+      chk.checked = state.checkedDoctorQuestions.has(q);
+      disableAutofill(chk);
+      chk.addEventListener("change", () => {
+        if (chk.checked) state.checkedDoctorQuestions.add(q);
+        else state.checkedDoctorQuestions.delete(q);
+      });
       const box = document.createElement("span");
       box.className = "doctor-q-box";
       box.setAttribute("aria-hidden", "true");
+      box.append(tbIcon("check", "sm"));
       const txt = document.createElement("span");
+      txt.className = "doctor-q-text";
       txt.textContent = q;
-      li.append(box, txt);
+      lbl.append(chk, box, txt);
+      li.append(lbl);
       ul.append(li);
-    }
+    });
     qSec.append(ul);
   } else {
     const emptyQ = document.createElement("p");
@@ -3079,5 +3260,16 @@ export function renderDoctorSummary(doc) {
       labSec.append(p);
     }
     host.append(labSec);
+  }
+
+  // Calm mobile note pointing to desktop / Export PDF for the 580px multi-lane flowsheet
+  if (viewMode === "visual" && doc.flowsheet) {
+    const mobileNote = document.createElement("div");
+    mobileNote.className = "doctor-mobile-flowsheet-note no-print";
+    const noteTxt = document.createElement("span");
+    noteTxt.textContent =
+      "Full multi-lane Powsner–Tufte clinical flowsheet & 1-page printable sheet work best on desktop or via Export PDF.";
+    mobileNote.append(tbIcon("info", "sm"), noteTxt);
+    host.append(mobileNote);
   }
 }

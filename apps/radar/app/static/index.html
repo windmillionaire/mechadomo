@@ -310,7 +310,7 @@
                       id="places-search-input"
                       class="tb-input"
                       type="search"
-                      placeholder="Search places, areas, tags..."
+                      placeholder="Search places..."
                       autocomplete="off"
                       data-1p-ignore="true"
                       data-lpignore="true"
@@ -352,7 +352,7 @@
                   <div class="map-toolbar-chips" role="group" aria-label="Map overlays">
                     <button type="button" id="map-toggle-events-btn" class="tb-chip" aria-pressed="true">
                       <span class="map-swatch map-swatch-diamond" aria-hidden="true"></span>
-                      <span id="map-toggle-events-label">Show Active Events</span>
+                      <span id="map-toggle-events-label">Events</span>
                     </button>
                     <button type="button" id="map-toggle-gps-btn" class="tb-chip btn-loadable" data-loading="false" aria-pressed="false">
                       <span class="btn-content">
@@ -360,6 +360,17 @@
                         <span id="map-toggle-gps-label">GPS Radius</span>
                       </span>
                       <progress class="tb-spinner tb-spinner-sm" aria-label="Checking location"></progress>
+                    </button>
+                    <button
+                      type="button"
+                      id="map-mobile-filters-btn"
+                      class="tb-chip map-mobile-filters-btn"
+                      aria-label="Filters"
+                      aria-expanded="false"
+                      aria-controls="places-filters-drawer"
+                    >
+                      <tb-icon name="filter" size="sm"></tb-icon>
+                      <span id="map-mobile-filters-count" class="tb-count tb-count-accent" hidden><span>0</span></span>
                     </button>
                   </div>
                 </div>
@@ -397,7 +408,7 @@
               </div>
 
               <div id="places-neighborhoods-wrap" class="neighborhoods-workspace" hidden>
-                <div class="sheet-bar tb-no-print">
+                <div id="nb-sheet-bar" class="sheet-bar tb-no-print" hidden>
                   <div class="sheet-bar-copy">
                     <strong id="nb-selected-summary">No neighborhoods selected</strong>
                     <span id="nb-selected-hint">for Pocket Outing Sheet</span>
@@ -405,7 +416,7 @@
                   <div class="sheet-bar-actions">
                     <button type="button" id="nb-clear-selection-btn" class="btn btn-ghost btn-sm" hidden><span>Clear</span></button>
                     <button type="button" id="nb-open-sheet-btn" class="btn btn-primary btn-sm" disabled>
-                      <span id="nb-open-sheet-label">Preview Pocket Sheet</span>
+                      <span id="nb-open-sheet-label">Preview Sheet</span>
                     </button>
                   </div>
                 </div>
@@ -416,12 +427,12 @@
 
                 <div id="neighborhoods-pocket-pane" class="neighborhoods-pocket-pane" hidden>
                   <div class="pocket-controls tb-no-print">
+                    <button type="button" id="nb-back-to-index-btn" class="btn btn-ghost btn-sm pocket-back-btn">
+                      <tb-icon name="arrow-left" size="sm"></tb-icon>
+                      <span>Neighborhoods</span>
+                    </button>
                     <div class="pocket-toggle-row">
-                      <button type="button" id="nb-back-to-index-btn" class="btn btn-ghost btn-sm">
-                        <tb-icon name="arrow-left" size="sm"></tb-icon>
-                        <span>Neighborhoods</span>
-                      </button>
-                      <label class="pocket-check-label" for="nb-opt-favorites">
+                      <label class="pocket-check-label is-checked" for="nb-opt-favorites">
                         <input
                           id="nb-opt-favorites"
                           type="checkbox"
@@ -432,9 +443,10 @@
                           data-bwignore="true"
                           data-form-type="other"
                         >
-                        <span>Include Great favorites</span>
+                        <tb-icon name="check" size="sm" class="pocket-check-icon"></tb-icon>
+                        <span>Great favorites</span>
                       </label>
-                      <label class="pocket-check-label" for="nb-opt-events">
+                      <label class="pocket-check-label is-checked" for="nb-opt-events">
                         <input
                           id="nb-opt-events"
                           type="checkbox"
@@ -445,10 +457,11 @@
                           data-bwignore="true"
                           data-form-type="other"
                         >
-                        <span>Include active events</span>
+                        <tb-icon name="check" size="sm" class="pocket-check-icon"></tb-icon>
+                        <span>Active events</span>
                       </label>
                     </div>
-                    <button type="button" id="nb-print-sheet-btn" class="btn btn-primary btn-sm">
+                    <button type="button" id="nb-print-sheet-btn" class="btn btn-primary btn-sm pocket-print-btn">
                       <span>Print / Save PDF</span>
                     </button>
                   </div>
@@ -493,7 +506,7 @@
                       id="events-search-input"
                       class="tb-input"
                       type="search"
-                      placeholder="Search events, venues..."
+                      placeholder="Search events..."
                       autocomplete="off"
                       data-1p-ignore="true"
                       data-lpignore="true"
@@ -645,11 +658,21 @@
                     <h2 id="discover-sources-index-title">Recommended-By Hit Rate</h2>
                     <span id="discover-sources-index-meta" class="muted tiny num"></span>
                   </div>
-                  <div id="discover-sources-filter-bar" class="tb-chip-bar" role="group" aria-label="Filter sources">
-                    <button type="button" class="tb-chip" data-source-filter="all" aria-pressed="true"><span>All</span></button>
-                    <button type="button" class="tb-chip" data-source-filter="rated" aria-pressed="false"><span>Rated</span></button>
-                    <button type="button" class="tb-chip" data-source-filter="place" aria-pressed="false"><span>Places</span></button>
-                    <button type="button" class="tb-chip" data-source-filter="event" aria-pressed="false"><span>Events</span></button>
+                  <div class="sources-index-controls">
+                    <div id="discover-sources-filter-bar" class="tb-chip-bar" role="group" aria-label="Filter sources">
+                      <button type="button" class="tb-chip" data-source-filter="all" aria-pressed="true"><span>All</span></button>
+                      <button type="button" class="tb-chip" data-source-filter="rated" aria-pressed="false"><span>Rated</span></button>
+                      <button type="button" class="tb-chip" data-source-filter="place" aria-pressed="false"><span>Places</span></button>
+                      <button type="button" class="tb-chip" data-source-filter="event" aria-pressed="false"><span>Events</span></button>
+                    </div>
+                    <div class="sources-mobile-sort">
+                      <select id="discover-sources-sort-select" class="tb-select" aria-label="Sort sources">
+                        <option value="hit_rate:descending" selected>Sort: Highest Hit Rate</option>
+                        <option value="rated_count:descending">Sort: Most Rated</option>
+                        <option value="great_count:descending">Sort: Most Great</option>
+                        <option value="source:ascending">Sort: Source A–Z</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
                 <div
@@ -681,6 +704,7 @@
                   </table>
                 </div>
                 <div id="discover-sources-empty" class="empty-state sources-empty" hidden></div>
+                <p id="discover-sources-sort-status" class="visually-hidden" role="status"></p>
               </section>
             </div>
 
@@ -799,17 +823,11 @@
 
         <!-- Pane 1: AI Autofill (One-Step Quick-Add or Extract & Review via /api/extract) -->
         <div id="add-autofill-pane" class="tb-modal-pane">
-          <div id="add-kind-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Place or Event hint">
-            <button type="button" data-add-kind="auto" aria-pressed="true"><span>Auto</span></button>
-            <button type="button" data-add-kind="place" aria-pressed="false"><span>Place</span></button>
-            <button type="button" data-add-kind="event" aria-pressed="false"><span>Event</span></button>
-          </div>
-
           <label for="add-text" class="visually-hidden">Name, link, or details</label>
           <textarea
             id="add-text"
             class="tb-textarea"
-            rows="2"
+            rows="3"
             placeholder="Name, link, or flyer details..."
             autocomplete="off"
             data-1p-ignore="true"
@@ -823,7 +841,7 @@
               id="add-file"
               type="file"
               accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
-              class="visually-hidden"
+              hidden
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -832,10 +850,16 @@
             >
             <button type="button" id="add-browse-btn" class="btn btn-secondary btn-sm">
               <tb-icon name="upload" size="sm"></tb-icon>
-              <span>Attach Photo / PDF</span>
+              <span>Photo / PDF</span>
             </button>
-            <div id="add-chip-slot" class="add-attach-chip-slot" hidden></div>
+            <div id="add-kind-toggle" class="tb-chip-bar add-kind-chips" role="group" aria-label="Place or Event hint">
+              <button type="button" class="tb-chip" data-add-kind="auto" aria-pressed="true"><span>Auto</span></button>
+              <button type="button" class="tb-chip" data-add-kind="place" aria-pressed="false"><span>Place</span></button>
+              <button type="button" class="tb-chip" data-add-kind="event" aria-pressed="false"><span>Event</span></button>
+            </div>
           </div>
+
+          <div id="add-chip-slot" class="add-attach-chip-slot" hidden></div>
 
           <div id="add-status-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Status">
             <button type="button" data-add-status="want" aria-pressed="true"><span id="add-status-want-label">Want to Go</span></button>
@@ -1365,15 +1389,15 @@
         <div class="detail-section">
           <div class="detail-section-head">
             <span class="field-label-inline">Status &amp; Rating</span>
-            <button type="button" id="place-detail-verify-btn" class="btn btn-ghost btn-sm btn-loadable" data-loading="false">
+            <button type="button" id="place-detail-verify-btn" class="btn btn-ghost btn-sm btn-loadable" data-loading="false" aria-label="Refresh Google Places info">
               <span class="btn-content">
                 <tb-icon name="retry" size="sm"></tb-icon>
-                <span>Refresh Places Info</span>
+                <span>Refresh</span>
               </span>
               <progress class="tb-spinner tb-spinner-sm" aria-label="Refreshing"></progress>
             </button>
           </div>
-          <div id="place-detail-status-row" class="tb-segmented" role="group" aria-label="Change place status">
+          <div id="place-detail-status-row" class="tb-segmented tb-segmented-full" role="group" aria-label="Change place status">
             <button type="button" data-detail-status="want" aria-pressed="false"><span>Want</span></button>
             <button type="button" data-detail-status="visited" aria-pressed="false"><span>Visited</span></button>
             <button type="button" data-detail-status="passed" aria-pressed="false"><span>Passed</span></button>
@@ -1438,9 +1462,9 @@
           <div class="detail-section-head">
             <div class="detail-section-title-group">
               <h3>Visit Log</h3>
-              <span id="place-detail-visit-count" class="badge badge-quiet" hidden></span>
+              <span id="place-detail-visit-count" class="muted tiny detail-section-sub" hidden></span>
             </div>
-            <button type="button" id="visit-toggle-btn" class="btn btn-ghost btn-sm">
+            <button type="button" id="visit-toggle-btn" class="btn btn-secondary btn-sm">
               <tb-icon name="plus" size="sm"></tb-icon>
               <span>Log Visit</span>
             </button>

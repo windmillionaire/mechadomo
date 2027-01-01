@@ -136,12 +136,120 @@ function buildVarOutcomePill(exp) {
   return wrap;
 }
 
-function buildSignalStrip(exp) {
+function buildCardFormulaLine(exp) {
+  const wrap = document.createElement("span");
+  wrap.className = "exp-card-formula";
+
+  const vSpan = document.createElement("span");
+  vSpan.textContent = exp.variable_summary || exp.title;
+
+  const arrow = makeUiIcon("arrow-right", "ui-icon-sm");
+
+  const tm = exp.target_metric_spec || metricByKey(exp.target_metric);
+  const tLabel = exp.target_metric_label || tm?.label || "Outcome";
+  const suffixBits = [];
+  if (tm && Number(tm.lag_days) >= 1) suffixBits.push("+1d");
+  if (exp.cadence === "session") suffixBits.push("Per-session");
+
+  const oSpan = document.createElement("span");
+  oSpan.className = "is-outcome";
+  oSpan.textContent = suffixBits.length ? `${tLabel} (${suffixBits.join(", ")})` : tLabel;
+
+  wrap.append(vSpan, arrow, oSpan);
+  return wrap;
+}
+
+function buildUnifiedHealthStrip(exp, metric, { includeOutcomeReading = true } = {}) {
+  const todayIso = localDateIso();
+  const pendingCheckinByKey = buildPendingCheckinMap();
+  const queuedToday = pendingCheckinByKey.get(`${exp.id}:${todayIso}`);
+  const effectiveStatus =
+    queuedToday !== undefined
+      ? queuedToday === "clear"
+        ? ""
+        : queuedToday
+      : exp.today_status;
+
+  const box = document.createElement("div");
+  box.className = "health-sync-pair";
+
+  const cells = document.createElement("div");
+  cells.className = "health-sync-cells";
+
+  const varCell = document.createElement("div");
+  varCell.className = "health-sync-cell";
+  const varK = document.createElement("span");
+  varK.className = "health-sync-k";
+  varK.textContent = exp.today_display ? "Today (Health)" : "Logged (Health)";
+  const varV = document.createElement("strong");
+  const isMissed = effectiveStatus === "skipped";
+  const isGood = effectiveStatus === "done" || effectiveStatus === "on_track";
+  varV.className = isMissed
+    ? "health-sync-v is-missed num"
+    : isGood
+      ? "health-sync-v is-ok num"
+      : "health-sync-v num";
+  varV.textContent = exp.today_display
+    ? exp.today_display
+    : effectiveStatus === "done"
+      ? "Done today"
+      : effectiveStatus === "on_track"
+        ? "On track"
+        : "Waiting for log";
+  varCell.append(varK, varV);
+  cells.append(varCell);
+
+  const reading = metric ? todayMetricReadingFor(metric) : null;
+  if (includeOutcomeReading && metric) {
+    const outCell = document.createElement("div");
+    outCell.className = "health-sync-cell";
+    const outK = document.createElement("span");
+    outK.className = "health-sync-k";
+    outK.textContent =
+      Number(metric.lag_days) >= 1 ? `Next AM ${metric.label}` : metric.label;
+    const outV = document.createElement("strong");
+    outV.className = "health-sync-v num";
+    outV.textContent = reading ? fmtMetricVal(reading.value, metric) : "—";
+    outCell.append(outK, outV);
+    cells.append(outCell);
+  } else if (reading && metric) {
+    const outCell = document.createElement("div");
+    outCell.className = "health-sync-cell";
+    const outK = document.createElement("span");
+    outK.className = "health-sync-k";
+    outK.textContent =
+      Number(metric.lag_days) >= 1 ? `Next AM ${metric.label}` : metric.label;
+    const outV = document.createElement("strong");
+    outV.className = "health-sync-v num";
+    outV.textContent = fmtMetricVal(reading.value, metric);
+    outCell.append(outK, outV);
+    cells.append(outCell);
+  }
+
+  const refBtn = document.createElement("button");
+  refBtn.type = "button";
+  refBtn.className = "btn-icon health-sync-refresh-btn";
+  refBtn.setAttribute("aria-label", `Refresh Health data for ${exp.title}`);
+  refBtn.title = "Refresh Health data";
+  refBtn.append(tbIcon("retry", "sm"));
+  refBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    actions.syncHealthNow(refBtn);
+  });
+
+  box.append(cells, refBtn);
+  return box;
+}
+
+function buildSignalStrip(exp, { reviewAction = null } = {}) {
   const imp = exp.impact;
   if (!imp || !imp.label) return null;
 
   const box = document.createElement("div");
-  box.className = `exp-signal-strip is-${imp.status || "gathering"}`;
+  box.className = `exp-signal-strip is-${imp.status || "gathering"}${reviewAction ? " has-action" : ""}`;
+
+  const copy = document.createElement("div");
+  copy.className = "exp-signal-copy";
 
   const top = document.createElement("div");
   top.className = "exp-signal-top";
@@ -149,13 +257,27 @@ function buildSignalStrip(exp) {
   lbl.className = "exp-signal-label num";
   lbl.textContent = imp.label;
   top.append(lbl);
-  box.append(top);
+  copy.append(top);
 
   if (imp.detail) {
     const det = document.createElement("div");
     det.className = "muted tiny num";
     det.textContent = imp.detail;
-    box.append(det);
+    copy.append(det);
+  }
+
+  box.append(copy);
+
+  if (typeof reviewAction === "function") {
+    const revBtn = document.createElement("button");
+    revBtn.type = "button";
+    revBtn.className = "btn btn-warm btn-sm exp-signal-action";
+    setBtnLabel(revBtn, "Review");
+    revBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      reviewAction();
+    });
+    box.append(revBtn);
   }
 
   return box;
@@ -741,7 +863,7 @@ function buildProgressBar(exp) {
   const rightBits = [];
   if (!isSession && (exp.current_streak || 0) > 0) rightBits.push(`${exp.current_streak}d streak`);
   if ((exp.days_remaining ?? 0) > 0) rightBits.push(`${exp.days_remaining}d left`);
-  else rightBits.push("Trial window complete");
+  else rightBits.push(exp.ready_for_verdict ? "Ready to review" : "Trial window complete");
   progRight.textContent = rightBits.join(" · ");
   progHead.append(progLeft, progRight);
 
@@ -1043,74 +1165,68 @@ export function renderExperimentsView() {
       const card = document.createElement("article");
       card.className = needsAction ? "exp-active-card is-needs-action" : "exp-active-card";
 
-      const head = document.createElement("div");
-      head.className = "exp-card-head";
+      const headerBtn = document.createElement("button");
+      headerBtn.type = "button";
+      headerBtn.className = "exp-card-header-btn exp-title-link";
+      headerBtn.addEventListener("click", () => actions.openExperimentDetail(exp.id));
 
-      const titleRow = document.createElement("div");
-      titleRow.className = "exp-title-row";
+      const headerMain = document.createElement("span");
+      headerMain.className = "exp-card-header-main";
 
-      const openTitleBtn = document.createElement("button");
-      openTitleBtn.type = "button";
-      openTitleBtn.className = "exp-title-link";
-      openTitleBtn.textContent = exp.title;
-      openTitleBtn.addEventListener("click", () => actions.openExperimentDetail(exp.id));
-      titleRow.append(openTitleBtn);
+      const titleLine = document.createElement("span");
+      titleLine.className = "exp-card-title-line";
+      const titleTxt = document.createElement("span");
+      titleTxt.className = "exp-card-title";
+      titleTxt.textContent = exp.title;
+      titleLine.append(titleTxt);
 
-      if (exp.ready_for_verdict) {
-        const bRev = document.createElement("span");
-        bRev.className = "badge badge-warn";
-        bRev.textContent = "Ready to review";
-        titleRow.append(bRev);
-      } else if (needsCheckin && !isSession && exp.variable_config?.source !== "health") {
+      if (needsCheckin && !exp.ready_for_verdict && !isSession && exp.variable_config?.source !== "health") {
         const bChk = document.createElement("span");
         bChk.className = "badge badge-warn";
         bChk.textContent = "Check in today";
-        titleRow.append(bChk);
+        titleLine.append(bChk);
       }
 
-      const meta = document.createElement("div");
-      meta.className = "exp-meta-row";
+      headerMain.append(titleLine, buildCardFormulaLine(exp));
 
+      const headerAside = document.createElement("span");
+      headerAside.className = "exp-card-header-aside";
       const dayB = document.createElement("span");
-      dayB.className = "badge badge-accent num";
+      dayB.className = exp.ready_for_verdict
+        ? "badge badge-warn num"
+        : "badge badge-accent num";
       dayB.textContent = `Day ${exp.elapsed_days}/${exp.target_days}`;
-      meta.append(dayB);
+      const chev = tbIcon("chevron-right", "sm");
+      chev.classList.add("exp-card-chevron");
+      headerAside.append(dayB, chev);
 
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "btn btn-ghost btn-sm exp-card-open-btn";
-      const openLbl = document.createElement("span");
-      openLbl.textContent = "Graph";
-      openBtn.append(openLbl, makeUiIcon("arrow-right", "ui-icon-sm"));
-      openBtn.addEventListener("click", () => actions.openExperimentDetail(exp.id));
-      meta.append(openBtn);
-
-      head.append(titleRow, meta);
+      headerBtn.append(headerMain, headerAside);
 
       const rule = document.createElement("p");
-      rule.className = "exp-rule";
+      rule.className = "exp-rule exp-card-rule-desktop";
       rule.textContent = exp.rule_text;
 
-      card.append(head, buildVarOutcomePill(exp), rule, buildProgressBar(exp));
+      card.append(headerBtn, rule, buildProgressBar(exp));
 
+      const metric = exp.target_metric_spec || metricByKey(exp.target_metric);
+      const isHealthVar = exp.variable_config?.source === "health" && !exp.today_manual_override;
+      const metricAlreadyShown = Boolean(exp.target_metric && renderedMetricKeys.has(exp.target_metric));
+      const useUnifiedHealth =
+        !isSession &&
+        isHealthVar &&
+        (!metric || metric.source === "health" || metricAlreadyShown);
+
+      let reviewPlaced = false;
       if (isSession) {
         card.append(buildSessionCaptureControl(exp));
-        if (exp.ready_for_verdict) {
-          const revRow = document.createElement("div");
-          revRow.className = "exp-btn-pair";
-          const revBtn = document.createElement("button");
-          revBtn.type = "button";
-          revBtn.className = "btn btn-warm btn-sm";
-          setBtnLabel(revBtn, "Review");
-          revBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            actions.openVerdictDialog(exp);
-          });
-          revRow.append(revBtn);
-          card.append(revRow);
-        }
+      } else if (useUnifiedHealth) {
+        const showOutcome = Boolean(metric && !metricAlreadyShown);
+        if (showOutcome && exp.target_metric) renderedMetricKeys.add(exp.target_metric);
+        card.append(buildUnifiedHealthStrip(exp, metric, { includeOutcomeReading: showOutcome }));
       } else {
-        card.append(buildCheckinControls(exp, { includeDots: false }));
+        const inlineReview = Boolean(exp.ready_for_verdict && !exp.impact?.label);
+        if (inlineReview) reviewPlaced = true;
+        card.append(buildCheckinControls(exp, { includeDots: false, includeReviewBtn: inlineReview }));
         if (exp.target_metric && !renderedMetricKeys.has(exp.target_metric)) {
           const mCtrl = buildInlineMetricControl(exp);
           if (mCtrl) {
@@ -1120,8 +1236,27 @@ export function renderExperimentsView() {
         }
       }
 
-      const signalStrip = buildSignalStrip(exp);
-      if (signalStrip) card.append(signalStrip);
+      const signalStrip = buildSignalStrip(exp, {
+        reviewAction:
+          exp.ready_for_verdict && !reviewPlaced ? () => actions.openVerdictDialog(exp) : null,
+      });
+      if (signalStrip) {
+        if (exp.ready_for_verdict) reviewPlaced = true;
+        card.append(signalStrip);
+      } else if (exp.ready_for_verdict && !reviewPlaced) {
+        const revRow = document.createElement("div");
+        revRow.className = "exp-btn-pair";
+        const revBtn = document.createElement("button");
+        revBtn.type = "button";
+        revBtn.className = "btn btn-warm btn-sm";
+        setBtnLabel(revBtn, "Review");
+        revBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          actions.openVerdictDialog(exp);
+        });
+        revRow.append(revBtn);
+        card.append(revRow);
+      }
 
       grid.append(card);
     } else {
@@ -1129,26 +1264,33 @@ export function renderExperimentsView() {
       const card = document.createElement("article");
       card.className = "card stack-xs";
 
-      const head = document.createElement("div");
-      head.className = "exp-card-head";
-      const titleBtn = document.createElement("button");
-      titleBtn.type = "button";
-      titleBtn.className = "exp-title-link";
-      titleBtn.textContent = exp.title;
-      titleBtn.addEventListener("click", () => actions.openExperimentDetail(exp.id));
+      const headerBtn = document.createElement("button");
+      headerBtn.type = "button";
+      headerBtn.className = "exp-card-header-btn exp-title-link";
+      headerBtn.addEventListener("click", () => actions.openExperimentDetail(exp.id));
 
-      const badges = document.createElement("div");
-      badges.className = "exp-meta-row";
+      const headerMain = document.createElement("span");
+      headerMain.className = "exp-card-header-main";
+      const titleTxt = document.createElement("span");
+      titleTxt.className = "exp-card-title";
+      titleTxt.textContent = exp.title;
+      headerMain.append(titleTxt, buildCardFormulaLine(exp));
+
+      const headerAside = document.createElement("span");
+      headerAside.className = "exp-card-header-aside";
       const sb = document.createElement("span");
       sb.className = experimentStatusBadgeClass(exp.status);
       sb.textContent = experimentStatusLabel(exp.status);
-      badges.append(sb);
-      head.append(titleBtn, badges);
+      const chev = tbIcon("chevron-right", "sm");
+      chev.classList.add("exp-card-chevron");
+      headerAside.append(sb, chev);
+
+      headerBtn.append(headerMain, headerAside);
 
       const rule = document.createElement("p");
       rule.className = "muted tiny";
       rule.textContent = exp.rule_text;
-      card.append(head, buildVarOutcomePill(exp), rule);
+      card.append(headerBtn, rule);
 
       if (exp.status === "queued") {
         const waitRow = document.createElement("div");
@@ -1537,7 +1679,7 @@ export function renderDetailView() {
 
   const backLbl = $("detail-back-label");
   if (backLbl) {
-    backLbl.textContent = state.detailReturnView === "habits" ? "Habits" : "All Experiments";
+    backLbl.textContent = state.detailReturnView === "habits" ? "Habits" : "Experiments";
   }
 
   const analytics = state.dashboard?.analytics;
@@ -1546,7 +1688,51 @@ export function renderDetailView() {
   const isSession = exp.cadence === "session";
   const chartMode = exp.impact?.chart_mode || (isSession ? "session_compare" : "timeseries");
 
-  // 1) Header actions
+  // Mobile hero title & subtitle
+  const mobTitle = $("detail-mobile-title");
+  if (mobTitle) mobTitle.textContent = exp.title;
+  const mobSub = $("detail-mobile-sub");
+  if (mobSub) {
+    mobSub.replaceChildren();
+    const dayPrefix =
+      exp.status === "active"
+        ? `Day ${exp.elapsed_days} of ${exp.target_days}`
+        : experimentStatusLabel(exp.status);
+    const prefixSpan = document.createElement("span");
+    prefixSpan.className = "num";
+    prefixSpan.textContent = `${dayPrefix} · `;
+    mobSub.append(prefixSpan, buildCardFormulaLine(exp));
+  }
+
+  const openReminderForExp = () =>
+    actions.openReminderDialog({
+      targetType: exp.status === "playbook" ? "habit" : "experiment",
+      targetId: exp.id,
+      title: exp.title,
+      body: exp.rule_text || "",
+      url: exp.status === "playbook" ? "/#tab=habits" : `/#tab=experiments&exp=${exp.id}`,
+      existingReminder: linkedRem,
+    });
+
+  const confirmDeleteExp = async () => {
+    const ok = await confirmAction({
+      title: exp.status === "playbook" ? "Delete habit?" : "Delete experiment?",
+      body: `Permanently delete "${exp.title}" and its logs?`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
+      showToast(`Deleted "${exp.title}"`, { tone: "warm" });
+      actions.switchView(state.detailReturnView === "habits" ? "habits" : "experiments");
+      await actions.loadDashboard();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  };
+
+  // 1) Header actions (Primary CTA visible everywhere; secondary actions in overflow menu on <=640px)
   const actsBox = $("detail-header-actions");
   if (actsBox) {
     actsBox.replaceChildren();
@@ -1555,26 +1741,17 @@ export function renderDetailView() {
     remBtn.type = "button";
     if (linkedRem) {
       remBtn.className = linkedRem.enabled
-        ? "btn btn-reminder-active btn-sm"
-        : "btn btn-secondary btn-sm";
+        ? "btn btn-reminder-active btn-sm detail-desktop-action"
+        : "btn btn-secondary btn-sm detail-desktop-action";
       const lbl = linkedRem.enabled
         ? formatReminderSchedule(linkedRem, { compact: true })
         : `${formatClock(linkedRem.time_hhmm)} (paused)`;
       setBtnLabel(remBtn, lbl, { icon: "bell" });
     } else {
-      remBtn.className = "btn btn-secondary btn-sm";
+      remBtn.className = "btn btn-secondary btn-sm detail-desktop-action";
       setBtnLabel(remBtn, "Remind", { icon: "bell" });
     }
-    remBtn.addEventListener("click", () =>
-      actions.openReminderDialog({
-        targetType: exp.status === "playbook" ? "habit" : "experiment",
-        targetId: exp.id,
-        title: exp.title,
-        body: exp.rule_text || "",
-        url: exp.status === "playbook" ? "/#tab=habits" : `/#tab=experiments&exp=${exp.id}`,
-        existingReminder: linkedRem,
-      }),
-    );
+    remBtn.addEventListener("click", openReminderForExp);
     actsBox.append(remBtn);
 
     if (exp.status === "playbook") {
@@ -1591,7 +1768,7 @@ export function renderDetailView() {
       const revBtn = document.createElement("button");
       revBtn.type = "button";
       if (exp.status === "active") {
-        revBtn.className = exp.ready_for_verdict ? "btn btn-warm btn-sm" : "btn btn-ghost btn-sm";
+        revBtn.className = exp.ready_for_verdict ? "btn btn-warm btn-sm" : "btn btn-secondary btn-sm";
         setBtnLabel(revBtn, exp.ready_for_verdict ? "Review" : "End early");
       } else {
         revBtn.className = "btn btn-secondary btn-sm";
@@ -1603,33 +1780,61 @@ export function renderDetailView() {
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
+    editBtn.className = "btn btn-ghost btn-sm detail-desktop-action";
     setBtnLabel(editBtn, "Edit");
     editBtn.addEventListener("click", () => actions.openEditExperimentDialog(exp));
     actsBox.append(editBtn);
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-danger-ghost btn-sm";
+    delBtn.className = "btn btn-danger-ghost btn-sm detail-desktop-action";
     setBtnLabel(delBtn, "Delete");
-    delBtn.addEventListener("click", async () => {
-      const ok = await confirmAction({
-        title: exp.status === "playbook" ? "Delete habit?" : "Delete experiment?",
-        body: `Permanently delete "${exp.title}" and its logs?`,
-        confirmLabel: "Delete",
-        danger: true,
+    delBtn.addEventListener("click", confirmDeleteExp);
+    actsBox.append(delBtn);
+
+    // Mobile overflow menu (<=640px) — keeps Remind, Backfill, Edit, and destructive Delete safely tucked
+    const overflow = document.createElement("details");
+    overflow.className = "habit-overflow detail-mobile-overflow";
+    const summary = document.createElement("summary");
+    summary.className = "btn-icon";
+    summary.setAttribute("aria-label", `More actions for ${exp.title}`);
+    summary.append(tbIcon("more", "sm"));
+
+    const menu = document.createElement("div");
+    menu.className = "habit-overflow-menu";
+    const addOverflowItem = (label, onClick, { danger = false } = {}) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      if (danger) b.className = "is-danger";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        overflow.open = false;
+        onClick();
       });
-      if (!ok) return;
-      try {
-        await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
-        showToast(`Deleted "${exp.title}"`, { tone: "warm" });
-        actions.switchView(state.detailReturnView === "habits" ? "habits" : "experiments");
-        await actions.loadDashboard();
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
+      menu.append(b);
+    };
+    addOverflowItem(
+      linkedRem
+        ? `Reminder (${formatReminderSchedule(linkedRem, { compact: true })})`
+        : "Set reminder",
+      openReminderForExp,
+    );
+    addOverflowItem(isSession ? "Backfill session" : "Backfill missed day", () => {
+      const todayIso = localDateIso();
+      if (isSession) {
+        actions.openSessionInspector(exp.id, null, shiftDate(todayIso, -1));
+      } else {
+        const recent = [...(exp.recent_dates || [])].reverse();
+        const missed = recent.find((d) => d.date < todayIso && !d.status);
+        actions.openDayInspector(exp.id, missed ? missed.date : shiftDate(todayIso, -1), {
+          forceOverride: true,
+        });
       }
     });
-    actsBox.append(delBtn);
+    addOverflowItem("Edit experiment", () => actions.openEditExperimentDialog(exp));
+    addOverflowItem("Delete", confirmDeleteExp, { danger: true });
+    overflow.append(summary, menu);
+    actsBox.append(overflow);
   }
 
   // 2) Summary Card
@@ -1708,20 +1913,15 @@ export function renderDetailView() {
       cfBox.append(topRow);
 
       const actRow = document.createElement("div");
-      actRow.className = "chip-row compact-chips";
+      actRow.className = "confound-actions";
       for (const ov of overlaps) {
-        const viewBtn = document.createElement("button");
-        viewBtn.type = "button";
-        viewBtn.className = "chip-btn chip-btn-xs";
-        viewBtn.textContent = ov.shared_days > 0 ? `${ov.title} (${ov.shared_days}d)` : ov.title;
-        viewBtn.addEventListener("click", () => actions.openExperimentDetail(ov.id));
-        actRow.append(viewBtn);
-
         if (ov.status === "active") {
           const pauseBtn = document.createElement("button");
           pauseBtn.type = "button";
-          pauseBtn.className = "btn btn-secondary btn-sm";
-          setBtnLabel(pauseBtn, `Pause "${ov.title.slice(0, 22)}"`);
+          pauseBtn.className = "btn btn-secondary btn-sm confound-pause-btn";
+          setBtnLabel(pauseBtn, "Pause overlapping trial");
+          pauseBtn.title = `Pause "${ov.title}"`;
+          pauseBtn.setAttribute("aria-label", `Pause overlapping trial ${ov.title}`);
           pauseBtn.addEventListener("click", () =>
             quickUpdateExperiment(
               ov.id,
@@ -1731,6 +1931,14 @@ export function renderDetailView() {
           );
           actRow.append(pauseBtn);
         }
+
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "btn btn-ghost btn-sm";
+        setBtnLabel(viewBtn, overlaps.length > 1 ? ov.title : "View");
+        viewBtn.title = ov.shared_days > 0 ? `${ov.title} (${ov.shared_days}d overlap)` : ov.title;
+        viewBtn.addEventListener("click", () => actions.openExperimentDetail(ov.id));
+        actRow.append(viewBtn);
       }
       cfBox.append(actRow);
     }
@@ -2055,6 +2263,30 @@ export function renderDetailView() {
       }
     }
   }
+
+  // 7) Mobile segmented workbench state (Overview | Analysis | Log)
+  const logCount = isSession
+    ? (exp.impact?.session_stats?.sessions || []).length
+    : (exp.recent_checkins || []).length;
+  const logTabLbl = $("detail-tab-log-lbl");
+  if (logTabLbl) {
+    logTabLbl.textContent = logCount > 0 ? `Log (${logCount})` : "Log";
+  }
+  const hasAnalysisContent = Boolean(
+    (chartCard && !chartCard.hidden) || (sigCard && !sigCard.hidden),
+  );
+  if (state.detailMobileTab === "analysis" && !hasAnalysisContent) {
+    state.detailMobileTab = "overview";
+  }
+  const panelDetail = $("panel-detail");
+  if (panelDetail) {
+    panelDetail.dataset.mobileTab = state.detailMobileTab || "analysis";
+  }
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#detail-mobile-tabs [data-detail-tab]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.detailTab === state.detailMobileTab));
+  }
 }
 
 // ── VIEW 2: HABITS LIST — CALM CARDS, 7-DAY BACKFILL & FRANKLIN WEEKLY LEDGER ──
@@ -2113,6 +2345,7 @@ function buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey, { print
     const recentMap = new Map((habit.recent_dates || []).map((d) => [d.date, d]));
     days.forEach((iso, idx) => {
       const td = document.createElement("td");
+      td.className = iso === todayIso ? "ledger-day-cell is-today-col" : "ledger-day-cell";
       const rec = recentMap.get(iso) || { date: iso, status: "", source: "" };
       const qDot = pendingCheckinByKey.get(`${habit.id}:${iso}`);
       const st = qDot !== undefined ? (qDot === "clear" ? "" : qDot) : rec.status || "";
@@ -2129,13 +2362,17 @@ function buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey, { print
         const nextSt = nextDotCheckinStatus(normSt);
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "ledger-cell-btn";
+        btn.className = iso === todayIso ? "ledger-cell-btn is-today" : "ledger-cell-btn";
         btn.title = `${habit.title} · ${prettyShortDate(iso)}: ${st || "unlogged"} (tap to set ${nextSt})`;
         btn.setAttribute(
           "aria-label",
           `${habit.title} ${prettyShortDate(iso)}: ${st || "unlogged"}. Activate to mark ${nextSt}.`,
         );
-        btn.append(makeDotCircle(normSt, isHealthDot));
+        const dayLbl = document.createElement("span");
+        dayLbl.className = "ledger-cell-day";
+        dayLbl.setAttribute("aria-hidden", "true");
+        dayLbl.textContent = shortWeekdayLabel(iso);
+        btn.append(makeDotCircle(normSt, isHealthDot), dayLbl);
         btn.addEventListener("click", () => {
           actions.toggleExperimentCheckin(habit.id, nextSt, { dateOverride: iso });
         });
@@ -2145,7 +2382,7 @@ function buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey, { print
     });
 
     const rTd = document.createElement("td");
-    rTd.className = "num";
+    rTd.className = "num ledger-rhythm-cell";
     const pct = Number(habit.rolling_consistency_21d ?? 0);
     const badge = document.createElement("span");
     badge.className =
@@ -2163,24 +2400,28 @@ function buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey, { print
   const tfoot = document.createElement("tfoot");
   const ftr = document.createElement("tr");
   const fLbl = document.createElement("td");
-  fLbl.className = "muted";
+  fLbl.className = "muted ledger-foot-label";
   fLbl.textContent = "Daily coverage";
   ftr.append(fLbl);
 
   const lowThresh = Math.max(1, Math.floor(habits.length * 0.35));
-  for (const cnt of dayCounts) {
+  dayCounts.forEach((cnt, idx) => {
     const td = document.createElement("td");
-    td.className = cnt <= lowThresh ? "num ledger-low-day" : "num";
+    const isToday = days[idx] === todayIso;
+    const cls = ["num", "ledger-foot-count"];
+    if (isToday) cls.push("is-today-col");
+    else if (cnt <= lowThresh) cls.push("ledger-low-day");
+    td.className = cls.join(" ");
     td.textContent = `${cnt}/${habits.length}`;
     ftr.append(td);
-  }
+  });
 
   const avgPct = habits.length
     ? Math.round(habits.reduce((acc, h) => acc + Number(h.rolling_consistency_21d ?? 0), 0) / habits.length)
     : 0;
   const avgTd = document.createElement("td");
-  avgTd.className = "num muted";
-  avgTd.textContent = `Avg ${avgPct}%`;
+  avgTd.className = "num muted ledger-foot-avg";
+  avgTd.textContent = `21d Avg ${avgPct}%`;
   ftr.append(avgTd);
   tfoot.append(ftr);
 
@@ -2236,8 +2477,70 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
   const card = document.createElement("article");
   card.className = "card habit-card";
 
+  // Build overflow menu to sit cleanly in card header beside title
+  const overflow = document.createElement("details");
+  overflow.className = "habit-overflow";
+  const summary = document.createElement("summary");
+  summary.className = "btn-icon";
+  summary.setAttribute("aria-label", `More actions for ${habit.title}`);
+  summary.append(tbIcon("more", "sm"));
+
+  const menu = document.createElement("div");
+  menu.className = "habit-overflow-menu";
+
+  const addMenuAction = (label, onClick, { danger = false } = {}) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    if (danger) b.className = "is-danger";
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      overflow.open = false;
+      onClick();
+    });
+    menu.append(b);
+  };
+
+  addMenuAction(
+    habit.active_retest_id ? "View re-test" : habit.has_trial_evidence ? "Re-test impact" : "Test impact",
+    () => {
+      if (habit.active_retest_id) {
+        actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
+      } else {
+        startHabitRetest(habit);
+      }
+    },
+  );
+  addMenuAction("Inspect & backfill", () => actions.openDayInspector(habit.id, todayIso));
+  addMenuAction("Edit habit", () => actions.openEditExperimentDialog(habit));
+  addMenuAction("Pause", () =>
+    quickUpdateExperiment(habit.id, { status: "shelved" }, { toastMessage: `Paused "${habit.title}"` }),
+  );
+  addMenuAction(
+    "Delete",
+    async () => {
+      const ok = await confirmAction({
+        title: "Delete habit?",
+        body: `Permanently delete "${habit.title}" and its logs?`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
+        showToast(`Deleted "${habit.title}"`, { tone: "warm" });
+        await actions.loadDashboard();
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    },
+    { danger: true },
+  );
+  overflow.append(summary, menu);
+
   const head = document.createElement("div");
-  head.className = "exp-card-head";
+  head.className = "exp-card-head habit-card-head";
+  const headMain = document.createElement("div");
+  headMain.className = "habit-head-main";
   const title = document.createElement("h2");
   title.className = "exp-title";
   title.textContent = habit.title;
@@ -2254,7 +2557,8 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
   eb.className = "badge";
   eb.textContent = effortDisplay(habit.effort || habit.lift);
   badges.append(eb);
-  head.append(title, badges);
+  headMain.append(title, badges);
+  head.append(headMain, overflow);
   card.append(head);
 
   if (habit.has_trial_evidence && habit.evidence_badge) {
@@ -2292,11 +2596,11 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
     const nudge = document.createElement("div");
     nudge.className = "drift-nudge";
     const msg = document.createElement("span");
-    msg.textContent = "Quiet over the last two weeks — still fits your routine?";
+    msg.textContent = "Quiet last 2 weeks";
     const cta = document.createElement("button");
     cta.type = "button";
     cta.className = "inline-link-btn drift-nudge-cta";
-    cta.textContent = "Re-test or adjust cue";
+    cta.textContent = "Adjust cue";
     cta.addEventListener("click", () => {
       if (habit.active_retest_id) {
         actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
@@ -2453,66 +2757,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
     dots.append(dotBtn);
   }
 
-  const overflow = document.createElement("details");
-  overflow.className = "habit-overflow";
-  const summary = document.createElement("summary");
-  summary.className = "btn-icon";
-  summary.setAttribute("aria-label", `More actions for ${habit.title}`);
-  summary.append(tbIcon("more", "sm"));
-
-  const menu = document.createElement("div");
-  menu.className = "habit-overflow-menu";
-
-  const addMenuAction = (label, onClick, { danger = false } = {}) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    if (danger) b.className = "is-danger";
-    b.textContent = label;
-    b.addEventListener("click", () => {
-      overflow.open = false;
-      onClick();
-    });
-    menu.append(b);
-  };
-
-  addMenuAction(
-    habit.active_retest_id ? "View re-test" : habit.has_trial_evidence ? "Re-test impact" : "Test impact",
-    () => {
-      if (habit.active_retest_id) {
-        actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
-      } else {
-        startHabitRetest(habit);
-      }
-    },
-  );
-  addMenuAction("Inspect & backfill", () => actions.openDayInspector(habit.id, todayIso));
-  addMenuAction("Edit habit", () => actions.openEditExperimentDialog(habit));
-  addMenuAction("Pause", () =>
-    quickUpdateExperiment(habit.id, { status: "shelved" }, { toastMessage: `Paused "${habit.title}"` }),
-  );
-  addMenuAction(
-    "Delete",
-    async () => {
-      const ok = await confirmAction({
-        title: "Delete habit?",
-        body: `Permanently delete "${habit.title}" and its logs?`,
-        confirmLabel: "Delete",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
-        showToast(`Deleted "${habit.title}"`, { tone: "warm" });
-        await actions.loadDashboard();
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    },
-    { danger: true },
-  );
-
-  overflow.append(summary, menu);
-  right.append(dots, overflow);
+  right.append(dots);
   strip.append(left, right);
   card.append(strip);
   return card;
@@ -2579,7 +2824,7 @@ export function renderHabitsView() {
   }
   if (summaryEl) {
     const pct = weekTotal ? Math.round((weekDone / weekTotal) * 100) : 0;
-    summaryEl.textContent = `This week: ${weekDone}/${weekTotal} (${pct}%)`;
+    summaryEl.textContent = `${weekDone}/${weekTotal} (${pct}%)`;
   }
 
   renderHabitsPocketSheet(habits, todayIso, pendingCheckinByKey);
@@ -2620,6 +2865,22 @@ export function wireExperimentsEvents() {
         scrollIntoViewSafe($("panel-experiments"), { block: "start" });
       });
     }
+  }
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#detail-mobile-tabs [data-detail-tab]")
+  )) {
+    btn.addEventListener("click", () => {
+      const nextTab = btn.dataset.detailTab || "analysis";
+      state.detailMobileTab = nextTab;
+      const panel = $("panel-detail");
+      if (panel) panel.dataset.mobileTab = nextTab;
+      for (const other of /** @type {NodeListOf<HTMLElement>} */ (
+        document.querySelectorAll("#detail-mobile-tabs [data-detail-tab]")
+      )) {
+        other.setAttribute("aria-pressed", String(other === btn));
+      }
+    });
   }
 
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
@@ -2686,6 +2947,12 @@ export function wireExperimentsEvents() {
       return;
     }
     printSection(sheet, { title: "Habits — Weekly Pocket Ledger" });
+  });
+
+  $("habits-mobile-print-btn")?.addEventListener("click", () => {
+    const det = /** @type {HTMLDetailsElement | null} */ ($("habits-toolbar-overflow"));
+    if (det) det.open = false;
+    $("habits-print-ledger-btn")?.click();
   });
 
   // Close open Habit overflow <details> menus on outside click or Escape

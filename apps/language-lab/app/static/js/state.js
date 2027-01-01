@@ -48,6 +48,7 @@ export const state = {
   activeLoopPhraseId: "",
   pendingAutoLoop: null,
   shadowEvalSeq: 0,
+  theaterMobileTab: "phrases",
   // Speak state
   drills: [],
   attempts: [],

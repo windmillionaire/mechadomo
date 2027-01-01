@@ -140,6 +140,7 @@ export function updateTrendsScrubStrip(dash, dateStr) {
   const cleanDate = String(dateStr || "").slice(0, 10);
 
   if (!cleanDate) {
+    strip.dataset.scrubbing = "false";
     if (!spans.length) {
       strip.hidden = true;
       return;
@@ -164,6 +165,7 @@ export function updateTrendsScrubStrip(dash, dateStr) {
     return;
   }
   const prof = dash?.profile || {};
+  strip.dataset.scrubbing = "true";
   strip.hidden = false;
   strip.replaceChildren();
 
@@ -204,6 +206,7 @@ function handleChartScrub(dash, dateStr) {
 export function renderFlowsheetBandStrip(dash) {
   const card = $("trends-flowsheet-card");
   const rowsHost = $("flowsheet-band-rows");
+  const chipsHost = $("flowsheet-phase-chips");
   const readoutEl = $("flowsheet-phase-readout");
   const clearBtn = $("flowsheet-clear-btn");
   const headingEl = $("flowsheet-heading");
@@ -226,6 +229,39 @@ export function renderFlowsheetBandStrip(dash) {
 
   if (state.selectedBandId && !visibleSpans.some((b) => b.id === state.selectedBandId)) {
     state.selectedBandId = "";
+  }
+
+  if (chipsHost) {
+    chipsHost.replaceChildren();
+    for (const sp of visibleSpans) {
+      const isSel = sp.id === state.selectedBandId;
+      const segs = sp.segments || [];
+      const latestStep = [...segs].reverse().find((s) => s.is_step_change);
+      const latestDose = latestStep?.dose || sp.dose || segs[segs.length - 1]?.dose || "";
+      const shortName = String(sp.name || "")
+        .replace(/^Magnesium\s+Glycinate$/i, "Mag")
+        .replace(/^Vitamin\s+/i, "Vit ");
+      const chipText = [
+        [shortName, latestDose].filter(Boolean).join(" "),
+        latestStep?.start_date ? fmtShortDate(latestStep.start_date) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "tb-chip flowsheet-phase-chip";
+      chip.setAttribute("aria-pressed", String(isSel));
+      chip.title = `${sp.name}${latestDose ? ` (${latestDose})` : ""}`;
+      const lbl = document.createElement("span");
+      lbl.textContent = chipText || sp.name;
+      chip.append(lbl);
+      chip.addEventListener("click", () => {
+        state.selectedBandId = isSel ? "" : sp.id;
+        renderTrendsTab(dash);
+      });
+      chipsHost.append(chip);
+    }
   }
 
   rowsHost.replaceChildren();
@@ -543,6 +579,10 @@ export function renderTrendsTab(dash) {
   const corrsEl = $("correlations-grid");
   corrsEl.replaceChildren();
   const corrs = dash.correlations || [];
+  const sigLbl = $("trends-signals-label");
+  if (sigLbl) {
+    sigLbl.textContent = corrs.length ? `Signals (${corrs.length})` : "Signals";
+  }
   if (!corrs.length) {
     const p = document.createElement("p");
     p.className = "muted";

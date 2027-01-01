@@ -316,24 +316,39 @@ export async function loadReviewData({ includeUpcoming = false } = {}) {
 }
 
 export function syncReviewDeckToggle() {
+  const n = Math.max(state.totalCards || 0, state.allCards.length);
+  if (els.reviewPanelHeading) {
+    els.reviewPanelHeading.textContent =
+      state.reviewView === "browse" ? (n > 0 ? `Deck (${n})` : "Deck") : "Review";
+  }
   els.reviewDeckToggleBtn.replaceChildren();
   if (state.reviewView === "browse") {
     const lbl = document.createElement("span");
     lbl.textContent = "Session";
     els.reviewDeckToggleBtn.append(makeUiIcon("arrow-left"), lbl);
   } else {
-    const n = Math.max(state.totalCards || 0, state.allCards.length);
     const lbl = document.createElement("span");
     lbl.textContent = n > 0 ? `Deck (${n})` : "Deck";
     els.reviewDeckToggleBtn.append(lbl);
   }
 }
 
+function syncReviewSubbarVisibility() {
+  if (!els.reviewSubbar) return;
+  const hasSelect = els.reviewDomainSelect && !els.reviewDomainSelect.hidden;
+  const hasProgress = els.reviewProgressLeft && !els.reviewProgressLeft.hidden;
+  els.reviewSubbar.hidden = !hasSelect && !hasProgress;
+}
+
 export function setReviewSubView(view) {
   state.reviewView = view;
   els.reviewSessionView.hidden = view !== "session";
   els.reviewBrowseView.hidden = view !== "browse";
+  if (els.reviewProgressLeft) {
+    els.reviewProgressLeft.hidden = view !== "session" || !state.reviewQueue[state.reviewIndex];
+  }
   syncReviewDeckToggle();
+  syncReviewSubbarVisibility();
   renderReviewInsightsSlots();
   updateHash();
   scheduleScrollJumpSync();
@@ -342,13 +357,28 @@ export function setReviewSubView(view) {
 export function renderReviewDomainFilters() {
   els.reviewDomainFilters.replaceChildren();
   const domainMap = new Map();
+  const domainDueCounts = new Map();
+  const domainTotalCounts = new Map();
+  let totalDueActive = 0;
+  let totalActive = 0;
   for (const c of state.allCards) {
     if (!c.suspended && c.domain_key) {
       domainMap.set(c.domain_key, c.domain_name || c.domain_key);
+      domainTotalCounts.set(c.domain_key, (domainTotalCounts.get(c.domain_key) || 0) + 1);
+      totalActive += 1;
+      if (isCardDueNow(c)) {
+        domainDueCounts.set(c.domain_key, (domainDueCounts.get(c.domain_key) || 0) + 1);
+        totalDueActive += 1;
+      }
     }
   }
   if (domainMap.size < 2 && !state.reviewDomainFilter) {
     els.reviewDomainFilters.hidden = true;
+    if (els.reviewDomainSelect) {
+      els.reviewDomainSelect.replaceChildren();
+      els.reviewDomainSelect.hidden = true;
+    }
+    syncReviewSubbarVisibility();
     return;
   }
   els.reviewDomainFilters.hidden = false;
@@ -380,6 +410,29 @@ export function renderReviewDomainFilters() {
     });
     els.reviewDomainFilters.append(btn);
   }
+
+  if (els.reviewDomainSelect) {
+    els.reviewDomainSelect.replaceChildren();
+    const isSession = state.reviewView === "session";
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = isSession
+      ? totalDueActive > 0
+        ? `All domains (${totalDueActive} due)`
+        : "All domains"
+      : `All domains (${totalActive})`;
+    els.reviewDomainSelect.append(allOpt);
+    for (const [key, name] of domainMap.entries()) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      const cnt = isSession ? domainDueCounts.get(key) || 0 : domainTotalCounts.get(key) || 0;
+      opt.textContent = cnt > 0 ? `${name} (${cnt})` : name;
+      els.reviewDomainSelect.append(opt);
+    }
+    els.reviewDomainSelect.value = state.reviewDomainFilter || "";
+    els.reviewDomainSelect.hidden = false;
+  }
+  syncReviewSubbarVisibility();
 }
 
 export function renderReviewSession({ keepFlipped = false } = {}) {
@@ -392,6 +445,8 @@ export function renderReviewSession({ keepFlipped = false } = {}) {
   if (!card) {
     els.reviewStage.hidden = true;
     els.reviewEmpty.hidden = false;
+    if (els.reviewProgressLeft) els.reviewProgressLeft.hidden = true;
+    syncReviewSubbarVisibility();
     els.reviewEmptyIcon.hidden = state.totalCards === 0;
     els.reviewEmptyTitle.textContent = state.totalCards > 0 ? "All caught up" : "No flashcards yet";
     if (state.totalCards > 0) {
@@ -410,13 +465,20 @@ export function renderReviewSession({ keepFlipped = false } = {}) {
   els.reviewEmptyInsights.hidden = true;
   els.reviewEmptyInsights.replaceChildren();
   els.reviewStage.hidden = false;
+  if (els.reviewProgressLeft) {
+    els.reviewProgressLeft.hidden = state.reviewView !== "session";
+  }
+  syncReviewSubbarVisibility();
   state.reviewFlipped = Boolean(keepFlipped);
   state.reviewShownAt = Date.now();
 
   els.reviewProgressLabel.textContent = `Card ${state.reviewIndex + 1} of ${state.reviewQueue.length}`;
-  els.reviewCardDomain.textContent = card.lesson_title
-    ? `${card.domain_name} · ${card.lesson_title}`
-    : card.domain_name || "General";
+  els.reviewCardDomain.textContent = card.domain_name || "General";
+  if (els.reviewCardLesson) {
+    const lessonTitle = String(card.lesson_title || "").trim();
+    els.reviewCardLesson.textContent = lessonTitle;
+    els.reviewCardLesson.hidden = !lessonTitle;
+  }
 
   els.flashcardVisual.replaceChildren();
   if (card.media_url) {
@@ -780,14 +842,12 @@ export function renderDeckBrowser() {
         head.className = "deck-card-head";
         const left = document.createElement("div");
         left.className = "deck-card-left";
-        const front = document.createElement("strong");
-        renderInlineMarkdown(front, card.front);
 
         const badges = document.createElement("div");
         badges.className = "deck-card-badges";
         const domBadge = document.createElement("span");
         domBadge.className = "badge";
-        domBadge.textContent = [card.domain_name, card.lesson_title].filter(Boolean).join(" · ") || "General";
+        domBadge.textContent = card.domain_name || "General";
         badges.append(domBadge);
 
         const dueInfo = formatCardDueBadge(card);
@@ -810,14 +870,38 @@ export function renderDeckBrowser() {
           badges.append(st);
         }
 
-        left.append(front, badges);
+        left.append(badges);
+
+        if (card.lesson_title) {
+          const sourceEl = document.createElement("div");
+          sourceEl.className = "deck-card-source";
+          sourceEl.textContent = card.lesson_title;
+          left.append(sourceEl);
+        }
+
+        const front = document.createElement("strong");
+        front.className = "deck-card-front";
+        renderInlineMarkdown(front, card.front);
+        left.append(front);
+
+        head.append(left);
+
+        const back = document.createElement("div");
+        back.className = "deck-card-back muted";
+        renderInlineMarkdown(back, card.back);
 
         const actions = document.createElement("div");
         actions.className = "deck-card-actions";
+        const actionsLeft = document.createElement("div");
+        actionsLeft.className = "deck-card-actions-left";
+
         const editBtn = document.createElement("button");
         editBtn.type = "button";
-        editBtn.className = leech ? "btn btn-secondary btn-sm" : "btn btn-ghost btn-sm";
+        editBtn.className = leech ? "btn btn-ai btn-sm" : "btn btn-secondary btn-sm";
         editBtn.dataset.focusKey = `deck-edit:${card.id}`;
+        if (leech) {
+          editBtn.append(makeUiIcon("robot"));
+        }
         const editSpan = document.createElement("span");
         editSpan.textContent = leech ? "Rewrite" : "Edit";
         editBtn.append(editSpan);
@@ -834,22 +918,19 @@ export function renderDeckBrowser() {
         pauseBtn.append(pauseSpan);
         pauseBtn.addEventListener("click", () => toggleCardSuspendedInDeck(card));
 
+        actionsLeft.append(editBtn, pauseBtn);
+
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "btn btn-danger-ghost btn-sm";
+        delBtn.className = "btn btn-danger-ghost btn-sm deck-card-del-btn";
         delBtn.dataset.focusKey = `deck-del:${card.id}`;
-        const delSpan = document.createElement("span");
-        delSpan.textContent = "Delete";
-        delBtn.append(delSpan);
+        delBtn.setAttribute("aria-label", "Delete flashcard");
+        delBtn.title = "Delete flashcard";
+        delBtn.append(makeUiIcon("trash"));
         delBtn.addEventListener("click", () => deleteCardWithUndo(card));
 
-        actions.append(editBtn, pauseBtn, delBtn);
-        head.append(left, actions);
-
-        const back = document.createElement("div");
-        back.className = "muted tiny";
-        renderInlineMarkdown(back, card.back);
-        row.append(head, back);
+        actions.append(actionsLeft, delBtn);
+        row.append(head, back, actions);
         els.deckList.append(row);
       }
     },
@@ -896,7 +977,14 @@ export function deleteCardWithUndo(card) {
 export function wireReviewEvents() {
   els.reviewDeckToggleBtn.addEventListener("click", () => {
     setReviewSubView(state.reviewView === "browse" ? "session" : "browse");
+    renderReviewDomainFilters();
   });
+  if (els.reviewDomainSelect) {
+    els.reviewDomainSelect.addEventListener("change", () => {
+      state.reviewDomainFilter = els.reviewDomainSelect.value || "";
+      loadReviewData();
+    });
+  }
   els.flashcardSurface.addEventListener("click", (ev) => {
     if (ev.target.closest("button, a")) return;
     flipFlashcard();

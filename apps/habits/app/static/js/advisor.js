@@ -369,6 +369,25 @@ export function wireAdvisorEvents() {
     threadSelectEl: $("chat-thread-select"),
     newThreadBtn: $("chat-reset-btn"),
     deleteThreadBtn: null,
+    starterPromptsEl: $("advisor-prompts"),
+    starterPrompts: [
+      {
+        label: "Design an experiment",
+        prompt: "Help me design a simple experiment for what I want to improve next.",
+      },
+      {
+        label: "Any patterns?",
+        prompt: "Look at my active experiments, recent check-ins, and notes. What stands out?",
+      },
+      {
+        label: "Review trials",
+        prompt: "Review my active trials and habits. What should stay, pause, or change?",
+      },
+      {
+        label: "Plan reminders",
+        prompt: "Propose a calm, low-nag reminder plan for my active habits and daily check-in.",
+      },
+    ],
     drawerCtrl: refs.advisorPaneCtl,
     fenceTag: "habits-proposal",
     useThreads: true,

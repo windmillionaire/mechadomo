@@ -27,7 +27,7 @@ WORRY_LABELS: dict[str, str] = {
 }
 
 
-MODE_LABELS = {"guided": "Guided Decision", "deep": "Deep Decision", "quick": "Quick Choice"}
+MODE_LABELS = {"guided": "Guided Decision", "manual": "Manual Decision"}
 
 
 def evaluate_decision(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -363,8 +363,7 @@ def build_calibration_summary(
             "active": len(active),
             "decided": len(decided),
             "archived": len(archived),
-            "quick": sum(1 for d in decisions if d.get("mode") == "quick"),
-            "deep": sum(1 for d in decisions if d.get("mode") == "deep"),
+            "manual": sum(1 for d in decisions if d.get("mode") == "manual"),
             "guided": sum(1 for d in decisions if d.get("mode") == "guided"),
             "revisit_due": len(revisit_due),
             "reviewed": reviewed_count,

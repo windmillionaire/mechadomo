@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.db.schema import DEFAULT_MODE, VALID_MODES, BaseDecisionsDB, new_id, utc_now_iso
+from app.db.schema import DEFAULT_MODE, BaseDecisionsDB, new_id, normalize_mode, parse_mode, utc_now_iso
 
 
 class UsersMixin(BaseDecisionsDB):
@@ -52,7 +52,9 @@ class UsersMixin(BaseDecisionsDB):
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
             if row:
-                return dict(row)
+                data = dict(row)
+                data["default_mode"] = normalize_mode(data.get("default_mode"))
+                return data
             now = utc_now_iso()
             conn.execute(
                 """
@@ -85,8 +87,10 @@ class UsersMixin(BaseDecisionsDB):
         cur = self.get_profile(user_id)
         tz_val = cur["timezone"] if timezone is None else timezone.strip()
         mode_val = cur["default_mode"]
-        if default_mode is not None and default_mode.strip().lower() in VALID_MODES:
-            mode_val = default_mode.strip().lower()
+        if default_mode is not None:
+            parsed_mode = parse_mode(default_mode)
+            if parsed_mode is not None:
+                mode_val = parsed_mode
         notes_val = cur["notes"] if notes is None else notes.strip()[:2000]
         now = utc_now_iso()
         with self._connect() as conn:

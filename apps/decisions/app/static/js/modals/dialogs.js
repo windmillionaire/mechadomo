@@ -135,9 +135,7 @@ export function renderOutcomeCapsule(dec) {
   const eyebrow = document.createElement("span");
   eyebrow.className = "eyebrow capsule-eyebrow";
   const decidedDate = formatShortDate(dec.decided_at);
-  eyebrow.textContent = decidedDate
-    ? `What You Recorded on ${decidedDate} (Sealed)`
-    : "What You Recorded Then (Sealed)";
+  eyebrow.textContent = decidedDate ? `Sealed ${decidedDate}` : "Sealed record";
   head.append(eyebrow);
 
   if (confidence !== null && Number.isFinite(confidence)) {
@@ -148,20 +146,37 @@ export function renderOutcomeCapsule(dec) {
   }
   capsuleEl.append(head);
 
-  if (chosenTitle || pivot) {
-    const grid = document.createElement("div");
-    grid.className = "capsule-grid";
-    if (chosenTitle) {
-      const f = document.createElement("div");
-      f.className = "capsule-field";
-      const lbl = document.createElement("span");
-      lbl.className = "tiny muted";
-      lbl.textContent = "Choice made";
-      const val = document.createElement("strong");
-      val.textContent = chosenTitle;
-      f.append(lbl, val);
-      grid.append(f);
-    }
+  if (chosenTitle) {
+    const choiceEl = document.createElement("p");
+    choiceEl.className = "capsule-choice";
+    choiceEl.textContent = chosenTitle;
+    capsuleEl.append(choiceEl);
+  }
+
+  const inlineReason = reason && reason.length <= 180 ? reason : "";
+  const deferredReason = reason && reason.length > 180 ? reason : "";
+  if (inlineReason) {
+    const ratEl = document.createElement("p");
+    ratEl.className = "capsule-details muted tiny";
+    ratEl.textContent = inlineReason;
+    capsuleEl.append(ratEl);
+  }
+
+  const hasSecondary = Boolean(pivot || deferredReason || primaryWorry);
+  if (hasSecondary) {
+    const isNarrow = Boolean(window.matchMedia?.("(max-width: 560px)")?.matches);
+    const det = document.createElement("details");
+    det.className = "tb-disclosure capsule-more-disclosure";
+    det.open = !isNarrow;
+    const summaryLabel = pivot
+      ? "Reconsider trigger & notes"
+      : primaryWorry
+        ? "Main worry & notes"
+        : "Recorded rationale";
+    const sum = makeDisclosureSummary(summaryLabel);
+    const secBody = document.createElement("div");
+    secBody.className = "capsule-more-body stack-sm";
+
     if (pivot) {
       const f = document.createElement("div");
       f.className = "capsule-field";
@@ -172,22 +187,10 @@ export function renderOutcomeCapsule(dec) {
       val.className = "tiny";
       val.textContent = pivot;
       f.append(lbl, val);
-      grid.append(f);
+      secBody.append(f);
     }
-    capsuleEl.append(grid);
-  }
 
-  if (reason) {
-    if (reason.length > 260) {
-      const det = document.createElement("details");
-      det.className = "tb-disclosure capsule-memo-disclosure";
-      const sum = makeDisclosureSummary("Rationale");
-      const p = document.createElement("p");
-      p.className = "tiny capsule-memo-body";
-      p.textContent = reason;
-      det.append(sum, p);
-      capsuleEl.append(det);
-    } else {
+    if (deferredReason) {
       const f = document.createElement("div");
       f.className = "capsule-field";
       const lbl = document.createElement("span");
@@ -195,25 +198,28 @@ export function renderOutcomeCapsule(dec) {
       lbl.textContent = "Rationale";
       const val = document.createElement("span");
       val.className = "tiny";
-      val.textContent = reason;
+      val.textContent = deferredReason;
       f.append(lbl, val);
-      capsuleEl.append(f);
+      secBody.append(f);
     }
-  }
 
-  if (primaryWorry) {
-    const worryBox = document.createElement("div");
-    worryBox.className = "capsule-worry";
-    const strong = document.createElement("strong");
-    strong.textContent = "Main worry recorded then: ";
-    worryBox.append(strong, document.createTextNode(primaryWorry));
-    if (extraWorries.length > 0) {
-      const more = document.createElement("p");
-      more.className = "muted tiny capsule-extra-worries";
-      more.textContent = `Also parked: ${extraWorries.join(" · ")}`;
-      worryBox.append(more);
+    if (primaryWorry) {
+      const worryBox = document.createElement("div");
+      worryBox.className = "capsule-worry";
+      const strong = document.createElement("strong");
+      strong.textContent = "Main worry recorded then: ";
+      worryBox.append(strong, document.createTextNode(primaryWorry));
+      if (extraWorries.length > 0) {
+        const more = document.createElement("p");
+        more.className = "muted tiny capsule-extra-worries";
+        more.textContent = `Also parked: ${extraWorries.join(" · ")}`;
+        worryBox.append(more);
+      }
+      secBody.append(worryBox);
     }
-    capsuleEl.append(worryBox);
+
+    det.append(sum, secBody);
+    capsuleEl.append(det);
   }
 }
 
@@ -261,13 +267,12 @@ export function invalidateOutcomeCapsule() {
 // ── New Decision Dialog ──────────────────────────────────────────────────────
 
 const MODAL_PACE_HINTS = {
-  guided: "6 steps — use Next to draft options, trade-offs, and checks with AI.",
-  quick: "3 steps — fast manual compare and commit.",
-  deep: "5 steps — full criteria, pairwise weights, and stress test.",
+  guided: "6 steps — inline AI guide drafts options, trade-offs, and checks.",
+  manual: "5 steps — define options, priorities, scores, and commit yourself.",
 };
 
 export function syncModalPace(mode) {
-  const target = ["guided", "quick", "deep"].includes(mode) ? mode : "guided";
+  const target = mode === "manual" ? "manual" : "guided";
   $("new-dec-mode-input").value = target;
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-modal-mode]"))) {
     btn.setAttribute("aria-pressed", String(btn.dataset.modalMode === target));
@@ -312,13 +317,12 @@ export function initNewDecisionDialog() {
     setBtnLoading(createBtn, true);
     try {
       const modeVal = $("new-dec-mode-input").value || state.startMode || "guided";
-      const revVal = modeVal === "deep" ? "costly" : "two_way";
       const data = await api("/api/decisions", {
         method: "POST",
         body: {
           title: rawTitle,
           mode: modeVal,
-          reversibility: revVal,
+          reversibility: "two_way",
         },
       });
       closeDialog(dlg, "ok");

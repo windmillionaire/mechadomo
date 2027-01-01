@@ -367,7 +367,7 @@
         <!-- TAB 2: REVIEW (FSRS Flashcards + Deck Browser) -->
         <section id="panel-review" class="tab-panel" hidden aria-label="Review flashcards">
           <div class="review-top-bar no-print">
-            <h1 class="panel-heading">Review</h1>
+            <h1 id="review-panel-heading" class="panel-heading">Review</h1>
             <div class="review-top-actions">
               <button type="button" id="review-deck-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle"><span>Deck (0)</span></button>
               <button type="button" id="add-manual-card-btn" class="btn btn-secondary btn-sm">
@@ -377,7 +377,19 @@
             </div>
           </div>
 
-          <div id="review-domain-filters" class="tb-chip-bar no-print" hidden></div>
+          <div id="review-domain-filters" class="tb-chip-bar review-domain-chips no-print" hidden></div>
+
+          <div id="review-subbar" class="review-subbar no-print" hidden>
+            <select id="review-domain-select" class="review-domain-select" aria-label="Filter review domain" hidden></select>
+            <div id="review-progress-left" class="review-progress-left" hidden>
+              <span id="review-progress-label" class="muted tiny num"></span>
+              <button type="button" id="review-undo-btn" class="btn btn-secondary btn-sm" hidden title="Undo last rating (Z)">
+                <tb-icon name="undo" size="sm"></tb-icon>
+                <span>Undo</span>
+                <kbd class="tb-kbd-hint">Z</kbd>
+              </button>
+            </div>
+          </div>
 
           <!-- Active FSRS Session -->
           <div id="review-session-view" class="review-session-view">
@@ -398,19 +410,11 @@
             <div id="review-empty-insights" class="review-insights-slot" hidden></div>
 
             <div id="review-stage" class="review-stage" hidden>
-              <div class="review-progress-row">
-                <div class="review-progress-left">
-                  <span id="review-progress-label" class="muted tiny num"></span>
-                  <button type="button" id="review-undo-btn" class="btn btn-secondary btn-sm" hidden title="Undo last rating (Z)">
-                    <tb-icon name="undo" size="sm"></tb-icon>
-                    <span>Undo</span>
-                    <kbd class="tb-kbd-hint">Z</kbd>
-                  </button>
-                </div>
-                <span id="review-card-domain" class="badge"></span>
-              </div>
-
               <div id="flashcard-surface" class="flashcard-surface" role="button" tabindex="0" aria-label="Flip flashcard">
+                <div id="flashcard-source-header" class="flashcard-source-header">
+                  <span id="review-card-domain" class="badge"></span>
+                  <span id="review-card-lesson" class="flashcard-lesson-source" hidden></span>
+                </div>
                 <div class="flashcard-label muted tiny">Prompt</div>
                 <div id="flashcard-visual" class="flashcard-visual" hidden></div>
                 <div id="flashcard-front" class="flashcard-front"></div>
@@ -428,8 +432,8 @@
                       <span>Reopen lesson</span>
                       <tb-icon name="arrow-right"></tb-icon>
                     </button>
-                    <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm"><span>Edit card</span></button>
-                    <button type="button" id="flashcard-pause-btn" class="btn btn-ghost btn-sm"><span>Pause card</span></button>
+                    <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm"><span>Edit</span></button>
+                    <button type="button" id="flashcard-pause-btn" class="btn btn-ghost btn-sm"><span>Pause</span></button>
                   </div>
                 </div>
               </div>
@@ -487,41 +491,67 @@
         <section id="panel-atlas" class="tab-panel" hidden aria-label="Knowledge Atlas">
           <div id="atlas-top-bar" class="atlas-top-bar no-print">
             <div>
-              <h1 class="panel-heading">Atlas</h1>
+              <h1 id="atlas-panel-heading" class="panel-heading">Atlas</h1>
               <p id="atlas-summary-sub" class="muted tiny"></p>
             </div>
             <div class="atlas-top-actions">
               <button type="button" id="atlas-shelf-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle"><span>Shelf</span></button>
+              <button
+                type="button"
+                id="shelf-add-toggle-btn"
+                class="btn btn-secondary btn-sm shelf-add-toggle-btn"
+                aria-expanded="false"
+                aria-controls="shelf-add-panel"
+                hidden
+              >
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add</span>
+              </button>
             </div>
           </div>
 
           <!-- Sub-view 1: Explored Topics (Folgezettel Trails + Recent) -->
           <div id="atlas-trails-view" class="atlas-trails-view">
-            <div id="atlas-domain-filters" class="domain-pills-scroll no-print" role="group" aria-label="Filter by domain" hidden></div>
             <div class="atlas-controls-row no-print">
-              <div class="search-bar-row">
-                <label for="atlas-search-input" class="visually-hidden">Filter explored topics</label>
-                <input
-                  id="atlas-search-input"
-                  type="search"
-                  placeholder="Filter topics or trails..."
-                  autocomplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
+              <div class="atlas-search-group">
+                <div class="search-bar-row">
+                  <label for="atlas-search-input" class="visually-hidden">Filter explored topics</label>
+                  <input
+                    id="atlas-search-input"
+                    type="search"
+                    placeholder="Filter topics or trails..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+                <button
+                  type="button"
+                  id="atlas-filter-toggle-btn"
+                  class="btn btn-secondary atlas-filter-toggle-btn"
+                  aria-expanded="false"
+                  aria-controls="atlas-filter-drawer"
                 >
+                  <tb-icon name="filter" size="sm"></tb-icon>
+                  <span>Filter</span>
+                  <span id="atlas-filter-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                </button>
               </div>
-              <div class="tb-segmented" role="group" aria-label="Atlas layout">
+              <div class="tb-segmented atlas-layout-segmented" role="group" aria-label="Atlas layout">
                 <button type="button" id="atlas-layout-trails" aria-pressed="true"><span>Trails</span></button>
                 <button type="button" id="atlas-layout-recent" aria-pressed="false"><span>Recent</span></button>
               </div>
             </div>
-            <div id="atlas-status-filters" class="domain-pills-scroll no-print" role="group" aria-label="Filter by status">
-              <button type="button" class="tb-chip" data-atlas-status="" aria-pressed="true"><span>All</span></button>
-              <button type="button" class="tb-chip" data-atlas-status="reading" aria-pressed="false"><span>In progress</span></button>
-              <button type="button" class="tb-chip" data-atlas-status="shared" aria-pressed="false"><span>Shared</span></button>
-              <button type="button" class="tb-chip" data-atlas-status="deep" aria-pressed="false"><span>Deep</span></button>
+            <div id="atlas-filter-drawer" class="atlas-filter-drawer no-print">
+              <div id="atlas-domain-filters" class="domain-pills-scroll" role="group" aria-label="Filter by domain" hidden></div>
+              <div id="atlas-status-filters" class="domain-pills-scroll" role="group" aria-label="Filter by status">
+                <button type="button" class="tb-chip" data-atlas-status="" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="tb-chip" data-atlas-status="reading" aria-pressed="false"><span>In progress</span></button>
+                <button type="button" class="tb-chip" data-atlas-status="shared" aria-pressed="false"><span>Shared</span></button>
+                <button type="button" class="tb-chip" data-atlas-status="deep" aria-pressed="false"><span>Deep</span></button>
+              </div>
             </div>
             <div id="atlas-domain-rec-bar" class="atlas-domain-rec-bar no-print" hidden>
               <div class="atlas-domain-rec-copy">
@@ -543,28 +573,16 @@
           <!-- Sub-view 2: Reading & Watch Shelf -->
           <div id="atlas-shelf-view" class="atlas-shelf-view" hidden>
             <div class="shelf-filters-row">
-              <div class="shelf-filter-groups">
-                <div class="tb-chip-bar" id="shelf-kind-filters" role="group" aria-label="Filter shelf by kind">
-                  <button type="button" class="tb-chip" data-shelf-kind="" aria-pressed="true"><span>All</span></button>
-                  <button type="button" class="tb-chip" data-shelf-kind="book" aria-pressed="false"><span>Books</span></button>
-                  <button type="button" class="tb-chip" data-shelf-kind="video" aria-pressed="false"><span>Videos</span></button>
-                </div>
-                <div class="tb-chip-bar" id="shelf-status-filters" role="group" aria-label="Filter shelf by status">
-                  <button type="button" class="tb-chip" data-shelf-status="" aria-pressed="true"><span>All</span></button>
-                  <button type="button" class="tb-chip" data-shelf-status="saved" aria-pressed="false"><span>To Read / Watch</span></button>
-                  <button type="button" class="tb-chip" data-shelf-status="done" aria-pressed="false"><span>Done</span></button>
-                </div>
+              <div class="tb-segmented shelf-status-segmented" id="shelf-status-filters" role="group" aria-label="Filter shelf by status">
+                <button type="button" data-shelf-status="" aria-pressed="true"><span>All</span></button>
+                <button type="button" data-shelf-status="saved" aria-pressed="false"><span>To Read</span></button>
+                <button type="button" data-shelf-status="done" aria-pressed="false"><span>Done</span></button>
               </div>
-              <button
-                type="button"
-                id="shelf-add-toggle-btn"
-                class="btn btn-secondary btn-sm shelf-add-toggle-btn"
-                aria-expanded="false"
-                aria-controls="shelf-add-panel"
-              >
-                <tb-icon name="plus" size="sm"></tb-icon>
-                <span>Add item</span>
-              </button>
+              <div class="tb-chip-bar shelf-kind-filters" id="shelf-kind-filters" role="group" aria-label="Filter shelf by kind">
+                <button type="button" class="tb-chip" data-shelf-kind="" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="tb-chip" data-shelf-kind="book" aria-pressed="false"><span>Books</span></button>
+                <button type="button" class="tb-chip" data-shelf-kind="video" aria-pressed="false"><span>Videos</span></button>
+              </div>
             </div>
             <div id="shelf-add-panel" class="shelf-add-panel" hidden>
               <form id="shelf-add-form" class="shelf-add-form form-stack" autocomplete="off" aria-label="Add item to shelf">
@@ -826,23 +844,49 @@
   <dialog id="artifact-dialog" class="tb-dialog tb-dialog-full artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
     <div class="tb-dialog-shell artifact-shell">
       <div class="tb-dialog-head artifact-head">
-        <h2 id="artifact-dialog-title" class="tb-dialog-title artifact-dialog-title">Interactive visual</h2>
+        <div class="artifact-head-copy">
+          <h2 id="artifact-dialog-title" class="tb-dialog-title artifact-dialog-title">Interactive visual</h2>
+          <span id="artifact-dialog-sub" class="muted tiny truncate artifact-dialog-sub" hidden></span>
+        </div>
         <div class="artifact-head-actions">
-          <button type="button" id="artifact-print-btn" class="btn btn-ghost btn-sm" title="Print interactive visual">
+          <button type="button" id="artifact-print-btn" class="btn btn-ghost btn-sm artifact-desktop-action" title="Print interactive visual">
             <span>Print</span>
           </button>
-          <button type="button" id="artifact-share-btn" class="btn-icon" aria-label="Share interactive visual" title="Share interactive visual">
-            <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
+          <button type="button" id="artifact-share-btn" class="btn-icon artifact-desktop-action" aria-label="Share interactive visual" title="Share interactive visual">
+            <tb-icon name="share" size="sm"></tb-icon>
           </button>
           <a id="artifact-open-tab" class="btn btn-ghost btn-sm desktop-only-btn" target="_blank" rel="noopener noreferrer" title="Open visual in a new browser tab">
             <span>New tab</span>
             <tb-icon name="external" size="sm"></tb-icon>
           </a>
-          <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
+          <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm artifact-desktop-action"><span>Delete</span></button>
+          <button
+            type="button"
+            id="artifact-more-btn"
+            class="btn-icon artifact-more-btn"
+            popovertarget="artifact-more-popover"
+            aria-label="Visual actions"
+            title="More actions"
+          >
+            <tb-icon name="more"></tb-icon>
+          </button>
           <button type="button" id="artifact-close-btn" class="btn-icon" commandfor="artifact-dialog" command="close" aria-label="Close interactive visual">
             <tb-icon name="close"></tb-icon>
           </button>
         </div>
+      </div>
+      <div id="artifact-more-popover" popover="auto" class="artifact-more-popover">
+        <button type="button" id="artifact-menu-share-btn" class="btn btn-ghost artifact-more-item">
+          <tb-icon name="share" size="sm"></tb-icon>
+          <span>Share</span>
+        </button>
+        <button type="button" id="artifact-menu-print-btn" class="btn btn-ghost artifact-more-item">
+          <span>Print</span>
+        </button>
+        <button type="button" id="artifact-menu-delete-btn" class="btn btn-danger-ghost artifact-more-item">
+          <tb-icon name="trash" size="sm"></tb-icon>
+          <span>Delete</span>
+        </button>
       </div>
       <iframe
         id="artifact-frame"

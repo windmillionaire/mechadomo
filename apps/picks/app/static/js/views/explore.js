@@ -2,7 +2,13 @@
 
 import { confirmDialog, preserveViewportState, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
-import { $, formatShortTime, googleSearchUrl, setLabelWithRobotIcon } from "../dom.js";
+import {
+  $,
+  buildCoverMonogramTile,
+  formatShortTime,
+  googleSearchUrl,
+  setLabelWithRobotIcon,
+} from "../dom.js";
 import { RATING_TIERS, appHooks, saveMedium, state } from "../state.js";
 
 export function renderExploreView() {
@@ -278,10 +284,18 @@ function formatRefinerBadges(refiners) {
   return out;
 }
 
+function closeTrailMoreMenu() {
+  const menu = $("trail-more-menu");
+  const btn = $("trail-more-btn");
+  if (menu) menu.dataset.open = "false";
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
 export function renderTrailView() {
   const trail = state.activeTrail;
   const step = getActiveStep();
   if (!trail || !step) return;
+  closeTrailMoreMenu();
 
   const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const panel = $("panel-explore");
@@ -422,11 +436,8 @@ export function renderTrailView() {
   );
 }
 
-function makePickCoverPlaceholder(isBook) {
-  const ph = document.createElement("div");
-  ph.className = "pick-cover-placeholder";
-  ph.textContent = isBook ? "Book" : "Film";
-  return ph;
+function makePickCoverPlaceholder(pick) {
+  return buildCoverMonogramTile(pick, { className: "pick-cover-placeholder" });
 }
 
 function deepLookCacheKey(pick) {
@@ -627,10 +638,10 @@ export function buildPickCard(pick) {
     img.src = coverUrl;
     img.alt = `${pick.title} cover`;
     img.loading = "lazy";
-    img.onerror = () => img.replaceWith(makePickCoverPlaceholder(isBook));
+    img.onerror = () => img.replaceWith(makePickCoverPlaceholder(pick));
     top.append(img);
   } else {
-    top.append(makePickCoverPlaceholder(isBook));
+    top.append(makePickCoverPlaceholder(pick));
   }
 
   const head = document.createElement("header");
@@ -770,7 +781,7 @@ export function buildPickCard(pick) {
   passSpan.textContent = "Pass";
   passBtn.append(passSpan);
 
-  actionRow.append(moreBtn, addBtn, consumedBtn, passBtn);
+  actionRow.append(addBtn, moreBtn, consumedBtn, passBtn);
   footer.append(actionRow);
 
   const ratingStrip = document.createElement("div");
@@ -933,13 +944,40 @@ export function wireExploreEvents() {
   });
 
   $("back-to-home-btn").addEventListener("click", () => {
+    closeTrailMoreMenu();
     state.activeTrail = null;
     state.activeStepId = "";
     renderExploreView();
     appHooks.syncHash?.();
   });
-  $("reroll-btn").addEventListener("click", () => refineExploration({ reroll: true }));
+  $("reroll-btn").addEventListener("click", () => {
+    closeTrailMoreMenu();
+    refineExploration({ reroll: true });
+  });
+  const moreBtn = $("trail-more-btn");
+  const moreMenu = $("trail-more-menu");
+  if (moreBtn && moreMenu) {
+    moreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const nextOpen = moreMenu.dataset.open !== "true";
+      moreMenu.dataset.open = nextOpen ? "true" : "false";
+      moreBtn.setAttribute("aria-expanded", String(nextOpen));
+    });
+    document.addEventListener("click", (e) => {
+      if (moreMenu.dataset.open !== "true") return;
+      const target = /** @type {Node | null} */ (e.target);
+      if (target && moreBtn.closest(".trail-more-wrap")?.contains(target)) return;
+      closeTrailMoreMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && moreMenu.dataset.open === "true") {
+        closeTrailMoreMenu();
+        moreBtn.focus();
+      }
+    });
+  }
   $("delete-trail-btn").addEventListener("click", async () => {
+    closeTrailMoreMenu();
     if (!state.activeTrail) return;
     const ok = await confirmDialog({
       title: "Delete trail",

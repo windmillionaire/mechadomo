@@ -155,13 +155,16 @@ function _renderLedgerTablesInner() {
 
       const tdOrg = document.createElement("td");
       tdOrg.dataset.label = "Organization";
-      tdOrg.append(createOrgLink(g.org_id, g.org_name));
+      const orgStack = document.createElement("div");
+      orgStack.className = "cell-stack";
+      orgStack.append(createOrgLink(g.org_id, g.org_name));
       if (g.designation || g.memo) {
         const m = document.createElement("div");
         m.className = "meta-inline";
         m.textContent = [g.designation, g.memo].filter(Boolean).join(" · ");
-        tdOrg.append(m);
+        orgStack.append(m);
       }
+      tdOrg.append(orgStack);
 
       const tdCause = document.createElement("td");
       tdCause.dataset.label = "Cause";
@@ -257,13 +260,16 @@ function _renderLedgerTablesInner() {
       const tdAsset = document.createElement("td");
       tdAsset.dataset.label = "Asset";
       const sym = c.symbol || (c.asset_kind === "cash" ? "CASH" : "Security");
+      const assetStack = document.createElement("div");
+      assetStack.className = "cell-stack";
       const symDiv = document.createElement("div");
       symDiv.className = "strong";
       symDiv.textContent = sym;
       const descDiv = document.createElement("div");
       descDiv.className = "meta-inline";
       descDiv.textContent = c.asset_description || c.asset_source || c.asset_kind || "";
-      tdAsset.append(symDiv, descDiv);
+      assetStack.append(symDiv, descDiv);
+      tdAsset.append(assetStack);
 
       const tdSh = document.createElement("td");
       tdSh.dataset.label = "Shares";
@@ -283,12 +289,15 @@ function _renderLedgerTablesInner() {
       tdBasis.className = "num";
       const isNoncash = c.asset_kind === "stock" || c.asset_kind === "etf_fund";
       if (c.cost_basis_usd !== null && c.cost_basis_usd !== undefined) {
+        const basisStack = document.createElement("div");
+        basisStack.className = "cell-stack";
         const bDiv = document.createElement("div");
         bDiv.textContent = `${fmtUsd(c.cost_basis_usd)} basis`;
         const gDiv = document.createElement("div");
         gDiv.className = "meta-inline text-ok";
         gDiv.textContent = `+${fmtUsd(c.avoided_gain_usd)} avoided`;
-        tdBasis.append(bDiv, gDiv);
+        basisStack.append(bDiv, gDiv);
+        tdBasis.append(basisStack);
       } else if (isNoncash) {
         tdBasis.append(_makeInlineBasisInput(c));
       } else {
@@ -557,7 +566,7 @@ function _buildSlateDocketCard(s) {
   }
 
   const headActs = document.createElement("div");
-  headActs.className = "row-inline";
+  headActs.className = "row-inline docket-head-actions";
 
   const editBtn = document.createElement("button");
   editBtn.type = "button";
@@ -568,7 +577,9 @@ function _buildSlateDocketCard(s) {
   const rebalanceBtn = document.createElement("button");
   rebalanceBtn.type = "button";
   rebalanceBtn.className = "btn btn-sm";
-  rebalanceBtn.textContent = "Fill Underweight Gaps";
+  rebalanceBtn.textContent = "Fill Gaps";
+  rebalanceBtn.title = "Rebalance remaining lines toward underweight causes";
+  rebalanceBtn.setAttribute("aria-label", "Fill underweight cause gaps");
 
   const recordAllBtn = document.createElement("button");
   recordAllBtn.type = "button";
@@ -576,9 +587,9 @@ function _buildSlateDocketCard(s) {
 
   const delBtn = document.createElement("button");
   delBtn.type = "button";
-  delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+  delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger docket-delete-btn";
   delBtn.setAttribute("aria-label", `Delete slate ${s.title}`);
-  delBtn.append(tbIcon("close"));
+  delBtn.append(tbIcon("trash", "sm"));
   delBtn.addEventListener("click", async () => {
     const ok = await confirmAction({
       title: "Delete Grant Slate",
@@ -1418,13 +1429,16 @@ export function renderTaxSheet() {
       // Security
       const tdSec = document.createElement("td");
       tdSec.dataset.label = "Security";
+      const secStack = document.createElement("div");
+      secStack.className = "cell-stack";
       const symEl = document.createElement("div");
       symEl.className = "strong";
       symEl.textContent = lot.symbol || (lot.asset_kind === "cash" ? "CASH" : "Security");
       const descEl = document.createElement("div");
       descEl.className = "meta-inline";
       descEl.textContent = lot.asset_description || lot.asset_source || lot.asset_kind || "";
-      tdSec.append(symEl, descEl);
+      secStack.append(symEl, descEl);
+      tdSec.append(secStack);
 
       // Shares
       const tdSh = document.createElement("td");
@@ -1527,11 +1541,14 @@ export function renderTaxSheet() {
 
       const tdOrg = document.createElement("td");
       tdOrg.dataset.label = "Recipient & EIN";
-      tdOrg.append(createOrgLink(g.org_id, g.org_name));
+      const orgTaxStack = document.createElement("div");
+      orgTaxStack.className = "cell-stack";
+      orgTaxStack.append(createOrgLink(g.org_id, g.org_name));
       const einSub = document.createElement("div");
       einSub.className = "meta-inline tnum";
       einSub.textContent = g.org_ein_formatted ? `EIN ${g.org_ein_formatted}` : "No EIN linked";
-      tdOrg.append(einSub);
+      orgTaxStack.append(einSub);
+      tdOrg.append(orgTaxStack);
 
       const tdDes = document.createElement("td");
       tdDes.dataset.label = "Designation";

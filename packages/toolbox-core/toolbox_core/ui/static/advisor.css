@@ -225,6 +225,15 @@
       padding-bottom: 0;
     }
 
+    @media (max-width: 480px) {
+      .workspace-layout > .advisor-pane,
+      .workspace-layout > #advisor-pane {
+        inline-size: 100%;
+        max-inline-size: 100%;
+        border-right: 0;
+      }
+    }
+
     /* Prevent first-paint mobile drawer flash before initAdvisorDrawer() mounts */
     .workspace-layout:not([data-drawer-ready="true"]) > .advisor-pane,
     .workspace-layout:not([data-drawer-ready="true"]) > #advisor-pane {
@@ -312,6 +321,42 @@
     min-inline-size: 0;
     padding: 0.3rem 0.55rem;
     min-block-size: max(30px, var(--target-size));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .advisor-prompts {
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .advisor-prompts::-webkit-scrollbar {
+    display: none;
+  }
+
+  .advisor-prompts[hidden] {
+    display: none !important;
+  }
+
+  .advisor-prompts .tb-chip {
+    max-inline-size: 100%;
+  }
+
+  @media (max-width: 960px) {
+    .advisor-prompts {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      gap: 0.35rem;
+      scrollbar-width: none;
+    }
+
+    .advisor-prompts .tb-chip {
+      flex: none;
+      white-space: nowrap;
+    }
   }
 
   .chat-messages {
@@ -529,6 +574,23 @@
     gap: 0.4rem;
     flex-wrap: wrap;
     margin-top: 0.1rem;
+  }
+
+  .tb-proposal-actions .btn {
+    min-block-size: max(34px, var(--target-size));
+  }
+
+  @media (max-width: 640px) {
+    .tb-proposal-actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      inline-size: 100%;
+    }
+
+    .tb-proposal-actions .btn {
+      inline-size: 100%;
+      justify-content: center;
+    }
   }
 
   .tb-proposal[data-state="building"],

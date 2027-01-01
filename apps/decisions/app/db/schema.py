@@ -13,13 +13,27 @@ from toolbox_core.push import build_push_schema_sql
 from toolbox_core.shares import build_share_schema_sql
 from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
-VALID_MODES = frozenset({"guided", "quick", "deep"})
+VALID_MODES = frozenset({"guided", "manual"})
+LEGACY_MODE_ALIASES: dict[str, str] = {"quick": "manual", "deep": "manual"}
 DEFAULT_MODE = "guided"
-MODE_STEP_COUNTS: dict[str, int] = {"guided": 6, "quick": 3, "deep": 5}
+MODE_STEP_COUNTS: dict[str, int] = {"guided": 6, "manual": 5}
+
+
+def parse_mode(raw: Any) -> str | None:
+    cand = str(raw or "").strip().lower()
+    if cand in VALID_MODES:
+        return cand
+    if cand in LEGACY_MODE_ALIASES:
+        return LEGACY_MODE_ALIASES[cand]
+    return None
+
+
+def normalize_mode(raw: Any, *, default: str = DEFAULT_MODE) -> str:
+    return parse_mode(raw) or default
 
 
 def max_step_for_mode(mode: str) -> int:
-    return MODE_STEP_COUNTS.get(str(mode or "").strip().lower(), 3)
+    return MODE_STEP_COUNTS.get(normalize_mode(mode), 5)
 
 
 VALID_STATUSES = frozenset({"active", "decided", "archived"})
@@ -312,9 +326,32 @@ def _migrate_v2_push_and_share_tables(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3_merge_quick_deep_to_manual(conn: sqlite3.Connection) -> None:
+    conn.execute("UPDATE user_profiles SET default_mode = 'manual' WHERE default_mode IN ('quick', 'deep')")
+    # Remap legacy quick steps (1:Frame, 2:Compare, 3:Commit) into 5-step manual flow:
+    # Step 3 -> 5 (Commit); Step 2 -> 4 (Compare) if scores exist else 2 (Options).
+    conn.execute(
+        """
+        UPDATE decisions
+           SET current_step = CASE
+                 WHEN current_step >= 3 OR status IN ('decided', 'archived') THEN 5
+                 WHEN current_step = 2
+                      AND EXISTS (SELECT 1 FROM decision_scores s WHERE s.decision_id = decisions.id)
+                      THEN 4
+                 WHEN current_step = 2 THEN 2
+                 ELSE 1
+               END,
+               mode = 'manual'
+         WHERE mode = 'quick'
+        """
+    )
+    conn.execute("UPDATE decisions SET mode = 'manual' WHERE mode = 'deep'")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "push_share_and_revisit_log_tables", _migrate_v2_push_and_share_tables),
+    Migration(3, "merge_quick_deep_to_manual", _migrate_v3_merge_quick_deep_to_manual),
 )
 
 

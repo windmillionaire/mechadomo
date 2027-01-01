@@ -25,6 +25,96 @@ import {
 
 let orgAutofillCtrl = null;
 
+const AUDIT_SCORE_FIELDS = [
+  { id: "audit-evidence", label: "Evidence & Outcomes" },
+  { id: "audit-cost-eff", label: "Cost-Effectiveness" },
+  { id: "audit-room", label: "Room for Funding" },
+  { id: "audit-transparency", label: "Transparency & 990" },
+  { id: "audit-alignment", label: "Values Alignment" },
+];
+
+function _syncAuditScoreSteppers() {
+  let sum = 0;
+  let count = 0;
+  for (const { id } of AUDIT_SCORE_FIELDS) {
+    const input = $(id);
+    const raw = input ? String(input.value ?? "").trim() : "";
+    const parsed = raw !== "" ? Number(raw) : null;
+    const valid = parsed !== null && !Number.isNaN(parsed) && parsed >= 1 && parsed <= 5 ? Math.round(parsed) : null;
+    if (valid !== null) {
+      sum += valid;
+      count += 1;
+    }
+    const readout = document.querySelector(`[data-score-readout="${id}"]`);
+    if (readout) {
+      readout.textContent = valid !== null ? `${valid} / 5` : "— / 5";
+    }
+    const host = document.querySelector(`[data-stepper-for="${id}"]`);
+    if (host) {
+      host.querySelectorAll("button[data-score-val]").forEach((btn) => {
+        const bVal = Number(btn.getAttribute("data-score-val"));
+        const checked = valid === bVal;
+        btn.setAttribute("aria-checked", checked ? "true" : "false");
+        btn.classList.toggle("is-selected", checked);
+      });
+    }
+  }
+  const avgEl = $("audit-live-avg");
+  if (avgEl) {
+    if (count > 0) {
+      avgEl.hidden = false;
+      avgEl.textContent = `Avg ${(sum / count).toFixed(1)} / 5`;
+      avgEl.className = "tb-badge tb-badge-accent num";
+    } else {
+      avgEl.hidden = true;
+      avgEl.textContent = "";
+    }
+  }
+}
+
+function _initAuditScoreSteppers() {
+  for (const { id, label } of AUDIT_SCORE_FIELDS) {
+    const input = $(id);
+    const host = document.querySelector(`[data-stepper-for="${id}"]`);
+    if (!input || !host) continue;
+    host.replaceChildren();
+    const group = document.createElement("div");
+    group.className = "audit-stepper-pills";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", `${label} score (1 to 5)`);
+    for (let n = 1; n <= 5; n += 1) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "audit-stepper-pill num";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", "false");
+      btn.setAttribute("data-score-val", String(n));
+      btn.textContent = String(n);
+      btn.addEventListener("click", () => {
+        const cur = String(input.value ?? "").trim();
+        input.value = cur === String(n) ? "" : String(n);
+        _syncAuditScoreSteppers();
+      });
+      group.append(btn);
+    }
+    group.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const cur = Number(input.value) || 0;
+      const next =
+        e.key === "ArrowRight" ? Math.min(5, cur ? cur + 1 : 1) : Math.max(1, cur ? cur - 1 : 5);
+      input.value = String(next);
+      _syncAuditScoreSteppers();
+      const targetBtn = /** @type {HTMLElement | null} */ (group.querySelector(`[data-score-val="${next}"]`));
+      targetBtn?.focus();
+    });
+    host.append(group);
+    input.addEventListener("input", _syncAuditScoreSteppers);
+    input.addEventListener("change", _syncAuditScoreSteppers);
+  }
+  _syncAuditScoreSteppers();
+}
+
 function _todayLocalIso() {
   try {
     return new Intl.DateTimeFormat("en-CA", {
@@ -119,6 +209,8 @@ export function setOrgModalEditChromeVisible(isEdit) {
   $("org-ed-enrich-btn").hidden = !isEdit;
   if (!isEdit) {
     $("org-modal-open-page-link").hidden = true;
+    const saveAuditBtn = $("org-modal-save-audit-btn");
+    if (saveAuditBtn) saveAuditBtn.hidden = true;
   }
   $("org-profile-submit-btn").textContent = isEdit ? "Save Profile" : "Create Organization";
   $("org-modal-done-btn").textContent = isEdit ? "Close" : "Cancel";
@@ -130,6 +222,14 @@ export function switchOrgModalTab(tabKey) {
     const active = btn.dataset.modalTab === tabKey;
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
+  const saveAuditBtn = $("org-modal-save-audit-btn");
+  if (saveAuditBtn) {
+    saveAuditBtn.hidden = tabKey !== "scorecard" || !state.activeOrgId;
+  }
+  const doneBtn = $("org-modal-done-btn");
+  if (doneBtn) {
+    doneBtn.hidden = tabKey === "scorecard" && Boolean(state.activeOrgId);
+  }
   swapPanel($("org-modal"), () => {
     ["analysis", "scorecard", "profile"].forEach((k) => {
       $(`org-modal-pane-${k}`).hidden = k !== tabKey;
@@ -229,6 +329,7 @@ export function populateOrgModal(org) {
   $("audit-transparency").value = la.score_transparency ?? "";
   $("audit-alignment").value = la.score_alignment ?? "";
   $("audit-rationale").value = la.rationale_md || org.summary_notes || "";
+  _syncAuditScoreSteppers();
 
   const ratingsHost = $("audit-external-ratings-host");
   if (ratingsHost) {
@@ -326,6 +427,7 @@ export function renderProPublicaPicker(candidates, orgId) {
 }
 
 export function wireOrgModalEvents() {
+  _initAuditScoreSteppers();
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#org-modal-tabs .modal-tab-btn")).forEach((btn) => {
     btn.addEventListener("click", () => switchOrgModalTab(btn.dataset.modalTab));
   });

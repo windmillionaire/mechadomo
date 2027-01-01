@@ -433,10 +433,12 @@ export function syncCheckinBar() {
 
   const activeThread = getActiveThreadMeta();
   const isCheckin = activeThread?.kind === "daily_checkin";
+  const currentMessages = advisorCtrl?.getMessages() || state.activeMessages || [];
+  const hasMessages = currentMessages.length > 0;
 
   if (!isCheckin) {
     bar.hidden = true;
-    if (promptsEl) promptsEl.hidden = false;
+    if (promptsEl) promptsEl.hidden = hasMessages;
     if (formEl) formEl.hidden = false;
     return;
   }
@@ -569,7 +571,10 @@ function ensureAdvisorCtrl() {
       await loadAllData();
     },
     onEvent: (evType, ev) => {
-      if (evType === "done") {
+      if (evType === "start" || evType === "delta") {
+        state.activeMessages = advisorCtrl?.getMessages() || [];
+        syncCheckinBar();
+      } else if (evType === "done") {
         state.activeMessages = advisorCtrl?.getMessages() || [];
         if (ev?.duration_seconds !== undefined) {
           setText("advisor-status", `Ready (${ev.duration_seconds || 0}s)`);
@@ -612,6 +617,7 @@ export async function loadThreads() {
     state.threads = ctrl.getThreads();
     state.activeThreadId = ctrl.getThreadId();
     state.activeMessages = ctrl.getMessages();
+    syncCheckinBar();
   } catch {
     // Offline
   }
@@ -620,6 +626,8 @@ export async function loadThreads() {
 export async function createNewThread() {
   try {
     await ensureAdvisorCtrl().createThread();
+    state.activeMessages = advisorCtrl?.getMessages() || [];
+    syncCheckinBar();
   } catch (err) {
     showToast(`Could not create thread: ${err.message}`, { tone: "danger" });
   }
@@ -630,6 +638,7 @@ export async function loadThreadDetail(threadId) {
   await ctrl.selectThread(threadId);
   state.activeThreadId = ctrl.getThreadId();
   state.activeMessages = ctrl.getMessages();
+  syncCheckinBar();
 }
 
 export async function startOrOpenDailyCheckin({ forceNew = false } = {}) {
@@ -716,6 +725,7 @@ export function wireAdvisorSplitPane(appPrefix) {
     onOpen: () => {
       state.advisorOpen = true;
       toggleBtn?.setAttribute("aria-label", "Close AI Health Advisor");
+      syncCheckinBar();
     },
     onClose: () => {
       state.advisorOpen = false;

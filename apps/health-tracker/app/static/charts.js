@@ -337,81 +337,162 @@ function attachInteractiveStage({
     _activeChart = { stage, hide: hideTooltip };
   };
 
-  // Interactive hit columns per date that has data or a timeline event marker
+  // Interactive hit columns per date on fine pointers; single container-level drag scrub on coarse pointers
+  const isCoarsePointer =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
   const plotW = width - padL - padR;
   const colW = dates.length <= 1 ? plotW : plotW / (dates.length - 1);
-  const hitLayer = svgEl("g", { class: "chart-hit-layer" });
-  const hitNodes = [];
-  let lastPointerType = "";
-
+  const validIndices = [];
   for (let idx = 0; idx < dates.length; idx += 1) {
     const rows = buildRowsForIdx(idx);
     const dayMarkers = markersByDate.get(dates[idx]) || [];
-    if (!rows.length && !dayMarkers.length) continue;
+    if (rows.length || dayMarkers.length) validIndices.push(idx);
+  }
 
-    const x = xForIdx(idx);
-    const half = Math.max(7, Math.min(22, colW / 2));
-    const rectX = Math.max(padL - 4, x - half);
-    const rectW = Math.min(width - padR + 4 - rectX, half * 2);
+  let mobileHint = null;
+  if (isCoarsePointer) {
+    svg.setAttribute("tabindex", "0");
+    svg.classList.add("chart-scrub-canvas");
+    let scrubbing = false;
+    let cursorPos = validIndices.length ? validIndices.length - 1 : -1;
 
-    const ariaParts = [prettyDate(dates[idx])];
-    for (const r of rows) ariaParts.push(`${r.label} ${r.text}`);
-    for (const mk of dayMarkers) ariaParts.push(`${markerKindLabel(mk.kind)}: ${mk.label}`);
-
-    const hit = svgEl("rect", {
-      x: rectX.toFixed(1),
-      y: (padT - 4).toFixed(1),
-      width: Math.max(10, rectW).toFixed(1),
-      height: (height - padT - padB + 8).toFixed(1),
-      class: "chart-hit-col",
-      tabindex: "0",
-      role: "button",
-      "aria-label": ariaParts.join(", "),
-    });
-
-    const nodePos = hitNodes.length;
-    hitNodes.push(hit);
-
-    hit.addEventListener("pointerdown", (ev) => {
-      lastPointerType = ev.pointerType || "";
-    });
-    hit.addEventListener("pointerenter", (ev) => {
-      if (ev.pointerType === "mouse" && pinnedIdx === -1) {
-        showTooltipFor(idx, { pin: false });
+    const nearestValidIdx = (clientX) => {
+      if (!validIndices.length) return -1;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return validIndices[validIndices.length - 1];
+      const svgX = ((clientX - rect.left) / rect.width) * width;
+      let best = validIndices[0];
+      let bestDist = Math.abs(xForIdx(best) - svgX);
+      for (let i = 1; i < validIndices.length; i += 1) {
+        const cand = validIndices[i];
+        const dist = Math.abs(xForIdx(cand) - svgX);
+        if (dist < bestDist) {
+          best = cand;
+          bestDist = dist;
+        }
       }
-    });
-    hit.addEventListener("focus", () => {
-      if (lastPointerType === "touch") return;
-      showTooltipFor(idx, { pin: false });
-    });
-    hit.addEventListener("click", (ev) => {
+      return best;
+    };
+
+    const scrubFromClientX = (clientX) => {
+      const idx = nearestValidIdx(clientX);
+      if (idx < 0) return;
+      cursorPos = validIndices.indexOf(idx);
+      showTooltipFor(idx, { pin: true });
+    };
+
+    svg.addEventListener("pointerdown", (ev) => {
+      scrubbing = true;
       ev.stopPropagation();
-      if (pinnedIdx === idx) {
-        hideTooltip();
-      } else {
-        showTooltipFor(idx, { pin: true });
-      }
+      scrubFromClientX(ev.clientX);
     });
-    hit.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
+    svg.addEventListener("pointermove", (ev) => {
+      if (!scrubbing) return;
+      scrubFromClientX(ev.clientX);
+    });
+    svg.addEventListener("pointerup", () => {
+      scrubbing = false;
+    });
+    svg.addEventListener("pointercancel", () => {
+      scrubbing = false;
+    });
+    svg.addEventListener("keydown", (ev) => {
+      if (!validIndices.length) return;
+      if (ev.key === "ArrowRight") {
         ev.preventDefault();
-        if (pinnedIdx === idx) hideTooltip();
-        else showTooltipFor(idx, { pin: true });
+        cursorPos = Math.min(validIndices.length - 1, cursorPos + 1);
+        showTooltipFor(validIndices[cursorPos], { pin: true });
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        cursorPos = Math.max(0, cursorPos - 1);
+        showTooltipFor(validIndices[cursorPos], { pin: true });
       } else if (ev.key === "Escape") {
         ev.preventDefault();
         hideTooltip();
-      } else if (ev.key === "ArrowRight" && nodePos + 1 < hitNodes.length) {
-        ev.preventDefault();
-        hitNodes[nodePos + 1].focus();
-      } else if (ev.key === "ArrowLeft" && nodePos > 0) {
-        ev.preventDefault();
-        hitNodes[nodePos - 1].focus();
       }
     });
 
-    hitLayer.append(hit);
+    mobileHint = document.createElement("div");
+    mobileHint.className = "chart-mobile-hint muted";
+    mobileHint.textContent = "Drag across chart to inspect daily vitals";
+  } else {
+    const hitLayer = svgEl("g", { class: "chart-hit-layer" });
+    const hitNodes = [];
+    let lastPointerType = "";
+
+    for (const idx of validIndices) {
+      const rows = buildRowsForIdx(idx);
+      const dayMarkers = markersByDate.get(dates[idx]) || [];
+
+      const x = xForIdx(idx);
+      const half = Math.max(7, Math.min(22, colW / 2));
+      const rectX = Math.max(padL - 4, x - half);
+      const rectW = Math.min(width - padR + 4 - rectX, half * 2);
+
+      const ariaParts = [prettyDate(dates[idx])];
+      for (const r of rows) ariaParts.push(`${r.label} ${r.text}`);
+      for (const mk of dayMarkers) ariaParts.push(`${markerKindLabel(mk.kind)}: ${mk.label}`);
+
+      const hit = svgEl("rect", {
+        x: rectX.toFixed(1),
+        y: (padT - 4).toFixed(1),
+        width: Math.max(10, rectW).toFixed(1),
+        height: (height - padT - padB + 8).toFixed(1),
+        class: "chart-hit-col",
+        tabindex: "0",
+        role: "button",
+        "aria-label": ariaParts.join(", "),
+      });
+
+      const nodePos = hitNodes.length;
+      hitNodes.push(hit);
+
+      hit.addEventListener("pointerdown", (ev) => {
+        lastPointerType = ev.pointerType || "";
+      });
+      hit.addEventListener("pointerenter", (ev) => {
+        if (ev.pointerType === "mouse" && pinnedIdx === -1) {
+          showTooltipFor(idx, { pin: false });
+        }
+      });
+      hit.addEventListener("focus", () => {
+        if (lastPointerType === "touch") return;
+        showTooltipFor(idx, { pin: false });
+      });
+      hit.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (pinnedIdx === idx) {
+          hideTooltip();
+        } else {
+          showTooltipFor(idx, { pin: true });
+        }
+      });
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          if (pinnedIdx === idx) hideTooltip();
+          else showTooltipFor(idx, { pin: true });
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          hideTooltip();
+        } else if (ev.key === "ArrowRight" && nodePos + 1 < hitNodes.length) {
+          ev.preventDefault();
+          hitNodes[nodePos + 1].focus();
+        } else if (ev.key === "ArrowLeft" && nodePos > 0) {
+          ev.preventDefault();
+          hitNodes[nodePos - 1].focus();
+        }
+      });
+
+      hitLayer.append(hit);
+    }
+    svg.append(hitLayer);
+    svg.addEventListener("click", () => {
+      hideTooltip();
+    });
   }
-  svg.append(hitLayer);
 
   stage.addEventListener("pointerleave", (ev) => {
     if (ev.pointerType === "mouse" && pinnedIdx === -1) {
@@ -424,14 +505,12 @@ function attachInteractiveStage({
       hideTooltip();
     }
   });
-  svg.addEventListener("click", () => {
-    hideTooltip();
-  });
 
   if (_activeChart && container.contains(_activeChart.stage)) {
     _activeChart.hide({ clearScrub: false });
   }
   stage.append(svg, tooltip);
+  if (mobileHint) stage.append(mobileHint);
   container.replaceChildren(stage);
   _mountedStages.set(container, { stage, syncGuide });
 }
@@ -1381,14 +1460,14 @@ export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, s
   }
 
   const W = 740;
-  const padL = 122;
+  const padL = 136;
   const padR = hasSleep && hasWeight ? 38 : 16;
   const plotW = W - padL - padR;
   const colW = plotW / Math.max(1, points.length);
   const xFor = (i) => padL + ((i + 0.5) / Math.max(1, points.length)) * plotW;
 
   // Auto-prune empty lanes and calculate exact compact vertical geometry
-  let cursorY = milestones.length ? 22 : 12;
+  let cursorY = milestones.length ? 30 : 16;
   const topPlotY = cursorY;
 
   let bpTop = 0;
@@ -1734,7 +1813,7 @@ export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, s
       svg.append(
         svgEl("line", {
           x1: x.toFixed(1),
-          y1: Math.max(14, topPlotY - 4),
+          y1: Math.max(20, topPlotY - 6),
           x2: x.toFixed(1),
           y2: bottomPlotY,
           stroke: "var(--tb-series-4)",
@@ -1753,7 +1832,7 @@ export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, s
             "text",
             {
               x: drawX.toFixed(1),
-              y: 12,
+              y: 16,
               "text-anchor": anchorEnd ? "end" : "start",
               class: "pt-ms-lbl",
             },
@@ -1770,7 +1849,7 @@ export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, s
       medRails.forEach((rail, rIdx) => {
         const y = railsStart + rIdx * railPitch;
         const fillCol = seriesColors[rIdx % seriesColors.length];
-        const shortName = rail.name.length > 16 ? `${rail.name.slice(0, 15)}…` : rail.name;
+        const shortName = rail.name.length > 19 ? `${rail.name.slice(0, 18)}…` : rail.name;
         svg.append(svgEl("text", { x: 4, y: y + 9.5, class: "pt-lane-lbl" }, shortName));
         const bitmap = Array.isArray(rail.taken_bitmap) ? rail.taken_bitmap : [];
         for (let i = 0; i < points.length; i += 1) {
@@ -1890,49 +1969,67 @@ export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, s
       }),
     );
 
-    // Interactive hit columns (keyboard + pointer scrubbing)
-    points.forEach((p, i) => {
-      const rx = padL + i * colW;
-      const ariaBits = [prettyDate(p.date)];
-      if (p.bp_sys != null && p.bp_dia != null) ariaBits.push(`BP ${Math.round(p.bp_sys)}/${Math.round(p.bp_dia)}`);
-      if (p.sleep_hours != null) ariaBits.push(`Sleep ${p.sleep_hours}h`);
-      if (p.weight_lb != null) ariaBits.push(`Weight ${lbToUnit(p.weight_lb)} ${weightUnit}`);
-      const hit = svgEl("rect", {
-        class: "pt-hit no-print",
-        x: rx.toFixed(1),
-        y: Math.max(14, topPlotY - 4),
-        width: Math.max(4, colW).toFixed(1),
-        height: Math.max(20, bottomPlotY - Math.max(14, topPlotY - 4)),
-        tabindex: i === activeIdx ? "0" : "-1",
-        role: "button",
-        "aria-label": ariaBits.join(", "),
-      });
-      const pick = () => {
-        activeIdx = i;
-        if (typeof onScrub === "function") onScrub(p.date);
+    // Interactive hit columns (desktop fine pointer) or single canvas scrub (coarse pointer)
+    const isCoarse =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    if (isCoarse) {
+      svg.setAttribute("tabindex", "0");
+      svg.addEventListener("pointerdown", (ev) => {
+        const rect = svg.getBoundingClientRect();
+        if (!rect.width) return;
+        const svgX = ((ev.clientX - rect.left) / rect.width) * W;
+        const rawIdx = Math.floor((svgX - padL) / Math.max(1, colW));
+        const clamped = Math.max(0, Math.min(points.length - 1, rawIdx));
+        activeIdx = clamped;
+        if (typeof onScrub === "function") onScrub(dates[activeIdx]);
         draw();
-      };
-      hit.addEventListener("pointerenter", (ev) => {
-        if (ev.pointerType === "mouse") pick();
       });
-      hit.addEventListener("click", pick);
-      hit.addEventListener("keydown", (ev) => {
-        if (ev.key === "ArrowRight" && activeIdx < points.length - 1) {
-          ev.preventDefault();
-          activeIdx += 1;
-          if (typeof onScrub === "function") onScrub(dates[activeIdx]);
+    } else {
+      points.forEach((p, i) => {
+        const rx = padL + i * colW;
+        const ariaBits = [prettyDate(p.date)];
+        if (p.bp_sys != null && p.bp_dia != null) ariaBits.push(`BP ${Math.round(p.bp_sys)}/${Math.round(p.bp_dia)}`);
+        if (p.sleep_hours != null) ariaBits.push(`Sleep ${p.sleep_hours}h`);
+        if (p.weight_lb != null) ariaBits.push(`Weight ${lbToUnit(p.weight_lb)} ${weightUnit}`);
+        const hit = svgEl("rect", {
+          class: "pt-hit no-print",
+          x: rx.toFixed(1),
+          y: Math.max(20, topPlotY - 6),
+          width: Math.max(4, colW).toFixed(1),
+          height: Math.max(20, bottomPlotY - Math.max(20, topPlotY - 6)),
+          tabindex: i === activeIdx ? "0" : "-1",
+          role: "button",
+          "aria-label": ariaBits.join(", "),
+        });
+        const pick = () => {
+          activeIdx = i;
+          if (typeof onScrub === "function") onScrub(p.date);
           draw();
-          focusInteractiveEl(scrollWrap.querySelectorAll(".pt-hit")[activeIdx]);
-        } else if (ev.key === "ArrowLeft" && activeIdx > 0) {
-          ev.preventDefault();
-          activeIdx -= 1;
-          if (typeof onScrub === "function") onScrub(dates[activeIdx]);
-          draw();
-          focusInteractiveEl(scrollWrap.querySelectorAll(".pt-hit")[activeIdx]);
-        }
+        };
+        hit.addEventListener("pointerenter", (ev) => {
+          if (ev.pointerType === "mouse") pick();
+        });
+        hit.addEventListener("click", pick);
+        hit.addEventListener("keydown", (ev) => {
+          if (ev.key === "ArrowRight" && activeIdx < points.length - 1) {
+            ev.preventDefault();
+            activeIdx += 1;
+            if (typeof onScrub === "function") onScrub(dates[activeIdx]);
+            draw();
+            focusInteractiveEl(scrollWrap.querySelectorAll(".pt-hit")[activeIdx]);
+          } else if (ev.key === "ArrowLeft" && activeIdx > 0) {
+            ev.preventDefault();
+            activeIdx -= 1;
+            if (typeof onScrub === "function") onScrub(dates[activeIdx]);
+            draw();
+            focusInteractiveEl(scrollWrap.querySelectorAll(".pt-hit")[activeIdx]);
+          }
+        });
+        svg.append(hit);
       });
-      svg.append(hit);
-    });
+    }
 
     scrollWrap.append(svg);
 

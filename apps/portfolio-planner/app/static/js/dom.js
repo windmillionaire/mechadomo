@@ -56,7 +56,13 @@ export function el(tag, attrs = {}, ...children) {
     else if (k === "textContent") node.textContent = v;
     else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k === "dataset") Object.assign(node.dataset, v);
-    else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+    else if (k === "style" && typeof v === "object") {
+      for (const [sk, sv] of Object.entries(v)) {
+        if (sv === undefined || sv === null) continue;
+        if (sk.startsWith("--")) node.style.setProperty(sk, String(sv));
+        else node.style[sk] = sv;
+      }
+    }
     else if (v === true) node.setAttribute(k, "");
     else node.setAttribute(k, String(v));
   }

@@ -107,6 +107,11 @@ export const boardCallbacks = {
     state.scheduleFilter = filter || "all";
     renderBoardPane();
   },
+  toggleScheduleMobileFilters(forceVal = undefined) {
+    state.scheduleMobileFiltersOpen =
+      typeof forceVal === "boolean" ? forceVal : !state.scheduleMobileFiltersOpen;
+    renderBoardPane();
+  },
   setScheduleMapOptions({ day = undefined, showStays = undefined, showIdeas = undefined } = {}) {
     if (day !== undefined) state.scheduleMapDay = day;
     if (showStays !== undefined) state.scheduleMapShowStays = Boolean(showStays);
@@ -651,6 +656,7 @@ export function renderBoardPane() {
     spreadSelectedItemId: state.spreadSelectedItemId,
     spreadActiveSnapDay: state.spreadActiveSnapDay,
     scheduleFilter: state.scheduleFilter,
+    scheduleMobileFiltersOpen: state.scheduleMobileFiltersOpen,
     scheduleMapDay: state.scheduleMapDay,
     scheduleMapShowStays: state.scheduleMapShowStays,
     scheduleMapShowIdeas: state.scheduleMapShowIdeas,

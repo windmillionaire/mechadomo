@@ -165,25 +165,30 @@ function renderLeitnerStrip() {
   }
 
   const boxes = [
-    { key: "box1", kicker: "Box 1 · New", num: counts.box1, sub: "Unseen", leech: false },
-    { key: "box2", kicker: "Box 2 · Learning", num: counts.box2, sub: "< 4d interval", leech: false },
-    { key: "box3", kicker: "Box 3 · Reviewing", num: counts.box3, sub: "4–20d interval", leech: false },
-    { key: "box45", kicker: "Box 4–5 · Mastered", num: counts.box45, sub: "21d+ solid", leech: false },
-    { key: "leech", kicker: "Stubborn", num: counts.leech, sub: "3+ lapses", leech: true },
+    { key: "", kicker: "All Cards", shortLabel: "All", num: activeCards.length, sub: "Active", leech: false, mobileOnly: true },
+    { key: "box1", kicker: "Box 1 · New", shortLabel: "New", num: counts.box1, sub: "Unseen", leech: false, mobileOnly: false },
+    { key: "box2", kicker: "Box 2 · Learning", shortLabel: "Learning", num: counts.box2, sub: "< 4d interval", leech: false, mobileOnly: false },
+    { key: "box3", kicker: "Box 3 · Reviewing", shortLabel: "Reviewing", num: counts.box3, sub: "4–20d interval", leech: false, mobileOnly: false },
+    { key: "box45", kicker: "Box 4–5 · Mastered", shortLabel: "Mastered", num: counts.box45, sub: "21d+ solid", leech: false, mobileOnly: false },
+    { key: "leech", kicker: "Stubborn", shortLabel: "Stubborn", num: counts.leech, sub: "3+ lapses", leech: true, mobileOnly: false },
   ];
 
   strip.replaceChildren();
   for (const b of boxes) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `leitner-box${b.leech ? " is-leech" : ""}`;
+    btn.className = `leitner-box${b.leech ? " is-leech" : ""}${b.mobileOnly ? " leitner-box-all" : ""}`;
     btn.dataset.leitnerBox = b.key;
-    btn.dataset.focusKey = `leitner:${b.key}`;
+    btn.dataset.focusKey = `leitner:${b.key || "all"}`;
     btn.setAttribute("aria-pressed", String(state.cardsLeitnerFilter === b.key));
 
     const kicker = document.createElement("span");
     kicker.className = "leitner-kicker";
     kicker.textContent = b.kicker;
+
+    const shortEl = document.createElement("span");
+    shortEl.className = "leitner-short";
+    shortEl.textContent = b.shortLabel;
 
     const num = document.createElement("span");
     num.className = "leitner-num num";
@@ -193,9 +198,9 @@ function renderLeitnerStrip() {
     sub.className = "leitner-sub";
     sub.textContent = b.sub;
 
-    btn.append(kicker, num, sub);
+    btn.append(kicker, shortEl, num, sub);
     btn.addEventListener("click", () => {
-      state.cardsLeitnerFilter = state.cardsLeitnerFilter === b.key ? "" : b.key;
+      state.cardsLeitnerFilter = b.key === "" ? "" : state.cardsLeitnerFilter === b.key ? "" : b.key;
       renderCardsTable();
     });
     strip.append(btn);
@@ -266,7 +271,7 @@ export function renderCardsTable() {
     if (!visibleCards.length) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 6;
+      td.colSpan = 5;
       td.className = "muted";
       td.textContent = "No flashcards match the current filter.";
       tr.append(td);
@@ -280,28 +285,39 @@ export function renderCardsTable() {
 
       const th = document.createElement("th");
       th.scope = "row";
+      th.className = "card-front-col";
       th.dataset.sortValue = c.front || "";
       th.textContent = c.front;
 
       const tdBack = document.createElement("td");
+      tdBack.className = "card-back-cell";
       tdBack.dataset.label = "Target";
       tdBack.dataset.sortValue = c.back || "";
       tdBack.textContent = c.back;
 
       const tdDeck = document.createElement("td");
-      tdDeck.dataset.label = "Deck";
+      tdDeck.className = "card-deck-col";
+      tdDeck.dataset.label = "Deck & Type";
       tdDeck.dataset.sortValue = c.deck || "";
+      const deckWrap = document.createElement("div");
+      deckWrap.className = "card-deck-cell";
       const dbadge = document.createElement("span");
       dbadge.className = "badge";
       dbadge.textContent = c.deck;
-      tdDeck.append(dbadge);
-
-      const tdType = document.createElement("td");
-      tdType.dataset.label = "Type";
-      tdType.dataset.sortValue = c.card_type || "";
-      tdType.textContent = c.card_type;
+      deckWrap.append(dbadge);
+      const typeLabel = c.card_type
+        ? c.card_type.charAt(0).toUpperCase() + c.card_type.slice(1)
+        : "";
+      if (typeLabel || c.video_id) {
+        const typeMeta = document.createElement("span");
+        typeMeta.className = "card-type-sub muted tiny";
+        typeMeta.textContent = [typeLabel, c.video_id ? "Clip" : ""].filter(Boolean).join(" · ");
+        deckWrap.append(typeMeta);
+      }
+      tdDeck.append(deckWrap);
 
       const tdFsrs = document.createElement("td");
+      tdFsrs.className = "card-fsrs-col";
       tdFsrs.dataset.label = "FSRS";
       tdFsrs.dataset.sortValue = c.suspended ? "-1" : String(Number(c.interval_days || 0));
       const fsrsWrap = document.createElement("div");
@@ -324,7 +340,7 @@ export function renderCardsTable() {
         const dueLabel = formatRelativeDue(c);
         if (dueLabel && dueLabel !== "New") {
           const dueEl = document.createElement("span");
-          dueEl.className = "muted tiny num";
+          dueEl.className = "muted tiny num fsrs-due-label";
           dueEl.textContent = dueLabel;
           fsrsWrap.append(dueEl);
         }
@@ -335,38 +351,38 @@ export function renderCardsTable() {
           lapseBadge.textContent = `${c.lapses} lapses`;
           fsrsWrap.append(lapseBadge);
         }
-
-        if (c.video_id) {
-          const clipBadge = document.createElement("span");
-          clipBadge.className = "badge";
-          clipBadge.textContent = "Clip";
-          fsrsWrap.append(clipBadge);
-        }
       }
       tdFsrs.append(fsrsWrap);
 
       const tdAct = document.createElement("td");
       tdAct.dataset.label = "Actions";
-      tdAct.className = "actions-col";
+      tdAct.className = "actions-col card-actions-col";
       const rowActions = document.createElement("div");
-      rowActions.className = "row-actions";
+      rowActions.className = "row-actions card-row-actions";
 
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.className = "btn btn-secondary btn-sm card-act-btn";
       editBtn.dataset.focusKey = `card-edit:${c.id}`;
+      editBtn.setAttribute("aria-label", `Edit flashcard ${c.front}`);
+      editBtn.title = "Edit card";
       const eSpan = document.createElement("span");
+      eSpan.className = "card-act-label";
       eSpan.textContent = "Edit";
-      editBtn.append(eSpan);
+      editBtn.append(tbIcon("edit", "sm"), eSpan);
       editBtn.addEventListener("click", () => actions.openCardDialog?.(c));
 
       const suspBtn = document.createElement("button");
       suspBtn.type = "button";
-      suspBtn.className = "btn btn-ghost btn-sm";
+      suspBtn.className = "btn btn-secondary btn-sm card-act-btn";
       suspBtn.dataset.focusKey = `card-susp:${c.id}`;
+      const suspText = c.suspended ? "Resume" : "Pause";
+      suspBtn.setAttribute("aria-label", `${suspText} flashcard ${c.front}`);
+      suspBtn.title = `${suspText} card`;
       const sSpan = document.createElement("span");
-      sSpan.textContent = c.suspended ? "Resume" : "Pause";
-      suspBtn.append(sSpan);
+      sSpan.className = "card-act-label";
+      sSpan.textContent = suspText;
+      suspBtn.append(tbIcon(c.suspended ? "check" : "bookmark", "sm"), sSpan);
       suspBtn.addEventListener("click", async () => {
         await apiJson(`/api/cards/${encodeURIComponent(c.id)}`, {
           method: "PATCH",
@@ -377,15 +393,16 @@ export function renderCardsTable() {
 
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon btn-icon-danger";
+      delBtn.className = "btn-icon btn-icon-danger card-del-btn";
       delBtn.dataset.focusKey = `card-del:${c.id}`;
       delBtn.setAttribute("aria-label", `Delete flashcard ${c.front}`);
-      delBtn.append(tbIcon("close"));
+      delBtn.title = "Delete card";
+      delBtn.append(tbIcon("trash", "sm"));
       delBtn.addEventListener("click", () => scheduleDeleteCard(c));
 
       rowActions.append(editBtn, suspBtn, delBtn);
       tdAct.append(rowActions);
-      tr.append(th, tdBack, tdDeck, tdType, tdFsrs, tdAct);
+      tr.append(th, tdBack, tdDeck, tdFsrs, tdAct);
       tbody.append(tr);
     }
   };
@@ -655,8 +672,8 @@ export async function openPrintSheetDialog() {
   if (!state.allCards.length || (pid && state.allCardsProfileId !== pid)) {
     await loadAllCards({ profileId: pid });
   }
-  $("print-opt-notes").checked = Boolean(state.printIncludeNotes);
-  $("print-opt-ticks").checked = Boolean(state.printIncludeTicks);
+  $("print-opt-notes")?.setAttribute("aria-checked", String(Boolean(state.printIncludeNotes)));
+  $("print-opt-ticks")?.setAttribute("aria-checked", String(Boolean(state.printIncludeTicks)));
   renderPrintPreview();
   openDialog($("print-sheet-dialog"));
 }
@@ -697,8 +714,30 @@ export function wireDecksEvents() {
     window.clearTimeout(searchDebounce);
     searchDebounce = window.setTimeout(() => loadAllCards(), 180);
   });
-  $("cards-deck-filter").addEventListener("change", () => loadAllCards());
-  $("cards-type-filter").addEventListener("change", () => loadAllCards());
+  const syncFilterToggleState = () => {
+    const toggleBtn = $("cards-filter-toggle-btn");
+    if (!toggleBtn) return;
+    const hasFilter = Boolean($("cards-deck-filter")?.value || $("cards-type-filter")?.value);
+    toggleBtn.classList.toggle("is-filtered", hasFilter);
+  };
+
+  $("cards-filter-toggle-btn")?.addEventListener("click", () => {
+    const selects = $("cards-filter-selects");
+    const btn = $("cards-filter-toggle-btn");
+    if (!selects || !btn) return;
+    const nextOpen = !selects.classList.contains("is-open");
+    selects.classList.toggle("is-open", nextOpen);
+    btn.setAttribute("aria-expanded", String(nextOpen));
+  });
+
+  $("cards-deck-filter").addEventListener("change", () => {
+    syncFilterToggleState();
+    loadAllCards();
+  });
+  $("cards-type-filter").addEventListener("change", () => {
+    syncFilterToggleState();
+    loadAllCards();
+  });
 
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#print-format-toggle button[data-print-format]")
@@ -715,13 +754,15 @@ export function wireDecksEvents() {
     renderPrintPreview();
   });
 
-  $("print-opt-notes").addEventListener("change", (e) => {
-    state.printIncludeNotes = Boolean(/** @type {HTMLInputElement} */ (e.target).checked);
+  $("print-opt-notes").addEventListener("click", () => {
+    state.printIncludeNotes = !state.printIncludeNotes;
+    $("print-opt-notes").setAttribute("aria-checked", String(state.printIncludeNotes));
     renderPrintPreview();
   });
 
-  $("print-opt-ticks").addEventListener("change", (e) => {
-    state.printIncludeTicks = Boolean(/** @type {HTMLInputElement} */ (e.target).checked);
+  $("print-opt-ticks").addEventListener("click", () => {
+    state.printIncludeTicks = !state.printIncludeTicks;
+    $("print-opt-ticks").setAttribute("aria-checked", String(state.printIncludeTicks));
     renderPrintPreview();
   });
 

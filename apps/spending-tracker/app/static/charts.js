@@ -56,31 +56,54 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
   list.className = "cat-bars";
 
   for (const c of visible) {
+    const hasDriftUp =
+      c.delta_pct !== null &&
+      c.delta_pct !== undefined &&
+      Number.isFinite(Number(c.delta_pct)) &&
+      Math.round(Number(c.delta_pct)) >= 10;
+    const isFlagged = c.category_id === "__uncategorized__" || (hasDriftUp && Number(c.one_off_usd || 0) > 0);
+
     const row = document.createElement("button");
     row.type = "button";
-    row.className = "cat-bar-row";
+    row.className = `cat-bar-row${isFlagged ? " is-flagged" : ""}`;
     row.title = `Filter transactions in ${c.name}`;
     row.addEventListener("click", () => onSelectCategory?.(c.category_id));
 
-    const head = document.createElement("div");
-    head.className = "cat-bar-head";
+    // Row 1: Swatch + Category Name on left, bold Dollar Total on right (collision-free)
+    const primary = document.createElement("div");
+    primary.className = "cat-bar-primary";
 
-    const left = document.createElement("div");
-    left.className = "row-inline cat-bar-left";
     const titleWrap = document.createElement("span");
     titleWrap.className = "cat-bar-title";
     const sw = document.createElement("span");
     sw.className = "swatch";
     sw.style.background = c.color || "var(--accent)";
     const nm = document.createElement("strong");
+    nm.className = "cat-bar-name";
     nm.textContent = c.name;
     titleWrap.append(sw, nm);
-    left.append(titleWrap);
+
+    const totalEl = document.createElement("strong");
+    totalEl.className = "cat-bar-total num";
+    totalEl.textContent = fmtUsd(c.total_usd);
+    primary.append(titleWrap, totalEl);
+
+    // Row 2: Scope / LLC + Drift pills on left, share % + one-off subtotal on right
+    const meta = document.createElement("div");
+    meta.className = "cat-bar-meta";
+
+    const pillsWrap = document.createElement("span");
+    pillsWrap.className = "cat-bar-pills";
     if (c.entity_scope === "llc") {
       const tag = document.createElement("span");
       tag.className = "pill pill-llc";
       tag.textContent = llcLabel;
-      left.append(tag);
+      pillsWrap.append(tag);
+    } else {
+      const scopeTxt = document.createElement("span");
+      scopeTxt.className = "cat-bar-scope-text";
+      scopeTxt.textContent = "Personal";
+      pillsWrap.append(scopeTxt);
     }
     if (c.delta_pct !== null && c.delta_pct !== undefined && Number.isFinite(Number(c.delta_pct))) {
       const pct = Math.round(Number(c.delta_pct));
@@ -95,20 +118,15 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
             : fmtUsd(c.total_usd);
           drift.title = `${paceStr} vs ${fmtUsd(c.baseline_3m_avg_usd)}/mo prior 3M avg`;
         }
-        left.append(drift);
+        pillsWrap.append(drift);
       }
     }
 
-    const right = document.createElement("div");
-    right.className = "row-inline num cat-bar-right";
-    const totalEl = document.createElement("strong");
-    totalEl.textContent = fmtUsd(c.total_usd);
-    const metaEl = document.createElement("span");
-    metaEl.className = "muted";
+    const shareEl = document.createElement("span");
+    shareEl.className = "cat-bar-share num";
     const oneOffPart = Number(c.one_off_usd || 0) > 0 ? ` · ${fmtUsd(c.one_off_usd)} one-off` : "";
-    metaEl.textContent = `${Number(c.share_pct || 0).toFixed(1)}%${oneOffPart}`;
-    right.append(totalEl, metaEl);
-    head.append(left, right);
+    shareEl.textContent = `${Number(c.share_pct || 0).toFixed(1)}%${oneOffPart}`;
+    meta.append(pillsWrap, shareEl);
 
     const track = document.createElement("div");
     track.className = "cat-bar-track";
@@ -131,7 +149,7 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
       track.append(oFill);
     }
 
-    row.append(head, track);
+    row.append(primary, meta, track);
     list.append(row);
   }
 

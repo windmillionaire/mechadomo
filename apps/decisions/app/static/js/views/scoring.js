@@ -8,7 +8,6 @@ import {
   makeGeneratingCard,
   makeInput,
   makeTextarea,
-  setLabelWithIcon,
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { appHooks, runtime, state } from "../state.js";
@@ -494,17 +493,27 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   }
 
   const card = document.createElement("div");
-  card.className = "card";
+  card.className = "card scorer-card";
+
+  const idx = Math.max(0, Math.min(criteria.length - 1, state.scoreFocusIndex));
 
   const topHead = document.createElement("div");
-  topHead.className = "card-head";
+  topHead.className = "card-head scorer-card-head";
   const headLeft = document.createElement("div");
+  headLeft.className = "scorer-head-left";
   const h3 = document.createElement("h3");
+  h3.className = state.scoreViewMode === "focus" ? "scorer-desktop-title" : "";
   h3.textContent = quickScale ? "Rate One Factor at a Time" : "Score One Priority at a Time";
   headLeft.append(h3);
+  if (state.scoreViewMode === "focus") {
+    const mobileEyebrow = document.createElement("span");
+    mobileEyebrow.className = "eyebrow scorer-mobile-eyebrow";
+    mobileEyebrow.textContent = `${quickScale ? "Factor" : "Priority"} ${idx + 1} of ${criteria.length}`;
+    headLeft.append(mobileEyebrow);
+  }
 
   const headActs = document.createElement("div");
-  headActs.className = "action-row";
+  headActs.className = "action-row scorer-head-actions";
   const draftScoresBtn = document.createElement("button");
   draftScoresBtn.type = "button";
   draftScoresBtn.className = "btn btn-ai btn-sm";
@@ -515,10 +524,10 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
     isGeneratingScores
       ? "Drafting..."
       : scoredCount === 0
-        ? "Draft Starting Scores"
+        ? "Draft Scores"
         : hasMissing
-          ? "Fill Missing Scores"
-          : "Re-draft Scores",
+          ? "Fill Missing"
+          : "Re-draft",
   );
   draftScoresBtn.addEventListener("click", () =>
     generateScoresForDecision(dec, { onlyMissing: scoredCount > 0 && hasMissing }),
@@ -527,7 +536,9 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   const toggleBtn = document.createElement("button");
   toggleBtn.type = "button";
   toggleBtn.className = "btn btn-ghost btn-sm";
-  toggleBtn.textContent = state.scoreViewMode === "focus" ? "Overview Grid" : "One-at-a-Time";
+  const toggleSpan = document.createElement("span");
+  toggleSpan.textContent = state.scoreViewMode === "focus" ? "Overview Grid" : "One-at-a-Time";
+  toggleBtn.append(toggleSpan);
   toggleBtn.addEventListener("click", () => {
     state.scoreViewMode = state.scoreViewMode === "focus" ? "grid" : "focus";
     appHooks.renderWorkbench();
@@ -638,46 +649,58 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   }
 
   // Focus Mode: ONE criterion at a time
-  const idx = Math.max(0, Math.min(criteria.length - 1, state.scoreFocusIndex));
   const crit = criteria[idx];
 
   const focusHead = document.createElement("div");
   focusHead.className = "criterion-focus-head";
   const critInfo = document.createElement("div");
+  critInfo.className = "criterion-focus-info";
   const critTitleRow = document.createElement("div");
-  critTitleRow.className = "inline-row";
+  critTitleRow.className = "criterion-focus-title-row";
   const critTitle = document.createElement("strong");
-  critTitle.textContent = `${idx + 1} of ${criteria.length}: ${crit.name}`;
+  critTitle.className = "criterion-focus-name";
+  const idxPrefix = document.createElement("span");
+  idxPrefix.className = "criterion-focus-index";
+  idxPrefix.textContent = `${idx + 1} of ${criteria.length}: `;
+  critTitle.append(idxPrefix, document.createTextNode(crit.name));
+
+  const critBadges = document.createElement("div");
+  critBadges.className = "criterion-focus-badges";
   const wBadge = document.createElement("span");
   wBadge.className = "badge badge-accent";
   wBadge.textContent = `Weight ${crit.weight}/5`;
-  critTitleRow.append(critTitle, wBadge);
+  critBadges.append(wBadge);
   if (crit.is_dealbreaker) {
     const db = document.createElement("span");
     db.className = "badge badge-danger";
     db.textContent = "Must-Have";
-    critTitleRow.append(db);
+    critBadges.append(db);
   }
+  critTitleRow.append(critTitle, critBadges);
   critInfo.append(critTitleRow);
   if (crit.description) {
     const d = document.createElement("p");
-    d.className = "muted tiny";
+    d.className = "muted tiny criterion-focus-desc";
     d.textContent = crit.description;
     critInfo.append(d);
   }
   if (crit.is_dealbreaker) {
     const hint = document.createElement("p");
-    hint.className = "muted tiny";
+    hint.className = "muted tiny criterion-focus-hint";
     hint.textContent = "Flag any option that fails this requirement.";
     critInfo.append(hint);
   }
 
   const navBtns = document.createElement("div");
-  navBtns.className = "inline-row";
+  navBtns.className = "criterion-focus-nav";
   const prevBtn = document.createElement("button");
   prevBtn.type = "button";
-  prevBtn.className = "btn btn-secondary btn-sm";
-  setLabelWithIcon(prevBtn, "Prev", "arrow-left", "start");
+  prevBtn.className = "btn btn-secondary btn-sm criterion-stepper-btn";
+  prevBtn.setAttribute("aria-label", "Previous priority");
+  const prevSpan = document.createElement("span");
+  prevSpan.className = "stepper-label";
+  prevSpan.textContent = "Prev";
+  prevBtn.append(tbIcon("arrow-left", "sm"), prevSpan);
   prevBtn.disabled = idx === 0;
   prevBtn.addEventListener("click", () => {
     state.scoreFocusIndex = Math.max(0, idx - 1);
@@ -685,8 +708,12 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   });
   const nextBtn = document.createElement("button");
   nextBtn.type = "button";
-  nextBtn.className = "btn btn-secondary btn-sm";
-  setLabelWithIcon(nextBtn, "Next", "arrow-right");
+  nextBtn.className = "btn btn-secondary btn-sm criterion-stepper-btn";
+  nextBtn.setAttribute("aria-label", "Next priority");
+  const nextSpan = document.createElement("span");
+  nextSpan.className = "stepper-label";
+  nextSpan.textContent = "Next";
+  nextBtn.append(nextSpan, tbIcon("arrow-right", "sm"));
   nextBtn.disabled = idx >= criteria.length - 1;
   nextBtn.addEventListener("click", () => {
     state.scoreFocusIndex = Math.min(criteria.length - 1, idx + 1);
@@ -701,7 +728,7 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   for (const opt of activeOpts) {
     const existing = scoreLookup.get(`${opt.id}:${crit.id}`);
     const row = document.createElement("div");
-    row.className = "score-row";
+    row.className = "score-row score-row-option";
 
     const lblWrap = document.createElement("div");
     lblWrap.className = "score-row-label";
@@ -710,12 +737,12 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
     lblWrap.append(oTitle);
     if (existing?.note) {
       const nEl = document.createElement("span");
-      nEl.className = "muted tiny";
+      nEl.className = "muted tiny score-row-note";
       nEl.textContent = existing.note;
       lblWrap.append(nEl);
     } else if (opt.summary) {
       const oSum = document.createElement("span");
-      oSum.className = "muted tiny";
+      oSum.className = "muted tiny score-row-note";
       oSum.textContent = opt.summary;
       lblWrap.append(oSum);
     }
@@ -738,7 +765,7 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
         ];
 
     const seg = document.createElement("div");
-    seg.className = "tb-segmented";
+    seg.className = `tb-segmented score-seg score-seg-${scale.length}`;
     seg.setAttribute("role", "group");
     seg.setAttribute("aria-label", `Score ${opt.title} on ${crit.name}`);
     const snappedExisting = existing
@@ -768,6 +795,11 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
     controls.append(seg);
 
     if (crit.is_dealbreaker) {
+      const foot = document.createElement("div");
+      foot.className = "score-row-dealbreaker-foot";
+      const scaleHint = document.createElement("span");
+      scaleHint.className = "score-scale-hint tiny muted";
+      scaleHint.textContent = quickScale ? "Weak · Strong" : "1 Poor · 5 Great";
       const failBtn = document.createElement("button");
       failBtn.type = "button";
       const failed = Boolean(existing?.dealbreaker_failed);
@@ -786,7 +818,8 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
       failBtn.addEventListener("click", () => {
         saveScore(opt.id, crit.id, existing?.score || 1, !failed, existing?.note || "");
       });
-      controls.append(failBtn);
+      foot.append(scaleHint, failBtn);
+      controls.append(foot);
     }
 
     row.append(lblWrap, controls);

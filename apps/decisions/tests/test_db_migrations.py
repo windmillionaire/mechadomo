@@ -26,7 +26,7 @@ def test_decisions_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> N
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -146,19 +146,19 @@ def test_decisions_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Pa
     assert "est_usd" in _table_cols(db, "usage_events")
 
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
         modes = {
             r["user_id"]: r["default_mode"]
             for r in conn.execute("SELECT user_id, default_mode FROM user_profiles").fetchall()
         }
-    assert modes == {"u1": "guided", "u2": "deep"}
+    assert modes == {"u1": "guided", "u2": "manual"}
 
-    # Fast-path idempotency: a user explicitly setting 'quick' after v1 must NOT be overwritten on restart.
-    db.update_profile("u1", default_mode="quick")
+    # Fast-path idempotency: setting 'manual' (or legacy alias 'quick') persists cleanly across restarts.
+    db.update_profile("u1", default_mode="manual")
     db2 = DecisionsDB(db_path)
-    assert db2.get_profile("u1")["default_mode"] == "quick"
+    assert db2.get_profile("u1")["default_mode"] == "manual"
     bundle = db2.get_decision_bundle("u1", "dec_old")
-    assert bundle is not None and bundle["title"] == "Legacy Decision"
+    assert bundle is not None and bundle["title"] == "Legacy Decision" and bundle["mode"] == "manual"
 
 
 def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_share_tables(tmp_path: Path) -> None:
@@ -187,7 +187,7 @@ def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_share_tables(
 
     db = DecisionsDB(db_path)
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
         tables = {
             str(r["name"])
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
@@ -199,10 +199,56 @@ def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_share_tables(
     assert bundle["title"] == "Existing V1 Choice"
     assert bundle["options"][0]["gut_note"] == "Feels calm"
 
-    # Idempotent re-init on already-v2 DB
+    # Idempotent re-init on already-v3 DB
     db.mark_revisit_push_sent("u1", [("dec_v1", "2026-05-01")])
     db_reopened = DecisionsDB(db_path)
     assert len(db_reopened.list_revisit_push_log("u1")) == 1
+
+
+def test_decisions_v2_to_v3_migration_merges_quick_and_deep_to_manual(tmp_path: Path) -> None:
+    """Pre-existing v2 DB migrates quick & deep decisions + profiles cleanly to manual."""
+    from app.db.schema import SCHEMA_SQL
+
+    db_path = tmp_path / "v2_decisions.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.execute("PRAGMA user_version = 2;")
+        conn.executescript(
+            """
+            INSERT INTO users VALUES ('u1', 'a@example.com', 'A', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO user_profiles VALUES ('u1', 'UTC', 'deep', '', '2026-01-01T00:00:00Z');
+            INSERT INTO decisions (id, user_id, title, mode, status, current_step, created_at, updated_at)
+            VALUES
+              ('dec_q_unscored', 'u1', 'Quick Unscored', 'quick', 'active', 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+              ('dec_q_scored', 'u1', 'Quick Scored', 'quick', 'active', 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+              ('dec_q_done', 'u1', 'Quick Done', 'quick', 'decided', 3, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+              ('dec_deep', 'u1', 'Deep Choice', 'deep', 'active', 4, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+              ('dec_guided', 'u1', 'Guided Choice', 'guided', 'active', 3, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO decision_options (id, decision_id, user_id, title, created_at, updated_at)
+            VALUES ('o1', 'dec_q_scored', 'u1', 'Opt A', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO decision_criteria (id, decision_id, user_id, name, created_at, updated_at)
+            VALUES ('c1', 'dec_q_scored', 'u1', 'Crit A', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO decision_scores (decision_id, user_id, option_id, criterion_id, score, updated_at)
+            VALUES ('dec_q_scored', 'u1', 'o1', 'c1', 5, '2026-01-01T00:00:00Z');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = DecisionsDB(db_path)
+    assert db.get_profile("u1")["default_mode"] == "manual"
+    q_unscored = db.get_decision_bundle("u1", "dec_q_unscored")
+    q_scored = db.get_decision_bundle("u1", "dec_q_scored")
+    q_done = db.get_decision_bundle("u1", "dec_q_done")
+    deep_d = db.get_decision_bundle("u1", "dec_deep")
+    guided_d = db.get_decision_bundle("u1", "dec_guided")
+    assert q_unscored and q_unscored["mode"] == "manual" and q_unscored["current_step"] == 2
+    assert q_scored and q_scored["mode"] == "manual" and q_scored["current_step"] == 4
+    assert q_done and q_done["mode"] == "manual" and q_done["current_step"] == 5
+    assert deep_d and deep_d["mode"] == "manual" and deep_d["current_step"] == 4
+    assert guided_d and guided_d["mode"] == "guided" and guided_d["current_step"] == 3
 
 
 def test_decisions_advisor_store_contract(tmp_path: Path) -> None:

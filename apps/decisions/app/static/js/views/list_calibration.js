@@ -59,22 +59,23 @@ export function renderDecisionsList() {
   }
 
   for (const d of filtered) {
+    const isDue = dueIds.has(d.id);
     const row = document.createElement("article");
-    row.className = "decision-row-card";
+    row.className = `decision-row-card${isDue ? " is-due" : ""}`;
 
     const main = document.createElement("div");
     main.className = "decision-row-main";
     const meta = document.createElement("div");
     meta.className = "decision-meta-row";
     const mBadge = document.createElement("span");
-    mBadge.className = `badge ${d.mode === "quick" ? "" : "badge-accent"}`;
+    mBadge.className = `badge ${d.mode === "guided" ? "badge-accent" : ""}`;
     mBadge.textContent = modeLabel(d.mode);
     const sBadge = document.createElement("span");
     sBadge.className = `badge ${d.status === "decided" ? "badge-ok" : ""}`;
     sBadge.textContent = d.status[0].toUpperCase() + d.status.slice(1);
     meta.append(mBadge, sBadge);
 
-    if (dueIds.has(d.id)) {
+    if (isDue) {
       const dueB = document.createElement("span");
       dueB.className = "badge badge-warm";
       dueB.textContent = "Revisit Due";
@@ -124,15 +125,37 @@ export function renderDecisionsList() {
 
     main.append(meta, title, sub);
 
+    const toggleArchive = async (triggerBtn) => {
+      const isArch = d.status === "archived";
+      if (triggerBtn) triggerBtn.disabled = true;
+      const nextStatus = isArch ? "decided" : "archived";
+      try {
+        const data = await api(`/api/decisions/${encodeURIComponent(d.id)}`, {
+          method: "PATCH",
+          body: { status: nextStatus },
+        });
+        if (state.currentDecision?.id === d.id) {
+          setCurrentBundle(data.decision, data.analysis);
+          appHooks.renderWorkbench();
+        }
+        await refreshDecisions();
+        renderDecisionsList();
+        showToast(isArch ? "Decision restored to Decided." : "Decision archived.");
+      } catch (err) {
+        if (triggerBtn) triggerBtn.disabled = false;
+        showToast(err.message || "Could not update decision.");
+      }
+    };
+
     const acts = document.createElement("div");
-    acts.className = "decision-row-actions";
+    acts.className = "decision-row-actions decision-row-actions-desktop";
 
     if (d.status === "decided") {
       const revBtn = document.createElement("button");
       revBtn.type = "button";
-      revBtn.className = "btn btn-ghost btn-sm";
+      revBtn.className = isDue ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm";
       const revSpan = document.createElement("span");
-      revSpan.textContent = "Check In";
+      revSpan.textContent = isDue ? "Log Check-In" : "Check In";
       revBtn.append(revSpan);
       revBtn.addEventListener("click", () => openOutcomeDialog(d));
       acts.append(revBtn);
@@ -146,26 +169,7 @@ export function renderDecisionsList() {
       const archSpan = document.createElement("span");
       archSpan.textContent = isArch ? "Unarchive" : "Archive";
       archBtn.append(archSpan);
-      archBtn.addEventListener("click", async () => {
-        archBtn.disabled = true;
-        const nextStatus = isArch ? "decided" : "archived";
-        try {
-          const data = await api(`/api/decisions/${encodeURIComponent(d.id)}`, {
-            method: "PATCH",
-            body: { status: nextStatus },
-          });
-          if (state.currentDecision?.id === d.id) {
-            setCurrentBundle(data.decision, data.analysis);
-            appHooks.renderWorkbench();
-          }
-          await refreshDecisions();
-          renderDecisionsList();
-          showToast(isArch ? "Decision restored to Decided." : "Decision archived.");
-        } catch (err) {
-          archBtn.disabled = false;
-          showToast(err.message || "Could not update decision.");
-        }
-      });
+      archBtn.addEventListener("click", () => toggleArchive(archBtn));
       acts.append(archBtn);
     }
 
@@ -178,7 +182,87 @@ export function renderDecisionsList() {
     delBtn.addEventListener("click", () => scheduleDeleteDecision(d));
     acts.append(delBtn);
 
-    row.append(main, acts);
+    // Mobile calm overflow popover button (moves Delete/Archive out of card fold)
+    const menuId = `dec-card-menu-${d.id}`;
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn-icon btn-icon-ghost decision-more-btn";
+    moreBtn.setAttribute("popovertarget", menuId);
+    moreBtn.setAttribute("aria-label", `More actions for ${d.title}`);
+    moreBtn.append(tbIcon("more", "md"));
+
+    const popover = document.createElement("div");
+    popover.id = menuId;
+    popover.setAttribute("popover", "auto");
+    popover.className = "decision-card-popover";
+    const hidePopover = () => {
+      try {
+        popover.hidePopover();
+      } catch {
+        // ignore if already closed
+      }
+    };
+
+    if (d.status === "decided") {
+      const popCheckBtn = document.createElement("button");
+      popCheckBtn.type = "button";
+      popCheckBtn.className = "decision-popover-item";
+      const sp = document.createElement("span");
+      sp.textContent = "Log Check-In";
+      popCheckBtn.append(tbIcon("check", "sm"), sp);
+      popCheckBtn.addEventListener("click", () => {
+        hidePopover();
+        openOutcomeDialog(d);
+      });
+      popover.append(popCheckBtn);
+    }
+
+    if (d.status === "decided" || d.status === "archived") {
+      const isArch = d.status === "archived";
+      const popArchBtn = document.createElement("button");
+      popArchBtn.type = "button";
+      popArchBtn.className = "decision-popover-item";
+      const sp = document.createElement("span");
+      sp.textContent = isArch ? "Unarchive" : "Archive";
+      popArchBtn.append(tbIcon("bookmark", "sm"), sp);
+      popArchBtn.addEventListener("click", () => {
+        hidePopover();
+        void toggleArchive(popArchBtn);
+      });
+      popover.append(popArchBtn);
+    }
+
+    const popDelBtn = document.createElement("button");
+    popDelBtn.type = "button";
+    popDelBtn.className = "decision-popover-item is-danger";
+    const delPopSpan = document.createElement("span");
+    delPopSpan.textContent = "Delete";
+    popDelBtn.append(tbIcon("trash", "sm"), delPopSpan);
+    popDelBtn.addEventListener("click", () => {
+      hidePopover();
+      scheduleDeleteDecision(d);
+    });
+    popover.append(popDelBtn);
+
+    row.append(main, acts, moreBtn, popover);
+
+    if (isDue) {
+      const dueFoot = document.createElement("div");
+      dueFoot.className = "decision-due-foot";
+      const dueMeta = document.createElement("span");
+      dueMeta.className = "tiny muted";
+      dueMeta.textContent = d.revisit_date ? `Revisit due ${d.revisit_date}` : "Revisit due";
+      const dueBtn = document.createElement("button");
+      dueBtn.type = "button";
+      dueBtn.className = "btn btn-primary btn-sm";
+      const dueBtnSpan = document.createElement("span");
+      dueBtnSpan.textContent = "Log Check-In";
+      dueBtn.append(dueBtnSpan);
+      dueBtn.addEventListener("click", () => openOutcomeDialog(d));
+      dueFoot.append(dueMeta, dueBtn);
+      row.append(dueFoot);
+    }
+
     listEl.append(row);
   }
 }

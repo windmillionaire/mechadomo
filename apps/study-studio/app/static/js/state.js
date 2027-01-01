@@ -259,11 +259,11 @@ export function compactPracticeTestLabel(art, { forTab = false } = {}) {
   const raw = String(art?.title || "").trim();
   const m = raw.match(/^Practice\s+Test\s+(\d+)\s*[:—-]\s*(.+)$/i);
   if (m) {
-    return forTab ? `Test ${m[1]}: ${m[2].trim()}` : `#${m[1]} · ${m[2].trim()}`;
+    return forTab ? `Test #${m[1]}` : `#${m[1]} · ${m[2].trim()}`;
   }
   const numOnly = raw.match(/^Practice\s+Test\s+(\d+)$/i);
   if (numOnly) {
-    return forTab ? `Test ${numOnly[1]}` : `Test #${numOnly[1]}`;
+    return `Test #${numOnly[1]}`;
   }
   return raw;
 }

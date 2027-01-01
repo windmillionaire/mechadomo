@@ -73,7 +73,7 @@ import {
   printTodayFocusCard,
   renderPrintCardPreview,
 } from "./views/print_card.js";
-import { renderTodayView } from "./views/today.js";
+import { renderCarryoverStrip, renderTodayView, syncQuickAddOptionsUi } from "./views/today.js";
 
 // ── Tab & URL Hash Routing ───────────────────────────────────────────────────
 
@@ -297,6 +297,10 @@ export function wireEvents() {
   });
 
   // Today View Controls
+  $("carryover-toggle-btn")?.addEventListener("click", () => {
+    state.carryoverExpanded = !state.carryoverExpanded;
+    renderCarryoverStrip();
+  });
   $("carryover-all-today-btn").addEventListener("click", () => {
     performRollover(state.carryover.map((t) => t.id), "today");
   });
@@ -329,12 +333,20 @@ export function wireEvents() {
 
   // Quick-Add
   $("today-quick-add-form").addEventListener("submit", createQuickTask);
+  $("quick-add-options-btn")?.addEventListener("click", () => {
+    state.quickAddOptionsOpen = !state.quickAddOptionsOpen;
+    syncQuickAddOptionsUi();
+  });
+  $("quick-add-slot")?.addEventListener("change", () => {
+    syncQuickAddOptionsUi();
+  });
   for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-qa-mins]"))) {
     chip.addEventListener("click", () => {
       state.quickAddMins = Number(chip.dataset.qaMins);
       for (const c of document.querySelectorAll("[data-qa-mins]")) {
         c.setAttribute("aria-pressed", String(c === chip));
       }
+      syncQuickAddOptionsUi();
     });
   }
   for (const chip of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-qa-tier]"))) {
@@ -343,10 +355,17 @@ export function wireEvents() {
       for (const c of document.querySelectorAll("[data-qa-tier]")) {
         c.setAttribute("aria-pressed", String(c === chip));
       }
+      syncQuickAddOptionsUi();
     });
   }
 
   // Days / Matrix Controls
+  $("upcoming-filters-toggle")?.addEventListener("click", () => {
+    state.upcomingFiltersOpen = !state.upcomingFiltersOpen;
+    const strip = $("upcoming-filter-strip");
+    if (strip) strip.classList.toggle("is-open", state.upcomingFiltersOpen);
+    $("upcoming-filters-toggle")?.setAttribute("aria-expanded", String(state.upcomingFiltersOpen));
+  });
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-upcoming-view]"))) {
     btn.addEventListener("click", () => {
       const next = btn.dataset.upcomingView;
@@ -503,6 +522,13 @@ export function wireEvents() {
   // Task Modal
   $("task-dialog-form").addEventListener("submit", saveTaskDialog);
   $("td-split-btn")?.addEventListener("click", () => openTaskSplitPanel());
+  $("td-mobile-split-btn")?.addEventListener("click", () => {
+    openTaskSplitPanel();
+    const panel = $("td-split-panel");
+    if (panel) scrollIntoViewSafe(panel, { block: "nearest" });
+  });
+  $("td-mobile-split-ai-btn")?.addEventListener("click", () => $("td-split-ai-btn")?.click());
+  $("td-mobile-delete-btn")?.addEventListener("click", () => $("td-delete-btn")?.click());
   $("td-split-add-row-btn")?.addEventListener("click", () => addTaskSplitRow());
   $("td-split-cancel-btn")?.addEventListener("click", () => {
     const panel = $("td-split-panel");

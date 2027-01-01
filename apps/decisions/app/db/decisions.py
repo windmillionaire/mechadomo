@@ -8,7 +8,6 @@ from typing import Any
 from app.db.schema import (
     DEFAULT_MODE,
     DEFAULT_STRESS_TEST,
-    VALID_MODES,
     VALID_PARKED_KINDS,
     VALID_REVERSIBILITY,
     VALID_STATUSES,
@@ -17,6 +16,8 @@ from app.db.schema import (
     _clean_str_list,
     max_step_for_mode,
     new_id,
+    normalize_mode,
+    parse_mode,
     utc_now_iso,
 )
 
@@ -51,11 +52,11 @@ class DecisionsMixin(BaseDecisionsDB):
                 raw_dump = ""
         else:
             clean_title = raw_title
-        clean_mode = mode.strip().lower() if mode and mode.strip().lower() in VALID_MODES else DEFAULT_MODE
+        clean_mode = normalize_mode(mode)
         clean_rev = (
             reversibility.strip().lower()
             if reversibility and reversibility.strip().lower() in VALID_REVERSIBILITY
-            else ("one_way" if clean_mode == "deep" else "two_way")
+            else "two_way"
         )
         now = utc_now_iso()
         dec_id = new_id("dec")
@@ -331,8 +332,8 @@ class DecisionsMixin(BaseDecisionsDB):
 
         mode = existing["mode"]
         if "mode" in updates and updates["mode"] is not None:
-            cand_mode = str(updates["mode"]).strip().lower()
-            if cand_mode in VALID_MODES:
+            cand_mode = parse_mode(updates["mode"])
+            if cand_mode is not None:
                 mode = cand_mode
 
         max_step = max_step_for_mode(mode)
@@ -445,16 +446,6 @@ class DecisionsMixin(BaseDecisionsDB):
                 ),
             )
         return self.get_decision_bundle(user_id, decision_id)
-
-    def promote_to_deep(self, user_id: str, decision_id: str) -> dict[str, Any] | None:
-        existing = self.get_decision_bundle(user_id, decision_id)
-        if not existing:
-            return None
-        if existing["mode"] in ("deep", "guided"):
-            return existing
-        step_map = {1: 1, 2: 4, 3: 5}
-        next_step = step_map.get(int(existing["current_step"]), 2)
-        return self.update_decision(user_id, decision_id, {"mode": "deep", "current_step": next_step})
 
     def delete_decision(self, user_id: str, decision_id: str) -> bool:
         with self._connect() as conn:

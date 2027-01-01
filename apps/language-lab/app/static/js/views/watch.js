@@ -367,19 +367,68 @@ export async function loadVideos({ profileId = "" } = {}) {
   }
 }
 
-export function renderWatchTab() {
-  const chips = $("video-curate-chips");
-  chips.replaceChildren();
-  for (const q of state.suggestedQueries) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tb-chip";
-    const span = document.createElement("span");
-    span.textContent = `Curate: ${q.topic}`;
-    btn.append(span);
-    btn.addEventListener("click", () => runCurateVideos(q.query, q.topic, btn));
-    chips.append(btn);
+function isValidYouTubeId(ytId) {
+  return /^[A-Za-z0-9_-]{11}$/.test(String(ytId || "").trim());
+}
+
+function buildVideoThumbFallback(v) {
+  const wrap = document.createElement("div");
+  wrap.className = "video-thumb-fallback";
+  const kickerText = [v.dialect_tag, v.topic_tag].filter(Boolean).join(" · ") || "Immersion Clip";
+  const kicker = document.createElement("span");
+  kicker.className = "video-thumb-kicker";
+  kicker.textContent = kickerText;
+
+  const title = document.createElement("span");
+  title.className = "video-thumb-title";
+  title.textContent = v.title || "Immersion Video";
+
+  const sub = document.createElement("span");
+  sub.className = "video-thumb-sub";
+  sub.textContent = [v.channel, v.cefr_estimate].filter(Boolean).join(" · ");
+
+  wrap.append(kicker, title);
+  if (sub.textContent) wrap.append(sub);
+  return wrap;
+}
+
+function syncTheaterMobileTabs() {
+  const theater = $("video-theater");
+  const active = state.theaterMobileTab || "phrases";
+  if (theater) {
+    theater.dataset.mobileTab = active;
   }
+  const tabsHost = $("theater-mobile-tabs");
+  if (tabsHost) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+      tabsHost.querySelectorAll("button[data-theater-tab]")
+    )) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.theaterTab === active));
+    }
+  }
+}
+
+export function renderWatchTab() {
+  const renderCurateChips = (host, { closeSheet = false } = {}) => {
+    if (!host) return;
+    host.replaceChildren();
+    for (const q of state.suggestedQueries) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tb-chip";
+      const span = document.createElement("span");
+      span.textContent = `Curate: ${q.topic}`;
+      btn.append(span);
+      btn.addEventListener("click", async () => {
+        await runCurateVideos(q.query, q.topic, btn);
+        if (closeSheet) actions.closeDialogById?.("watch-curate-dialog");
+      });
+      host.append(btn);
+    }
+  };
+
+  renderCurateChips($("video-curate-chips"));
+  renderCurateChips($("watch-mobile-curate-chips"), { closeSheet: true });
 
   $("video-count-meta").textContent = `${state.videos.length} video(s)`;
   const grid = $("video-grid");
@@ -407,11 +456,24 @@ export function renderWatchTab() {
     thumbBtn.type = "button";
     thumbBtn.className = "video-thumb-btn";
     thumbBtn.setAttribute("aria-label", `Open ${v.title}`);
-    const img = document.createElement("img");
-    img.src = v.thumbnail_url || `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`;
-    img.alt = "";
-    img.loading = "lazy";
-    thumbBtn.append(img);
+
+    const rawThumb = String(v.thumbnail_url || "").trim();
+    const isDefaultYtThumb = !rawThumb || rawThumb.includes("i.ytimg.com/vi/");
+    const shouldFetchThumb = isDefaultYtThumb ? isValidYouTubeId(v.youtube_id) : Boolean(rawThumb);
+
+    if (shouldFetchThumb) {
+      const img = document.createElement("img");
+      img.src = rawThumb || `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`;
+      img.alt = "";
+      img.loading = "lazy";
+      img.addEventListener("error", () => {
+        img.replaceWith(buildVideoThumbFallback(v));
+      });
+      thumbBtn.append(img);
+    } else {
+      thumbBtn.append(buildVideoThumbFallback(v));
+    }
+
     if (v.duration_sec) {
       const dur = document.createElement("span");
       dur.className = "video-dur-tag";
@@ -452,21 +514,23 @@ export function renderWatchTab() {
     }
 
     const actionsRow = document.createElement("div");
-    actionsRow.className = "row-between";
+    actionsRow.className = "video-card-actions";
     const openBtn = document.createElement("button");
     openBtn.type = "button";
-    openBtn.className = "btn btn-sm btn-primary";
+    openBtn.className = v.breakdown?.key_phrases?.length
+      ? "btn btn-sm btn-primary video-open-btn"
+      : "btn btn-sm btn-secondary video-open-btn";
     const oSpan = document.createElement("span");
-    oSpan.textContent = v.breakdown?.key_phrases?.length ? "Study & Shadow" : "Open";
+    oSpan.textContent = v.breakdown?.key_phrases?.length ? "Study & Shadow" : "Open Video";
     openBtn.append(oSpan);
     openBtn.addEventListener("click", () => openVideoTheater(v));
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-sm btn-danger-ghost";
-    const dSpan = document.createElement("span");
-    dSpan.textContent = "Remove";
-    delBtn.append(dSpan);
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.setAttribute("aria-label", `Remove ${v.title}`);
+    delBtn.title = "Remove video";
+    delBtn.append(tbIcon("trash", "sm"));
     delBtn.addEventListener("click", () => scheduleDeleteVideo(v));
     actionsRow.append(openBtn, delBtn);
 
@@ -482,6 +546,7 @@ export function openVideoTheater(video, { autoLoop = null } = {}) {
   state.shadowEvalSeq += 1;
   state.activeVideo = video;
   state.pendingAutoLoop = autoLoop || null;
+  state.theaterMobileTab = video?.breakdown?.key_phrases?.length ? "phrases" : "controls";
   const theater = $("video-theater");
   swapPanel(
     $("panel-watch"),
@@ -564,11 +629,28 @@ export function renderTheaterHeaderAndSheet() {
     const span = document.createElement("span");
     span.textContent = "Watched";
     watchedBtn.replaceChildren(tbIcon("check", "sm"), span);
+    watchedBtn.classList.add("is-watched");
   } else {
     const span = document.createElement("span");
     span.textContent = "Mark Watched";
     watchedBtn.replaceChildren(span);
+    watchedBtn.classList.remove("is-watched");
   }
+
+  const phrasesCount = Array.isArray(bd.key_phrases) ? bd.key_phrases.length : 0;
+  const quizCount = Array.isArray(bd.comprehension_checks) ? bd.comprehension_checks.length : 0;
+  const phrasesTabLbl = $("theater-tab-phrases-count");
+  if (phrasesTabLbl) {
+    phrasesTabLbl.textContent = phrasesCount > 0 ? `Phrases (${phrasesCount})` : "Phrases";
+  }
+  const quizTabLbl = $("theater-tab-quiz-count");
+  if (quizTabLbl) {
+    quizTabLbl.textContent = quizCount > 0 ? `Quiz (${quizCount})` : "Quiz";
+  }
+  if (state.theaterMobileTab === "quiz" && quizCount === 0) {
+    state.theaterMobileTab = phrasesCount > 0 ? "phrases" : "controls";
+  }
+  syncTheaterMobileTabs();
 
   const sheet = $("theater-study-sheet");
   sheet.replaceChildren();
@@ -579,31 +661,35 @@ export function renderTheaterHeaderAndSheet() {
     const p = document.createElement("p");
     p.className = "muted small-copy";
     p.textContent = hasSavedVideoId
-      ? "Select Break Down to extract timestamped phrases and dialect notes."
+      ? "Select AI Breakdown to extract timestamped phrases and dialect notes."
       : "Playing mined source clip directly from flashcard provenance.";
     box.append(p);
     sheet.append(box);
     return;
   }
 
-  if (bd.summary) {
-    const sum = document.createElement("p");
-    sum.className = "small-copy";
-    sum.style.marginTop = "0";
-    sum.textContent = bd.summary;
-    sheet.append(sum);
-  }
-
-  if (bd.dialect_notes?.length) {
-    const ul = document.createElement("ul");
-    ul.className = "small-copy muted";
-    ul.style.paddingLeft = "1.1rem";
-    for (const note of bd.dialect_notes) {
-      const li = document.createElement("li");
-      li.textContent = note;
-      ul.append(li);
+  if (bd.summary || bd.dialect_notes?.length) {
+    const sumWrap = document.createElement("div");
+    sumWrap.className = "theater-summary-block";
+    if (bd.summary) {
+      const sum = document.createElement("p");
+      sum.className = "small-copy";
+      sum.style.marginTop = "0";
+      sum.textContent = bd.summary;
+      sumWrap.append(sum);
     }
-    sheet.append(ul);
+    if (bd.dialect_notes?.length) {
+      const ul = document.createElement("ul");
+      ul.className = "small-copy muted";
+      ul.style.paddingLeft = "1.1rem";
+      for (const note of bd.dialect_notes) {
+        const li = document.createElement("li");
+        li.textContent = note;
+        ul.append(li);
+      }
+      sumWrap.append(ul);
+    }
+    sheet.append(sumWrap);
   }
 
   const list = document.createElement("div");
@@ -635,7 +721,7 @@ export function renderTheaterHeaderAndSheet() {
     }
 
     const btns = document.createElement("div");
-    btns.className = "row-inline wrap";
+    btns.className = "row-inline wrap phrase-actions";
 
     const loopBtn = document.createElement("button");
     loopBtn.type = "button";
@@ -835,28 +921,43 @@ export function scheduleDeleteVideo(video) {
   });
 }
 
+async function submitAddVideoUrl(input, btn, { closeSheet = false } = {}) {
+  const url = input.value.trim();
+  if (!url) return;
+  setBtnLoading(btn, true);
+  try {
+    const res = await apiJson("/api/videos/add", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: state.profile?.id || "", url }),
+    });
+    input.value = "";
+    if (closeSheet) actions.closeDialogById?.("watch-add-dialog");
+    await loadVideos();
+    openVideoTheater(res.video);
+    showToast("Added YouTube video — select AI Breakdown for key phrases.", { tone: "ok" });
+  } catch (err) {
+    showToast(err.message || "Could not add video.", { tone: "danger" });
+  } finally {
+    setBtnLoading(btn, false);
+  }
+}
+
 export function wireWatchEvents() {
-  $("video-paste-form").addEventListener("submit", async (e) => {
+  $("watch-open-add-btn")?.addEventListener("click", () => {
+    actions.openDialogById?.("watch-add-dialog");
+  });
+  $("watch-open-curate-btn")?.addEventListener("click", () => {
+    actions.openDialogById?.("watch-curate-dialog");
+  });
+
+  $("video-paste-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const input = $("video-url-input");
-    const btn = $("video-paste-btn");
-    const url = input.value.trim();
-    if (!url) return;
-    setBtnLoading(btn, true);
-    try {
-      const res = await apiJson("/api/videos/add", {
-        method: "POST",
-        body: JSON.stringify({ profile_id: state.profile?.id || "", url }),
-      });
-      input.value = "";
-      await loadVideos();
-      openVideoTheater(res.video);
-      showToast("Added YouTube video — select Break Down for key phrases.", { tone: "ok" });
-    } catch (err) {
-      showToast(err.message || "Could not add video.", { tone: "danger" });
-    } finally {
-      setBtnLoading(btn, false);
-    }
+    void submitAddVideoUrl($("video-url-input"), $("video-paste-btn"));
+  });
+
+  $("watch-mobile-paste-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void submitAddVideoUrl($("watch-mobile-url-input"), $("watch-mobile-paste-btn"), { closeSheet: true });
   });
 
   $("video-search-form").addEventListener("submit", (e) => {
@@ -865,6 +966,25 @@ export function wireWatchEvents() {
     if (!q) return;
     runCurateVideos(q, "Custom Search", $("video-curate-btn"));
   });
+
+  $("watch-mobile-search-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("watch-mobile-search-input");
+    const q = input.value.trim();
+    if (!q) return;
+    await runCurateVideos(q, "Custom Search", $("watch-mobile-curate-btn"));
+    input.value = "";
+    actions.closeDialogById?.("watch-curate-dialog");
+  });
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#theater-mobile-tabs button[data-theater-tab]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.theaterMobileTab = btn.dataset.theaterTab || "phrases";
+      syncTheaterMobileTabs();
+    });
+  }
 
   for (const ch of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#video-status-filters .tb-chip"))) {
     ch.addEventListener("click", () => {

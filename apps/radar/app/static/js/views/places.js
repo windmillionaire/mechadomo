@@ -33,6 +33,7 @@ let _programmaticMoveUntil = 0;
 let _lastFitSignature = "";
 let _lastFilterSignature = "";
 let _hoveredKey = "";
+let _mobileMapListOpen = false;
 
 export function invalidateLeafletMap() {
   if (!_activeLeafletMap) return;
@@ -195,40 +196,49 @@ export function buildPlaceCard(place) {
   const titleBtn = document.createElement("button");
   titleBtn.type = "button";
   titleBtn.className = "shelf-item-title-btn";
-  titleBtn.textContent = place.name;
-  titleBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(place.id));
-  head.append(titleBtn);
+  const titleMain = document.createElement("span");
+  titleMain.className = "shelf-item-title-main";
+  const titleText = document.createElement("span");
+  titleText.className = "shelf-item-title-text";
+  titleText.textContent = place.name;
+  titleMain.append(titleText);
 
   if (place.rating) {
     const rBadge = document.createElement("span");
     rBadge.className =
       place.rating === "Great" ? "badge pill-ok" : place.rating === "Bad" ? "badge pill-danger" : "badge";
     rBadge.textContent = place.rating;
-    head.append(rBadge);
+    titleMain.append(rBadge);
   }
   if (place.status === "visited" && place.visit_count > 1) {
     const vPill = document.createElement("span");
     vPill.className = "badge badge-quiet";
     vPill.textContent = `Visited ${place.visit_count}x`;
-    head.append(vPill);
+    titleMain.append(vPill);
   }
   if (place.business_status === "permanently_closed") {
     const cPill = document.createElement("span");
     cPill.className = "badge pill-danger";
     cPill.textContent = "Permanently Closed";
-    head.append(cPill);
+    titleMain.append(cPill);
   } else if (place.business_status === "temporarily_closed") {
     const cPill = document.createElement("span");
     cPill.className = "badge pill-warn";
     cPill.textContent = "Temp. Closed";
-    head.append(cPill);
+    titleMain.append(cPill);
   }
   if (place.upcoming_events_count > 0) {
     const ePill = document.createElement("span");
     ePill.className = "badge pill-warn";
-    ePill.textContent = `${place.upcoming_events_count} upcoming event${place.upcoming_events_count > 1 ? "s" : ""}`;
-    head.append(ePill);
+    ePill.textContent = `${place.upcoming_events_count} event${place.upcoming_events_count > 1 ? "s" : ""}`;
+    titleMain.append(ePill);
   }
+
+  const chevron = tbIcon("chevron-right", "sm");
+  chevron.classList.add("shelf-item-chevron");
+  titleBtn.append(titleMain, chevron);
+  titleBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(place.id));
+  head.append(titleBtn);
 
   const body = document.createElement("div");
   body.className = "shelf-item-body";
@@ -247,6 +257,12 @@ export function buildPlaceCard(place) {
   const meta = document.createElement("div");
   meta.className = "muted tiny";
   meta.textContent = metaParts.join(" · ");
+  if (place.recommended_by) {
+    const mobileVia = document.createElement("span");
+    mobileVia.className = "shelf-meta-via-mobile";
+    mobileVia.textContent = `${metaParts.length ? " · " : ""}Via ${place.recommended_by}`;
+    meta.append(mobileVia);
+  }
   body.append(meta);
 
   if (place.pass_reason) {
@@ -265,7 +281,7 @@ export function buildPlaceCard(place) {
   }
   if (place.recommended_by) {
     const rec = document.createElement("div");
-    rec.className = "muted tiny";
+    rec.className = "muted tiny shelf-via-desktop";
     const viaPrefix = document.createTextNode("Via ");
     const viaBtn = document.createElement("button");
     viaBtn.type = "button";
@@ -284,7 +300,7 @@ export function buildPlaceCard(place) {
   if (place.status === "want") {
     const visBtn = document.createElement("button");
     visBtn.type = "button";
-    visBtn.className = "btn btn-primary btn-sm";
+    visBtn.className = "btn btn-primary btn-sm shelf-primary-btn";
     const sp = document.createElement("span");
     sp.textContent = "Mark Visited";
     visBtn.append(sp);
@@ -301,7 +317,7 @@ export function buildPlaceCard(place) {
 
   const simBtn = document.createElement("button");
   simBtn.type = "button";
-  simBtn.className = "btn btn-ghost btn-sm";
+  simBtn.className = "btn btn-secondary btn-sm shelf-similar-btn";
   const simSp = document.createElement("span");
   simSp.textContent = "Similar";
   simBtn.append(simSp);
@@ -317,7 +333,7 @@ export function buildPlaceCard(place) {
 
   const detailBtn = document.createElement("button");
   detailBtn.type = "button";
-  detailBtn.className = "btn btn-ghost btn-sm";
+  detailBtn.className = "btn btn-ghost btn-sm shelf-detail-btn";
   const detSp = document.createElement("span");
   detSp.textContent = "Details";
   detailBtn.append(detSp);
@@ -327,15 +343,23 @@ export function buildPlaceCard(place) {
   const mapsUrl = googleMapsFallbackUrl(place);
   if (mapsUrl) {
     const a = document.createElement("a");
-    a.className = "btn btn-ghost btn-sm";
+    a.className = "btn btn-ghost btn-sm shelf-maps-btn";
     a.href = mapsUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
+    a.setAttribute("aria-label", `Open ${place.name} in Google Maps`);
     const sp = document.createElement("span");
+    sp.className = "shelf-maps-label";
     sp.textContent = "Maps";
     a.append(sp, tbIcon("external", "sm"));
     actions.append(a);
   }
+
+  card.addEventListener("click", (e) => {
+    const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+    if (target?.closest("button, a")) return;
+    appHooks.openPlaceDetailDialog(place.id);
+  });
 
   card.append(head, actions, body);
   return card;
@@ -438,7 +462,7 @@ function _syncMarkerVisualStates(inBoundsKeySet) {
   }
 }
 
-function _renderMobilePinSheet(selectedItem) {
+function _renderMobilePinSheet(selectedItem, visibleItems = []) {
   const sheet = $("map-mobile-pin-sheet");
   if (!sheet) return;
   sheet.replaceChildren();
@@ -461,22 +485,29 @@ function _renderMobilePinSheet(selectedItem) {
   badge.textContent = pinMeta.badgeLabel;
   titleWrap.append(st, badge);
 
-  const openBtn = document.createElement("button");
-  openBtn.type = "button";
-  openBtn.className = "btn btn-secondary btn-sm";
-  const oSp = document.createElement("span");
-  oSp.textContent = "Details";
-  openBtn.append(oSp);
-  openBtn.addEventListener("click", () => _openMapItemDetail(selectedItem));
-  top.append(titleWrap, openBtn);
+  const idx = visibleItems.findIndex((i) => i.key === selectedItem.key);
+  const countSpan = document.createElement("span");
+  countSpan.className = "muted tiny num mobile-pin-counter";
+  countSpan.textContent = visibleItems.length ? `${Math.max(1, idx + 1)} / ${visibleItems.length}` : "";
+  top.append(titleWrap, countSpan);
 
   const distText =
     typeof selectedItem.distance_miles === "number"
       ? formatDistanceShort({ distance_miles: selectedItem.distance_miles })
       : "";
+  const evSub =
+    selectedItem.kind === "place" && selectedItem.raw?.upcoming_events_count > 0
+      ? `${selectedItem.raw.upcoming_events_count} upcoming event${selectedItem.raw.upcoming_events_count > 1 ? "s" : ""}`
+      : "";
   const metaLine = document.createElement("div");
   metaLine.className = "sync-card-meta";
-  metaLine.textContent = [selectedItem.category, selectedItem.price, selectedItem.neighborhood || selectedItem.area, distText]
+  metaLine.textContent = [
+    selectedItem.category,
+    selectedItem.price,
+    selectedItem.neighborhood || selectedItem.area,
+    distText,
+    evSub,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -487,6 +518,37 @@ function _renderMobilePinSheet(selectedItem) {
     note.textContent = selectedItem.note.length > 140 ? `${selectedItem.note.slice(0, 138)}...` : selectedItem.note;
     sheet.append(note);
   }
+
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "mobile-pin-actions";
+
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "btn btn-primary btn-sm";
+  const oSp = document.createElement("span");
+  oSp.textContent = "Open Details";
+  openBtn.append(oSp);
+  openBtn.addEventListener("click", () => _openMapItemDetail(selectedItem));
+  actionsRow.append(openBtn);
+
+  if (visibleItems.length > 1) {
+    const listToggleBtn = document.createElement("button");
+    listToggleBtn.type = "button";
+    listToggleBtn.className = "btn btn-secondary btn-sm";
+    listToggleBtn.setAttribute("aria-expanded", String(_mobileMapListOpen));
+    const lSp = document.createElement("span");
+    lSp.textContent = _mobileMapListOpen ? "Hide List" : `All ${visibleItems.length} Mapped`;
+    listToggleBtn.append(lSp);
+    listToggleBtn.addEventListener("click", () => {
+      _mobileMapListOpen = !_mobileMapListOpen;
+      $("places-map-wrap")?.classList.toggle("is-mobile-list-open", _mobileMapListOpen);
+      lSp.textContent = _mobileMapListOpen ? "Hide List" : `All ${visibleItems.length} Mapped`;
+      listToggleBtn.setAttribute("aria-expanded", String(_mobileMapListOpen));
+    });
+    actionsRow.append(listToggleBtn);
+  }
+
+  sheet.append(actionsRow);
 }
 
 function _renderMapOverlayControls(allItems, visibleItems) {
@@ -495,7 +557,7 @@ function _renderMapOverlayControls(allItems, visibleItems) {
   const evCount = _countGeocodedActiveEvents();
   if (evBtn) evBtn.setAttribute("aria-pressed", String(Boolean(state.mapUi.showEvents)));
   if (evLbl) {
-    evLbl.textContent = evCount ? `Show Active Events (${evCount})` : "Show Active Events";
+    evLbl.textContent = evCount ? `Events (${evCount})` : "Events";
   }
 
   const hasGps = state.nearMe.lat !== null && state.nearMe.lng !== null;
@@ -554,7 +616,7 @@ function _renderSyncList(allItems, visibleItems) {
   _renderMapOverlayControls(allItems, visibleItems);
 
   const selectedItem = visibleItems.find((i) => i.key === state.mapUi.selectedKey) || null;
-  _renderMobilePinSheet(selectedItem);
+  _renderMobilePinSheet(selectedItem, visibleItems);
 
   list.replaceChildren();
   if (!visibleItems.length) {
@@ -631,7 +693,7 @@ function _renderSyncList(allItems, visibleItems) {
         el.classList.toggle("is-selected", active);
         el.querySelector(".sync-card-select")?.setAttribute("aria-pressed", String(active));
       });
-      _renderMobilePinSheet(item);
+      _renderMobilePinSheet(item, visibleItems);
       if (_activeLeafletMap) {
         _markProgrammaticMove(550);
         try {
@@ -823,8 +885,8 @@ export function renderPlacesMap({ preserveViewport = false } = {}) {
     const icon = L.divIcon({
       className: `radar-pin-wrap radar-pin-${pinMeta.variant}`,
       html: `<span class="radar-pin-shape"><span class="radar-pin-code">${safeCode}</span></span>`,
-      iconSize: [30, 30],
-      iconAnchor: [15, 15],
+      iconSize: [44, 44],
+      iconAnchor: [22, 22],
     });
     const marker = L.marker([item.lat, item.lng], {
       icon,
@@ -909,6 +971,15 @@ export function setPlacesView(nextView) {
   $("places-map-wrap").hidden = !isMap;
   $("places-neighborhoods-wrap").hidden = !isNb;
   $("places-list").hidden = !isList;
+  const savedPlacesView = $("saved-places-view");
+  if (savedPlacesView) {
+    savedPlacesView.dataset.placesView = valid;
+    if (!isNb) savedPlacesView.classList.remove("is-pocket-sheet-open");
+  }
+  if (!isMap) {
+    _mobileMapListOpen = false;
+    $("places-map-wrap")?.classList.remove("is-mobile-list-open");
+  }
   const statusToggle = $("places-status-toggle");
   if (statusToggle) statusToggle.hidden = isNb;
 
@@ -971,5 +1042,9 @@ export function wirePlacesViewEvents() {
     _hasManualPan = false;
     _lastFitSignature = "";
     renderPlacesMap({ preserveViewport: false });
+  });
+
+  $("map-mobile-filters-btn")?.addEventListener("click", () => {
+    $("places-filters-toggle-btn")?.click();
   });
 }

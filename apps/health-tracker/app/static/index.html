@@ -167,7 +167,7 @@
         </div>
 
         <div class="tabs-bar-wrap no-print">
-          <nav class="tabs-bar no-print" role="tablist" aria-label="Health Tracker sections">
+          <nav class="tabs-bar tabs-bar-fit no-print" role="tablist" aria-label="Health Tracker sections">
             <button type="button" class="tab-btn" role="tab" id="tab-today" data-tab="today" aria-selected="true">
               <span>Today</span>
               <span id="badge-review" class="tb-count tb-count-accent tab-badge" hidden><span>0</span></span>
@@ -211,7 +211,8 @@
               </div>
               <button type="button" id="evening-checkin-btn" class="btn btn-ai btn-sm omni-checkin-btn" title="Start or resume today's guided AI Check-In">
                 <tb-icon name="robot" size="md"></tb-icon>
-                <span id="evening-checkin-label">Evening Check-In</span>
+                <span id="evening-checkin-label" class="checkin-label-full">Evening Check-In</span>
+                <span id="evening-checkin-short" class="checkin-label-short">Check-In</span>
               </button>
             </div>
 
@@ -242,11 +243,11 @@
 
               <div class="row-between omni-actions">
                 <div class="row-inline omni-attach-wrap">
-                  <input type="file" id="omni-file-input" accept="image/*,.pdf" multiple class="visually-hidden">
+                  <input type="file" id="omni-file-input" accept="image/*,.pdf" multiple hidden>
                   <button type="button" id="omni-pick-file-btn" class="btn btn-secondary btn-sm omni-attach-btn">
                     <tb-icon name="upload" size="sm"></tb-icon>
                     <span class="attach-label-full">Attach Screenshots / Lab PDFs</span>
-                    <span class="attach-label-short">Attach Photo / PDF</span>
+                    <span class="attach-label-short">Photo / PDF</span>
                   </button>
                 </div>
                 <div id="omni-feedback-slot" class="omni-feedback-slot">
@@ -297,9 +298,14 @@
                 <button type="button" class="tb-chip" data-filter="needs_review" aria-pressed="false"><span>Needs Review</span></button>
               </div>
             </div>
-            <div class="timeline-controls">
-              <input id="timeline-search" type="search" placeholder="Search entries, tags, notes..." aria-label="Search timeline" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-              <div class="timeline-dates">
+            <div id="timeline-controls" class="timeline-controls">
+              <div class="timeline-search-row">
+                <input id="timeline-search" type="search" placeholder="Search entries..." aria-label="Search timeline" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <button type="button" id="timeline-dates-toggle" class="btn btn-secondary btn-icon timeline-dates-toggle" aria-expanded="false" aria-controls="timeline-dates-wrap" aria-label="Filter by date range" title="Filter by date range">
+                  <tb-icon name="filter" size="sm"></tb-icon>
+                </button>
+              </div>
+              <div id="timeline-dates-wrap" class="timeline-dates">
                 <input id="timeline-start" type="date" aria-label="Filter from date" title="From date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 <input id="timeline-end" type="date" aria-label="Filter to date" title="To date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
@@ -314,8 +320,14 @@
         </section>
 
         <!-- TAB 2: TRENDS & CORRELATIONS -->
-        <section id="panel-trends" role="tabpanel" aria-labelledby="tab-trends" class="panel-body" hidden>
-          <div class="card">
+        <section id="panel-trends" role="tabpanel" aria-labelledby="tab-trends" class="panel-body" data-trends-subview="charts" hidden>
+          <div class="tb-segmented tb-segmented-full trends-mobile-subview no-print" id="trends-subview-toggle" role="group" aria-label="Trends section view">
+            <button type="button" data-trends-subview="charts" aria-pressed="true"><span>Charts</span></button>
+            <button type="button" data-trends-subview="correlations" aria-pressed="false"><span id="trends-signals-label">Signals</span></button>
+            <button type="button" data-trends-subview="review" aria-pressed="false"><span>Review</span></button>
+          </div>
+
+          <div class="card" data-trends-section="correlations">
             <div class="row-between">
               <div>
                 <h2>Lag-Aware Correlations</h2>
@@ -331,37 +343,40 @@
             <div id="correlations-grid" class="corr-grid"></div>
           </div>
 
-          <div class="row-between trends-charts-header">
-            <div>
-              <h3>Trend Charts</h3>
-            </div>
-            <div class="row-inline trends-timeframe-wrap">
-              <label for="days-select" class="muted sub-caption">Timeframe</label>
-              <select id="days-select" class="select-sm" aria-label="Trend timeframe">
-                <option value="14">14 Days</option>
-                <option value="30" selected>30 Days</option>
-                <option value="90">90 Days</option>
-              </select>
-            </div>
-          </div>
-
-          <div id="trends-flowsheet-card" class="card flowsheet-card" hidden>
-            <div class="row-between flowsheet-head">
+          <div class="trends-charts-section" data-trends-section="charts">
+            <div class="row-between trends-charts-header">
               <div>
-                <h3 id="flowsheet-heading">Active Regimen Bands</h3>
-                <p class="muted sub-caption">Select a band to shade its phase across charts, or select a dose step to inspect dose response.</p>
+                <h3 class="trends-charts-title-full">Trend Charts</h3>
+                <h3 class="trends-charts-title-short">Overlay Phase</h3>
               </div>
-              <div class="row-inline flowsheet-controls">
-                <button type="button" id="flowsheet-clear-btn" class="btn btn-ghost btn-sm" hidden><span>Clear Phase</span></button>
+              <div class="row-inline trends-timeframe-wrap">
+                <label for="days-select" class="muted sub-caption trends-timeframe-lbl">Timeframe</label>
+                <select id="days-select" class="select-sm" aria-label="Trend timeframe">
+                  <option value="14">14 Days</option>
+                  <option value="30" selected>30 Days</option>
+                  <option value="90">90 Days</option>
+                </select>
               </div>
             </div>
-            <div id="flowsheet-band-rows" class="flowsheet-band-rows"></div>
-            <div id="flowsheet-phase-readout" class="flowsheet-phase-readout num" role="status" aria-live="polite" hidden></div>
-          </div>
 
-          <div id="trends-scrub-strip" class="trends-scrub-strip num" role="status" aria-live="polite" hidden></div>
+            <div id="trends-flowsheet-card" class="card flowsheet-card" hidden>
+              <div id="flowsheet-phase-chips" class="tb-chip-bar h-scroll-fade flowsheet-mobile-chips" role="group" aria-label="Select regimen phase overlay"></div>
+              <div class="row-between flowsheet-head">
+                <div>
+                  <h3 id="flowsheet-heading">Active Regimen Bands</h3>
+                  <p class="muted sub-caption flowsheet-sub">Select a band to shade its phase across charts, or select a dose step to inspect dose response.</p>
+                </div>
+                <div class="row-inline flowsheet-controls">
+                  <button type="button" id="flowsheet-clear-btn" class="btn btn-ghost btn-sm" hidden><span>Clear Phase</span></button>
+                </div>
+              </div>
+              <div id="flowsheet-band-rows" class="flowsheet-band-rows"></div>
+              <div id="flowsheet-phase-readout" class="flowsheet-phase-readout num" role="status" aria-live="polite" hidden></div>
+            </div>
 
-          <div class="charts-grid">
+            <div id="trends-scrub-strip" class="trends-scrub-strip num" role="status" aria-live="polite" hidden></div>
+
+            <div class="charts-grid">
             <div class="card">
               <div class="row-between">
                 <h3>Weight &amp; 7-Day Average</h3>
@@ -417,9 +432,10 @@
             </div>
             <span class="muted trends-legend-tip">Select any day to inspect values.</span>
           </div>
+          </div>
 
           <!-- 1-Click Weekly Review -->
-          <div class="card">
+          <div class="card" data-trends-section="review">
             <div class="row-between">
               <div>
                 <h3>Weekly Health Review</h3>
@@ -450,15 +466,19 @@
         <section id="panel-meds" role="tabpanel" aria-labelledby="tab-meds" class="panel-body" hidden>
           <div id="meds-summary-kpis" class="regimen-kpis no-print" hidden></div>
 
-          <div class="card no-print">
-            <div class="row-between">
+          <div class="card meds-regimen-card no-print">
+            <div class="row-between meds-card-head">
               <div>
-                <h3>Medications &amp; Supplements</h3>
-                <p class="muted sub-caption">30-day adherence barcodes, titration dose-response, and linked trial verdicts.</p>
+                <h3 class="meds-title-full">Medications &amp; Supplements</h3>
+                <h3 class="meds-title-short">Regimen</h3>
+                <p class="muted sub-caption meds-header-sub">30-day adherence barcodes, titration dose-response, and linked trial verdicts.</p>
               </div>
-              <button type="button" id="new-med-btn" class="btn btn-primary btn-sm"><span>+ Add Med / Supp</span></button>
+              <button type="button" id="new-med-btn" class="btn btn-primary btn-sm">
+                <span class="label-full">+ Add Med / Supp</span>
+                <span class="label-short">+ Add Med</span>
+              </button>
             </div>
-            <div class="tb-chip-bar" id="meds-kind-filters" role="group" aria-label="Filter regimen">
+            <div class="tb-chip-bar h-scroll-fade" id="meds-kind-filters" role="group" aria-label="Filter regimen">
               <button type="button" class="tb-chip" data-med-filter="all" aria-pressed="true"><span>Active</span></button>
               <button type="button" class="tb-chip" data-med-filter="supplement" aria-pressed="false"><span>Supplements</span></button>
               <button type="button" class="tb-chip" data-med-filter="medication" aria-pressed="false"><span>Medications</span></button>
@@ -470,27 +490,45 @@
         </section>
 
         <!-- TAB 4: LABS & DOCTOR VISIT FLOWSHEET -->
-        <section id="panel-labs" role="tabpanel" aria-labelledby="tab-labs" class="panel-body" hidden>
-          <div class="card no-print">
-            <div class="row-between">
+        <section id="panel-labs" role="tabpanel" aria-labelledby="tab-labs" class="panel-body" data-labs-subview="biomarkers" hidden>
+          <div class="tb-segmented tb-segmented-full labs-mobile-subview no-print" id="labs-subview-toggle" role="group" aria-label="Labs section view">
+            <button type="button" data-labs-subview="biomarkers" aria-pressed="true"><span id="labs-subview-bio-label">Biomarkers</span></button>
+            <button type="button" data-labs-subview="doctor" aria-pressed="false"><span>Doctor Brief</span></button>
+          </div>
+
+          <div id="labs-biomarkers-card" class="card labs-biomarkers-card no-print">
+            <div class="row-between labs-card-head">
               <h3>Lab Results (Bloodwork)</h3>
-              <div class="row-inline">
-                <input type="file" id="lab-pdf-file-input" accept=".pdf,image/*" class="visually-hidden">
+              <div class="row-inline labs-header-actions">
+                <input type="file" id="lab-pdf-file-input" accept=".pdf,image/*" hidden>
                 <button type="button" id="upload-lab-pdf-btn" class="btn btn-ai btn-sm">
-                  <tb-icon name="robot"></tb-icon>
-                  <span>Upload Lab PDF</span>
+                  <tb-icon name="robot" class="labs-pdf-icon-desktop"></tb-icon>
+                  <tb-icon name="upload" size="sm" class="labs-pdf-icon-mobile"></tb-icon>
+                  <span class="label-full">Upload Lab PDF</span>
+                  <span class="label-short">PDF</span>
                 </button>
-                <button type="button" id="new-lab-btn" class="btn btn-secondary btn-sm"><span>+ Add Lab</span></button>
+                <button type="button" id="new-lab-btn" class="btn btn-secondary btn-sm" aria-label="Add lab result">
+                  <span class="label-full">+ Add Lab</span>
+                  <span class="label-short">+</span>
+                </button>
               </div>
             </div>
-            <div class="row-between">
+            <div class="row-between labs-upload-meta">
               <p class="muted sub-caption">Upload a lab PDF or screenshot to extract biomarkers.</p>
               <span id="lab-upload-status" class="muted sub-caption" role="status" aria-live="polite"></span>
             </div>
             <div class="labs-controls">
-              <input id="labs-search" type="search" placeholder="Search biomarkers or panels..." aria-label="Search lab results" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-              <button type="button" id="labs-latest-toggle" class="tb-chip" aria-pressed="true"><span>Latest per biomarker</span></button>
-              <button type="button" id="labs-abnormal-toggle" class="tb-chip" aria-pressed="false"><span>Abnormal only</span></button>
+              <input id="labs-search" type="search" placeholder="Search biomarkers..." aria-label="Search lab results" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <div class="labs-filter-chips">
+                <button type="button" id="labs-latest-toggle" class="tb-chip" aria-pressed="true">
+                  <span class="label-full">Latest per biomarker</span>
+                  <span class="label-short">Latest</span>
+                </button>
+                <button type="button" id="labs-abnormal-toggle" class="tb-chip" aria-pressed="false">
+                  <span class="label-full">Abnormal only</span>
+                  <span class="label-short">Flagged</span>
+                </button>
+              </div>
             </div>
             <div id="labs-list" class="stack-sm"></div>
           </div>
@@ -499,7 +537,7 @@
             <div class="row-between doctor-card-head no-print">
               <div>
                 <h3>Doctor Visit Summary</h3>
-                <p class="muted sub-caption">Powsner–Tufte clinical flowsheet &amp; printable 1-page clinician brief.</p>
+                <p class="muted sub-caption doctor-card-sub">Powsner–Tufte clinical flowsheet &amp; printable 1-page clinician brief.</p>
               </div>
               <div class="tb-segmented" id="doctor-view-mode" role="group" aria-label="Clinician brief format">
                 <button type="button" data-doctor-mode="visual" aria-pressed="true"><span>Visual Flowsheet</span></button>
@@ -508,8 +546,8 @@
             </div>
             <div class="doctor-toolbar no-print">
               <div class="row-inline doctor-filters">
-                <label class="doctor-select-wrap" for="doctor-days-select">
-                  <span class="muted tiny">Window</span>
+                <label class="doctor-select-wrap doctor-days-wrap" for="doctor-days-select">
+                  <span class="muted tiny doctor-select-lbl">Window</span>
                   <select id="doctor-days-select" class="select-sm" aria-label="Doctor summary timeframe">
                     <option value="30">30 Days</option>
                     <option value="90" selected>90 Days</option>
@@ -517,8 +555,8 @@
                     <option value="365">1 Year</option>
                   </select>
                 </label>
-                <label class="doctor-select-wrap" for="doctor-labs-select">
-                  <span class="muted tiny">Labs</span>
+                <label class="doctor-select-wrap doctor-labs-wrap" for="doctor-labs-select">
+                  <span class="muted tiny doctor-select-lbl">Labs</span>
                   <select id="doctor-labs-select" class="select-sm" aria-label="Doctor summary labs filter">
                     <option value="none" selected>Omit labs</option>
                     <option value="abnormal">Flagged only</option>
@@ -527,10 +565,43 @@
                 </label>
               </div>
               <div class="row-inline doctor-actions">
-                <button type="button" id="copy-doctor-md-btn" class="btn btn-secondary btn-sm"><span>Copy Markdown</span></button>
-                <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm"><span>Print / PDF</span></button>
-                <button type="button" id="doctor-export-json-btn" class="btn btn-ghost btn-sm"><span>JSON</span></button>
-                <button type="button" id="doctor-export-csv-btn" class="btn btn-ghost btn-sm"><span>CSV</span></button>
+                <button type="button" id="copy-doctor-md-btn" class="btn btn-secondary btn-sm doctor-copy-btn">
+                  <tb-icon name="copy" size="sm" class="doctor-copy-icon-mobile"></tb-icon>
+                  <span class="label-full">Copy Markdown</span>
+                  <span class="label-short">Copy Brief</span>
+                </button>
+                <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm doctor-desktop-action"><span>Print / PDF</span></button>
+                <button type="button" id="doctor-export-json-btn" class="btn btn-ghost btn-sm doctor-desktop-action"><span>JSON</span></button>
+                <button type="button" id="doctor-export-csv-btn" class="btn btn-ghost btn-sm doctor-desktop-action"><span>CSV</span></button>
+                <details id="doctor-export-menu" class="doctor-export-menu">
+                  <summary class="btn btn-secondary btn-sm doctor-export-trigger" aria-label="Export and lab display options">
+                    <span>Export</span>
+                    <tb-icon name="chevron-down" size="sm"></tb-icon>
+                  </summary>
+                  <div class="doctor-export-popover">
+                    <button type="button" class="btn btn-ghost btn-sm doctor-export-item" data-doctor-export="print">
+                      <tb-icon name="external" size="sm"></tb-icon>
+                      <span>Print / Export PDF</span>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm doctor-export-item" data-doctor-export="json">
+                      <tb-icon name="download" size="sm"></tb-icon>
+                      <span>Download JSON</span>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm doctor-export-item" data-doctor-export="csv">
+                      <tb-icon name="download" size="sm"></tb-icon>
+                      <span>Download CSV</span>
+                    </button>
+                    <div class="doctor-export-divider"></div>
+                    <label class="doctor-export-labs-field" for="doctor-labs-mobile-select">
+                      <span class="muted tiny">Include Labs in Brief</span>
+                      <select id="doctor-labs-mobile-select" class="select-sm" aria-label="Include labs in clinician brief">
+                        <option value="none" selected>Omit labs</option>
+                        <option value="abnormal">Flagged only</option>
+                        <option value="all">All labs</option>
+                      </select>
+                    </label>
+                  </div>
+                </details>
               </div>
             </div>
             <article id="doctor-summary-body" class="doctor-sheet tb-print-sheet"></article>

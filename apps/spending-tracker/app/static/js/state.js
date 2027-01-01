@@ -22,7 +22,9 @@ export const state = {
   ledgerPageStart: -1,
   ledgerShowAllMonths: false,
   ledgerMobOffset: -1,
+  ledgerMobMonthIdx: -1,
   ledgerSelectedCell: null,
+  txMobileSelectMode: false,
   ledgerSort: {
     key: "total",
     direction: "descending",

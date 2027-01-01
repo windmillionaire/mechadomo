@@ -69,6 +69,8 @@ export function syncEntityLabels() {
   if (ruleEntityScopeOpt) ruleEntityScopeOpt.textContent = `Force ${lbl}`;
   const txAddLlcOpt = $("tx-add-scope-llc-opt");
   if (txAddLlcOpt) txAddLlcOpt.textContent = lbl;
+  const txEditLlcBtn = $("tx-edit-scope-llc-btn");
+  if (txEditLlcBtn) (txEditLlcBtn.querySelector("span") || txEditLlcBtn).textContent = lbl;
   const bulkLlcBtn = $("tx-bulk-scope-llc-btn");
   if (bulkLlcBtn) bulkLlcBtn.textContent = lbl;
   const accSub = $("accounts-subtitle");

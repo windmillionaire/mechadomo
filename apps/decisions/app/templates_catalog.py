@@ -6,7 +6,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "quick_choice",
         "name": "Quick Choice",
-        "mode": "quick",
+        "mode": "manual",
         "reversibility": "two_way",
         "tagline": "Fast framework for everyday reversible choices.",
         "good_enough_bar": "Reversible choice — pick the clearest workable option and move on.",
@@ -20,7 +20,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "keep_or_drop",
         "name": "Keep, Shrink, or Drop?",
-        "mode": "quick",
+        "mode": "manual",
         "reversibility": "two_way",
         "tagline": "Decide whether to continue a commitment, shrink it, or let it go.",
         "good_enough_bar": "Protect energy and stop carrying half-committed obligations.",
@@ -38,7 +38,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "next_project",
         "name": "What to Focus On Next",
-        "mode": "quick",
+        "mode": "manual",
         "reversibility": "two_way",
         "tagline": "Pick one concrete priority instead of bouncing between four.",
         "good_enough_bar": "Pick one thing for the next 7–14 days and park the rest cleanly.",
@@ -52,7 +52,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "big_purchase",
         "name": "Big Purchase",
-        "mode": "deep",
+        "mode": "manual",
         "reversibility": "costly",
         "tagline": "Compare major purchases without drowning in spec sheets.",
         "good_enough_bar": "Meets core needs comfortably within budget with low buyer's remorse.",
@@ -69,7 +69,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "career_move",
         "name": "Career or Role Change",
-        "mode": "deep",
+        "mode": "manual",
         "reversibility": "costly",
         "tagline": "Weigh role changes, offers, or pivots across energy, growth, and life fit.",
         "good_enough_bar": "Improves at least two core dimensions without triggering a dealbreaker.",
@@ -86,7 +86,7 @@ DECISION_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "where_to_live",
         "name": "Where to Live / Move",
-        "mode": "deep",
+        "mode": "manual",
         "reversibility": "one_way",
         "tagline": "Untangle neighborhood, city, or housing decisions one factor at a time.",
         "good_enough_bar": "Fits daily routine, budget, and community without major lifestyle strain.",

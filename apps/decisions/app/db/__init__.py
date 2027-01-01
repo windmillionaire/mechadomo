@@ -27,6 +27,8 @@ from app.db.schema import (
     _loads_json,
     max_step_for_mode,
     new_id,
+    normalize_mode,
+    parse_mode,
     utc_now_iso,
 )
 from app.db.users import UsersMixin
@@ -71,5 +73,7 @@ __all__ = [
     "_loads_json",
     "max_step_for_mode",
     "new_id",
+    "normalize_mode",
+    "parse_mode",
     "utc_now_iso",
 ]

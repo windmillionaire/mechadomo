@@ -13,7 +13,7 @@ import {
   tbIcon,
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { $, parseLengthValue, setCountBadge } from "../dom.js";
+import { $, buildCoverMonogramTile, parseLengthValue, setCountBadge } from "../dom.js";
 import { RATING_TIERS, SHORT_LIMITS, STACK_CAPS, appHooks, state } from "../state.js";
 
 function stackLabel(medium = state.medium) {
@@ -234,20 +234,7 @@ export async function loadShelf() {
 }
 
 function makeStackCoverPlaceholder(item) {
-  const box = document.createElement("div");
-  box.className = "stack-cover-placeholder";
-  box.setAttribute("aria-hidden", "true");
-  const t = document.createElement("span");
-  t.className = "stack-cover-ph-title";
-  t.textContent = String(item.title || "").slice(0, 22);
-  box.append(t);
-  if (item.release_year) {
-    const y = document.createElement("span");
-    y.className = "stack-cover-ph-year num";
-    y.textContent = String(item.release_year);
-    box.append(y);
-  }
-  return box;
+  return buildCoverMonogramTile(item, { className: "stack-cover-placeholder" });
 }
 
 function makeStackCover(item) {
@@ -604,15 +591,17 @@ function renderNightstandStack() {
     const slot = document.createElement("article");
     slot.className = `stack-slot${item.in_progress ? " is-in-progress" : ""}`;
 
-    const top = document.createElement("div");
-    top.className = "slot-top";
-    top.append(makeStackCover(item));
-
-    const meta = document.createElement("div");
-    meta.className = "slot-meta";
+    const slotHeader = document.createElement("div");
+    slotHeader.className = "slot-header";
 
     const badges = document.createElement("div");
     badges.className = "slot-badges";
+
+    const rankBadge = document.createElement("span");
+    rankBadge.className = "badge num slot-rank-badge";
+    rankBadge.textContent = `#${idx + 1}`;
+    badges.append(rankBadge);
+
     if (item.genres?.length) {
       const gb = document.createElement("span");
       gb.className = "badge";
@@ -631,7 +620,42 @@ function renderNightstandStack() {
       pb.append(dot, lbl);
       badges.append(pb);
     }
-    if (badges.childElementCount > 0) meta.append(badges);
+    slotHeader.append(badges);
+
+    if (pinned.length > 1) {
+      const moveWrap = document.createElement("div");
+      moveWrap.className = "slot-move-controls";
+
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "btn-icon btn-icon-ghost slot-move-btn";
+      prevBtn.disabled = idx === 0;
+      prevBtn.setAttribute("aria-label", `Move ${item.title} earlier`);
+      prevBtn.title = "Move earlier";
+      prevBtn.append(tbIcon("arrow-left", "sm"));
+      prevBtn.addEventListener("click", () => moveStackItem(item, -1));
+
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "btn-icon btn-icon-ghost slot-move-btn";
+      nextBtn.disabled = idx === pinned.length - 1;
+      nextBtn.setAttribute("aria-label", `Move ${item.title} later`);
+      nextBtn.title = "Move later";
+      nextBtn.append(tbIcon("arrow-right", "sm"));
+      nextBtn.addEventListener("click", () => moveStackItem(item, 1));
+
+      moveWrap.append(prevBtn, nextBtn);
+      slotHeader.append(moveWrap);
+    }
+
+    slot.append(slotHeader);
+
+    const top = document.createElement("div");
+    top.className = "slot-top";
+    top.append(makeStackCover(item));
+
+    const meta = document.createElement("div");
+    meta.className = "slot-meta";
 
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
@@ -691,33 +715,6 @@ function renderNightstandStack() {
       shelveBtn.addEventListener("click", () => shelveStackItem(item));
 
       actions.append(finishBtn, progBtn, shelveBtn);
-
-      if (pinned.length > 1) {
-        const moveWrap = document.createElement("div");
-        moveWrap.className = "slot-move-controls";
-
-        const prevBtn = document.createElement("button");
-        prevBtn.type = "button";
-        prevBtn.className = "btn-icon btn-icon-ghost";
-        prevBtn.disabled = idx === 0;
-        prevBtn.setAttribute("aria-label", `Move ${item.title} earlier`);
-        prevBtn.title = "Move earlier";
-        prevBtn.append(tbIcon("arrow-left", "sm"));
-        prevBtn.addEventListener("click", () => moveStackItem(item, -1));
-
-        const nextBtn = document.createElement("button");
-        nextBtn.type = "button";
-        nextBtn.className = "btn-icon btn-icon-ghost";
-        nextBtn.disabled = idx === pinned.length - 1;
-        nextBtn.setAttribute("aria-label", `Move ${item.title} later`);
-        nextBtn.title = "Move later";
-        nextBtn.append(tbIcon("arrow-right", "sm"));
-        nextBtn.addEventListener("click", () => moveStackItem(item, 1));
-
-        moveWrap.append(prevBtn, nextBtn);
-        actions.append(moveWrap);
-      }
-
       slot.append(actions);
     }
 

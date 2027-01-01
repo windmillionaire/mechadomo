@@ -208,7 +208,7 @@ export function togglePlanDayHint(hint, dayOverrides, boardDays = [], { forceApp
 
   const already = isPlanDayHintApplied(hint, dayOverrides, boardDays);
   const shouldApply = forceApply ? true : !already;
-  const prev = { ...(dayOverrides[dIso] || {}) };
+  const prev = { ...dayOverrides[dIso] };
   const anchors = existingAnchorsForDate(dIso, dayOverrides, boardDays);
   const lowAnchor = anchor.toLowerCase();
   const sugg = String(hint?.suggested_energy || "normal").trim().toLowerCase();
@@ -308,8 +308,19 @@ function splitCandidateInPlan(taskRef) {
   return true;
 }
 
+const PLAN_STEP_NAMES = {
+  1: "Time",
+  2: "Dump & Size",
+  3: "Reality Check",
+  4: "Draft Days",
+};
+
 export function renderPlanView() {
   const step = state.plan.step;
+  const mobileEyebrow = $("plan-mobile-step-eyebrow");
+  if (mobileEyebrow) {
+    mobileEyebrow.textContent = `Step ${step} of 4 · ${PLAN_STEP_NAMES[step] || "Plan"}`;
+  }
   for (const pill of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-plan-step]"))) {
     const s = Number(pill.dataset.planStep);
     pill.classList.toggle("active", s === step);

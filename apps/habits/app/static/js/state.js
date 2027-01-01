@@ -15,6 +15,7 @@ export const state = {
   activeView: "experiments", // "experiments" | "detail" | "habits"
   activeExperimentId: "",
   detailReturnView: "experiments",
+  detailMobileTab: "analysis", // "overview" | "analysis" | "log"
   detailChartView: "primary", // "primary" | "secondary"
   detailStatMode: "median", // "median" | "mean"
   habitsLayout: "cards", // "cards" | "ledger"

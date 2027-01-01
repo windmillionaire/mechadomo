@@ -90,6 +90,7 @@ function _renderOrgsTableInner() {
     }
   }
 
+  _syncOrgsFilterToggleLabel();
   renderOrgCompareBar();
 
   let filtered = getFilteredOrgs();
@@ -144,7 +145,8 @@ function _renderOrgsTableInner() {
         state.compareOrgIds = state.compareOrgIds.filter((id) => id !== o.id);
       }
       tr.classList.toggle("row-compare-selected", cmpIn.checked);
-      renderOrgCompareBar();
+      _syncOrgsFilterToggleLabel();
+  renderOrgCompareBar();
     });
     cmpLbl.append(cmpIn);
     tdCmp.append(cmpLbl);
@@ -310,6 +312,15 @@ export function renderOrgsTable() {
   );
 }
 
+function _syncOrgsFilterToggleLabel() {
+  const btn = $("org-filters-toggle-btn");
+  if (!btn) return;
+  const activeCount = (state.orgFilter !== "all" ? 1 : 0) + (state.orgCauseFilter ? 1 : 0);
+  const lbl = btn.querySelector("span");
+  if (lbl) lbl.textContent = activeCount > 0 ? `Filters (${activeCount})` : "Filters";
+  btn.classList.toggle("btn-ai", activeCount > 0);
+}
+
 export function wireOrgsEvents() {
   if (!_orgsSortCtrl) {
     _orgsSortCtrl = wireSortableTable($("orgs-table"), {
@@ -319,6 +330,14 @@ export function wireOrgsEvents() {
       },
     });
   }
+
+  $("org-filters-toggle-btn")?.addEventListener("click", () => {
+    const toolbar = $("orgs-toolbar");
+    const btn = $("org-filters-toggle-btn");
+    if (!toolbar || !btn) return;
+    const isOpen = toolbar.classList.toggle("is-filters-open");
+    btn.setAttribute("aria-expanded", String(isOpen));
+  });
 
   $("org-compare-clear-btn").addEventListener("click", () => {
     state.compareOrgIds = [];
@@ -334,10 +353,12 @@ export function wireOrgsEvents() {
   });
   $("org-filter-select").addEventListener("change", (e) => {
     state.orgFilter = e.target.value;
+    _syncOrgsFilterToggleLabel();
     renderOrgsTable();
   });
   $("org-cause-filter").addEventListener("change", (e) => {
     state.orgCauseFilter = e.target.value;
+    _syncOrgsFilterToggleLabel();
     renderOrgsTable();
   });
   $("auto-assign-causes-btn").addEventListener("click", () =>

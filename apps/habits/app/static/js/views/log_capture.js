@@ -188,6 +188,8 @@ export function renderDailyCheckinButton() {
     sameDay && (String(log.note || "").trim() || (log.context_tags || []).length > 0),
   );
   lbl.textContent = hasCheckin ? "Checked in" : "Daily Check-In";
+  btn.setAttribute("aria-label", hasCheckin ? "Checked in — edit Daily Check-In" : "Daily Check-In");
+  btn.title = hasCheckin ? "Checked in today — edit Daily Check-In" : "Daily Check-In";
   btn.classList.toggle("is-done", hasCheckin);
 }
 

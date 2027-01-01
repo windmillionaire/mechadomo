@@ -1,6 +1,6 @@
 /* Radar — Tab 2 (Saved -> Places): Neighborhood Gazetteer Index & Printable Pocket Outing Sheet (RADAR-3) */
 
-import { printSection } from "toolbox-ui";
+import { printSection, tbIcon } from "toolbox-ui";
 import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo, localTodayIso } from "../dates.js";
 import { $, formatShortCost } from "../dom.js";
 import { appHooks, state } from "../state.js";
@@ -373,6 +373,9 @@ export function renderNeighborhoodsView() {
     state.gazetteer.sheetOpen = false;
   }
 
+  const sheetBar = $("nb-sheet-bar");
+  const nbWrap = $("places-neighborhoods-wrap");
+  const savedPlacesView = $("saved-places-view");
   const summaryEl = $("nb-selected-summary");
   const hintEl = $("nb-selected-hint");
   const openBtn = $("nb-open-sheet-btn");
@@ -389,8 +392,16 @@ export function renderNeighborhoodsView() {
     hintEl.textContent = "for Pocket Outing Sheet";
   }
   if (openBtn) openBtn.disabled = pickedCount === 0;
-  if (openLbl) openLbl.textContent = state.gazetteer.sheetOpen ? "Back to Index" : "Preview Pocket Sheet";
+  if (openLbl) openLbl.textContent = state.gazetteer.sheetOpen ? "Back to Index" : "Preview Sheet";
   if (clearBtn) clearBtn.hidden = pickedCount === 0 || state.gazetteer.sheetOpen;
+  if (sheetBar) sheetBar.hidden = pickedCount === 0 || state.gazetteer.sheetOpen;
+  if (nbWrap) nbWrap.classList.toggle("has-nb-selection", pickedCount > 0 && !state.gazetteer.sheetOpen);
+  if (savedPlacesView) savedPlacesView.classList.toggle("is-pocket-sheet-open", Boolean(state.gazetteer.sheetOpen));
+
+  const favOpt = $("nb-opt-favorites");
+  if (favOpt?.parentElement) favOpt.parentElement.classList.toggle("is-checked", Boolean(state.gazetteer.includeFavorites));
+  const evOpt = $("nb-opt-events");
+  if (evOpt?.parentElement) evOpt.parentElement.classList.toggle("is-checked", Boolean(state.gazetteer.includeEvents));
 
   indexPane.hidden = state.gazetteer.sheetOpen;
   pocketPane.hidden = !state.gazetteer.sheetOpen;
@@ -432,7 +443,7 @@ export function renderNeighborhoodsView() {
       h.textContent = nb.displayNb;
 
       const pickLbl = document.createElement("label");
-      pickLbl.className = "nb-pick-label";
+      pickLbl.className = `nb-pick-label${isPicked ? " is-picked" : ""}`;
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = isPicked;
@@ -449,9 +460,11 @@ export function renderNeighborhoodsView() {
         state.gazetteer.selectedKeys = Array.from(next);
         renderNeighborhoodsView();
       });
+      const checkIcon = tbIcon("check", "sm");
+      checkIcon.classList.add("nb-pick-check-icon");
       const cbSpan = document.createElement("span");
-      cbSpan.textContent = "Sheet";
-      pickLbl.append(cb, cbSpan);
+      cbSpan.textContent = isPicked ? "On Sheet" : "Sheet";
+      pickLbl.append(cb, checkIcon, cbSpan);
       head.append(h, pickLbl);
 
       const counts = document.createElement("div");
@@ -532,7 +545,9 @@ export function renderNeighborhoodsView() {
       foot.className = "nb-card-foot";
       const totalMeta = document.createElement("span");
       totalMeta.className = "nb-ledger-sub num";
-      totalMeta.textContent = `${nb.places.length} spot${nb.places.length === 1 ? "" : "s"}`;
+      const countParts = [`${nb.places.length} spot${nb.places.length === 1 ? "" : "s"}`];
+      if (nb.eventCount) countParts.push(`${nb.eventCount} event${nb.eventCount === 1 ? "" : "s"}`);
+      totalMeta.textContent = countParts.join(" · ");
 
       const footActions = document.createElement("div");
       footActions.className = "nb-card-actions";
@@ -555,7 +570,7 @@ export function renderNeighborhoodsView() {
 
       const soloBtn = document.createElement("button");
       soloBtn.type = "button";
-      soloBtn.className = "btn btn-secondary btn-sm";
+      soloBtn.className = "btn btn-secondary btn-sm nb-solo-sheet-btn";
       const sSp = document.createElement("span");
       sSp.textContent = "Sheet";
       soloBtn.append(sSp);

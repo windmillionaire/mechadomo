@@ -21,13 +21,7 @@ export const REVERSIBILITY_META = {
   },
 };
 
-export const QUICK_STEPS = [
-  { num: 1, title: "Frame" },
-  { num: 2, title: "Compare" },
-  { num: 3, title: "Commit" },
-];
-
-export const DEEP_STEPS = [
+export const MANUAL_STEPS = [
   { num: 1, title: "Frame" },
   { num: 2, title: "Options" },
   { num: 3, title: "Priorities" },
@@ -45,13 +39,11 @@ export const GUIDED_STEPS = [
 ];
 
 export function stepsForMode(mode) {
-  if (mode === "guided") return GUIDED_STEPS;
-  return mode === "deep" ? DEEP_STEPS : QUICK_STEPS;
+  return mode === "guided" ? GUIDED_STEPS : MANUAL_STEPS;
 }
 
 export function modeLabel(mode) {
-  if (mode === "guided") return "Guided";
-  return mode === "deep" ? "Deep" : "Quick";
+  return mode === "guided" ? "Guided" : "Manual";
 }
 
 export function guideKey(decId, step) {

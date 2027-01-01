@@ -167,7 +167,7 @@
               <button id="mode-live-btn" type="button" aria-pressed="false"><span>Live Prices</span></button>
             </div>
           </div>
-          <button id="refresh-prices-btn" type="button" class="btn btn-sm">Refresh Prices</button>
+          <button id="refresh-prices-btn" type="button" class="btn btn-sm" aria-label="Refresh Prices" title="Refresh live delayed prices"><tb-icon name="retry"></tb-icon><span class="refresh-btn-label">Refresh Prices</span></button>
         </div>
 
         <!-- TAB 1: OVERVIEW -->
@@ -196,18 +196,18 @@
           <div id="overview-legacy-card" class="card" hidden></div>
           <div id="overview-callouts" class="callout-list"></div>
 
-          <div class="card">
-            <div class="card-header">
+          <div class="card overview-alloc-card">
+            <div class="card-header overview-alloc-header">
               <div>
                 <h2>Target vs. Actual Allocation</h2>
                 <p class="muted" id="overview-pricing-caption">Statement-verified balances</p>
               </div>
-              <div class="row-inline">
-                <a class="btn btn-sm" href="/api/export?format=csv" download>Export CSV</a>
-                <a class="btn btn-sm" href="/api/export?format=json" download>Export JSON</a>
-                <button type="button" id="print-overview-btn" class="btn btn-sm">Print IPS Dossier</button>
-                <button type="button" class="btn btn-sm" data-jump-tab="targets">Edit Targets</button>
-                <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance">Open Action To-Do</button>
+              <div class="row-inline overview-alloc-actions">
+                <a class="btn btn-sm alloc-secondary-btn" href="/api/export?format=csv" download>Export CSV</a>
+                <a class="btn btn-sm alloc-secondary-btn" href="/api/export?format=json" download>Export JSON</a>
+                <button type="button" id="print-overview-btn" class="btn btn-sm alloc-secondary-btn">Print IPS Dossier</button>
+                <button type="button" class="btn btn-sm alloc-secondary-btn" data-jump-tab="targets">Edit Targets</button>
+                <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance"><span class="label-desktop">Open Action To-Do</span><span class="label-mobile">To-Do</span></button>
               </div>
             </div>
             <div id="overview-alloc-bars"></div>
@@ -215,7 +215,10 @@
 
           <div class="grid-2">
             <div class="card">
-              <h3>Current Allocation Mix</h3>
+              <div class="row-between">
+                <h3>Current Allocation Mix</h3>
+                <span id="overview-donut-count" class="muted num" style="font-size:0.8rem;"></span>
+              </div>
               <div id="overview-donut"></div>
             </div>
             <div id="overview-tax-card" class="card">
@@ -296,7 +299,7 @@
 
         <!-- TAB 2: HOLDINGS -->
         <section id="panel-holdings" role="tabpanel" aria-labelledby="tab-holdings" class="panel-body" hidden>
-          <div class="card">
+          <div id="holdings-import-card" class="card holdings-import-card">
             <div class="card-header">
               <div>
                 <h2>Drop Statement to Import</h2>
@@ -356,67 +359,77 @@
           <div id="staged-imports-section" hidden></div>
 
           <div id="holdings-toolbar" class="card holdings-toolbar" hidden>
-            <div class="row-between">
-              <div class="row-inline">
-                <div class="tb-segmented" role="group" aria-label="Holdings view mode">
+            <div class="row-between holdings-toolbar-top">
+              <div class="row-inline holdings-view-row">
+                <div class="tb-segmented holdings-view-segmented" role="group" aria-label="Holdings view mode">
                   <button id="holdings-view-account-btn" type="button" aria-pressed="true"><span>By Account</span></button>
                   <button id="holdings-view-consolidated-btn" type="button" aria-pressed="false"><span>Consolidated</span></button>
                 </div>
-                <span id="holdings-filter-summary" class="muted" style="font-size:0.82rem;"></span>
+                <button type="button" id="holdings-mobile-import-btn" class="btn btn-primary btn-sm holdings-mobile-import-btn" aria-expanded="false" aria-controls="holdings-import-card"><tb-icon name="upload"></tb-icon><span>Import</span></button>
+                <span id="holdings-filter-summary" class="muted holdings-filter-summary" style="font-size:0.82rem;"></span>
               </div>
               <button type="button" id="holdings-filter-clear" class="btn btn-ghost btn-sm" hidden>Clear Filters</button>
             </div>
             <div class="holdings-toolbar-grid">
-              <div class="field">
-                <label for="holdings-search">Search Holdings <span class="muted">(press /)</span></label>
-                <input
-                  id="holdings-search"
-                  type="search"
-                  placeholder="Filter ticker or account…"
-                  autocomplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                >
+              <div class="holdings-search-row">
+                <div class="field holdings-search-field">
+                  <label for="holdings-search">Search Holdings <span class="muted">(press /)</span></label>
+                  <input
+                    id="holdings-search"
+                    type="search"
+                    placeholder="Filter ticker or account…"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+                <button type="button" id="holdings-mobile-filters-btn" class="btn btn-sm holdings-mobile-filters-btn" aria-expanded="false" aria-controls="holdings-secondary-filters">
+                  <tb-icon name="filter"></tb-icon>
+                  <span>Filters</span>
+                  <span id="holdings-mobile-filter-badge" class="tb-count is-accent num" hidden><span>0</span></span>
+                </button>
               </div>
-              <div class="field">
-                <label for="holdings-bucket-filter">Bucket</label>
-                <select id="holdings-bucket-filter">
-                  <option value="">All Buckets</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="holdings-tax-filter">Tax Bucket</label>
-                <select id="holdings-tax-filter">
-                  <option value="">All Tax Buckets</option>
-                  <option value="taxable">Taxable</option>
-                  <option value="tax_deferred">Tax-Deferred (IRA / 401k)</option>
-                  <option value="tax_free">Tax-Free (Roth / HSA)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="holdings-flag-filter">Filter</label>
-                <select id="holdings-flag-filter">
-                  <option value="">All Holdings</option>
-                  <option value="loss">Unrealized Loss (&lt;$0)</option>
-                  <option value="core">Core Only</option>
-                  <option value="legacy">Legacy / Attrition-Only</option>
-                  <option value="daf">DAF Priority</option>
-                  <option value="short_term">Short-Term Lots (&lt;1 yr)</option>
-                  <option value="cash">Cash / Money Market</option>
-                  <option value="unclassified">Unclassified</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="holdings-sort">Sort By</label>
-                <select id="holdings-sort">
-                  <option value="value_desc">Value (High → Low)</option>
-                  <option value="value_asc">Value (Low → High)</option>
-                  <option value="gain_desc">Unrealized G/L (High → Low)</option>
-                  <option value="gain_asc">Unrealized G/L (Low → High)</option>
-                  <option value="ticker_asc">Ticker (A → Z)</option>
-                </select>
+              <div id="holdings-secondary-filters" class="holdings-secondary-filters">
+                <div class="field">
+                  <label for="holdings-bucket-filter">Bucket</label>
+                  <select id="holdings-bucket-filter">
+                    <option value="">All Buckets</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="holdings-tax-filter">Tax Bucket</label>
+                  <select id="holdings-tax-filter">
+                    <option value="">All Tax Buckets</option>
+                    <option value="taxable">Taxable</option>
+                    <option value="tax_deferred">Tax-Deferred (IRA / 401k)</option>
+                    <option value="tax_free">Tax-Free (Roth / HSA)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="holdings-flag-filter">Filter</label>
+                  <select id="holdings-flag-filter">
+                    <option value="">All Holdings</option>
+                    <option value="loss">Unrealized Loss (&lt;$0)</option>
+                    <option value="core">Core Only</option>
+                    <option value="legacy">Legacy / Attrition-Only</option>
+                    <option value="daf">DAF Priority</option>
+                    <option value="short_term">Short-Term Lots (&lt;1 yr)</option>
+                    <option value="cash">Cash / Money Market</option>
+                    <option value="unclassified">Unclassified</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="holdings-sort">Sort By</label>
+                  <select id="holdings-sort">
+                    <option value="value_desc">Value (High → Low)</option>
+                    <option value="value_asc">Value (Low → High)</option>
+                    <option value="gain_desc">Unrealized G/L (High → Low)</option>
+                    <option value="gain_asc">Unrealized G/L (Low → High)</option>
+                    <option value="ticker_asc">Ticker (A → Z)</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -426,20 +439,20 @@
 
         <!-- TAB 3: TARGETS -->
         <section id="panel-targets" role="tabpanel" aria-labelledby="tab-targets" class="panel-body" hidden>
-          <div class="card">
-            <div class="card-header">
+          <div class="card targets-buckets-card">
+            <div class="card-header targets-buckets-header">
               <div>
-                <h2>Target Asset-Class Buckets</h2>
-                <p class="muted">
+                <h2><span class="label-desktop">Target Asset-Class Buckets</span><span class="label-mobile">Target Buckets</span></h2>
+                <p class="muted targets-buckets-sub">
                   Mark your speculative sleeve so What-If sizing checks against it.
                 </p>
               </div>
-              <div class="row-inline">
+              <div class="row-inline targets-buckets-actions">
                 <span id="targets-sum-pill" class="pill num">Sum: 100.0%</span>
                 <span id="dirty-targets-pill" class="pill pill-warm" hidden>Unsaved</span>
-                <button type="button" id="ask-ai-targets-btn" class="btn btn-ai btn-sm" title="Draft target buckets &amp; policy plan with AI Advisor"><tb-icon name="robot"></tb-icon><span>Draft Plan</span></button>
-                <button type="button" id="add-bucket-btn" class="btn btn-sm">+ Add Bucket</button>
-                <button type="button" id="save-targets-btn" class="btn btn-primary btn-sm">Save Targets</button>
+                <button type="button" id="ask-ai-targets-btn" class="btn btn-ai btn-sm targets-ai-btn" title="Draft target buckets &amp; policy plan with AI Advisor"><tb-icon name="robot"></tb-icon><span>Draft Plan</span></button>
+                <button type="button" id="add-bucket-btn" class="btn btn-sm"><span class="label-desktop">+ Add Bucket</span><span class="label-mobile">+ Add</span></button>
+                <button type="button" id="save-targets-btn" class="btn btn-primary btn-sm"><span class="label-desktop">Save Targets</span><span class="label-mobile">Save</span></button>
               </div>
             </div>
             <div id="targets-editor-wrap"></div>
@@ -584,11 +597,11 @@
             </summary>
 
             <div class="worksheet-body">
-              <div class="row-between">
-                <div class="tb-segmented" role="group" aria-label="Rebalance mode">
-                  <button type="button" class="ws-mode-btn" data-ws-mode="deploy_cash" aria-pressed="true"><span>Deploy Cash</span></button>
-                  <button type="button" class="ws-mode-btn" data-ws-mode="raise_cash" aria-pressed="false"><span>Raise Cash</span></button>
-                  <button type="button" class="ws-mode-btn" data-ws-mode="full_tax_aware" aria-pressed="false"><span>Full Tax-Aware</span></button>
+              <div class="row-between worksheet-mode-row">
+                <div class="tb-segmented ws-mode-segmented" role="group" aria-label="Rebalance mode">
+                  <button type="button" class="ws-mode-btn" data-ws-mode="deploy_cash" aria-pressed="true"><span class="ws-label-full">Deploy Cash</span><span class="ws-label-short">Deploy</span></button>
+                  <button type="button" class="ws-mode-btn" data-ws-mode="raise_cash" aria-pressed="false"><span class="ws-label-full">Raise Cash</span><span class="ws-label-short">Raise</span></button>
+                  <button type="button" class="ws-mode-btn" data-ws-mode="full_tax_aware" aria-pressed="false"><span class="ws-label-full">Full Tax-Aware</span><span class="ws-label-short">Full Tax</span></button>
                 </div>
                 <span id="ws-base-caption" class="muted num" style="font-size:0.8rem;"></span>
               </div>
@@ -622,8 +635,8 @@
               <div class="row-between worksheet-footer">
                 <span id="ws-policy-meta" class="muted" style="font-size:0.78rem;"></span>
                 <div class="row-inline">
-                  <button type="button" id="ws-critique-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span>Critique Draft</span></button>
-                  <button type="button" id="ws-stage-btn" class="btn btn-primary btn-sm" disabled><span>Stage Draft to Checklist</span></button>
+                  <button type="button" id="ws-critique-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span class="label-desktop">Critique Draft</span><span class="label-mobile">Critique</span></button>
+                  <button type="button" id="ws-stage-btn" class="btn btn-primary btn-sm" disabled><span class="label-desktop">Stage Draft to Checklist</span><span class="label-mobile">Stage to Checklist</span></button>
                 </div>
               </div>
             </div>
@@ -1089,7 +1102,7 @@
         <div id="review-dialog-ledger-wrap" hidden></div>
       </div>
       <div class="modal-foot">
-        <button type="button" id="review-dialog-print-btn" class="btn btn-sm">Print IPS Dossier</button>
+        <button type="button" id="review-dialog-print-btn" class="btn">Print IPS Dossier</button>
         <button type="button" class="btn" data-close-dialog="review-checkup-dialog">Cancel</button>
         <button type="submit" id="review-signoff-submit-btn" class="btn btn-primary">Sign Off &amp; Mark Reviewed</button>
       </div>

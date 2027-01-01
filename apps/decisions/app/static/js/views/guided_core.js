@@ -260,6 +260,7 @@ export function buildGuideCard(
     refreshLabel = "",
     promptLabel = "",
     promptHint = "",
+    renderOptIn = null,
     renderFallback = null,
   } = {},
 ) {
@@ -283,6 +284,7 @@ export function buildGuideCard(
     eyebrow.textContent = title || "Guide";
     head.append(eyebrow);
 
+    const hasCustomOptIn = typeof renderOptIn === "function";
     if (data) {
       const again = document.createElement("button");
       again.type = "button";
@@ -295,6 +297,20 @@ export function buildGuideCard(
       again.disabled = loading;
       again.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
       head.append(again);
+    } else if (err && !loading) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-ai btn-sm";
+      setLabelWithRobotIcon(retry, "Try again");
+      retry.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+      head.append(retry);
+    } else if (!loading && !hasCustomOptIn) {
+      const runBtn = document.createElement("button");
+      runBtn.type = "button";
+      runBtn.className = "btn btn-ai btn-sm";
+      setLabelWithRobotIcon(runBtn, promptLabel || "Run Guide");
+      runBtn.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+      head.append(runBtn);
     }
     card.append(head);
 
@@ -313,30 +329,21 @@ export function buildGuideCard(
     }
     if (err && !data) {
       const p = document.createElement("p");
-      p.className = "muted tiny";
+      p.className = "guide-hint muted";
       p.textContent = err;
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.className = "btn btn-ai btn-sm";
-      setLabelWithRobotIcon(retry, "Try again");
-      retry.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
-      card.append(p, retry);
+      card.append(p);
       if (typeof renderFallback === "function") renderFallback(card, cur);
       return;
     }
     if (!data) {
-      const optIn = document.createElement("div");
-      optIn.className = "calm-nudge";
-      const hint = document.createElement("span");
-      hint.className = "tiny";
-      hint.textContent = promptHint || "Run the AI guide on this step when you want suggestions.";
-      const runBtn = document.createElement("button");
-      runBtn.type = "button";
-      runBtn.className = "btn btn-ai btn-sm";
-      setLabelWithRobotIcon(runBtn, promptLabel || "Run Guide");
-      runBtn.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
-      optIn.append(hint, runBtn);
-      card.append(optIn);
+      if (hasCustomOptIn) {
+        renderOptIn(card, cur, () => loadGuide(cur, step, { refresh: true }));
+      } else if (promptHint) {
+        const hint = document.createElement("p");
+        hint.className = "guide-hint muted";
+        hint.textContent = promptHint;
+        card.append(hint);
+      }
       if (typeof renderFallback === "function") renderFallback(card, cur);
       return;
     }

@@ -403,6 +403,10 @@ export function wireEntryModalEvents() {
     }
   });
 
+  $("mobile-scan-receipt-btn")?.addEventListener("click", () => {
+    $("receipt-file-input")?.click();
+  });
+
   $("add-grant-btn").addEventListener("click", () => openGrantModal(null));
   $("add-contrib-btn").addEventListener("click", () => openContribModal(null));
   $("add-checkpoint-btn").addEventListener("click", () => {

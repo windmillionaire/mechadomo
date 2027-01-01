@@ -241,10 +241,20 @@ export function renderSourceHitRateIndex() {
   tbody.replaceChildren();
   for (const row of rows) {
     const tr = document.createElement("tr");
+    const openSource = () => {
+      const preferred = activeFilter === "place" || activeFilter === "event" ? activeFilter : "";
+      filterByRecommendedSource(row.source, { preferredMode: preferred });
+    };
+    tr.addEventListener("click", (e) => {
+      const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+      if (target?.closest("button, a")) return;
+      openSource();
+    });
 
     // Column 1: Source (<th scope="row">)
     const th = document.createElement("th");
     th.scope = "row";
+    th.dataset.col = "source";
     th.dataset.sortValue = row.source;
 
     const srcBtn = document.createElement("button");
@@ -252,10 +262,7 @@ export function renderSourceHitRateIndex() {
     srcBtn.className = "source-name-btn";
     srcBtn.textContent = row.source;
     srcBtn.setAttribute("aria-label", `Filter saved items recommended by ${row.source}`);
-    srcBtn.addEventListener("click", () => {
-      const preferred = activeFilter === "place" || activeFilter === "event" ? activeFilter : "";
-      filterByRecommendedSource(row.source, { preferredMode: preferred });
-    });
+    srcBtn.addEventListener("click", openSource);
 
     const srcWrap = document.createElement("div");
     srcWrap.className = "source-cell-stack";
@@ -271,6 +278,7 @@ export function renderSourceHitRateIndex() {
     // Column 2: Hit Rate (Great + Good / Rated)
     const tdRate = document.createElement("td");
     tdRate.className = "num";
+    tdRate.dataset.col = "hit_rate";
     tdRate.dataset.label = "Hit Rate";
     if (row.hit_rate_pct !== null) {
       tdRate.dataset.sortValue = String(row.hit_rate_pct);
@@ -293,6 +301,7 @@ export function renderSourceHitRateIndex() {
 
     // Column 3: Outcomes breakdown + stacked micro-viz bar
     const tdOut = document.createElement("td");
+    tdOut.dataset.col = "outcomes";
     tdOut.dataset.label = "Outcomes";
     tdOut.dataset.sortValue = String(row.great_count * 1000 + row.good_count * 10 - row.bad_count);
     const outWrap = document.createElement("div");
@@ -309,6 +318,7 @@ export function renderSourceHitRateIndex() {
     // Column 4: Rated / Total
     const tdCount = document.createElement("td");
     tdCount.className = "num";
+    tdCount.dataset.col = "rated";
     tdCount.dataset.label = "Rated";
     tdCount.dataset.sortValue = String(row.rated_count);
     tdCount.textContent = `${row.rated_count} / ${row.total_saved}`;
@@ -334,8 +344,8 @@ export function renderGazetteerSourceStrip() {
 
   strip.hidden = false;
   const label = document.createElement("span");
-  label.className = "discover-group-label";
-  label.textContent = "Top Sources";
+  label.className = "discover-group-label nb-sources-label";
+  label.textContent = "Sources";
 
   const chips = document.createElement("div");
   chips.className = "tb-chip-bar nb-sources-chips";
@@ -346,7 +356,7 @@ export function renderGazetteerSourceStrip() {
     const sp = document.createElement("span");
     sp.textContent =
       row.hit_rate_pct !== null
-        ? `${row.source} · ${row.hit_rate_pct}% (${row.rated_count})`
+        ? `${row.source} · ${row.hit_rate_pct}%`
         : `${row.source} (${row.places_count})`;
     btn.append(sp);
     btn.addEventListener("click", () => filterByRecommendedSource(row.source, { preferredMode: "place" }));
@@ -355,7 +365,7 @@ export function renderGazetteerSourceStrip() {
 
   const allBtn = document.createElement("button");
   allBtn.type = "button";
-  allBtn.className = "btn btn-ghost btn-sm";
+  allBtn.className = "btn btn-ghost btn-sm nb-sources-all-btn";
   const allSp = document.createElement("span");
   allSp.textContent = "Full Index";
   allBtn.append(allSp);
@@ -370,11 +380,36 @@ export function renderGazetteerSourceStrip() {
   strip.append(label, chips, allBtn);
 }
 
+function _syncMobileSortSelect(key, direction) {
+  const sel = $("discover-sources-sort-select");
+  if (!sel) return;
+  const candidate = `${key}:${direction}`;
+  const hasOpt = Array.from(sel.options || []).some((o) => o.value === candidate);
+  if (hasOpt) sel.value = candidate;
+}
+
 export function initSourceHitRateTable() {
   const table = $("discover-sources-table");
   if (table && !_sourcesTableCtrl) {
-    _sourcesTableCtrl = wireSortableTable(table, { domSort: true });
+    _sourcesTableCtrl = wireSortableTable(table, {
+      domSort: true,
+      onSort: ({ key, direction }) => _syncMobileSortSelect(key, direction),
+    });
   }
+
+  $("discover-sources-sort-select")?.addEventListener("change", (e) => {
+    const raw = String(e.target.value || "hit_rate:descending");
+    const [key, dir] = raw.split(":");
+    if (_sourcesTableCtrl?.sortBy && key && (dir === "ascending" || dir === "descending")) {
+      _sourcesTableCtrl.sortBy(key, dir);
+      const statusEl = $("discover-sources-sort-status");
+      const tbody = $("discover-sources-tbody");
+      const label = e.target.selectedOptions?.[0]?.textContent || key;
+      if (statusEl) {
+        statusEl.textContent = `${label}, ${tbody?.children?.length || 0} sources`;
+      }
+    }
+  });
 
   /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#discover-sources-filter-bar button")

@@ -138,6 +138,11 @@ export function openArtifactDialog(lsn, art) {
   }
   els.artifactDialogTitle.textContent = art.title || "Interactive visual";
   els.artifactDialogTitle.title = art.summary || art.title || "";
+  if (els.artifactDialogSub) {
+    const lessonTitle = String(lsn?.title || "").trim();
+    els.artifactDialogSub.textContent = lessonTitle ? `Interactive visual · ${lessonTitle}` : "";
+    els.artifactDialogSub.hidden = !lessonTitle;
+  }
   els.artifactOpenTab.href = url;
   els.artifactFrame.src = url;
   els.artifactAskInput.value = "";
@@ -296,35 +301,39 @@ export function wireMediaArtifactEvents() {
   });
 
   els.artifactDialog.addEventListener("close", () => {
+    try {
+      els.artifactMorePopover?.hidePopover?.();
+    } catch {
+      // popover may already be closed
+    }
     els.artifactFrame.src = "about:blank";
   });
-  if (els.artifactPrintBtn) {
-    els.artifactPrintBtn.addEventListener("click", () => {
-      if (!triggerArtifactPrint()) {
-        showToast("Visual is not ready to print yet.", { durationMs: 2200 });
-      }
-    });
-  }
-  els.artifactShareBtn.addEventListener("click", () => {
+
+  const closeArtifactMorePopover = () => {
+    try {
+      els.artifactMorePopover?.hidePopover?.();
+    } catch {
+      // ignore if not open
+    }
+  };
+
+  const handleArtifactPrint = () => {
+    closeArtifactMorePopover();
+    if (!triggerArtifactPrint()) {
+      showToast("Visual is not ready to print yet.", { durationMs: 2200 });
+    }
+  };
+
+  const handleArtifactShare = () => {
+    closeArtifactMorePopover();
     const lsn = state.activeArtifactLesson || state.activeLesson;
     if (lsn && state.activeArtifact) {
       appHooks.openShareDialog({ lesson: lsn, artifact: state.activeArtifact });
     }
-  });
-  els.artifactAskForm.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    const q = els.artifactAskInput.value.trim();
-    if (!q) {
-      els.artifactAskInput.focus();
-      return;
-    }
-    const artLesson = state.activeArtifactLesson || getContextLesson();
-    els.artifactAskInput.value = "";
-    els.artifactFrame.src = "about:blank";
-    if (els.artifactDialog.open) closeDialog(els.artifactDialog, "cancel");
-    appHooks.sendAdvisorMessage(q, { lesson: artLesson });
-  });
-  els.artifactDeleteBtn.addEventListener("click", async () => {
+  };
+
+  const handleArtifactDelete = async () => {
+    closeArtifactMorePopover();
     const lsn = state.activeArtifactLesson || state.activeLesson;
     const art = state.activeArtifact;
     if (!lsn || !art) return;
@@ -353,7 +362,35 @@ export function wireMediaArtifactEvents() {
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }
+  };
+
+  if (els.artifactPrintBtn) {
+    els.artifactPrintBtn.addEventListener("click", handleArtifactPrint);
+  }
+  if (els.artifactMenuPrintBtn) {
+    els.artifactMenuPrintBtn.addEventListener("click", handleArtifactPrint);
+  }
+  els.artifactShareBtn.addEventListener("click", handleArtifactShare);
+  if (els.artifactMenuShareBtn) {
+    els.artifactMenuShareBtn.addEventListener("click", handleArtifactShare);
+  }
+  els.artifactAskForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const q = els.artifactAskInput.value.trim();
+    if (!q) {
+      els.artifactAskInput.focus();
+      return;
+    }
+    const artLesson = state.activeArtifactLesson || getContextLesson();
+    els.artifactAskInput.value = "";
+    els.artifactFrame.src = "about:blank";
+    if (els.artifactDialog.open) closeDialog(els.artifactDialog, "cancel");
+    appHooks.sendAdvisorMessage(q, { lesson: artLesson });
   });
+  els.artifactDeleteBtn.addEventListener("click", handleArtifactDelete);
+  if (els.artifactMenuDeleteBtn) {
+    els.artifactMenuDeleteBtn.addEventListener("click", handleArtifactDelete);
+  }
 
   // postMessage bridge from isolated interactive HTML artifacts
   window.addEventListener("message", (ev) => {

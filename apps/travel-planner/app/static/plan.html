@@ -76,19 +76,21 @@
 
   <dialog id="plan-show-card-dialog" class="tb-dialog plan-taxi-dialog" closedby="any" aria-labelledby="taxi-venue-title">
     <div class="tb-dialog-shell plan-taxi-shell">
+      <div class="plan-taxi-handle" aria-hidden="true"></div>
       <div class="tb-dialog-head plan-taxi-head">
         <div class="plan-taxi-head-left">
           <span id="taxi-kind-badge" class="chip accent">Stay</span>
-          <div class="tb-segmented plan-taxi-mode-seg" role="group" aria-label="Show Card display density">
-            <button type="button" id="taxi-mode-desk" aria-pressed="true"><span>Desk Card</span></button>
-            <button type="button" id="taxi-mode-driver" aria-pressed="false"><span>Driver Full-Text</span></button>
-          </div>
+          <span class="plan-taxi-offline-note">Offline cached</span>
         </div>
         <button type="button" id="taxi-close-btn" class="btn-icon" aria-label="Close card">
           <tb-icon name="close"></tb-icon>
         </button>
       </div>
       <div class="tb-dialog-body plan-taxi-body">
+        <div class="tb-segmented plan-taxi-mode-seg" role="group" aria-label="Show Card display density">
+          <button type="button" id="taxi-mode-desk" aria-pressed="true"><span>Desk Card</span></button>
+          <button type="button" id="taxi-mode-driver" aria-pressed="false"><span>Driver Full-Text</span></button>
+        </div>
         <div class="plan-taxi-title-block">
           <div id="taxi-kicker" class="plan-taxi-kicker"></div>
           <h2 id="taxi-venue-title" class="plan-taxi-venue"></h2>
@@ -111,8 +113,8 @@
       <div class="tb-dialog-foot plan-taxi-foot">
         <span id="taxi-status" class="plan-taxi-status" role="status" aria-live="polite">Available offline from cached /plan</span>
         <div class="plan-taxi-foot-actions">
-          <button type="button" id="taxi-copy-addr-btn" class="btn btn-sm" hidden><span>Copy Address</span></button>
-          <button type="button" id="taxi-copy-ref-btn" class="btn btn-primary btn-sm" hidden><span>Copy Ref</span></button>
+          <button type="button" id="taxi-copy-addr-btn" class="btn btn-sm" hidden><tb-icon name="copy" size="sm"></tb-icon><span>Copy Address</span></button>
+          <button type="button" id="taxi-copy-ref-btn" class="btn btn-primary btn-sm" hidden><tb-icon name="copy" size="sm"></tb-icon><span>Copy Ref</span></button>
         </div>
       </div>
     </div>

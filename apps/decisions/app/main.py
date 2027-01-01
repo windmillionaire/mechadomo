@@ -16,7 +16,7 @@ from app.agent_runner import DecisionsAgentRunner
 from app.config import Settings, load_settings
 from app.db import DecisionsDB
 from app.db.sample_data import build_decisions_sample_provider
-from app.db.schema import VALID_MODES
+from app.db.schema import parse_mode
 from app.guided import GuidedAdvisor
 from app.priorities_gen import GeminiPriorityGenerator
 from app.proposals import build_proposal_registry
@@ -273,9 +273,9 @@ def create_decisions_app(
         _req: Request,
     ) -> dict[str, Any]:
         if "default_mode" in values:
-            mode = str(values["default_mode"] or "").strip().lower()
-            if mode not in VALID_MODES:
-                raise ValueError("default_mode must be 'guided', 'quick', or 'deep'.")
+            mode = parse_mode(values["default_mode"])
+            if mode is None:
+                raise ValueError("default_mode must be 'guided' or 'manual'.")
             updated = db.update_profile(user["id"], default_mode=mode)
             return {"default_mode": str(updated.get("default_mode") or "guided")}
         return _get_app_settings(user, _req)
@@ -326,8 +326,7 @@ def create_decisions_app(
                 "default": "guided",
                 "options": [
                     {"value": "guided", "label": "Guided (6 steps)"},
-                    {"value": "quick", "label": "Quick (3 steps)"},
-                    {"value": "deep", "label": "Deep (5 steps)"},
+                    {"value": "manual", "label": "Manual (5 steps)"},
                 ],
             }
         ],

@@ -2593,6 +2593,211 @@ def test_tab_bar_scroll_fades_and_inset_focus_ring() -> None:
     assert "outline-offset: -2px;" in comp_css
 
 
+def test_sample_banner_single_select_contract() -> None:
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    for needle in (
+        ".tb-sample-banner {",
+        "flex-wrap: nowrap;",
+        ".tb-sample-banner-label {",
+        ".tb-sample-select {",
+        ".tb-sample-select-trigger {",
+        ".tb-sample-select-value {",
+        ".tb-sample-select option[hidden] + optgroup {",
+        '.tb-sample-select option[data-current="true"] {',
+        '.tb-sample-select option[value="action:exit"] {',
+    ):
+        assert needle in comp_css, f"Missing sample banner CSS rule {needle!r} in components.css"
+
+    banner_url = (UI_STATIC_DIR / "sample_banner.js").resolve().as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+class MiniNode {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.dataset = {{}};
+    this.listeners = new Map();
+    this.classList = {{
+      _set: new Set(),
+      add: (...names) => names.forEach((n) => this.classList._set.add(n)),
+      contains: (n) => this.classList._set.has(n),
+    }};
+    this.style = {{ setProperty: () => {{}} }};
+    this.hidden = false;
+    this.disabled = false;
+    this.selected = false;
+    this.title = "";
+    this.name = "";
+    this.label = "";
+    this._value = "";
+    this._text = "";
+  }}
+  get className() {{ return [...this.classList._set].join(" "); }}
+  set className(v) {{
+    this.classList._set = new Set(String(v || "").split(/\\s+/).filter(Boolean));
+  }}
+  get textContent() {{ return this._text; }}
+  set textContent(v) {{ this._text = String(v ?? ""); }}
+  get value() {{ return this._value; }}
+  set value(v) {{ this._value = String(v ?? ""); }}
+  setAttribute(k, v) {{ this.attributes.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attributes.has(k) ? this.attributes.get(k) : null; }}
+  removeAttribute(k) {{ this.attributes.delete(k); }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (!n) continue;
+      if (n.parentNode) n.remove();
+      n.parentNode = this;
+      this.children.push(n);
+    }}
+  }}
+  prepend(...nodes) {{
+    for (const n of nodes.reverse()) {{
+      if (!n) continue;
+      if (n.parentNode) n.remove();
+      n.parentNode = this;
+      this.children.unshift(n);
+    }}
+  }}
+  remove() {{
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }}
+  replaceChildren(...nodes) {{
+    for (const c of [...this.children]) c.parentNode = null;
+    this.children = [];
+    this.append(...nodes);
+  }}
+  addEventListener(type, fn) {{
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }}
+  dispatch(type) {{
+    for (const fn of this.listeners.get(type) || []) fn({{ target: this }});
+  }}
+  getBoundingClientRect() {{ return {{ height: 32 }}; }}
+  walk(pred, out = []) {{
+    if (pred(this)) out.push(this);
+    for (const c of this.children) c.walk(pred, out);
+    return out;
+  }}
+}}
+
+let mockBaseSelect = true;
+const calls = [];
+let reloaded = 0;
+let redirected = "";
+
+globalThis.HTMLElement = MiniNode;
+globalThis.CSS = {{
+  supports: (prop, val) => mockBaseSelect && prop === "appearance" && val === "base-select",
+}};
+globalThis.document = {{
+  documentElement: new MiniNode("html"),
+  body: new MiniNode("body"),
+  head: new MiniNode("head"),
+  createElement: (tag) => new MiniNode(tag),
+  createElementNS: (_ns, tag) => new MiniNode(tag),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getElementById: () => null,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+globalThis.window = {{
+  location: {{
+    reload: () => {{ reloaded += 1; }},
+    assign: (url) => {{ redirected = String(url); }},
+  }},
+}};
+globalThis.fetch = async (url, init) => {{
+  calls.push({{ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null }});
+  if (String(url).endsWith("/exit")) {{
+    return {{ ok: true, status: 200, json: async () => ({{ redirect: "/home" }}) }};
+  }}
+  return {{ ok: true, status: 200, json: async () => ({{ ok: true }}) }};
+}};
+
+const {{ TbSampleBannerElement }} = await import({json.dumps(banner_url)});
+
+const state = {{
+  active: true,
+  role: "member",
+  scenario: "student",
+  sample_email: "sample@example.invalid",
+  scenarios: [
+    {{ key: "rich", label: "Variable lab (28d)" }},
+    {{ key: "student", label: "Student focus (14d)" }},
+    {{ key: "empty", label: "Empty state" }},
+  ],
+}};
+
+// 1. base-select mode: custom <button><selectedcontent> trigger preserved across updates
+const el = new TbSampleBannerElement();
+el.setSampleState(state);
+assert.equal(el.hidden, false);
+const selects = el.walk((n) => n.tagName === "SELECT");
+assert.equal(selects.length, 1, "Must render a single <select>");
+const sel = selects[0];
+assert.equal(sel.value, "__current__");
+assert.equal(sel.walk((n) => n.tagName === "SELECTEDCONTENT").length, 1);
+const summary = sel.walk((n) => n.tagName === "OPTION" && n.value === "__current__")[0];
+assert.equal(summary.hidden, true);
+assert.equal(summary.disabled, true);
+assert.equal(summary.textContent, "Member · Student focus (14d)");
+const optgroups = sel.walk((n) => n.tagName === "OPTGROUP");
+assert.deepEqual(optgroups.map((g) => g.label), ["Scenario", "Role", "Workspace"]);
+const currentOpts = sel.walk((n) => n.tagName === "OPTION" && n.dataset.current === "true");
+assert.deepEqual(currentOpts.map((o) => o.value), ["scenario:student", "role:member"]);
+assert.equal(currentOpts[0].textContent, "Student focus (14d)");
+
+// Selecting already-active scenario is a no-op and snaps back to __current__
+sel.value = "scenario:student";
+await el._handleSelectChange();
+assert.equal(calls.length, 0);
+assert.equal(sel.value, "__current__");
+
+// Selecting new scenario switches & reloads
+sel.value = "scenario:rich";
+await el._handleSelectChange();
+assert.equal(calls.length, 1);
+assert.equal(calls[0].url, "/api/sample-workspace/switch");
+assert.deepEqual(calls[0].body, {{ scenario: "rich" }});
+assert.equal(reloaded, 1);
+
+// Re-render with updated state keeps single trigger button intact
+el._setControlsBusy(false);
+el.setSampleState({{ ...state, role: "admin", scenario: "rich" }});
+assert.equal(sel.walk((n) => n.tagName === "BUTTON").length, 1);
+assert.equal(
+  sel.walk((n) => n.tagName === "OPTION" && n.value === "__current__")[0].textContent,
+  "Admin · Variable lab (28d)",
+);
+
+// Exit action posts /exit and redirects
+sel.value = "action:exit";
+await el._handleSelectChange();
+assert.equal(calls.at(-1).url, "/api/sample-workspace/exit");
+assert.equal(redirected, "/home");
+
+// 2. Native fallback mode (no base-select): no <button> inside <select>, checkmark text prefix
+mockBaseSelect = false;
+const fb = new TbSampleBannerElement();
+fb.setSampleState(state);
+const fbSel = fb.walk((n) => n.tagName === "SELECT")[0];
+assert.equal(fbSel.walk((n) => n.tagName === "BUTTON").length, 0);
+const fbCurrent = fbSel.walk((n) => n.tagName === "OPTION" && n.dataset.current === "true");
+assert.deepEqual(fbCurrent.map((o) => o.textContent), ["✓ Student focus (14d)", "✓ Member"]);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"sample_banner.js runtime test failed:\n{res.stderr}\n{res.stdout}"
+
+
 def test_pyproject_packages_toolbox_core_ui() -> None:
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")

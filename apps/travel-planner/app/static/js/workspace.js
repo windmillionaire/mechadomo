@@ -167,6 +167,7 @@ export async function selectTrip(tripId, { fromHash = null, pushHash = false } =
   state.spreadSelectedItemId = "";
   state.spreadActiveSnapDay = "";
   state.scheduleFilter = "all";
+  state.scheduleMobileFiltersOpen = false;
   state.scheduleMapDay = "all";
   state.checklistHideChecked = false;
 
@@ -464,6 +465,7 @@ export function renderActiveTrip() {
 
 export function renderPendingUpdates() {
   pendingUpdatesHost.replaceChildren();
+  pendingUpdatesHost.classList.remove("is-mobile-expanded");
   const detail = state.tripDetail;
   const list = detail?.pending_plan_updates || [];
   if (!detail || !list.length) {
@@ -472,6 +474,28 @@ export function renderPendingUpdates() {
   }
   const isAdmin = state.me?.user?.role === "admin";
   const tid = detail.trip.id;
+
+  // Compact 1-line mobile summary pill (expands full approval cards on tap)
+  const firstSummary = String(list[0]?.summary || "Proposed trip plan update").trim();
+  const mobilePill = document.createElement("button");
+  mobilePill.type = "button";
+  mobilePill.className = "pending-update-mobile-pill";
+  mobilePill.setAttribute("aria-expanded", "false");
+  const pillText = document.createElement("span");
+  pillText.className = "pending-update-mobile-pill-text";
+  const pillStrong = document.createElement("strong");
+  pillStrong.textContent = `${list.length} pending update${list.length === 1 ? "" : "s"}`;
+  pillText.append(pillStrong, document.createTextNode(` · ${firstSummary}`));
+  const pillIcon = tbIcon("chevron-right", "sm");
+  mobilePill.append(pillText, pillIcon);
+  mobilePill.addEventListener("click", () => {
+    const expanded = pendingUpdatesHost.classList.toggle("is-mobile-expanded");
+    mobilePill.setAttribute("aria-expanded", String(expanded));
+  });
+  pendingUpdatesHost.append(mobilePill);
+
+  const cardsWrap = document.createElement("div");
+  cardsWrap.className = "pending-updates-cards";
 
   for (const upd of list) {
     const card = document.createElement("section");
@@ -606,8 +630,9 @@ export function renderPendingUpdates() {
     }
 
     if (itemsUl.childElementCount) card.append(itemsUl);
-    pendingUpdatesHost.append(card);
+    cardsWrap.append(card);
   }
+  pendingUpdatesHost.append(cardsWrap);
   pendingUpdatesHost.hidden = false;
 }
 

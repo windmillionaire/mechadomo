@@ -29,6 +29,7 @@ import {
   setMobileView,
   syncComposerBusyControls,
   syncEffortVisibility,
+  syncTopicTuneSummary,
   syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
@@ -666,6 +667,8 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   closePopover(els.pinnedTurnsPopover);
   closePopover(els.newArtifactPopover);
   closePopover(els.practicePrintPopover);
+  closePopover(els.topicActionsMenu);
+  closePopover(els.artifactMorePopover);
   resetMistakesViewState();
   resetTopicNotesEditor({ hasNotes: false });
   state.activeTopicId = topicId;
@@ -717,6 +720,7 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   }
   els.effortSelect.value = data.topic.effort || "high";
   syncEffortVisibility();
+  syncTopicTuneSummary();
   syncTutorModeControls();
 
   renderTopicList();

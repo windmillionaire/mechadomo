@@ -30,6 +30,7 @@ export function initStudioSplit(appPrefix = "travel", defaultChatPct = 42) {
     studioSplit = { setSidebarOpen() {}, closeDrawer() {}, applyPct() {} };
     return studioSplit;
   }
+  if (appShell) appShell.dataset.mobileView = ws.dataset.mobileView || "board";
 
   const SIDEBAR_KEY = `${appPrefix}.sidebarCollapsed`;
   const PCT_KEY = `${appPrefix}.chatPanePct`;
@@ -165,6 +166,7 @@ export function setMobilePanel(panel) {
   const changed = workspaceEl.dataset.mobileView !== panel;
   const apply = () => {
     workspaceEl.dataset.mobileView = panel;
+    if (appShell) appShell.dataset.mobileView = panel;
     for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-tabs .tab-btn"))) {
       const active = btn.dataset.mobilePanel === panel;
       btn.classList.toggle("active", active);

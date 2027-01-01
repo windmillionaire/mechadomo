@@ -323,15 +323,33 @@ function _makePacingCard({ label, badgeText = "", badgeClass = "tb-badge", value
   return card;
 }
 
+let _pacingUserToggled = false;
+const _pacingCompactMedia =
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(max-width: 600px)")
+    : null;
+
+function _syncPacingDisclosureOpen() {
+  const disc = $("pacing-disclosure");
+  if (!disc || _pacingUserToggled) return;
+  disc.open = !_pacingCompactMedia?.matches;
+}
+
 function _renderPacingRunwayStrip(ov, kpis, hasAny) {
   const host = $("pacing-runway-strip");
+  const disc = $("pacing-disclosure");
   if (!host) return;
   host.replaceChildren();
   if (!hasAny) {
     host.hidden = true;
+    if (disc) disc.hidden = true;
     return;
   }
   host.hidden = false;
+  if (disc) {
+    disc.hidden = false;
+    _syncPacingDisclosureOpen();
+  }
 
   const pb = ov.portfolio_bridge || {};
   const pbConnected = Boolean(pb.found);
@@ -524,6 +542,39 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
       subs: rSubs,
     }),
   );
+
+  // Compact 1-line summary for narrow-viewport disclosure bar
+  const sumTextEl = $("pacing-summary-text");
+  const sumBadgeEl = $("pacing-summary-badge");
+  if (sumTextEl) {
+    const parts = [];
+    if (totalRunwayMo !== null) parts.push(`Runway ${totalRunwayMo.toFixed(1)} mo`);
+    else if (avgRunwayMo !== null) parts.push(`Runway ~${avgRunwayMo.toFixed(1)} mo`);
+    else parts.push("Pacing & Runway");
+    const netSign = netAccum > 0 ? "+" : "";
+    parts.push(`Net ${netSign}${fmtCompactUsd(netAccum)}`);
+    sumTextEl.textContent = parts.join(" · ");
+  }
+  if (sumBadgeEl) {
+    let sbText = "";
+    let sbCls = "tb-badge";
+    if (cashRunwayMo !== null && cashRunwayMo < 2) {
+      sbText = "Low cash";
+      sbCls = "tb-badge tb-badge-warm";
+    } else if (accumBadge === "Building pool") {
+      sbText = "Building pool";
+      sbCls = "tb-badge tb-badge-warm";
+    } else if (rBadgeText) {
+      sbText = rBadgeText;
+      sbCls = rBadgeClass;
+    } else if (pBadgeText && pBadgeText !== "Bridge offline") {
+      sbText = pBadgeText;
+      sbCls = pBadgeClass;
+    }
+    sumBadgeEl.hidden = !sbText;
+    sumBadgeEl.className = sbCls;
+    sumBadgeEl.textContent = sbText;
+  }
 }
 
 export function populateDatalistsAndSelects() {
@@ -553,5 +604,15 @@ export function wireOverviewEvents() {
   $("overview-proforma-toggle")?.addEventListener("click", () => {
     state.includeDraftSlateProForma = !state.includeDraftSlateProForma;
     renderOverview();
+  });
+  const disc = $("pacing-disclosure");
+  const summary = $("pacing-disclosure-summary");
+  summary?.addEventListener("click", () => {
+    _pacingUserToggled = true;
+  });
+  _pacingCompactMedia?.addEventListener?.("change", () => {
+    if (disc && !_pacingUserToggled) {
+      disc.open = !_pacingCompactMedia.matches;
+    }
   });
 }

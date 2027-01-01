@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.db import DEFAULT_MODE, VALID_MODES, VALID_PARKED_KINDS, VALID_REVERSIBILITY
+from app.db import DEFAULT_MODE, VALID_PARKED_KINDS, VALID_REVERSIBILITY, normalize_mode
 
 DECISION_EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
@@ -60,7 +60,7 @@ DECISION_EXTRACT_SYSTEM_PROMPT = (
     "You extract a calm, structured decision draft from pasted notes, emails, job offers, quotes, "
     "screenshots, or PDFs. Return concise JSON matching the schema.\n"
     "- title: crisp question or decision title (<= 120 chars).\n"
-    "- mode: 'guided' (default), 'quick' (simple reversible choice), or 'deep' (high-stakes irreversible choice).\n"
+    "- mode: 'guided' (default) or 'manual' (5-step self-driven workbench).\n"
     "- reversibility: 'two_way' (easy to undo), 'costly' (costly to undo), or 'one_way' (hard to undo).\n"
     "- core_question: single clarifying question.\n"
     "- deadline: short deadline text if mentioned, else empty string.\n"
@@ -74,8 +74,7 @@ DECISION_EXTRACT_SYSTEM_PROMPT = (
 
 def postprocess_extracted_decision(raw: dict[str, Any]) -> dict[str, Any]:
     title = " ".join(str(raw.get("title") or "").split())[:160] or "Untitled decision"
-    raw_mode = str(raw.get("mode") or DEFAULT_MODE).strip().lower()
-    mode = raw_mode if raw_mode in VALID_MODES else DEFAULT_MODE
+    mode = normalize_mode(raw.get("mode"), default=DEFAULT_MODE)
     raw_rev = str(raw.get("reversibility") or "two_way").strip().lower()
     reversibility = raw_rev if raw_rev in VALID_REVERSIBILITY else "two_way"
 

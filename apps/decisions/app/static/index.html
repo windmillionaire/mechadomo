@@ -151,7 +151,7 @@
         <section id="tab-list" class="tab-panel tb-panel-swap" aria-label="Decisions">
           <div class="work-container">
             <div class="list-toolbar">
-              <div class="tb-chip-bar" role="group" aria-label="Filter decisions">
+              <div class="tb-chip-bar list-filter-bar" role="group" aria-label="Filter decisions">
                 <button type="button" class="tb-chip" data-list-filter="all" aria-pressed="true"><span>All</span></button>
                 <button type="button" class="tb-chip" data-list-filter="active" aria-pressed="false"><span>Active</span></button>
                 <button type="button" class="tb-chip" data-list-filter="due" aria-pressed="false"><span>Revisit Due</span></button>
@@ -186,30 +186,46 @@
             <!-- Slim Decision Context Bar -->
             <header class="decision-header">
               <div class="decision-context-bar no-print">
-                <button type="button" id="dec-close-btn" class="btn btn-secondary btn-sm">
+                <button type="button" id="dec-close-btn" class="btn btn-secondary btn-sm" aria-label="All Decisions">
                   <tb-icon name="arrow-left" size="sm"></tb-icon>
-                  <span>All Decisions</span>
+                  <span class="dec-action-label">All Decisions</span>
                 </button>
                 <div class="decision-header-actions">
+                  <button
+                    type="button"
+                    id="dec-brief-btn"
+                    class="btn-icon dec-brief-btn"
+                    popovertarget="dec-brief-popover"
+                    aria-label="Decision brief"
+                    title="Decision brief"
+                    hidden
+                  >
+                    <tb-icon name="info" size="sm"></tb-icon>
+                  </button>
+                  <div id="dec-brief-popover" class="dec-brief-popover" popover="auto">
+                    <span class="eyebrow">Decision brief</span>
+                    <p id="dec-brief-popover-text" class="tiny"></p>
+                  </div>
                   <button
                     type="button"
                     id="dec-worries-jar-btn"
                     class="btn btn-secondary btn-sm"
                     aria-haspopup="dialog"
+                    aria-label="Worries Jar"
                   >
                     <tb-icon name="bookmark" size="sm"></tb-icon>
-                    <span>Worries Jar</span>
+                    <span class="dec-action-label">Worries Jar</span>
                     <span id="dec-worries-count" class="tb-count tb-count-warm" hidden><span>0</span></span>
                   </button>
-                  <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden><span>Upgrade to Deep</span></button>
                 </div>
               </div>
 
               <div class="decision-title-wrap">
                 <h2 id="dec-title-heading" class="decision-title"></h2>
+                <p id="dec-mobile-meta" class="decision-mobile-meta muted tiny" hidden></p>
                 <p id="dec-pinned-question" class="pinned-question muted" hidden></p>
                 <div class="decision-meta-row">
-                  <span id="dec-mode-badge" class="badge">Quick</span>
+                  <span id="dec-mode-badge" class="badge">Manual</span>
                   <span id="dec-rev-badge" class="badge">Easy to undo</span>
                   <span id="dec-status-badge" class="badge">Active</span>
                   <span id="dec-deadline-meta" class="muted tiny" hidden></span>
@@ -339,8 +355,7 @@
           <span class="field-label">Pace</span>
           <div id="new-dec-pace-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Decision pace">
             <button type="button" data-modal-mode="guided" aria-pressed="true"><span>Guided</span></button>
-            <button type="button" data-modal-mode="quick" aria-pressed="false"><span>Quick · 3</span></button>
-            <button type="button" data-modal-mode="deep" aria-pressed="false"><span>Deep · 5</span></button>
+            <button type="button" data-modal-mode="manual" aria-pressed="false"><span>Manual</span></button>
           </div>
           <p id="new-dec-pace-hint" class="muted tiny"></p>
         </div>
@@ -398,10 +413,17 @@
         <div id="outcome-capsule" class="time-capsule" hidden></div>
         <div class="field">
           <span class="field-label">Looking back, how does this choice feel?</span>
-          <div class="tb-segmented tb-segmented-full" role="group" aria-label="Outcome rating">
-            <button type="button" data-outcome-rating="glad" aria-pressed="true"><span>Glad I chose it</span></button>
-            <button type="button" data-outcome-rating="mixed" aria-pressed="false"><span>Mixed</span></button>
-            <button type="button" data-outcome-rating="regret" aria-pressed="false"><span>Would pick differently</span></button>
+          <div class="tb-segmented tb-segmented-full outcome-rating-seg" role="group" aria-label="Outcome rating">
+            <button type="button" data-outcome-rating="glad" data-tone="ok" aria-pressed="true" aria-label="Glad I chose it">
+              <tb-icon name="check" size="sm" class="outcome-selected-icon"></tb-icon>
+              <span>Glad</span>
+            </button>
+            <button type="button" data-outcome-rating="mixed" aria-pressed="false" aria-label="Mixed">
+              <span>Mixed</span>
+            </button>
+            <button type="button" data-outcome-rating="regret" data-tone="danger" aria-pressed="false" aria-label="Would pick differently">
+              <span>Regret</span>
+            </button>
           </div>
         </div>
         <div class="field">
@@ -435,8 +457,18 @@
   </dialog>
 
   <!-- Worries Jar Dialog -->
-  <dialog id="worries-jar-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-label="Worries Jar">
+  <dialog id="worries-jar-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="worries-jar-title">
     <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <div class="jar-dialog-title-wrap">
+          <tb-icon name="bookmark" size="md"></tb-icon>
+          <h2 id="worries-jar-title" class="tb-dialog-title">Worries Jar</h2>
+          <span id="worries-jar-dialog-count" class="tb-count tb-count-warm" hidden><span>0</span></span>
+        </div>
+        <button type="button" id="worries-jar-close-btn" class="btn-icon" commandfor="worries-jar-dialog" command="close" aria-label="Close Worries Jar">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
       <div id="worries-jar-form-slot" class="jar-dialog-top"></div>
       <div id="worries-jar-body" class="tb-dialog-body stack-md"></div>
       <div class="tb-dialog-foot">

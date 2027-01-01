@@ -421,6 +421,16 @@ export async function openPlacementDialog(profileId = "") {
   }
 }
 
+export function openDialogById(id, opts) {
+  const dlg = $(id);
+  if (dlg) openDialog(dlg, opts);
+}
+
+export function closeDialogById(id) {
+  const dlg = $(id);
+  if (dlg) closeDialog(dlg);
+}
+
 export function wireModalEvents() {
   $("drill-form").addEventListener("submit", async (e) => {
     e.preventDefault();

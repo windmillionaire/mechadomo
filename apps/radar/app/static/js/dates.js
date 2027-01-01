@@ -44,28 +44,24 @@ export function parsePlainDate(iso) {
   return { year: y, month: m, day: d, temporal: null, iso: clean };
 }
 
-export function formatPlainDate(iso, { includeYear = false } = {}) {
+export function formatPlainDate(iso, { includeYear = false, includeWeekday = true } = {}) {
   const pd = parsePlainDate(iso);
   if (!pd) return "";
+  const opts = {
+    ...(includeWeekday ? { weekday: "short" } : {}),
+    month: "short",
+    day: "numeric",
+    ...(includeYear ? { year: "numeric" } : {}),
+  };
   if (pd.temporal && typeof pd.temporal.toLocaleString === "function") {
     try {
-      return pd.temporal.toLocaleString(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        ...(includeYear ? { year: "numeric" } : {}),
-      });
+      return pd.temporal.toLocaleString(undefined, opts);
     } catch {
       // fall through
     }
   }
   const localMidnight = new Date(pd.year, pd.month - 1, pd.day);
-  return localMidnight.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    ...(includeYear ? { year: "numeric" } : {}),
-  });
+  return localMidnight.toLocaleDateString(undefined, opts);
 }
 
 export function daysBetweenPlainDates(fromIso, toIso) {

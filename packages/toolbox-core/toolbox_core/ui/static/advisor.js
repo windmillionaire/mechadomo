@@ -2637,6 +2637,13 @@ export function createAdvisorController({
     return null;
   }
 
+  function syncStarterPromptsVisibility() {
+    if (!starterPromptsEl) return;
+    const pinned = starterPromptsEl.dataset.promptsPinned === "true";
+    const hasPrompts = starterPromptsEl.childElementCount > 0;
+    starterPromptsEl.hidden = !hasPrompts || (messages.length > 0 && !pinned);
+  }
+
   function renderStarterPrompts() {
     if (typeof onContextRefresh === "function") onContextRefresh();
     if (!starterPromptsEl) return;
@@ -2654,6 +2661,7 @@ export function createAdvisorController({
       btn.addEventListener("click", () => send(item.prompt, item.extraCtx));
       starterPromptsEl.append(btn);
     }
+    syncStarterPromptsVisibility();
   }
 
   function syncThreadSelect() {
@@ -2737,6 +2745,7 @@ export function createAdvisorController({
     }
 
     messages = rawMsgs;
+    syncStarterPromptsVisibility();
 
     if (!rawMsgs.length) {
       showEmptyStateIfNeeded();
@@ -2948,6 +2957,7 @@ export function createAdvisorController({
     /** @type {AdvisorMessage} */
     const userMsgRecord = { role: "user", content: msg };
     messages.push(userMsgRecord);
+    syncStarterPromptsVisibility();
     appendMessageBubble("user", msg, { rawMessage: userMsgRecord });
 
     const turn = appendMessageBubble("assistant", "");
@@ -3488,6 +3498,7 @@ export function createAdvisorController({
       messages = [];
       if (messagesEl) messagesEl.replaceChildren();
       showEmptyStateIfNeeded();
+      syncStarterPromptsVisibility();
     },
     destroy() {
       clearCancelTimer();

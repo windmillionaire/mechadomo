@@ -23,8 +23,10 @@ import {
 } from "./js/auth.js";
 import { $, detectClientTimezone, localPlainDateIso, syncTimezoneCookie } from "./js/dom.js";
 import {
+  closeDialogById,
   initAutofillDialogs,
   openCardDialog,
+  openDialogById,
   openDrillDialog,
   openPlacementDialog,
   openProfileDialog,
@@ -107,6 +109,8 @@ function switchTab(tabKey, { updateHash = true } = {}) {
       if (selected) scrollIntoViewSafe(btn, { block: "nearest", inline: "center", behavior: "instant" });
     }
   });
+  const main = document.querySelector(".workspace-main");
+  if (main) main.scrollTop = 0;
   if (updateHash) {
     syncUrlHash();
   }
@@ -218,6 +222,8 @@ function registerActions() {
     loadTutorThreads,
     openAdvisorWithPrompt,
     openCardDialog,
+    openDialogById,
+    closeDialogById,
     openDrillDialog,
     openProfileDialog,
     openPlacementDialog,

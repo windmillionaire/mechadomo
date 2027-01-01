@@ -28,7 +28,7 @@ import {
 } from "./guided_core.js";
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
 import { renderGutCheckCard, renderOneCriterionScorer, renderStandingsCard } from "./scoring.js";
-import { detectPreferenceCycles, orderCycleChain } from "./sensitivity.js";
+import { detectPreferenceCycles, orderCycleChain, seriesIndexForCriterion } from "./sensitivity.js";
 import { PARKED_KIND_META, parkThoughtFromGuide } from "./worries_jar.js";
 
 let _guidedQuestionInput = null;
@@ -340,33 +340,64 @@ function appendPrioritySlidersSection(slot, cur, { hasQuestions = false } = {}) 
   res.className = "rank-result";
   const h = document.createElement("p");
   h.className = "eyebrow";
-  h.textContent = "Your priority order right now";
-  const hint = document.createElement("p");
-  hint.className = "muted tiny";
-  hint.textContent = hasQuestions
-    ? "Adjust sliders to fine-tune weights."
-    : "Drag any slider to adjust importance (1–5).";
-  res.append(h, hint);
-  const sorted = (cur.criteria || []).toSorted((a, b) => Number(b.weight) - Number(a.weight));
+  h.textContent = hasQuestions ? "Priority weights (1–5)" : "Priority weights (1–5)";
+  res.append(h);
+
+  const criteria = cur.criteria || [];
+  const origIdxMap = new Map(criteria.map((c, idx) => [c.id, idx]));
+  const sorted = criteria.toSorted((a, b) => Number(b.weight) - Number(a.weight));
+
+  const syncSliderVisual = (sliderEl, val) => {
+    sliderEl.style.setProperty("--attr-min", sliderEl.min || "1");
+    sliderEl.style.setProperty("--attr-max", sliderEl.max || "5");
+    sliderEl.style.setProperty("--control-value", String(val));
+    sliderEl.setAttribute("aria-valuetext", `${val} out of 5`);
+  };
+
   for (const c of sorted) {
-    const row = document.createElement("label");
-    row.className = "rank-row";
-    const name = document.createElement("span");
-    name.className = "rank-row-name";
-    name.textContent = c.name;
+    const seriesIdx = seriesIndexForCriterion(origIdxMap.get(c.id) ?? 0);
+    const cardItem = document.createElement("div");
+    cardItem.className = "rank-slider-card";
+
+    const sliderId = `rank-slider-${cur.id}-${c.id}`;
+    const headRow = document.createElement("div");
+    headRow.className = "rank-slider-head";
+
+    const lbl = document.createElement("label");
+    lbl.className = "rank-row-name";
+    lbl.htmlFor = sliderId;
+    const dot = document.createElement("span");
+    dot.className = "swatch-dot";
+    dot.style.background = `var(--tb-series-${seriesIdx})`;
+    dot.setAttribute("aria-hidden", "true");
+    const nameTxt = document.createElement("span");
+    nameTxt.textContent = c.name;
+    lbl.append(dot, nameTxt);
+
+    const valEl = document.createElement("span");
+    const paintValBadge = (w) => {
+      valEl.className = `badge num rank-val${c.is_dealbreaker ? " badge-danger" : w >= 5 ? " badge-accent" : ""}`;
+      valEl.textContent = c.is_dealbreaker ? `${w} / 5 · Must` : `${w} / 5`;
+    };
+    paintValBadge(Number(c.weight));
+
+    headRow.append(lbl, valEl);
+
     const slider = makeInput("range");
-    slider.className = "rank-slider";
+    slider.id = sliderId;
+    slider.className = "rank-slider tb-range";
     slider.min = "1";
     slider.max = "5";
     slider.step = "1";
     slider.value = String(c.weight);
+    slider.style.setProperty("--slider-fill-color", `var(--tb-series-${seriesIdx})`);
     slider.setAttribute("aria-label", `Importance of ${c.name}`);
-    const valEl = document.createElement("span");
-    valEl.className = "rank-val num tiny muted";
-    valEl.textContent = `${c.weight} / 5`;
+    syncSliderVisual(slider, Number(c.weight));
+
     slider.addEventListener("input", () => {
       const v = Number(slider.value);
-      valEl.textContent = `${v} / 5`;
+      syncSliderVisual(slider, v);
+      paintValBadge(v);
       c.weight = v;
     });
     slider.addEventListener("change", async () => {
@@ -384,8 +415,9 @@ function appendPrioritySlidersSection(slot, cur, { hasQuestions = false } = {}) 
         showToast(err.message || "Could not update weight.");
       }
     });
-    row.append(name, slider, valEl);
-    res.append(row);
+
+    cardItem.append(headRow, slider);
+    res.append(cardItem);
   }
   slot.append(res);
 }
@@ -529,18 +561,27 @@ export function renderGuidedRankStep(container, dec) {
       },
       {
         title: "What matters more?",
-        promptLabel: "Find priority trade-offs",
+        promptLabel: "Find trade-offs",
         promptHint: "Rate options with AI and surface only the priority pairs that conflict.",
+        renderOptIn: (slot, cur, runGuide) => {
+          const row = document.createElement("div");
+          row.className = "rank-top-actions";
+          const aiBtn = document.createElement("button");
+          aiBtn.type = "button";
+          aiBtn.className = "btn btn-ai";
+          setLabelWithRobotIcon(aiBtn, "Find trade-offs");
+          aiBtn.addEventListener("click", runGuide);
+          const pwBtn = document.createElement("button");
+          pwBtn.type = "button";
+          pwBtn.className = "btn btn-secondary";
+          const pwSpan = document.createElement("span");
+          pwSpan.textContent = "Pairwise";
+          pwBtn.append(pwSpan);
+          pwBtn.addEventListener("click", () => openPairwiseDialog(cur));
+          row.append(aiBtn, pwBtn);
+          slot.append(row);
+        },
         renderFallback: (slot, cur) => {
-          const alt = document.createElement("div");
-          alt.className = "action-row";
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "btn btn-secondary btn-sm";
-          b.textContent = "Compare every pair manually";
-          b.addEventListener("click", () => openPairwiseDialog(cur));
-          alt.append(b);
-          slot.append(alt);
           appendPrioritySlidersSection(slot, cur, { hasQuestions: false });
         },
       },

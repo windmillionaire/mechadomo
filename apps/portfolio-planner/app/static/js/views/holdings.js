@@ -118,6 +118,24 @@ export function wireHoldingsFilters() {
     renderAccountsList();
   });
 
+  $("holdings-mobile-import-btn")?.addEventListener("click", () => {
+    const card = $("holdings-import-card");
+    const btn = $("holdings-mobile-import-btn");
+    if (!card || !btn) return;
+    const nextOpen = card.dataset.mobileOpen !== "true";
+    card.dataset.mobileOpen = nextOpen ? "true" : "false";
+    btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  });
+
+  $("holdings-mobile-filters-btn")?.addEventListener("click", () => {
+    const drawer = $("holdings-secondary-filters");
+    const btn = $("holdings-mobile-filters-btn");
+    if (!drawer || !btn) return;
+    const nextOpen = drawer.dataset.filtersOpen !== "true";
+    drawer.dataset.filtersOpen = nextOpen ? "true" : "false";
+    btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  });
+
   $("holdings-search")?.addEventListener("input", () => {
     state.holdingsFilter.q = $("holdings-search").value.trim().toLowerCase();
     renderAccountsList();
@@ -441,15 +459,21 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
       r.accounts
         .sort((a, b) => b.value_usd - a.value_usd)
         .map((a) =>
-          el("button", {
-            type: "button",
-            className: `pill account-pill-btn num ${taxBucketPillClass(a.tax_bucket)}`,
-            title: `${a.name} (${taxBucketLabel(a.tax_bucket)}): ${fmtUsd(a.value_usd)} — click to view by account`,
+          el("span", {
+            className: `pill account-pill-tag num ${taxBucketPillClass(a.tax_bucket)}`,
+            title: `${a.name} (${taxBucketLabel(a.tax_bucket)}): ${fmtUsd(a.value_usd)}`,
             textContent: `${a.name} (${fmtUsd(a.value_usd)})`,
-            onClick: () => jumpToHoldingsFiltered({ q: r.ticker !== "—" ? r.ticker : r.name, view: "by_account" }),
           }),
         ),
     );
+
+    const mobileMetaParts = [];
+    if (r.shares != null) mobileMetaParts.push(`${Number(r.shares).toLocaleString("en-US", { maximumFractionDigits: 3 })} shares`);
+    if (splitsSummary) mobileMetaParts.push(splitsSummary);
+    const mobileGainStr =
+      r.unrealized_gain_usd != null
+        ? `${fmtUsd(r.unrealized_gain_usd, true)}${gainPct != null ? ` (${fmtPct(gainPct, true)})` : ""}`
+        : "";
 
     tbody.append(
       el(
@@ -458,8 +482,31 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "th",
           { scope: "row", dataset: { sortValue: r.ticker !== "—" ? r.ticker : r.name } },
-          el("div", { className: "strong", textContent: r.ticker }),
-          el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: r.name }),
+          el(
+            "div",
+            { className: "holding-th-row" },
+            el(
+              "div",
+              { className: "holding-th-identity" },
+              el("div", { className: "strong", textContent: r.ticker }),
+              el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: r.name }),
+            ),
+            el(
+              "div",
+              { className: "holding-mobile-head-val num" },
+              el("div", { className: "strong", textContent: fmtUsd(r.effective_value_usd) }),
+              mobileGainStr
+                ? el("div", {
+                    className: r.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger",
+                    style: { fontSize: "0.76rem", fontWeight: 600 },
+                    textContent: mobileGainStr,
+                  })
+                : null,
+            ),
+          ),
+          mobileMetaParts.length
+            ? el("div", { className: "holding-mobile-meta muted", textContent: mobileMetaParts.join(" · ") })
+            : null,
           r.primaryHolding?.maturity_date
             ? el("div", {
                 className: "muted num",
@@ -472,10 +519,10 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
             : null,
           tags.childNodes.length ? tags : null,
         ),
-        el("td", { "data-label": "Accounts" }, acctPills),
+        el("td", { className: "holding-col-accounts", "data-label": "Accounts" }, acctPills),
         el(
           "td",
-          { "data-label": "Look-Through" },
+          { className: "holding-col-sleeve", "data-label": "Look-Through" },
           el("button", {
             type: "button",
             className: "btn btn-sm lookthrough-btn",
@@ -485,7 +532,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
           }),
         ),
         el("td", {
-          className: "num",
+          className: "num holding-col-shares",
           "data-label": "Shares",
           dataset: { sortValue: r.shares != null ? String(r.shares) : "" },
           textContent: r.shares != null ? Number(r.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—",
@@ -493,7 +540,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "td",
           {
-            className: "num",
+            className: "num holding-col-value",
             "data-label": "Total Value & %",
             dataset: { sortValue: String(r.effective_value_usd) },
           },
@@ -507,7 +554,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "td",
           {
-            className: "num",
+            className: "num holding-col-basis",
             "data-label": "Blended Basis",
             dataset: { sortValue: r.cost_basis_usd != null ? String(r.cost_basis_usd) : "" },
           },
@@ -533,7 +580,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "td",
           {
-            className: `num ${r.unrealized_gain_usd == null ? "muted" : r.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`,
+            className: `num holding-col-gain ${r.unrealized_gain_usd == null ? "muted" : r.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`,
             "data-label": "Combined G/L",
             dataset: { sortValue: r.unrealized_gain_usd != null ? String(r.unrealized_gain_usd) : "" },
           },
@@ -548,21 +595,37 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         ),
         el(
           "td",
-          { className: "actions-cell", "data-label": "Actions" },
+          { className: "actions-cell holding-col-actions", "data-label": "Actions" },
           el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-ai btn-sm ask-advisor-link",
-              onClick: () => {
-                const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
-                actions.openAdvisorWithPrompt(
-                  `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
-                );
+            "div",
+            { className: "row-inline holding-actions-bar" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ai btn-sm ask-advisor-link",
+                onClick: () => {
+                  const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
+                  actions.openAdvisorWithPrompt(
+                    `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
+                  );
+                },
               },
-            },
-            makeRobotIcon(14),
-            el("span", { textContent: "Ask" }),
+              makeRobotIcon(14),
+              el("span", { textContent: "Ask" }),
+            ),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm holding-mobile-classify-btn",
+              textContent: "Classify",
+              onClick: () => openClassifyDialog(r.primaryHolding),
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm holding-mobile-accounts-btn",
+              textContent: "By Account",
+              onClick: () => jumpToHoldingsFiltered({ q: r.ticker !== "—" ? r.ticker : r.name, view: "by_account" }),
+            }),
           ),
         ),
       ),
@@ -581,11 +644,11 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         {},
         makeConsolidatedSortHeader("Holding", { key: "ticker", type: "text", defaultDir: "ascending", activeSort, tableId }),
         el("th", { scope: "col", textContent: "Accounts" }),
-        el("th", { scope: "col", textContent: "Look-Through" }),
+        el("th", { scope: "col", textContent: "Sleeve" }),
         makeConsolidatedSortHeader("Shares", { key: "shares", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
-        makeConsolidatedSortHeader("Total Value & %", { key: "value", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
-        makeConsolidatedSortHeader("Blended Basis", { key: "basis", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
-        makeConsolidatedSortHeader("Combined G/L", { key: "gain", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        makeConsolidatedSortHeader("Value", { key: "value", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        makeConsolidatedSortHeader("Basis", { key: "basis", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
+        makeConsolidatedSortHeader("G/L", { key: "gain", type: "number", numeric: true, defaultDir: "descending", activeSort, tableId }),
         el("th", { scope: "col", className: "actions-col", textContent: "" }),
       ),
     ),
@@ -613,7 +676,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
       ),
       el(
         "div",
-        { className: "tb-table-wrapper table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
+        { className: "tb-table-wrapper table-wrapper stackable compact-table holdings-consolidated-table", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
         table,
       ),
     ),
@@ -654,6 +717,21 @@ function _renderAccountsListBody() {
   const accounts = state.overview?.accounts || [];
   const toolbar = $("holdings-toolbar");
   if (toolbar) toolbar.hidden = accounts.length === 0;
+  const importCard = $("holdings-import-card");
+  if (importCard) importCard.dataset.empty = accounts.length === 0 ? "true" : "false";
+
+  const activeSecondaryCount = [
+    state.holdingsFilter.bucketId,
+    state.holdingsFilter.taxBucket,
+    state.holdingsFilter.flag,
+    state.holdingsFilter.sort && state.holdingsFilter.sort !== "value_desc" ? state.holdingsFilter.sort : "",
+  ].filter(Boolean).length;
+  const filterBadge = $("holdings-mobile-filter-badge");
+  if (filterBadge) {
+    filterBadge.hidden = activeSecondaryCount === 0;
+    const span = filterBadge.querySelector("span");
+    if (span) span.textContent = String(activeSecondaryCount);
+  }
 
   const isConsolidated = state.holdingsFilter.view === "consolidated";
   $("holdings-view-account-btn")?.setAttribute("aria-pressed", isConsolidated ? "false" : "true");
@@ -695,27 +773,12 @@ function _renderAccountsListBody() {
 
     const badges = [
       el("span", { className: `pill ${taxBucketPillClass(acc.tax_bucket)}`, textContent: taxBucketLabel(acc.tax_bucket) }),
-      el("button", {
-        type: "button",
+      el("span", {
         className: `pill ${acc.is_auto_rebalancing ? "pill-info" : ""}`,
-        style: { cursor: "pointer" },
         title: acc.is_auto_rebalancing
-          ? "Auto-rebalancing account: included in allocation totals, excluded from manual Buy/Sell trades. Click to make self-directed."
-          : "Self-directed account: eligible for manual rebalance trades. Click to mark as Auto-Rebalancing / managed.",
+          ? "Auto-rebalancing account: included in allocation totals, excluded from manual Buy/Sell trades (change in Edit Account)."
+          : "Self-directed account: eligible for manual rebalance trades (change in Edit Account).",
         textContent: acc.is_auto_rebalancing ? "Auto-Rebalancing" : "Self-Directed",
-        onClick: async () => {
-          const nextAuto = !acc.is_auto_rebalancing;
-          await api(`/api/accounts/${acc.id}`, {
-            method: "PATCH",
-            body: { is_auto_rebalancing: nextAuto },
-          });
-          await actions.refreshOverview();
-          showToast(
-            nextAuto
-              ? `Marked "${acc.name}" as Auto-Rebalancing (included in totals, excluded from manual Buy/Sell plans).`
-              : `Marked "${acc.name}" as Self-Directed (eligible for rebalance plans).`,
-          );
-        },
       }),
     ];
     const metaParts = [];
@@ -819,68 +882,42 @@ function _renderAccountsListBody() {
       const tbody = el("tbody");
       for (const h of filteredHoldings) {
         const splitsSummary = (h.splits || []).map((s) => `${s.bucket_name} ${Math.round(s.weight_pct)}%`).join(" / ");
-        const lotToggle =
-          acc.tax_bucket === "taxable" && !h.is_cash
-            ? el("button", {
-                type: "button",
-                className: `pill ${h.has_short_term_lots ? "pill-warm" : ""}`,
-                title: "Click to toggle short-term (<1 yr) lot override",
-                textContent: h.has_short_term_lots ? "ST (<1yr)" : "LTCG",
-                onClick: async () => {
-                  await api(`/api/holdings/${h.id}`, {
-                    method: "PATCH",
-                    body: { has_short_term_lots: !h.has_short_term_lots },
-                  });
-                  await actions.refreshOverview();
-                },
-              })
-            : el("span", { className: "muted", textContent: acc.tax_bucket === "taxable" ? "Cash" : "Tax-Adv" });
-
         const isLegacy = h.rebalance_policy === "attrition_only";
-        const policyControls = !h.is_cash
-          ? el(
-              "div",
-              { className: "row-inline", style: { flexWrap: "nowrap" } },
-              el("button", {
-                type: "button",
-                className: `pill ${isLegacy ? "pill-info" : ""}`,
-                title: "Click to toggle Legacy / Attrition-Only (exempt from auto-rebalancing sells)",
-                textContent: isLegacy ? "Legacy" : "Core",
-                onClick: async () => {
-                  const nextPol = isLegacy ? "normal" : "attrition_only";
-                  const patch = { rebalance_policy: nextPol };
-                  if (nextPol === "attrition_only" && acc.tax_bucket === "taxable") {
-                    patch.daf_priority = true;
-                  }
-                  await api(`/api/holdings/${h.id}`, { method: "PATCH", body: patch });
-                  await actions.refreshOverview();
-                  showToast(
-                    nextPol === "attrition_only"
-                      ? `Marked ${h.ticker || h.name} as Legacy / Attrition-Only (will carry forward on future imports).`
-                      : `Returned ${h.ticker || h.name} to Core rebalanceable holdings.`,
-                  );
-                },
+        const tagEls = [];
+        if (!h.is_cash) {
+          tagEls.push(
+            el("span", {
+              className: `pill ${isLegacy ? "pill-info" : ""}`,
+              textContent: isLegacy ? "Legacy" : "Core",
+            }),
+          );
+          if (acc.tax_bucket === "taxable" && h.daf_priority) {
+            tagEls.push(el("span", { className: "pill pill-ok" }, ...makeDafPillContent(true)));
+          }
+          if (acc.tax_bucket === "taxable") {
+            tagEls.push(
+              el("span", {
+                className: `pill ${h.has_short_term_lots ? "pill-warm" : ""}`,
+                textContent: h.has_short_term_lots ? "ST (<1yr)" : "LTCG",
               }),
-              acc.tax_bucket === "taxable"
-                ? el(
-                    "button",
-                    {
-                      type: "button",
-                      className: `pill ${h.daf_priority ? "pill-ok" : ""}`,
-                      title: "Click to toggle DAF / Charitable Gifting Priority",
-                      onClick: async () => {
-                        await api(`/api/holdings/${h.id}`, {
-                          method: "PATCH",
-                          body: { daf_priority: !h.daf_priority },
-                        });
-                        await actions.refreshOverview();
-                      },
-                    },
-                    ...makeDafPillContent(Boolean(h.daf_priority)),
-                  )
-                : null,
-            )
-          : el("span", { className: "muted", textContent: "Core" });
+            );
+          }
+        } else {
+          tagEls.push(el("span", { className: "pill", textContent: "Cash" }));
+        }
+        const statusTagsCell = el("div", { className: "row-inline holding-status-tags" }, ...tagEls);
+
+        const gainPct =
+          h.cost_basis_usd != null && Number(h.cost_basis_usd) > 0 && h.unrealized_gain_usd != null
+            ? (Number(h.unrealized_gain_usd) / Number(h.cost_basis_usd)) * 100
+            : null;
+        const mobileGainStr =
+          h.unrealized_gain_usd != null
+            ? `${fmtUsd(h.unrealized_gain_usd, true)}${gainPct != null ? ` (${fmtPct(gainPct, true)})` : ""}`
+            : "";
+        const mobileMetaParts = [];
+        if (h.shares != null) mobileMetaParts.push(`${Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 })} shares`);
+        if (splitsSummary) mobileMetaParts.push(splitsSummary);
 
         tbody.append(
           el(
@@ -889,8 +926,31 @@ function _renderAccountsListBody() {
             el(
               "th",
               { scope: "row" },
-              el("div", { className: "strong", textContent: h.ticker || (h.is_cash ? "CASH" : "—") }),
-              el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: h.name }),
+              el(
+                "div",
+                { className: "holding-th-row" },
+                el(
+                  "div",
+                  { className: "holding-th-identity" },
+                  el("div", { className: "strong", textContent: h.ticker || (h.is_cash ? "CASH" : "—") }),
+                  el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: h.name }),
+                ),
+                el(
+                  "div",
+                  { className: "holding-mobile-head-val num" },
+                  el("div", { className: "strong", textContent: fmtUsd(h.effective_value_usd) }),
+                  mobileGainStr
+                    ? el("div", {
+                        className: h.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger",
+                        style: { fontSize: "0.76rem", fontWeight: 600 },
+                        textContent: mobileGainStr,
+                      })
+                    : null,
+                ),
+              ),
+              mobileMetaParts.length
+                ? el("div", { className: "holding-mobile-meta muted num", textContent: mobileMetaParts.join(" · ") })
+                : null,
               h.maturity_date
                 ? el("div", {
                     className: "muted num",
@@ -904,7 +964,7 @@ function _renderAccountsListBody() {
             ),
             el(
               "td",
-              { "data-label": "Look-Through" },
+              { className: "holding-col-sleeve", "data-label": "Look-Through" },
               el("button", {
                 type: "button",
                 className: "btn btn-sm lookthrough-btn",
@@ -913,11 +973,11 @@ function _renderAccountsListBody() {
                 onClick: () => openClassifyDialog(h),
               }),
             ),
-            el("td", { "data-label": "Treatment / DAF" }, policyControls),
-            el("td", { className: "num", "data-label": "Shares", textContent: h.shares != null ? Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),
+            el("td", { className: "holding-col-tags", "data-label": "Tags" }, statusTagsCell),
+            el("td", { className: "num holding-col-shares", "data-label": "Shares", textContent: h.shares != null ? Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),
             el(
               "td",
-              { className: "num strong", "data-label": "Value" },
+              { className: "num strong holding-col-value", "data-label": "Value" },
               el(
                 "div",
                 {},
@@ -933,16 +993,15 @@ function _renderAccountsListBody() {
             ),
             el(
               "td",
-              { className: `num ${h.unrealized_gain_usd == null ? "muted" : h.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`, "data-label": "Unrealized G/L" },
+              { className: `num holding-col-gain ${h.unrealized_gain_usd == null ? "muted" : h.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`, "data-label": "Unrealized G/L" },
               h.unrealized_gain_usd != null ? fmtUsd(h.unrealized_gain_usd, true) : "—",
             ),
-            el("td", { "data-label": "Tax Lot" }, lotToggle),
             el(
               "td",
-              { className: "actions-cell", "data-label": "Actions" },
+              { className: "actions-cell holding-col-actions", "data-label": "Actions" },
               el(
                 "div",
-                { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
+                { className: "row-inline holding-actions-bar" },
                 el(
                   "button",
                   {
@@ -962,7 +1021,13 @@ function _renderAccountsListBody() {
                 ),
                 el("button", {
                   type: "button",
-                  className: "btn btn-ghost btn-sm",
+                  className: "btn btn-sm holding-mobile-classify-btn",
+                  textContent: "Classify",
+                  onClick: () => openClassifyDialog(h),
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm holding-edit-btn",
                   textContent: "Edit",
                   onClick: () => openHoldingDialog(h, acc),
                 }),
@@ -970,7 +1035,7 @@ function _renderAccountsListBody() {
                   "button",
                   {
                     type: "button",
-                    className: "btn-icon btn-icon-danger",
+                    className: "btn-icon btn-icon-danger holding-del-btn",
                     "aria-label": `Delete ${h.ticker || h.name}`,
                     onClick: async () => {
                       const snapId = h.snapshot_id || snap?.id;
@@ -1017,7 +1082,7 @@ function _renderAccountsListBody() {
       card.append(
         el(
           "div",
-          { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": `${acc.name} holdings` },
+          { className: "table-wrapper stackable compact-table holdings-account-table", tabIndex: 0, role: "region", "aria-label": `${acc.name} holdings` },
           el(
             "table",
             {},
@@ -1028,12 +1093,11 @@ function _renderAccountsListBody() {
                 "tr",
                 {},
                 el("th", { textContent: "Holding" }),
-                el("th", { textContent: "Look-Through" }),
-                el("th", { textContent: "Policy" }),
+                el("th", { textContent: "Sleeve" }),
+                el("th", { textContent: "Tags" }),
                 el("th", { className: "num", textContent: "Shares" }),
                 el("th", { className: "num", textContent: "Value" }),
-                el("th", { className: "num", textContent: "Gain / Loss" }),
-                el("th", { textContent: "Tax Lot" }),
+                el("th", { className: "num", textContent: "G/L" }),
                 el("th", { textContent: "" }),
               ),
             ),

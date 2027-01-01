@@ -34,45 +34,54 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
   const titleBtn = document.createElement("button");
   titleBtn.type = "button";
   titleBtn.className = "shelf-item-title-btn";
-  titleBtn.textContent = ev.title;
-  titleBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
-  head.append(titleBtn);
+  const titleMain = document.createElement("span");
+  titleMain.className = "shelf-item-title-main";
+  const titleText = document.createElement("span");
+  titleText.className = "shelf-item-title-text";
+  titleText.textContent = ev.title;
+  titleMain.append(titleText);
 
   if (deadline && deadline.isWant) {
     const dlPill = document.createElement("span");
     dlPill.className = deadline.urgent ? "badge pill-danger" : "badge pill-warn";
     dlPill.textContent = deadline.label;
-    head.append(dlPill);
+    titleMain.append(dlPill);
   }
   if (ev.closing_soon) {
     const pill = document.createElement("span");
     pill.className = "badge pill-danger";
     pill.textContent = ev.days_until_end === 0 ? "Ends today" : `Closes in ${ev.days_until_end}d`;
-    head.append(pill);
+    titleMain.append(pill);
   } else if (ev.is_ongoing) {
     const b = document.createElement("span");
     b.className = "badge pill-accent";
     b.textContent = "Ongoing";
-    head.append(b);
+    titleMain.append(b);
   }
   if (ev.rating) {
     const rPill = document.createElement("span");
     rPill.className = ev.rating === "Great" ? "badge pill-ok" : ev.rating === "Bad" ? "badge pill-danger" : "badge";
     rPill.textContent = ev.rating;
-    head.append(rPill);
+    titleMain.append(rPill);
   } else if (ev.status === "ticketed") {
     const gPill = document.createElement("span");
     gPill.className = "badge pill-ok";
     gPill.textContent = "Going";
-    head.append(gPill);
+    titleMain.append(gPill);
   }
   const shortCost = formatShortCost(ev.cost_note);
   if (shortCost) {
     const cPill = document.createElement("span");
     cPill.className = "badge badge-quiet";
     cPill.textContent = shortCost;
-    head.append(cPill);
+    titleMain.append(cPill);
   }
+
+  const chevron = tbIcon("chevron-right", "sm");
+  chevron.classList.add("shelf-item-chevron");
+  titleBtn.append(titleMain, chevron);
+  titleBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
+  head.append(titleBtn);
 
   const body = document.createElement("div");
   body.className = "shelf-item-body";
@@ -92,12 +101,15 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
     sep.textContent = "·";
     const linkBtn = document.createElement("button");
     linkBtn.type = "button";
-    linkBtn.className = "inline-icon-link inline-link-btn";
+    linkBtn.className = "inline-icon-link inline-link-btn shelf-via-desktop";
     const sp = document.createElement("span");
     sp.textContent = ev.linked_place.name;
     linkBtn.append(tbIcon("pin", "sm"), sp);
     linkBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(ev.linked_place.id));
-    line.append(sep, linkBtn);
+    const mobileVenue = document.createElement("span");
+    mobileVenue.className = "shelf-meta-via-mobile";
+    mobileVenue.textContent = ev.linked_place.name;
+    line.append(sep, linkBtn, mobileVenue);
     const tailParts = [locShort, distText].filter(Boolean);
     if (tailParts.length) {
       const rest = document.createElement("span");
@@ -112,6 +124,12 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
       line.append(rest);
     }
   }
+  if (ev.recommended_by) {
+    const mobileVia = document.createElement("span");
+    mobileVia.className = "shelf-meta-via-mobile";
+    mobileVia.textContent = `· Via ${ev.recommended_by}`;
+    line.append(mobileVia);
+  }
   body.append(line);
 
   const evBlurb = ev.description || ev.notes;
@@ -123,7 +141,7 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
   }
   if (ev.recommended_by) {
     const rec = document.createElement("div");
-    rec.className = "muted tiny";
+    rec.className = "muted tiny shelf-via-desktop";
     const viaPrefix = document.createTextNode("Via ");
     const viaBtn = document.createElement("button");
     viaBtn.type = "button";
@@ -155,7 +173,7 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
   if (ev.status === "want") {
     const gBtn = document.createElement("button");
     gBtn.type = "button";
-    gBtn.className = "btn btn-secondary btn-sm";
+    gBtn.className = "btn btn-secondary btn-sm shelf-primary-btn";
     const gSp = document.createElement("span");
     gSp.textContent = "Going";
     gBtn.append(gSp);
@@ -170,7 +188,7 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
   } else if (ev.status === "ticketed") {
     const aBtn = document.createElement("button");
     aBtn.type = "button";
-    aBtn.className = "btn btn-secondary btn-sm";
+    aBtn.className = "btn btn-secondary btn-sm shelf-primary-btn";
     const aSp = document.createElement("span");
     aSp.textContent = "Attended";
     aBtn.append(aSp);
@@ -187,7 +205,7 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
 
   const detBtn = document.createElement("button");
   detBtn.type = "button";
-  detBtn.className = "btn btn-ghost btn-sm";
+  detBtn.className = "btn btn-ghost btn-sm shelf-detail-btn";
   const dSp = document.createElement("span");
   dSp.textContent = "Details";
   detBtn.append(dSp);
@@ -197,15 +215,23 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
   const extUrl = safeExternalEventUrl(ev.ticket_url) || safeExternalEventUrl(ev.info_url);
   if (extUrl) {
     const a = document.createElement("a");
-    a.className = "btn btn-ghost btn-sm";
+    a.className = "btn btn-ghost btn-sm shelf-maps-btn";
     a.href = extUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
+    a.setAttribute("aria-label", `Open info for ${ev.title}`);
     const sp = document.createElement("span");
+    sp.className = "shelf-maps-label";
     sp.textContent = "Info";
     a.append(sp, tbIcon("external", "sm"));
     actions.append(a);
   }
+
+  card.addEventListener("click", (e) => {
+    const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+    if (target?.closest("button, a")) return;
+    appHooks.openEventDetailDialog(ev.id);
+  });
 
   card.append(head, actions, body);
   return card;

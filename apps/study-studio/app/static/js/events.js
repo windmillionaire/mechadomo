@@ -1,6 +1,8 @@
 import {
+  closeDialog,
   focusIfFinePointer,
   initChatComposer,
+  openDialog,
   showToast,
 } from "toolbox-ui";
 import { api, syncTimezoneCookie } from "./api.js";
@@ -10,6 +12,8 @@ import {
   loadArtifactFrameUrl,
   openPreview,
   postToArtifactFrame,
+  renderArtifactPickerDialog,
+  syncArtifactMobileHeader,
   syncUploadPreviewActions,
 } from "./artifacts.js";
 import { sendPrompt } from "./chat.js";
@@ -23,6 +27,7 @@ import {
   setDrawerOpen,
   setMobileView,
   syncEffortVisibility,
+  syncTopicTuneSummary,
   syncTutorModeControls,
   toggleAnchoredPopover,
 } from "./dom.js";
@@ -137,12 +142,60 @@ export function initEvents() {
   });
   els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
   els.renameTopicBtn.addEventListener("click", () => {
+    closePopover(els.topicActionsMenu);
     setDrawerOpen(false);
     openTopicDialog("rename");
   });
   els.deleteTopicBtn.addEventListener("click", async () => {
+    closePopover(els.topicActionsMenu);
     setDrawerOpen(false);
     await deleteTopicById(state.activeTopicId, state.activeTopic?.title);
+  });
+
+  // Mobile Topic Tune sheet (Model, Level, Effort)
+  els.topicTuneBtn?.addEventListener("click", () => {
+    syncTopicTuneSummary();
+    openDialog(els.topicTuneDialog);
+  });
+  els.topicTuneClose?.addEventListener("click", () => closeDialog(els.topicTuneDialog));
+  els.mobileModelSelect?.addEventListener("change", () => {
+    els.modelSelect.value = els.mobileModelSelect.value;
+    els.modelSelect.dispatchEvent(new Event("change"));
+  });
+  els.mobileLevelSelect?.addEventListener("change", () => {
+    els.levelSelect.value = els.mobileLevelSelect.value;
+    els.levelSelect.dispatchEvent(new Event("change"));
+  });
+  els.mobileEffortSelect?.addEventListener("change", () => {
+    els.effortSelect.value = els.mobileEffortSelect.value;
+    els.effortSelect.dispatchEvent(new Event("change"));
+  });
+
+  // Mobile Study Tool Switcher sheet & overflow menu
+  els.artifactSwitcherBtn?.addEventListener("click", () => {
+    renderArtifactPickerDialog();
+    openDialog(els.artifactPickerDialog);
+  });
+  els.artifactPickerClose?.addEventListener("click", () => closeDialog(els.artifactPickerDialog));
+  els.artifactMoreAttach?.addEventListener("click", () => {
+    closePopover(els.artifactMorePopover);
+    els.artifactAttachBtn?.click();
+  });
+  els.artifactMoreDownload?.addEventListener("click", () => {
+    closePopover(els.artifactMorePopover);
+  });
+  els.artifactMorePrint?.addEventListener("click", () => {
+    closePopover(els.artifactMorePopover);
+    els.artifactPrintBtn?.click();
+  });
+  els.artifactMoreExportPinned?.addEventListener("click", () => {
+    closePopover(els.artifactMorePopover);
+    if (!state.activeTopicId) return;
+    window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md&pinned_only=1`;
+  });
+  els.artifactMoreReload?.addEventListener("click", () => {
+    closePopover(els.artifactMorePopover);
+    els.artifactReloadBtn?.click();
   });
 
   // Topic bar controls (model, level, effort)
@@ -162,6 +215,7 @@ export function initEvents() {
   els.levelSelect.addEventListener("change", async () => {
     const level = els.levelSelect.value;
     state.defaultLevel = level;
+    syncTopicTuneSummary();
     if (!state.activeTopicId) return;
     try {
       const res = await api(`/api/topics/${state.activeTopicId}`, {
@@ -180,6 +234,7 @@ export function initEvents() {
   });
 
   els.effortSelect.addEventListener("change", async () => {
+    syncTopicTuneSummary();
     if (!state.activeTopicId) return;
     try {
       await api(`/api/topics/${state.activeTopicId}`, {
@@ -431,12 +486,14 @@ export function initEvents() {
 
   els.exportTopicBtn?.addEventListener("click", () => {
     if (!state.activeTopicId) return;
+    closePopover(els.topicActionsMenu);
     setDrawerOpen(false);
     window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md`;
   });
 
   els.printTopicBtn?.addEventListener("click", () => {
     if (!state.activeTopicId) return;
+    closePopover(els.topicActionsMenu);
     setDrawerOpen(false);
     window.print();
   });
@@ -467,6 +524,7 @@ export function initEvents() {
   for (const printOpt of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-print-test-mode]"))) {
     printOpt.addEventListener("click", async () => {
       closePopover(els.practicePrintPopover);
+      closePopover(els.artifactMorePopover);
       const mode = printOpt.dataset.printTestMode || "worksheet";
       const slug = getActivePracticeTestSlug();
       const topicId = state.activeTopicId;
@@ -607,6 +665,7 @@ export function initEvents() {
         els.artifactExpandBtn.hidden = true;
         els.artifactReloadBtn.hidden = true;
         syncUploadPreviewActions();
+        syncArtifactMobileHeader();
         setArtifactExpanded(false);
         setArtifactPaneCollapsed(true);
       }

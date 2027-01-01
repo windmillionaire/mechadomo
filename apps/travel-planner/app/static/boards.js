@@ -825,9 +825,9 @@ export function renderStageBoard(container, state, callbacks) {
         el("button", {
           type: "button",
           className: `board-tab ${activeArt && art.id === activeArt.id ? "active" : ""}`,
-          textContent: `${art.title} (v${art.version})`,
+          title: `${art.title} (v${art.version})`,
           onClick: () => callbacks.selectArtifact(art.id),
-        }),
+        }, el("span", { textContent: `${art.title} (v${art.version})` })),
       );
     }
     container.append(tabBar);
@@ -1365,7 +1365,7 @@ export function renderArtifactDetail(
       const tableId = `board-matrix-${artifact.id}`;
       const captionId = `board-matrix-caption-${artifact.id}`;
 
-      const buildOptionDetailCellContent = (opt, titleText, cmts) => {
+      const buildOptionDetailCellContent = (opt, titleText, cmts, approvers = []) => {
         const pros = opt.pros || opt.highlights || [];
         const cons = opt.cons || opt.tradeoffs || [];
         const placeAddress = opt.address || [opt.neighborhood, opt.country].filter(Boolean).join(", ");
@@ -1483,6 +1483,15 @@ export function renderArtifactDetail(
         detailGrid.append(extraCol);
 
         return el("div", { className: "matrix-detail-body" },
+          el("div", { className: "matrix-detail-votes-row" },
+            renderVoteControls({
+              approvals: approvers,
+              currentUser: user,
+              compact: false,
+              onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
+            }),
+            renderVoteSummary(approvers, { emptyText: "No votes yet" }),
+          ),
           detailGrid,
           renderCommentsBlock({
             comments: cmts,
@@ -1649,6 +1658,15 @@ export function renderArtifactDetail(
             : null,
         );
 
+        const compactVoteText = voteSum.yesCount
+          ? `${voteSum.yesCount} Yes`
+          : (voteSum.maybeCount
+              ? `${voteSum.maybeCount} Maybe`
+              : (voteSum.noCount ? `${voteSum.noCount} No` : "Vote"));
+        const compactVoteTone = voteSum.noCount
+          ? "danger"
+          : (voteSum.yesCount ? "ok" : (voteSum.maybeCount ? "warm" : ""));
+
         rowTr.append(
           el("th", { scope: "row" },
             el("div", { className: "matrix-primary-cell" },
@@ -1657,37 +1675,53 @@ export function renderArtifactDetail(
             ),
           ),
           el("td", { "data-label": cols[1].label },
-            el("div", { className: `matrix-cell-main${cells.col2Num ? " num" : ""}`, textContent: cells.col2Main }),
-            cells.col2Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col2Sub }) : null,
+            el("div", { className: "matrix-cell-value" },
+              el("div", { className: `matrix-cell-main${cells.col2Num ? " num" : ""}`, textContent: cells.col2Main }),
+              cells.col2Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col2Sub }) : null,
+            ),
           ),
           el("td", {
             "data-label": cols[2].label,
             className: cols[2].numeric ? "num" : "",
             "data-sort-value": cells.col3Val !== null && cells.col3Val !== undefined ? String(cells.col3Val) : "",
           },
-            el("div", { className: `matrix-cell-main${cols[2].numeric ? " num" : ""}`, textContent: cells.col3Main }),
-            cells.col3Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col3Sub }) : null,
+            el("div", { className: "matrix-cell-value" },
+              el("div", { className: `matrix-cell-main${cols[2].numeric ? " num" : ""}`, textContent: cells.col3Main }),
+              cells.col3Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col3Sub }) : null,
+            ),
           ),
           el("td", {
             "data-label": cols[3].label,
             className: cols[3].numeric ? "num" : "",
             "data-sort-value": cells.col4Val !== null && cells.col4Val !== undefined ? String(cells.col4Val) : "",
           },
-            el("div", { className: `matrix-cell-main matrix-price-val${cols[3].numeric ? " num" : ""}`, textContent: cells.col4Main }),
-            cells.col4Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col4Sub }) : null,
+            el("div", { className: "matrix-cell-value" },
+              el("div", { className: `matrix-cell-main matrix-price-val${cols[3].numeric ? " num" : ""}`, textContent: cells.col4Main }),
+              cells.col4Sub ? el("div", { className: "matrix-cell-sub", textContent: cells.col4Sub }) : null,
+            ),
           ),
           el("td", {
+            className: "matrix-votes-td",
             "data-label": cols[4].label,
             "data-sort-value": String(voteSum.score),
           },
             el("div", { className: "matrix-votes-cell" },
-              renderVoteControls({
-                approvals: approvers,
-                currentUser: user,
-                compact: true,
-                onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
-              }),
-              renderVoteSummary(approvers, { emptyText: "No votes" }),
+              el("div", { className: "matrix-votes-full" },
+                renderVoteControls({
+                  approvals: approvers,
+                  currentUser: user,
+                  compact: true,
+                  onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
+                }),
+                renderVoteSummary(approvers, { emptyText: "No votes" }),
+              ),
+              el("button", {
+                type: "button",
+                className: `tag-chip num matrix-votes-compact-btn ${compactVoteTone}`.trim(),
+                "aria-expanded": String(isExpanded),
+                title: "Expand row to vote and view details",
+                onClick: () => callbacks.toggleBoardExpandedOption?.(opt.id),
+              }, el("span", { textContent: compactVoteText })),
             ),
           ),
         );
@@ -1708,6 +1742,9 @@ export function renderArtifactDetail(
                 })
               : null);
 
+        const expandLabelText = cmts.length
+          ? `Tradeoffs & ${cmts.length} comment${cmts.length === 1 ? "" : "s"}`
+          : "Tradeoffs & comments";
         const expandBtn = el("button", {
           type: "button",
           className: "btn-icon matrix-expand-btn",
@@ -1715,7 +1752,10 @@ export function renderArtifactDetail(
           "aria-label": `${isExpanded ? "Hide" : "Show"} details for ${titleText}`,
           title: isExpanded ? "Hide details" : "Show tradeoffs & comments",
           onClick: () => callbacks.toggleBoardExpandedOption?.(opt.id),
-        }, tbIcon("chevron-right", "sm"));
+        },
+          el("span", { className: "matrix-expand-label", textContent: expandLabelText }),
+          tbIcon("chevron-right", "sm"),
+        );
 
         rowTr.append(
           el("td", { className: "matrix-actions-cell", "data-label": "" },
@@ -1732,7 +1772,7 @@ export function renderArtifactDetail(
         if (isExpanded) {
           detailTr = el("tr", { className: "matrix-detail-row", "data-detail-for": opt.id },
             el("td", { colSpan: String(cols.length), className: "matrix-detail-cell" },
-              buildOptionDetailCellContent(opt, titleText, cmts),
+              buildOptionDetailCellContent(opt, titleText, cmts, approvers),
             ),
           );
           tbody.append(detailTr);

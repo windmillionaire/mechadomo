@@ -104,28 +104,43 @@ export function renderOverviewReviewRibbon(ov) {
     detailParts.push(`${driftCount} ${driftCount === 1 ? "sleeve" : "sleeves"} out of band`);
   }
 
+  const mobileMetaParts = [];
+  if (driftCount > 0) mobileMetaParts.push(`${driftCount} out of band`);
+  else if (staleCount > 0) mobileMetaParts.push(`${staleCount} stale`);
+  else if (rs.next_review_due && isOnTrack) mobileMetaParts.push(`Next ${rs.next_review_due}`);
+
   ribbon.append(
     el(
       "div",
       { className: "row-inline review-ribbon-copy" },
-      el("span", { className: `pill ${statusMeta.cls}`, textContent: statusMeta.label }),
-      el("span", { className: "review-ribbon-text", textContent: detailParts.join(" · ") }),
+      el("span", { className: `pill ${statusMeta.cls} review-ribbon-pill`, textContent: statusMeta.label }),
+      el("span", { className: "review-ribbon-text review-ribbon-desktop-text", textContent: detailParts.join(" · ") }),
+      el(
+        "span",
+        { className: "review-ribbon-mobile-text" },
+        el("strong", { textContent: statusMeta.label }),
+        mobileMetaParts.length ? el("span", { className: "muted", textContent: ` · ${mobileMetaParts.join(" · ")}` }) : null,
+      ),
     ),
     el(
       "div",
       { className: "row-inline review-ribbon-actions" },
       el("button", {
         type: "button",
-        className: "btn btn-sm",
+        className: "btn btn-sm review-ribbon-print-btn",
         textContent: "Print IPS Dossier",
         onClick: () => printIpsDossier(),
       }),
-      el("button", {
-        type: "button",
-        className: `btn btn-sm ${isOnTrack ? "" : "btn-primary"}`,
-        textContent: isOnTrack ? "Review Sheet" : "Complete Review",
-        onClick: () => openReviewCheckupDialog(),
-      }),
+      el(
+        "button",
+        {
+          type: "button",
+          className: `btn btn-sm ${isOnTrack ? "" : "btn-primary"}`,
+          onClick: () => openReviewCheckupDialog(),
+        },
+        el("span", { className: "label-desktop", textContent: isOnTrack ? "Review Sheet" : "Complete Review" }),
+        el("span", { className: "label-mobile", textContent: "Review" }),
+      ),
     ),
   );
 }
@@ -236,11 +251,11 @@ export function openReviewCheckupDialog() {
           { className: "review-step-row" },
           el(
             "span",
-            {},
+            { className: "review-step-row-label" },
             el("span", { textContent: acc.name }),
             maskTxt ? el("span", { className: "muted num", textContent: maskTxt }) : null,
           ),
-          el("span", { className: "row-inline" }, dateBadge, recBadge),
+          el("span", { className: "row-inline review-step-row-end" }, dateBadge, recBadge),
         ),
       );
     }
@@ -276,13 +291,14 @@ export function openReviewCheckupDialog() {
           { className: "review-step-row" },
           el(
             "span",
-            {},
+            { className: "review-step-row-label" },
             el("span", { textContent: b.name }),
-            el("span", { className: "muted num", style: { marginLeft: "0.4rem" }, textContent: `${fmtPct(b.actual_pct)} vs ${fmtPct(b.target_pct)}` }),
+            el("span", { className: "muted num", style: { marginLeft: "0.35rem" }, textContent: `${fmtPct(b.actual_pct)} / ${fmtPct(b.target_pct)}` }),
           ),
           el("span", {
-            className: `pill num ${b.drift_pct > 0 ? "pill-warm" : "pill-info"}`,
-            textContent: `${fmtPct(b.drift_pct, true)} ${b.drift_pct > 0 ? "Overweight" : "Underweight"}`,
+            className: `pill num review-step-row-end ${b.drift_pct > 0 ? "pill-warm" : "pill-info"}`,
+            title: `${fmtPct(b.drift_pct, true)} ${b.drift_pct > 0 ? "Overweight" : "Underweight"}`,
+            textContent: fmtPct(b.drift_pct, true),
           }),
         ),
       );

@@ -42,16 +42,13 @@ function applyParkedBundle(decId, data) {
  * @param {any} dec
  */
 export function syncWorriesJarHeader(dec) {
-  const countEl = $("dec-worries-count");
-  if (!countEl) return;
-  if (!dec) {
-    setCountBadge(countEl, 0);
-    countEl.hidden = true;
-    return;
+  const openCount = dec ? (dec.parked || []).filter((p) => !p.resolved).length : 0;
+  for (const id of ["dec-worries-count", "worries-jar-dialog-count"]) {
+    const countEl = $(id);
+    if (!countEl) continue;
+    setCountBadge(countEl, openCount);
+    countEl.hidden = openCount === 0;
   }
-  const openCount = (dec.parked || []).filter((p) => !p.resolved).length;
-  setCountBadge(countEl, openCount);
-  countEl.hidden = openCount === 0;
 }
 
 /**
@@ -128,34 +125,25 @@ function buildWorrySlipCard(dec, slip) {
   const card = document.createElement("article");
   card.className = `worry-slip${slip.resolved ? " settled" : ""}`;
 
-  const textEl = document.createElement("p");
-  textEl.className = "slip-text";
-  textEl.textContent = slip.text;
-
-  const metaRow = document.createElement("div");
-  metaRow.className = "slip-meta";
-  const badge = document.createElement("span");
-  badge.className = `badge ${meta.badgeClass}`;
-  const dot = document.createElement("span");
-  dot.className = "badge-dot";
-  dot.setAttribute("aria-hidden", "true");
-  const badgeTxt = document.createElement("span");
-  badgeTxt.textContent = meta.label;
-  badge.append(dot, badgeTxt);
-  metaRow.append(badge);
-
-  const foot = document.createElement("div");
-  foot.className = "slip-foot";
-
-  const actions = document.createElement("div");
-  actions.className = "slip-foot-actions";
+  const topRow = document.createElement("div");
+  topRow.className = "slip-top";
 
   const settleBtn = document.createElement("button");
   settleBtn.type = "button";
-  settleBtn.className = "btn btn-secondary btn-sm";
-  const settleSpan = document.createElement("span");
-  settleSpan.textContent = slip.resolved ? "Reopen" : "Mark settled";
-  settleBtn.append(settleSpan);
+  settleBtn.className = "slip-check-btn";
+  settleBtn.setAttribute("aria-pressed", String(Boolean(slip.resolved)));
+  settleBtn.setAttribute(
+    "aria-label",
+    `${slip.resolved ? "Reopen" : "Mark settled"}: ${slip.text}`,
+  );
+  settleBtn.title = slip.resolved ? "Reopen" : "Mark settled";
+  const ring = document.createElement("span");
+  ring.className = "slip-check-ring";
+  ring.setAttribute("aria-hidden", "true");
+  if (slip.resolved) {
+    ring.append(tbIcon("check", "sm"));
+  }
+  settleBtn.append(ring);
   settleBtn.addEventListener("click", async () => {
     settleBtn.disabled = true;
     try {
@@ -172,12 +160,32 @@ function buildWorrySlipCard(dec, slip) {
       showToast(err.message || "Could not update slip.");
     }
   });
-  actions.append(settleBtn);
+
+  const textEl = document.createElement("p");
+  textEl.className = "slip-text";
+  textEl.textContent = slip.text;
+
+  topRow.append(settleBtn, textEl);
+
+  const foot = document.createElement("div");
+  foot.className = "slip-foot";
+
+  const badge = document.createElement("span");
+  badge.className = `badge ${meta.badgeClass}`;
+  const dot = document.createElement("span");
+  dot.className = "badge-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const badgeTxt = document.createElement("span");
+  badgeTxt.textContent = meta.label;
+  badge.append(dot, badgeTxt);
+
+  const actions = document.createElement("div");
+  actions.className = "slip-foot-actions";
 
   if (!slip.resolved) {
     const promoteBtn = document.createElement("button");
     promoteBtn.type = "button";
-    promoteBtn.className = "btn btn-secondary btn-sm";
+    promoteBtn.className = "btn btn-ghost btn-sm";
     const promSpan = document.createElement("span");
     promSpan.textContent = "Priority";
     promoteBtn.append(tbIcon("plus", "sm"), promSpan);
@@ -224,11 +232,10 @@ function buildWorrySlipCard(dec, slip) {
 
   const rmBtn = document.createElement("button");
   rmBtn.type = "button";
-  rmBtn.className = "btn btn-danger-ghost btn-sm";
+  rmBtn.className = "btn-icon btn-icon-danger slip-delete-btn";
   rmBtn.setAttribute("aria-label", `Delete parked ${meta.label.toLowerCase()}: ${slip.text}`);
-  const rmSpan = document.createElement("span");
-  rmSpan.textContent = "Delete";
-  rmBtn.append(rmSpan);
+  rmBtn.title = "Delete";
+  rmBtn.append(tbIcon("trash", "sm"));
   rmBtn.addEventListener("click", async () => {
     rmBtn.disabled = true;
     try {
@@ -245,9 +252,10 @@ function buildWorrySlipCard(dec, slip) {
       showToast(err.message || "Could not remove slip.");
     }
   });
+  actions.append(rmBtn);
 
-  foot.append(actions, rmBtn);
-  card.append(textEl, metaRow, foot);
+  foot.append(badge, actions);
+  card.append(topRow, foot);
   return card;
 }
 
@@ -277,28 +285,10 @@ export function renderWorriesJarBody(dec, { force = false } = {}) {
   const openItems = items.filter((p) => !p.resolved);
   const settledItems = items.filter((p) => p.resolved);
 
-  // Quick-drop form pinned at the top (no modal header or outer box border)
+  // Compact inline capture bar: input + Park side-by-side, type chips underneath
   const form = makeForm("jar-add-form");
-  const kindSeg = document.createElement("div");
-  kindSeg.className = "tb-segmented";
-  kindSeg.setAttribute("role", "group");
-  kindSeg.setAttribute("aria-label", "Parked thought type");
-  for (const [kKey, kMeta] of Object.entries(PARKED_KIND_META)) {
-    const kb = document.createElement("button");
-    kb.type = "button";
-    kb.dataset.jarKind = kKey;
-    kb.setAttribute("aria-pressed", String(state.worriesJarKind === kKey));
-    const sp = document.createElement("span");
-    sp.textContent = kMeta.label;
-    kb.append(sp);
-    kb.addEventListener("click", () => {
-      state.worriesJarKind = kKey;
-      kindSeg.querySelectorAll("button").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b === kb));
-      });
-    });
-    kindSeg.append(kb);
-  }
+  const inputRow = document.createElement("div");
+  inputRow.className = "jar-input-row";
 
   const inputId = `jar-input-${dec.id}`;
   const lbl = document.createElement("label");
@@ -317,7 +307,31 @@ export function renderWorriesJarBody(dec, { force = false } = {}) {
   submitLbl.textContent = "Park";
   submitBtn.append(tbIcon("plus", "sm"), submitLbl);
 
-  form.append(kindSeg, lbl, textIn, submitBtn);
+  inputRow.append(lbl, textIn, submitBtn);
+
+  const kindChips = document.createElement("div");
+  kindChips.className = "jar-kind-chips";
+  kindChips.setAttribute("role", "group");
+  kindChips.setAttribute("aria-label", "Parked thought type");
+  for (const [kKey, kMeta] of Object.entries(PARKED_KIND_META)) {
+    const kb = document.createElement("button");
+    kb.type = "button";
+    kb.className = "tb-chip";
+    kb.dataset.jarKind = kKey;
+    kb.setAttribute("aria-pressed", String(state.worriesJarKind === kKey));
+    const sp = document.createElement("span");
+    sp.textContent = kMeta.label;
+    kb.append(sp);
+    kb.addEventListener("click", () => {
+      state.worriesJarKind = kKey;
+      kindChips.querySelectorAll("button").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === kb));
+      });
+    });
+    kindChips.append(kb);
+  }
+
+  form.append(inputRow, kindChips);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = textIn.value.trim();
@@ -370,7 +384,8 @@ export function renderWorriesJarBody(dec, { force = false } = {}) {
   if (settledItems.length > 0) {
     const settledDet = document.createElement("details");
     settledDet.className = "tb-disclosure jar-settled-disclosure";
-    const settledSum = makeDisclosureSummary(`Settled (${settledItems.length})`);
+    const firstSettledPreview = String(settledItems[0]?.text || "").trim().slice(0, 42);
+    const settledSum = makeDisclosureSummary(`Settled (${settledItems.length})`, firstSettledPreview);
     const settledBody = document.createElement("div");
     settledBody.className = "disclosure-body";
     const settledGrid = document.createElement("div");

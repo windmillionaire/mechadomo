@@ -245,6 +245,21 @@ export function renderUpcomingFilterStrip(allOpenTasks) {
   if (sortWrap) {
     sortWrap.hidden = state.upcomingView !== "matrix";
   }
+
+  const filterStrip = $("upcoming-filter-strip");
+  if (filterStrip) {
+    filterStrip.classList.toggle("is-open", Boolean(state.upcomingFiltersOpen));
+  }
+  const filterToggle = $("upcoming-filters-toggle");
+  if (filterToggle) {
+    filterToggle.setAttribute("aria-expanded", String(Boolean(state.upcomingFiltersOpen)));
+    filterToggle.classList.toggle("is-filtered", state.upcomingFilter !== "all");
+  }
+  const filterCount = $("upcoming-filter-count");
+  if (filterCount) {
+    const inner = filterCount.querySelector("span") || filterCount;
+    inner.textContent = String(allOpenTasks.length);
+  }
 }
 
 export function renderUpcomingTriageAlert(allOpenTasks, visibleDays) {
@@ -289,6 +304,7 @@ export function renderUpcomingTriageAlert(allOpenTasks, visibleDays) {
   left.className = "triage-alert-left";
   const textWrap = document.createElement("span");
   const strong = document.createElement("strong");
+  strong.className = "triage-prefix";
   strong.textContent = "Deadline check: ";
   textWrap.append(strong, document.createTextNode(parts.join(" · ")));
   left.append(tbIcon("alert", "sm"), textWrap);
@@ -299,7 +315,7 @@ export function renderUpcomingTriageAlert(allOpenTasks, visibleDays) {
   if (state.upcomingFilter !== "due") {
     const filterBtn = document.createElement("button");
     filterBtn.type = "button";
-    filterBtn.className = "btn btn-ghost btn-sm";
+    filterBtn.className = "btn btn-ghost btn-sm triage-filter-btn";
     const fSpan = document.createElement("span");
     fSpan.textContent = "Filter due";
     filterBtn.append(fSpan);
@@ -314,9 +330,14 @@ export function renderUpcomingTriageAlert(allOpenTasks, visibleDays) {
   const pullBtn = document.createElement("button");
   pullBtn.type = "button";
   pullBtn.className = "btn btn-secondary btn-sm";
-  const pSpan = document.createElement("span");
-  pSpan.textContent = affected.length === 1 ? "Schedule on time" : `Schedule ${affected.length} on time`;
-  pullBtn.append(pSpan);
+  const pFull = document.createElement("span");
+  pFull.className = "lbl-full";
+  pFull.textContent = affected.length === 1 ? "Schedule on time" : `Schedule ${affected.length} on time`;
+  const pShort = document.createElement("span");
+  pShort.className = "lbl-short";
+  pShort.setAttribute("aria-hidden", "true");
+  pShort.textContent = "Auto-place";
+  pullBtn.append(pFull, pShort);
   pullBtn.addEventListener("click", () => {
     const moves = affected.map((task) => ({
       task,
@@ -336,7 +357,8 @@ function renderMobileCapSummary(visibleDays) {
   const wrap = $("matrix-mobile-cap-summary");
   if (!wrap) return;
   wrap.replaceChildren();
-  wrap.style.setProperty("--mobile-cap-cols", String(Math.min(visibleDays.length, 5)));
+  wrap.dataset.dayCount = String(visibleDays.length);
+  wrap.style.setProperty("--mobile-cap-cols", String(Math.min(visibleDays.length, 4)));
 
   for (const day of visibleDays) {
     const btn = document.createElement("button");
@@ -493,6 +515,23 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
 
         top.append(checkLabel, titleBtn);
 
+        if (task.notes) {
+          const isOpen = state.expandedNoteTaskId === task.id;
+          const noteBtn = document.createElement("button");
+          noteBtn.type = "button";
+          noteBtn.className = "btn-icon matrix-note-btn";
+          noteBtn.dataset.focusKey = `matrix-note:${task.id}`;
+          noteBtn.setAttribute("aria-expanded", String(isOpen));
+          noteBtn.setAttribute("aria-label", `Toggle notes for ${task.title}`);
+          noteBtn.title = "Toggle notes";
+          noteBtn.append(tbIcon("info", "sm"));
+          noteBtn.addEventListener("click", () => {
+            state.expandedNoteTaskId = state.expandedNoteTaskId === task.id ? "" : task.id;
+            appHooks.renderDaysView();
+          });
+          top.append(noteBtn);
+        }
+
         const meta = document.createElement("div");
         meta.className = "matrix-task-meta";
 
@@ -517,23 +556,6 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
           deepBadge.className = "badge";
           deepBadge.textContent = "Deep";
           meta.append(deepBadge);
-        }
-        if (task.notes) {
-          const isOpen = state.expandedNoteTaskId === task.id;
-          const noteBtn = document.createElement("button");
-          noteBtn.type = "button";
-          noteBtn.className = "badge matrix-note-btn";
-          noteBtn.dataset.focusKey = `matrix-note:${task.id}`;
-          noteBtn.setAttribute("aria-expanded", String(isOpen));
-          noteBtn.setAttribute("aria-label", `Toggle notes for ${task.title}`);
-          const noteLbl = document.createElement("span");
-          noteLbl.textContent = "Note";
-          noteBtn.append(tbIcon("info", "sm"), noteLbl);
-          noteBtn.addEventListener("click", () => {
-            state.expandedNoteTaskId = state.expandedNoteTaskId === task.id ? "" : task.id;
-            appHooks.renderDaysView();
-          });
-          meta.append(noteBtn);
         }
         if (Number(task.rollover_count || 0) >= 2) {
           const rollBadge = document.createElement("span");

@@ -37,6 +37,16 @@ export function fmtUsd(value, signed = false) {
   return formatted;
 }
 
+export function fmtUsdCompact(value) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+  const num = Number(value);
+  const abs = Math.abs(num);
+  const sign = num < 0 ? "-" : "";
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 10_000) return `${sign}$${(abs / 1_000).toFixed(1)}k`;
+  return fmtUsd(num);
+}
+
 export function fmtPct(value, signed = false, digits = 1) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
   const num = Number(value);
@@ -312,21 +322,31 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     const right = document.createElement("div");
     right.className = "alloc-bar-nums num";
     const actualSpan = document.createElement("span");
+    actualSpan.className = "alloc-actual-full";
     actualSpan.textContent = `${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`;
+    const actualShort = document.createElement("span");
+    actualShort.className = "alloc-actual-short strong";
+    actualShort.textContent = fmtPct(b.actual_pct);
     const targetSpan = document.createElement("span");
-    targetSpan.className = "muted";
+    targetSpan.className = "muted alloc-target-label";
     targetSpan.textContent = `Target ${fmtPct(b.target_pct)}`;
     const driftPill = document.createElement("span");
-    driftPill.className = `pill num ${
+    driftPill.className = `pill num alloc-drift-pill ${
       b.status === "overweight" ? "pill-warm" : b.status === "underweight" ? "pill-info" : "pill-ok"
     }`;
-    driftPill.textContent = `${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`;
-    right.append(actualSpan, targetSpan, driftPill);
+    const driftFull = document.createElement("span");
+    driftFull.className = "alloc-drift-full";
+    driftFull.textContent = `${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`;
+    const driftShort = document.createElement("span");
+    driftShort.className = "alloc-drift-short";
+    driftShort.textContent = fmtPct(b.drift_pct, true);
+    driftPill.append(driftFull, driftShort);
+    right.append(actualSpan, actualShort, targetSpan, driftPill);
 
     if (onAskAdvisor) {
       const askBtn = document.createElement("button");
       askBtn.type = "button";
-      askBtn.className = "btn btn-ai btn-sm ask-advisor-link";
+      askBtn.className = "btn btn-ai btn-sm ask-advisor-link alloc-ask-btn";
       const askLabel = document.createElement("span");
       askLabel.textContent = "Analyze";
       askBtn.append(tbIcon("robot"), askLabel);
@@ -348,6 +368,9 @@ export function renderAllocationBars(container, allocations, opts = {}) {
       `${b.name}: actual ${fmtPct(b.actual_pct)} versus target ${fmtPct(b.target_pct)}, drift ${fmtPct(b.drift_pct, true)}`,
     );
 
+    const rail = document.createElement("div");
+    rail.className = "alloc-bar-rail";
+
     const fill = document.createElement("div");
     fill.className = "alloc-bar-fill";
     const ratio = Math.min(1, Math.max(0, Number(b.actual_pct || 0) / scaleMax));
@@ -358,7 +381,8 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     marker.className = "alloc-target-marker";
     marker.style.left = `${Math.min(100, (Number(b.target_pct || 0) / scaleMax) * 100)}%`;
 
-    track.append(fill, marker);
+    rail.append(fill, marker);
+    track.append(rail);
     tooltip.bind(
       track,
       () => [
@@ -415,6 +439,10 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
     }),
   );
 
+  const slicesGroup = svgEl("g", {
+    transform: `rotate(-90 ${cx} ${cy})`,
+    class: "donut-slices-group",
+  });
   const segById = new Map();
   let offset = 0;
   for (const b of nonZero) {
@@ -430,7 +458,6 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
       "stroke-width": stroke,
       "stroke-dasharray": `${dash} ${circ - dash}`,
       "stroke-dashoffset": `${-offset}`,
-      transform: `rotate(-90 ${cx} ${cy})`,
       role: "button",
       tabindex: "0",
       "aria-label": label,
@@ -444,9 +471,10 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
     ];
     tooltip.bind(seg, lines);
     segById.set(b.id || b.name, seg);
-    svg.append(seg);
+    slicesGroup.append(seg);
     offset += dash;
   }
+  svg.append(slicesGroup);
 
   svg.append(
     svgEl(
@@ -489,7 +517,10 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
     const val = document.createElement("span");
     val.className = "legend-val num";
     val.textContent = `${fmtPct(b.actual_pct)}`;
-    li.append(sw, nm, val);
+    const usd = document.createElement("span");
+    usd.className = "legend-usd muted num";
+    usd.textContent = fmtUsdCompact(b.actual_usd);
+    li.append(sw, nm, val, usd);
 
     const linkedSeg = segById.get(b.id || b.name);
     tooltip.bind(li, () => [
@@ -532,13 +563,16 @@ export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
     const seg = document.createElement("div");
     seg.className = "stacked-seg";
     seg.style.width = `${tb.pct}%`;
-    seg.style.background = colors[tb.key] || "var(--accent)";
     seg.setAttribute("role", "button");
     seg.setAttribute("tabindex", "0");
     seg.setAttribute(
       "aria-label",
       `${tb.label}: ${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)})${onSelectTaxBucket ? " — click to filter Holdings" : ""}`,
     );
+    const fill = document.createElement("span");
+    fill.className = "stacked-seg-fill";
+    fill.style.background = colors[tb.key] || "var(--accent)";
+    seg.append(fill);
     tooltip.bind(
       seg,
       () => [
@@ -864,12 +898,14 @@ export function renderTimelineChart(container, timeline, opts = {}) {
       }),
     );
 
-    // Generous full-column hit target for touch and pointer inspection
+    // Generous full-column hit target clamped within the plot bounds so it never protrudes past viewBox
+    const hitX = Math.max(padL, c.x - hitW / 2);
+    const hitRight = Math.min(w - padR, c.x + hitW / 2);
     grp.append(
       svgEl("rect", {
-        x: c.x - hitW / 2,
+        x: hitX,
         y: padT,
-        width: hitW,
+        width: Math.max(1, hitRight - hitX),
         height: plotH,
         fill: "transparent",
       }),
@@ -1227,13 +1263,15 @@ export function renderTreasuryCurveChart(container, curve) {
       class: "timeline-point",
     });
 
-    // Vertical hit column so users can hover/tap anywhere on the tenor
+    // Vertical hit column clamped inside plot bounds so edge tenors never protrude past viewBox
     const hitW = activeTenors.length > 1 ? Math.max(20, plotW / activeTenors.length) : 32;
+    const hitX = Math.max(padL, x - hitW / 2);
+    const hitRight = Math.min(w - padR, x + hitW / 2);
     grp.append(
       svgEl("rect", {
-        x: x - hitW / 2,
+        x: hitX,
         y: padT,
-        width: hitW,
+        width: Math.max(1, hitRight - hitX),
         height: plotH,
         fill: "transparent",
       }),

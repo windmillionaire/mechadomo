@@ -18,7 +18,7 @@ DECISIONS_SAMPLE_SCENARIOS: tuple[SampleScenario, ...] = (
     SampleScenario(
         key="rich",
         label="Full workbench",
-        description="Active guided, deep, and quick decisions, revisit-due calibration, outcomes, and a pending AI proposal",
+        description="Active guided and manual decisions, revisit-due calibration, outcomes, and a pending AI proposal",
         default_role="member",
     ),
     SampleScenario(
@@ -210,11 +210,11 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         },
     )
 
-    # 2. Active Deep Decision (Step 4 — Stress Test with premortem & 10-10-10)
-    deep_dec = db.create_decision(
+    # 2. Active Manual Decision (Step 4 — Compare with stress test notes)
+    manual_dec = db.create_decision(
         uid,
         title="Replace the 2016 sedan or keep it two more years",
-        mode="deep",
+        mode="manual",
         template_key="big_purchase",
         core_question="Should we buy a certified used hybrid now or put $1,800 into maintenance and revisit in 2 years?",
         reversibility="costly",
@@ -246,9 +246,9 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
             {"name": "Everyday simplicity", "weight": 3, "is_dealbreaker": False, "description": "Low hassle"},
         ],
     )
-    d_id = deep_dec["id"]
-    d_opts = deep_dec["options"]
-    d_crits = deep_dec["criteria"]
+    d_id = manual_dec["id"]
+    d_opts = manual_dec["options"]
+    d_crits = manual_dec["criteria"]
     for oi, scores in enumerate(((5, 3, 4), (3, 5, 4), (2, 4, 3))):
         for ci, val in enumerate(scores):
             db.upsert_score(uid, d_id, option_id=d_opts[oi]["id"], criterion_id=d_crits[ci]["id"], score=val)
@@ -269,11 +269,11 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         },
     )
 
-    # 3. Active Quick Decision (Step 2 — Compare)
-    quick_dec = db.create_decision(
+    # 3. Active Manual Decision (Step 2 — Options)
+    league_dec = db.create_decision(
         uid,
         title="Keep, shrink, or drop Thursday evening league",
-        mode="quick",
+        mode="manual",
         template_key="keep_or_drop",
         core_question="Is Thursday evening league still energizing or just adding mid-week rush?",
         reversibility="two_way",
@@ -287,13 +287,13 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
             {"name": "Weeknight calm", "weight": 4, "is_dealbreaker": False},
         ],
     )
-    db.update_decision(uid, quick_dec["id"], {"current_step": 2})
+    db.update_decision(uid, league_dec["id"], {"current_step": 2})
 
     # 4. Decided — Revisit Due (populates Calibration due-for-review badge!)
     revisit_dec = db.create_decision(
         uid,
         title="Switch home fiber internet tier",
-        mode="quick",
+        mode="manual",
         core_question="Drop from 1 Gbps to 300 Mbps to save $35/month?",
         reversibility="two_way",
         options=[
@@ -354,7 +354,7 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         d = db.create_decision(
             uid,
             title=title,
-            mode="quick",
+            mode="manual",
             options=[
                 {"title": opt_title, "summary": reason},
                 {"title": "Keep status quo", "summary": "No change for now."},
@@ -386,7 +386,7 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
     arch = db.create_decision(
         uid,
         title="Host neighborhood block potluck in April",
-        mode="quick",
+        mode="manual",
         options=[{"title": "Co-host on Saturday afternoon", "summary": "Split setup with two neighbors."}],
     )
     db.update_decision(uid, arch["id"], {"status": "archived"})

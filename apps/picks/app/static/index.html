@@ -115,6 +115,17 @@
             data-form-type="other"
           ></textarea>
           <div class="advisor-composer-actions">
+            <button
+              type="button"
+              id="advisor-ideas-btn"
+              class="btn btn-ghost btn-sm advisor-ideas-btn"
+              aria-expanded="false"
+              aria-controls="advisor-prompts"
+              hidden
+            >
+              <tb-icon name="bookmark" size="sm"></tb-icon>
+              <span>Ideas</span>
+            </button>
             <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
             <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm"><span>Send</span></button>
           </div>
@@ -262,9 +273,33 @@
                   <tb-icon name="robot"></tb-icon>
                   <span>Reroll 4</span>
                 </button>
-                <button type="button" id="delete-trail-btn" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
+                <div class="trail-more-wrap">
+                  <button
+                    type="button"
+                    id="trail-more-btn"
+                    class="btn-icon trail-more-btn"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="trail-more-menu"
+                    aria-label="More trail actions"
+                    title="More trail actions"
+                  >
+                    <tb-icon name="more"></tb-icon>
+                  </button>
+                  <div id="trail-more-menu" class="trail-more-menu" data-open="false">
+                    <button type="button" id="delete-trail-btn" class="btn btn-danger-ghost btn-sm">
+                      <tb-icon name="trash" size="sm" class="trail-delete-icon"></tb-icon>
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
+
+            <header class="trail-header">
+              <h1 id="trail-title"></h1>
+              <div id="trail-meta" class="muted tiny"></div>
+            </header>
 
             <div class="trail-path-wrap">
               <div class="trail-path-row">
@@ -273,11 +308,6 @@
               </div>
               <div id="trail-branch-rail" class="branch-rail-stack no-print" hidden></div>
             </div>
-
-            <header class="trail-header">
-              <h1 id="trail-title"></h1>
-              <div id="trail-meta" class="muted tiny"></div>
-            </header>
 
             <!-- Context-Aware Pivot Steering Bar -->
             <div class="card pivot-bar no-print">
@@ -440,21 +470,32 @@
           </div>
 
           <div class="taste-grid">
-            <!-- Ratings Breakdown -->
-            <section class="card" aria-label="Ratings breakdown">
-              <h2>Rating Distribution</h2>
-              <div id="taste-ratings-bars" class="bars-list"></div>
-            </section>
+            <!-- Combined Stats: 2 side-by-side cards on desktop; 1 segmented card on mobile -->
+            <div class="taste-stats-group" data-active-stat="genres">
+              <div class="tb-segmented tb-segmented-full taste-stats-switch" role="tablist" aria-label="Taste breakdown">
+                <button type="button" role="tab" class="taste-stat-tab" data-stat-panel="genres" aria-selected="true" aria-pressed="true"><span>Genres</span></button>
+                <button type="button" role="tab" class="taste-stat-tab" data-stat-panel="ratings" aria-selected="false" aria-pressed="false"><span>Ratings</span></button>
+              </div>
 
-            <!-- Top Genres -->
-            <section class="card" aria-label="Genre mix">
-              <h2>Genre Breakdown</h2>
-              <div id="taste-genres-bars" class="bars-list"></div>
-            </section>
+              <!-- Ratings Breakdown -->
+              <section id="taste-ratings-card" class="card taste-stat-card" data-stat-card="ratings" aria-label="Ratings breakdown">
+                <h2 class="taste-stat-heading">Rating Distribution</h2>
+                <div id="taste-ratings-bars" class="bars-list"></div>
+              </section>
+
+              <!-- Top Genres -->
+              <section id="taste-genres-card" class="card taste-stat-card" data-stat-card="genres" aria-label="Genre mix">
+                <h2 class="taste-stat-heading">Genre Breakdown</h2>
+                <div id="taste-genres-bars" class="bars-list"></div>
+              </section>
+            </div>
 
             <!-- Top Creators -->
             <section class="card taste-wide-card" aria-label="Favorite creators">
-              <h2>Top Creators <span class="muted tiny">Select any creator to explore</span></h2>
+              <div class="card-heading-stack">
+                <h2>Top Creators</h2>
+                <p class="muted tiny">Tap any creator to start an exploration trail.</p>
+              </div>
               <div id="taste-creators-chips" class="tb-chip-bar creator-chips"></div>
             </section>
 
@@ -483,22 +524,28 @@
             </section>
 
             <!-- Connector Sync Card -->
-            <section id="sync-card" class="card sync-card" aria-label="External connector sync">
-              <div class="card-head-row">
-                <div>
-                  <h2 id="sync-card-title">External Sync Connector</h2>
+            <section id="sync-card" class="card sync-card" data-configured="false" aria-label="External connector sync">
+              <details id="sync-details" class="sync-details">
+                <summary class="sync-summary">
+                  <div class="sync-summary-main">
+                    <h2 id="sync-card-title">External Sync Connector</h2>
+                    <span class="sync-summary-sep" aria-hidden="true">·</span>
+                    <span id="sync-status-badge" class="badge">Not configured</span>
+                  </div>
+                  <tb-icon name="chevron-right" size="sm" class="sync-summary-chevron"></tb-icon>
+                </summary>
+                <div class="sync-details-body">
                   <p id="sync-card-sub" class="muted tiny">Syncs back when marked Read/Watched with a rating.</p>
+                  <div id="sync-meta-rows" class="sync-meta-rows muted tiny"></div>
+                  <div id="sync-pending-list" class="card-well sync-pending-list" hidden></div>
+                  <div class="sync-actions-row">
+                    <button type="button" id="sync-pull-btn" class="btn btn-primary btn-sm" hidden><span>Pull Updates</span></button>
+                    <button type="button" id="sync-full-pull-btn" class="btn btn-secondary btn-sm" hidden><span>Full Backfill</span></button>
+                    <button type="button" id="sync-flush-btn" class="btn btn-secondary btn-sm" hidden><span>Push Pending Now</span></button>
+                  </div>
+                  <p id="sync-feedback-msg" class="muted tiny" role="status" hidden></p>
                 </div>
-                <span id="sync-status-badge" class="badge">Not configured</span>
-              </div>
-              <div id="sync-meta-rows" class="sync-meta-rows muted tiny"></div>
-              <div id="sync-pending-list" class="card-well sync-pending-list" hidden></div>
-              <div class="sync-actions-row">
-                <button type="button" id="sync-pull-btn" class="btn btn-primary btn-sm" hidden><span>Pull Updates</span></button>
-                <button type="button" id="sync-full-pull-btn" class="btn btn-secondary btn-sm" hidden><span>Full Backfill</span></button>
-                <button type="button" id="sync-flush-btn" class="btn btn-secondary btn-sm" hidden><span>Push Pending Now</span></button>
-              </div>
-              <p id="sync-feedback-msg" class="muted tiny" role="status" hidden></p>
+              </details>
             </section>
           </div>
         </section>

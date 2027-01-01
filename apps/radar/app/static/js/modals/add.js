@@ -612,6 +612,9 @@ function syncAddDialogUi() {
   const isManual = source === "manual";
   const isLocation = source === "location";
 
+  const addDlg = $("add-dialog");
+  if (addDlg) addDlg.dataset.addSource = source;
+
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#add-source-toggle button")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.addSource === source));
   });

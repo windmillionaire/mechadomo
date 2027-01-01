@@ -207,9 +207,27 @@ export function buildFolgezettelTrails(allLessons) {
 }
 
 export function syncAtlasShelfToggle() {
+  const shelf = Array.isArray(state.atlas?.shelf) ? state.atlas.shelf : [];
+  const totalShelf = shelf.length;
   const savedCount = state.atlas?.stats?.shelf_saved || 0;
+  const isShelf = state.atlasView === "shelf";
+
+  if (els.atlasPanelHeading) {
+    els.atlasPanelHeading.textContent = isShelf
+      ? totalShelf > 0
+        ? `Shelf (${totalShelf})`
+        : "Shelf"
+      : "Atlas";
+  }
+  if (els.atlasSummarySub) {
+    els.atlasSummarySub.hidden = isShelf;
+  }
+  if (els.shelfAddToggleBtn) {
+    els.shelfAddToggleBtn.hidden = !isShelf;
+  }
+
   els.atlasShelfToggleBtn.replaceChildren();
-  if (state.atlasView === "shelf") {
+  if (isShelf) {
     const lbl = document.createElement("span");
     lbl.textContent = "Topics";
     els.atlasShelfToggleBtn.append(makeUiIcon("arrow-left"), lbl);
@@ -217,6 +235,37 @@ export function syncAtlasShelfToggle() {
     const lbl = document.createElement("span");
     lbl.textContent = savedCount > 0 ? `Shelf (${savedCount})` : "Shelf";
     els.atlasShelfToggleBtn.append(lbl);
+  }
+}
+
+function syncShelfStatusLabels() {
+  const shelf = Array.isArray(state.atlas?.shelf) ? state.atlas.shelf : [];
+  const allCount = shelf.length;
+  const savedCount = shelf.filter((s) => s.status === "saved").length;
+  const doneCount = shelf.filter((s) => s.status === "done").length;
+  els.shelfStatusFilters?.querySelectorAll("[data-shelf-status]").forEach((btn) => {
+    const val = /** @type {HTMLElement} */ (btn).dataset.shelfStatus || "";
+    const span = btn.querySelector("span");
+    if (!span) return;
+    if (val === "") span.textContent = allCount > 0 ? `All (${allCount})` : "All";
+    else if (val === "saved") span.textContent = savedCount > 0 ? `To Read (${savedCount})` : "To Read";
+    else if (val === "done") span.textContent = doneCount > 0 ? `Done (${doneCount})` : "Done";
+  });
+}
+
+function syncAtlasFilterDrawerUI() {
+  const activeCount = (state.atlasDomainFilter ? 1 : 0) + (state.atlasStatusFilter ? 1 : 0);
+  if (els.atlasFilterDrawer) {
+    els.atlasFilterDrawer.classList.toggle("is-open", Boolean(state.atlasFiltersOpen));
+  }
+  if (els.atlasFilterToggleBtn) {
+    els.atlasFilterToggleBtn.setAttribute("aria-expanded", String(Boolean(state.atlasFiltersOpen)));
+    els.atlasFilterToggleBtn.classList.toggle("is-filtered", activeCount > 0);
+  }
+  if (els.atlasFilterBadge) {
+    const span = els.atlasFilterBadge.querySelector("span");
+    if (span) span.textContent = String(activeCount);
+    els.atlasFilterBadge.hidden = activeCount === 0;
   }
 }
 
@@ -754,6 +803,7 @@ function syncAtlasControlsUI() {
     const val = /** @type {HTMLElement} */ (btn).dataset.atlasStatus || "";
     btn.setAttribute("aria-pressed", String(state.atlasStatusFilter === val));
   });
+  syncAtlasFilterDrawerUI();
 }
 
 function renderAtlasDomainRecBar() {
@@ -853,6 +903,7 @@ export function renderAtlasDomainFilters() {
     state.atlasDomainFilter = "";
     state.atlasDomainRecOpen = false;
     state.atlasPageLimit = 40;
+    syncAtlasFilterDrawerUI();
     renderAtlasDomainFilters();
     renderAtlasDomainRecBar();
     renderAtlasTopicsList();
@@ -872,6 +923,7 @@ export function renderAtlasDomainFilters() {
       state.atlasDomainFilter = dom.domain_key;
       state.atlasDomainRecOpen = false;
       state.atlasPageLimit = 40;
+      syncAtlasFilterDrawerUI();
       renderAtlasDomainFilters();
       renderAtlasDomainRecBar();
       renderAtlasTopicsList();
@@ -879,6 +931,7 @@ export function renderAtlasDomainFilters() {
     });
     els.atlasDomainFilters.append(btn);
   }
+  syncAtlasFilterDrawerUI();
 }
 
 export function renderAtlasTopicsList() {
@@ -1184,7 +1237,7 @@ export function renderAtlasTopicsList() {
         recBtn.setAttribute("aria-expanded", String(isRecsOpen));
         setLabelWithRobotIcon(
           recBtn,
-          isRecsOpen ? "Hide Trail Picks" : "Trail Books & Videos",
+          isRecsOpen ? "Hide Picks" : "Books & Videos",
         );
 
         const shareBtn = document.createElement("button");
@@ -1270,12 +1323,12 @@ export function renderAtlasTopicsList() {
             state.atlasOpenTrailRecs.delete(trail.rootId);
             recsHost.hidden = true;
             recBtn.setAttribute("aria-expanded", "false");
-            setLabelWithRobotIcon(recBtn, "Trail Books & Videos");
+            setLabelWithRobotIcon(recBtn, "Books & Videos");
           } else {
             state.atlasOpenTrailRecs.add(trail.rootId);
             recsHost.hidden = false;
             recBtn.setAttribute("aria-expanded", "true");
-            setLabelWithRobotIcon(recBtn, "Hide Trail Picks");
+            setLabelWithRobotIcon(recBtn, "Hide Picks");
             loadTrailRecs({ forceRefresh: false });
           }
         });
@@ -1339,6 +1392,7 @@ function syncShelfStats() {
   state.atlas.stats.shelf_saved = shelf.filter((s) => s.status === "saved").length;
   state.atlas.stats.shelf_done = shelf.filter((s) => s.status === "done").length;
   syncAtlasShelfToggle();
+  syncShelfStatusLabels();
 }
 
 function populateShelfDomainSelect() {
@@ -1398,6 +1452,7 @@ function setShelfAddOpen(open) {
 }
 
 export function renderShelfList() {
+  syncShelfStatusLabels();
   preserveViewportState(
     els.workspaceMain,
     () => {
@@ -1437,21 +1492,25 @@ export function renderShelfList() {
       }
 
       for (const item of items) {
+        const isDone = item.status === "done";
         const row = document.createElement("article");
-        row.className = `shelf-row${item.status === "done" ? " is-done" : ""}`;
+        row.className = `shelf-row${isDone ? " is-done" : ""}`;
         row.dataset.shelfId = item.id;
 
         const main = document.createElement("div");
         main.className = "shelf-row-main";
 
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.className = "shelf-row-check";
-        cb.checked = item.status === "done";
+        const cb = document.createElement("button");
+        cb.type = "button";
+        cb.className = "shelf-check-btn";
+        cb.setAttribute("role", "checkbox");
+        cb.setAttribute("aria-checked", String(isDone));
         cb.dataset.focusKey = `shelf-cb:${item.id}`;
-        cb.setAttribute("aria-label", `Mark ${item.title} done`);
-        cb.addEventListener("change", async () => {
-          const nextStatus = cb.checked ? "done" : "saved";
+        cb.setAttribute("aria-label", `Mark ${item.title} ${isDone ? "to read" : "done"}`);
+        cb.append(makeUiIcon("check"));
+        cb.addEventListener("click", async () => {
+          const nextStatus = item.status === "done" ? "saved" : "done";
+          cb.disabled = true;
           try {
             const res = await apiJson(`/api/shelf/${encodeURIComponent(item.id)}`, {
               method: "PATCH",
@@ -1461,7 +1520,7 @@ export function renderShelfList() {
             syncShelfStats();
             renderShelfList();
           } catch (err) {
-            cb.checked = !cb.checked;
+            cb.disabled = false;
             showToast(err.message);
           }
         });
@@ -1487,12 +1546,31 @@ export function renderShelfList() {
 
         const metaParts = formatShelfMetaParts(item);
 
-        const titleRow = document.createElement("div");
-        titleRow.className = "shelf-title-row";
+        const metaTop = document.createElement("div");
+        metaTop.className = "shelf-meta-row muted tiny";
         const kindBadge = document.createElement("span");
         kindBadge.className = item.kind === "book" ? "badge" : "pill pill-accent";
         kindBadge.textContent = item.kind === "book" ? "Book" : "Video";
-        titleRow.append(kindBadge);
+        metaTop.append(kindBadge);
+
+        const metaBits = [item.creator, metaParts.year, metaParts.duration, item.domain_name].filter(
+          Boolean,
+        );
+        if (!item.lesson_id && item.lesson_title) {
+          metaBits.push(item.lesson_title);
+        }
+        if (metaBits.length > 0) {
+          const metaText = document.createElement("span");
+          metaText.textContent = metaBits.join(" · ");
+          metaTop.append(metaText);
+        }
+        if (metaParts.angle) {
+          const angleBadge = document.createElement("span");
+          angleBadge.className = "badge";
+          angleBadge.textContent = metaParts.angle;
+          metaTop.append(angleBadge);
+        }
+        textCol.append(metaTop);
 
         const href = safeExternalUrl(item.url);
         const titleEl = href ? document.createElement("a") : document.createElement("strong");
@@ -1503,44 +1581,23 @@ export function renderShelfList() {
           titleEl.target = "_blank";
           titleEl.rel = "noopener noreferrer";
         }
-        titleRow.append(titleEl);
+        textCol.append(titleEl);
 
-        if (metaParts.angle) {
-          const angleBadge = document.createElement("span");
-          angleBadge.className = "badge";
-          angleBadge.textContent = metaParts.angle;
-          titleRow.append(angleBadge);
-        }
-        textCol.append(titleRow);
-
-        const metaBits = [item.creator, metaParts.year, metaParts.duration, item.domain_name].filter(
-          Boolean,
-        );
-        if (!item.lesson_id && item.lesson_title) {
-          metaBits.push(item.lesson_title);
-        }
-        if (metaBits.length > 0 || item.lesson_id) {
-          const sub = document.createElement("div");
-          sub.className = "shelf-meta-row muted tiny";
-          if (metaBits.length > 0) {
-            const metaText = document.createElement("span");
-            metaText.textContent = metaBits.join(" · ");
-            sub.append(metaText);
-          }
-          if (item.lesson_id) {
-            const lessonBtn = document.createElement("button");
-            lessonBtn.type = "button";
-            lessonBtn.className = "shelf-source-link";
-            lessonBtn.dataset.focusKey = `shelf-lsn:${item.id}`;
-            const lsnLabel = item.lesson_title || "Source lesson";
-            lessonBtn.setAttribute("aria-label", `From ${lsnLabel}`);
-            const lsnSpan = document.createElement("span");
-            lsnSpan.textContent = `From ${lsnLabel}`;
-            lessonBtn.append(lsnSpan, makeUiIcon("arrow-right", "shelf-source-arrow"));
-            lessonBtn.addEventListener("click", () => appHooks.openLesson(item.lesson_id));
-            sub.append(lessonBtn);
-          }
-          textCol.append(sub);
+        if (item.lesson_id) {
+          const srcWrap = document.createElement("div");
+          srcWrap.className = "shelf-source-wrap";
+          const lessonBtn = document.createElement("button");
+          lessonBtn.type = "button";
+          lessonBtn.className = "shelf-source-link";
+          lessonBtn.dataset.focusKey = `shelf-lsn:${item.id}`;
+          const lsnLabel = item.lesson_title || "Source lesson";
+          lessonBtn.setAttribute("aria-label", `From ${lsnLabel}`);
+          const lsnSpan = document.createElement("span");
+          lsnSpan.textContent = `From ${lsnLabel}`;
+          lessonBtn.append(lsnSpan, makeUiIcon("arrow-right", "shelf-source-arrow"));
+          lessonBtn.addEventListener("click", () => appHooks.openLesson(item.lesson_id));
+          srcWrap.append(lessonBtn);
+          textCol.append(srcWrap);
         }
 
         if (item.why) {
@@ -1634,19 +1691,7 @@ export function renderShelfList() {
           const noteText = document.createElement("p");
           noteText.className = "shelf-note-text";
           noteText.textContent = item.note;
-          const editNoteBtn = document.createElement("button");
-          editNoteBtn.type = "button";
-          editNoteBtn.className = "btn btn-ghost btn-sm shelf-note-edit-btn";
-          editNoteBtn.dataset.focusKey = `shelf-note:${item.id}`;
-          editNoteBtn.setAttribute("aria-label", `Edit note for ${item.title}`);
-          const editSpan = document.createElement("span");
-          editSpan.textContent = "Edit note";
-          editNoteBtn.append(makeUiIcon("edit"), editSpan);
-          editNoteBtn.addEventListener("click", () => {
-            state.shelfEditingNoteId = item.id;
-            renderShelfList();
-          });
-          noteBlock.append(noteText, editNoteBtn);
+          noteBlock.append(noteText);
           textCol.append(noteBlock);
         }
 
@@ -1659,20 +1704,23 @@ export function renderShelfList() {
         const actions = document.createElement("div");
         actions.className = "shelf-row-actions";
 
-        if (!item.note && !isEditingNote) {
-          const addNoteBtn = document.createElement("button");
-          addNoteBtn.type = "button";
-          addNoteBtn.className = "btn btn-ghost btn-sm";
-          addNoteBtn.dataset.focusKey = `shelf-note:${item.id}`;
-          addNoteBtn.setAttribute("aria-label", `Add note for ${item.title}`);
+        if (!isEditingNote) {
+          const noteBtn = document.createElement("button");
+          noteBtn.type = "button";
+          noteBtn.className = "btn btn-ghost btn-sm";
+          noteBtn.dataset.focusKey = `shelf-note:${item.id}`;
+          noteBtn.setAttribute(
+            "aria-label",
+            `${item.note ? "Edit" : "Add"} note for ${item.title}`,
+          );
           const noteSpan = document.createElement("span");
-          noteSpan.textContent = "Add note";
-          addNoteBtn.append(makeUiIcon("edit"), noteSpan);
-          addNoteBtn.addEventListener("click", () => {
+          noteSpan.textContent = item.note ? "Edit note" : "Add note";
+          noteBtn.append(makeUiIcon("edit"), noteSpan);
+          noteBtn.addEventListener("click", () => {
             state.shelfEditingNoteId = item.id;
             renderShelfList();
           });
-          actions.append(addNoteBtn);
+          actions.append(noteBtn);
         }
 
         const delBtn = document.createElement("button");
@@ -1719,6 +1767,12 @@ export function wireAtlasEvents() {
   els.atlasShelfToggleBtn.addEventListener("click", () => {
     setAtlasSubView(state.atlasView === "shelf" ? "trails" : "shelf");
   });
+  if (els.atlasFilterToggleBtn) {
+    els.atlasFilterToggleBtn.addEventListener("click", () => {
+      state.atlasFiltersOpen = !state.atlasFiltersOpen;
+      syncAtlasFilterDrawerUI();
+    });
+  }
   els.atlasSearchInput.addEventListener("input", () => {
     state.atlasPageLimit = 40;
     renderAtlasTopicsList();
@@ -1764,7 +1818,7 @@ export function wireAtlasEvents() {
   els.shelfStatusFilters.querySelectorAll("[data-shelf-status]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.shelfStatusFilter = btn.dataset.shelfStatus || "";
-      els.shelfStatusFilters.querySelectorAll(".tb-chip").forEach((b) => {
+      els.shelfStatusFilters.querySelectorAll("[data-shelf-status]").forEach((b) => {
         b.setAttribute("aria-pressed", String(b === btn));
       });
       renderShelfList();
@@ -1862,7 +1916,7 @@ export function wireAtlasEvents() {
           }
           if (state.shelfStatusFilter === "done" && created.status !== "done") {
             state.shelfStatusFilter = "";
-            els.shelfStatusFilters.querySelectorAll(".tb-chip").forEach((b) => {
+            els.shelfStatusFilters.querySelectorAll("[data-shelf-status]").forEach((b) => {
               b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.shelfStatus || "") === ""));
             });
           }

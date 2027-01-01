@@ -19,7 +19,7 @@ import {
   setCountBadge,
   setLabelWithIcon,
 } from "../dom.js";
-import { openOutcomeDialog, openPairwiseDialog } from "../modals/dialogs.js";
+import { openOutcomeDialog } from "../modals/dialogs.js";
 import {
   GUIDED_STEPS,
   guideKey,
@@ -50,7 +50,6 @@ import {
 } from "./guided_steps.js";
 import { renderCalibrationTab, renderDecisionsList } from "./list_calibration.js";
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
-import { renderQuickCompareStep } from "./quick_compare.js";
 import { renderDeepScoreStep } from "./scoring.js";
 import { closeWorriesJarDialog, renderWorriesJarBody } from "./worries_jar.js";
 
@@ -226,16 +225,6 @@ export function updateTabBadges() {
 
 // ── Step Navigation & AI Trigger Prediction ──────────────────────────────────
 
-export function needsPairwiseCheck(dec) {
-  return Boolean(
-    dec &&
-      dec.mode === "deep" &&
-      dec.status === "active" &&
-      (dec.criteria || []).length >= 2 &&
-      !dec.pairwise_completed_at,
-  );
-}
-
 export function willNextStepTriggerAi(dec, curStep) {
   if (!dec || dec.mode !== "guided" || dec.status !== "active") return false;
   const nextStep = Number(curStep) + 1;
@@ -308,14 +297,7 @@ export function getNextStepGate(dec, curStep) {
     return { ready: true, busy: false, reason: "" };
   }
 
-  if (dec.mode === "quick") {
-    if (curStep === 2 && activeOpts.length < 2) {
-      return { ready: false, busy: false, reason: "Add at least 2 options to continue." };
-    }
-    return { ready: true, busy: false, reason: "" };
-  }
-
-  // Deep mode
+  // Manual mode (5 steps)
   if (curStep === 2 && activeOpts.length < 2) {
     return { ready: false, busy: false, reason: "Add at least 2 options to continue." };
   }
@@ -362,10 +344,7 @@ export function syncStepFooter() {
 
   if (curStep < steps.length) {
     const nextTriggersAi = willNextStepTriggerAi(dec, curStep);
-    const nextLabel =
-      dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
-        ? "Rank Priorities (2 at a Time)"
-        : `Next: ${steps[curStep].title}`;
+    const nextLabel = `Next: ${steps[curStep].title}`;
     if (nextTriggersAi) {
       const lbl = document.createElement("span");
       lbl.textContent = nextLabel;
@@ -417,7 +396,7 @@ export async function advanceToNextStep() {
 
 export async function goToStep(
   stepNum,
-  { skipHash = false, bypassPairwiseGuard = false, triggerAi = false } = {},
+  { skipHash = false, triggerAi = false } = {},
 ) {
   const dec = state.currentDecision;
   if (!dec) return;
@@ -469,12 +448,6 @@ export async function goToStep(
         showToast("Pick a side for each comparison (or “About equal”) — that sets your priority order.");
         return;
       }
-    }
-
-    // Force Pairwise Priority Check before advancing past Step 3 in Deep mode
-    if (!bypassPairwiseGuard && target >= 4 && needsPairwiseCheck(dec)) {
-      openPairwiseDialog(dec, { advanceToStep: target });
-      return;
     }
 
     // Persist step change for active decisions so subsequent AI calls read the latest state with zero race
@@ -567,7 +540,7 @@ export function renderWorkbench() {
         const revMeta = REVERSIBILITY_META[dec.reversibility] || REVERSIBILITY_META.two_way;
         const modeBadge = $("dec-mode-badge");
         modeBadge.textContent = modeLabel(dec.mode);
-        modeBadge.className = `badge ${dec.mode === "quick" ? "" : "badge-accent"}`;
+        modeBadge.className = `badge ${dec.mode === "guided" ? "badge-accent" : ""}`;
 
         const revBadge = $("dec-rev-badge");
         revBadge.textContent = revMeta.label;
@@ -586,11 +559,40 @@ export function renderWorkbench() {
         }
 
         $("dec-title-heading").textContent = dec.title;
+        const pinnedText = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
         const pinnedEl = $("dec-pinned-question");
-        pinnedEl.textContent = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
-        pinnedEl.hidden = !pinnedEl.textContent;
+        pinnedEl.textContent = pinnedText;
+        pinnedEl.hidden = !pinnedText;
 
-        $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
+        const mobileMetaEl = $("dec-mobile-meta");
+        if (mobileMetaEl) {
+          const metaBits = [
+            modeLabel(dec.mode),
+            revMeta.label,
+            dec.deadline
+              ? `Due ${dec.deadline}`
+              : dec.status === "decided"
+                ? "Decided"
+                : dec.status === "archived"
+                  ? "Archived"
+                  : "",
+          ].filter(Boolean);
+          mobileMetaEl.textContent = metaBits.join(" · ");
+          mobileMetaEl.hidden = metaBits.length === 0;
+        }
+
+        const briefBtn = $("dec-brief-btn");
+        const briefText = $("dec-brief-popover-text");
+        const briefPop = $("dec-brief-popover");
+        if (briefBtn) briefBtn.hidden = !pinnedText;
+        if (briefText) briefText.textContent = pinnedText;
+        if (!pinnedText && briefPop?.matches?.(":popover-open")) {
+          try {
+            briefPop.hidePopover();
+          } catch {
+            // ignore
+          }
+        }
 
         // Sticky Top Step Bar (only rebuild DOM when decision/mode/step/reached changes so the bar never blinks)
         const rail = $("step-rail");
@@ -657,15 +659,11 @@ export function renderWorkbench() {
           else renderGuidedDecideStep(surface, dec, state.currentAnalysis);
         } else if (curStep === 1) {
           renderStepFrame(surface, dec);
-        } else if (dec.mode === "quick" && curStep === 2) {
-          renderQuickCompareStep(surface, dec, state.currentAnalysis);
-        } else if (dec.mode === "quick" && curStep === 3) {
-          renderCommitStep(surface, dec, state.currentAnalysis);
-        } else if (dec.mode === "deep" && curStep === 2) {
+        } else if (curStep === 2) {
           renderDeepOptionsStep(surface, dec);
-        } else if (dec.mode === "deep" && curStep === 3) {
+        } else if (curStep === 3) {
           renderDeepCriteriaStep(surface, dec);
-        } else if (dec.mode === "deep" && curStep === 4) {
+        } else if (curStep === 4) {
           renderDeepScoreStep(surface, dec, state.currentAnalysis);
         } else {
           renderCommitStep(surface, dec, state.currentAnalysis);

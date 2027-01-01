@@ -155,30 +155,66 @@ function renderScedBackLayer(svg, sced, { padL, padR, padT, innerH, width, xFor,
   }
 }
 
+function chartDimensions(container, { desktopW = 780, desktopH = 210, compactH = 172, desktopPadL = 56, compactPadL = 36, padT = 22, padB = 36 } = {}) {
+  const measuredW = container?.clientWidth || window.innerWidth || desktopW;
+  const isCompact = measuredW < 460;
+  const width = isCompact ? Math.max(300, Math.min(360, Math.round(measuredW))) : desktopW;
+  const height = isCompact ? compactH : desktopH;
+  const padL = isCompact ? compactPadL : desktopPadL;
+  const padR = isCompact ? 12 : 24;
+  return {
+    isCompact,
+    width,
+    height,
+    padL,
+    padR,
+    padT: isCompact ? Math.max(18, padT - 4) : padT,
+    padB: isCompact ? Math.max(26, padB - 6) : padB,
+    innerW: width - padL - padR,
+    innerH: height - (isCompact ? Math.max(18, padT - 4) : padT) - (isCompact ? Math.max(26, padB - 6) : padB),
+  };
+}
+
 function renderScedFrontLayer(
   svg,
   sced,
   dates,
-  { padL, padR, padT, padB, width, height, xFor, yFor, yMin, yMax, unit = "", isScale = false },
+  { padL, padR, padT, padB, width, height, xFor, yFor, yMin, yMax, unit = "", isScale = false, isCompact = false },
 ) {
   if (!sced || !sced.hasSplit) return;
   const splitX = (xFor(sced.splitIdx - 1) + xFor(sced.splitIdx)) / 2;
   svg.append(
     el("line", {
       x1: splitX.toFixed(1),
-      y1: padT - 12,
+      y1: padT - 10,
       x2: splitX.toFixed(1),
       y2: height - padB,
       class: "sced-phase-divider",
     }),
   );
 
-  // Full labels (desktop/tablet) + abbreviated A/B labels (<480px mobile collision guard)
-  svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-full" }, "Phase A · Baseline"));
-  svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-short" }, "A · Base"));
-  const bLabelX = Math.min(width - padR - 86, splitX + 8);
-  svg.append(el("text", { x: bLabelX.toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-full" }, "Phase B · Trial"));
-  svg.append(el("text", { x: Math.min(width - padR - 46, splitX + 8).toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-short" }, "B · Trial"));
+  // Full labels (desktop/tablet) + compact labels on mobile viewBox
+  const lblY = padT - 8;
+  if (isCompact) {
+    svg.append(el("text", { x: padL + 2, y: lblY, class: "sced-phase-tag" }, "Phase A"));
+    svg.append(
+      el(
+        "text",
+        {
+          x: Math.min(width - padR - 58, splitX + 6).toFixed(1),
+          y: lblY,
+          class: "sced-phase-tag sced-phase-b",
+        },
+        "Phase B · Trial",
+      ),
+    );
+  } else {
+    svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-full" }, "Phase A · Baseline"));
+    svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-short" }, "A · Base"));
+    const bLabelX = Math.min(width - padR - 86, splitX + 8);
+    svg.append(el("text", { x: bLabelX.toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-full" }, "Phase B · Trial"));
+    svg.append(el("text", { x: Math.min(width - padR - 46, splitX + 8).toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-short" }, "B · Trial"));
+  }
 
   if (sced.aLvl != null) {
     const yA = yFor(sced.aLvl);
@@ -305,18 +341,19 @@ export function renderScaleTrendChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 780;
-  const height = sced?.hasSplit ? 236 : hasOverlay ? 210 : 194;
-  const padL = 52;
-  const padR = 24;
-  const padT = sced?.hasSplit ? 28 : 22;
-  const padB = hasOverlay ? 40 : 32;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
+  const { isCompact, width, height, padL, padR, padT, padB, innerW, innerH } = chartDimensions(container, {
+    desktopW: 780,
+    desktopH: sced?.hasSplit ? 236 : hasOverlay ? 210 : 194,
+    compactH: sced?.hasSplit ? 184 : 168,
+    desktopPadL: 52,
+    compactPadL: 34,
+    padT: sced?.hasSplit ? 28 : 22,
+    padB: hasOverlay ? 40 : 32,
+  });
 
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`,
-    class: "trend-svg",
+    class: isCompact ? "trend-svg is-compact" : "trend-svg",
     role: "img",
     "aria-label": `${dates.length}-day ${list.map((m) => m.label).join(", ")} chart`,
   });
@@ -391,15 +428,16 @@ export function renderScaleTrendChart(
   svg.append(guideLine);
 
   // X-axis ticks
-  const step = Math.max(1, Math.ceil(dates.length / 6));
+  const step = Math.max(1, Math.ceil(dates.length / (isCompact ? 3 : 6)));
   dates.forEach((d, idx) => {
     const isEdge = idx === 0 || idx === dates.length - 1;
     const isTick = idx % step === 0 && dates.length - 1 - idx >= Math.ceil(step / 2);
     if (isEdge || isTick) {
+      const anchor = isCompact && idx === 0 ? "start" : isCompact && idx === dates.length - 1 ? "end" : "middle";
       svg.append(
         el(
           "text",
-          { x: xFor(idx), y: height - 8, "text-anchor": "middle", class: "chart-axis-label" },
+          { x: xFor(idx), y: height - 6, "text-anchor": anchor, class: "chart-axis-label" },
           shortDate(d),
         ),
       );
@@ -420,6 +458,7 @@ export function renderScaleTrendChart(
       yMax: 3,
       unit: "",
       isScale: true,
+      isCompact,
     });
   }
 
@@ -589,61 +628,91 @@ export function renderScaleTrendChart(
     clampTooltipPixels(stage, tooltip, x, width);
   };
 
-  const hitW = Math.max(26, Math.min(36, colW));
-  const hitLayer = el("g", { class: "chart-hit-layer" });
+  const validDateIndices = [];
   dates.forEach((d, idx) => {
     const anyVal = list.some((ms) => ms.points?.[idx]?.value != null);
-    if (!anyVal && !(hasOverlay && expDoneSet.has(d))) return;
-    const actionDate = shiftIso(d, -lagDays);
-    const x = xFor(idx);
-    const hit = el("rect", {
-      x: Math.max(padL - 4, x - hitW / 2).toFixed(1),
-      y: padT - 4,
-      width: hitW.toFixed(1),
-      height: innerH + 10,
-      class: "chart-hit-col",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `${prettyDate(d)} details`,
-    });
-    let lastPointerType = "";
-    hit.addEventListener("pointerdown", (ev) => {
-      lastPointerType = ev.pointerType || "";
-    });
-    hit.addEventListener("pointerenter", (ev) => {
-      if (ev.pointerType === "mouse") showTooltipFor(idx, { pin: false });
-    });
-    hit.addEventListener("focus", () => {
-      if (lastPointerType === "touch") return;
-      showTooltipFor(idx, { pin: false });
-    });
-    hit.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const isTouch =
-        ev.pointerType === "touch" ||
-        ev.pointerType === "pen" ||
-        window.matchMedia("(pointer: coarse)").matches;
-      if (isTouch && pinnedIdx !== idx) {
-        showTooltipFor(idx, { pin: true });
-        return;
-      }
-      if (typeof onSelectDate === "function") onSelectDate(actionDate);
-    });
-    hit.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        if (typeof onSelectDate === "function") onSelectDate(actionDate);
-      } else if (ev.key === "Escape") {
-        hideTooltip();
-      }
-    });
-    hitLayer.append(hit);
+    if (anyVal || (hasOverlay && expDoneSet.has(d))) validDateIndices.push(idx);
   });
 
-  svg.append(hitLayer);
-  svg.addEventListener("click", () => {
-    if (pinnedIdx !== -1) hideTooltip();
-  });
+  if (isCompact) {
+    // Compact mobile: tap anywhere on the chart to inspect nearest day (avoids 28 tiny 11px button columns)
+    svg.style.cursor = "pointer";
+    svg.addEventListener("click", (ev) => {
+      if (!validDateIndices.length) return;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const svgX = ((ev.clientX - rect.left) / rect.width) * width;
+      let nearest = validDateIndices[0];
+      let bestDist = Infinity;
+      for (const idx of validDateIndices) {
+        const dist = Math.abs(xFor(idx) - svgX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = idx;
+        }
+      }
+      if (pinnedIdx === nearest && typeof onSelectDate === "function") {
+        onSelectDate(shiftIso(dates[nearest], -lagDays));
+        return;
+      }
+      showTooltipFor(nearest, { pin: true });
+    });
+  } else {
+    const hitW = Math.max(26, Math.min(36, colW));
+    const hitLayer = el("g", { class: "chart-hit-layer" });
+    for (const idx of validDateIndices) {
+      const d = dates[idx];
+      const actionDate = shiftIso(d, -lagDays);
+      const x = xFor(idx);
+      const hit = el("rect", {
+        x: Math.max(padL - 4, x - hitW / 2).toFixed(1),
+        y: padT - 4,
+        width: hitW.toFixed(1),
+        height: innerH + 10,
+        class: "chart-hit-col",
+        tabindex: "0",
+        role: "button",
+        "aria-label": `${prettyDate(d)} details`,
+      });
+      let lastPointerType = "";
+      hit.addEventListener("pointerdown", (ev) => {
+        lastPointerType = ev.pointerType || "";
+      });
+      hit.addEventListener("pointerenter", (ev) => {
+        if (ev.pointerType === "mouse") showTooltipFor(idx, { pin: false });
+      });
+      hit.addEventListener("focus", () => {
+        if (lastPointerType === "touch") return;
+        showTooltipFor(idx, { pin: false });
+      });
+      hit.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const isTouch =
+          ev.pointerType === "touch" ||
+          ev.pointerType === "pen" ||
+          window.matchMedia("(pointer: coarse)").matches;
+        if (isTouch && pinnedIdx !== idx) {
+          showTooltipFor(idx, { pin: true });
+          return;
+        }
+        if (typeof onSelectDate === "function") onSelectDate(actionDate);
+      });
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          if (typeof onSelectDate === "function") onSelectDate(actionDate);
+        } else if (ev.key === "Escape") {
+          hideTooltip();
+        }
+      });
+      hitLayer.append(hit);
+    }
+
+    svg.append(hitLayer);
+    svg.addEventListener("click", () => {
+      if (pinnedIdx !== -1) hideTooltip();
+    });
+  }
   stage.addEventListener("pointerleave", (ev) => {
     if (ev.pointerType === "mouse" && pinnedIdx === -1) hideTooltip();
   });
@@ -773,18 +842,19 @@ export function renderContinuousChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 780;
-  const height = sced?.hasSplit ? 236 : hasOverlay ? 210 : 194;
-  const padL = 56;
-  const padR = 24;
-  const padT = sced?.hasSplit ? 28 : 20;
-  const padB = hasOverlay ? 40 : 32;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
+  const { isCompact, width, height, padL, padR, padT, padB, innerW, innerH } = chartDimensions(container, {
+    desktopW: 780,
+    desktopH: sced?.hasSplit ? 236 : hasOverlay ? 210 : 194,
+    compactH: sced?.hasSplit ? 184 : 168,
+    desktopPadL: 56,
+    compactPadL: 34,
+    padT: sced?.hasSplit ? 28 : 20,
+    padB: hasOverlay ? 40 : 32,
+  });
 
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`,
-    class: "trend-svg",
+    class: isCompact ? "trend-svg is-compact" : "trend-svg",
     role: "img",
     "aria-label": `${points.length}-day ${metricSeries.label} (${unit}) chart`,
   });
@@ -858,13 +928,14 @@ export function renderContinuousChart(
   });
   svg.append(guideLine);
 
-  const step = Math.max(1, Math.ceil(points.length / 6));
+  const step = Math.max(1, Math.ceil(points.length / (isCompact ? 3 : 6)));
   points.forEach((pt, idx) => {
     const isEdge = idx === 0 || idx === points.length - 1;
     const isTick = idx % step === 0 && points.length - 1 - idx >= Math.ceil(step / 2);
     if (isEdge || isTick) {
+      const anchor = isCompact && idx === 0 ? "start" : isCompact && idx === points.length - 1 ? "end" : "middle";
       svg.append(
-        el("text", { x: xFor(idx), y: height - 8, "text-anchor": "middle", class: "chart-axis-label" }, shortDate(pt.date)),
+        el("text", { x: xFor(idx), y: height - 6, "text-anchor": anchor, class: "chart-axis-label" }, shortDate(pt.date)),
       );
     }
   });
@@ -883,6 +954,7 @@ export function renderContinuousChart(
       yMax,
       unit,
       isScale: false,
+      isCompact,
     });
     // Broken connecting path across Phase A -> Phase B boundary
     let pathA = "";
@@ -1061,60 +1133,89 @@ export function renderContinuousChart(
     clampTooltipPixels(stage, tooltip, x, width);
   };
 
-  const hitW = Math.max(26, Math.min(36, colW));
-  const hitLayer = el("g", { class: "chart-hit-layer" });
+  const validPtIndices = [];
   points.forEach((pt, idx) => {
-    if (pt.value == null && !(hasOverlay && expDoneSet.has(pt.date))) return;
-    const actionDate = shiftIso(pt.date, -lagDays);
-    const x = xFor(idx);
-    const hit = el("rect", {
-      x: Math.max(padL - 4, x - hitW / 2).toFixed(1),
-      y: padT - 4,
-      width: hitW.toFixed(1),
-      height: innerH + 10,
-      class: "chart-hit-col",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `${prettyDate(pt.date)}: ${fmtVal(pt.value, unit)}`,
-    });
-    let lastPointerType = "";
-    hit.addEventListener("pointerdown", (ev) => {
-      lastPointerType = ev.pointerType || "";
-    });
-    hit.addEventListener("pointerenter", (ev) => {
-      if (ev.pointerType === "mouse") showTooltipFor(idx, { pin: false });
-    });
-    hit.addEventListener("focus", () => {
-      if (lastPointerType === "touch") return;
-      showTooltipFor(idx, { pin: false });
-    });
-    hit.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const isTouch =
-        ev.pointerType === "touch" ||
-        ev.pointerType === "pen" ||
-        window.matchMedia("(pointer: coarse)").matches;
-      if (isTouch && pinnedIdx !== idx) {
-        showTooltipFor(idx, { pin: true });
-        return;
-      }
-      if (typeof onSelectDate === "function") onSelectDate(actionDate);
-    });
-    hit.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        if (typeof onSelectDate === "function") onSelectDate(actionDate);
-      } else if (ev.key === "Escape") {
-        hideTooltip();
-      }
-    });
-    hitLayer.append(hit);
+    if (pt.value != null || (hasOverlay && expDoneSet.has(pt.date))) validPtIndices.push(idx);
   });
 
-  svg.append(hitLayer);
-  svg.addEventListener("click", () => {
-    if (pinnedIdx !== -1) hideTooltip();
-  });
+  if (isCompact) {
+    svg.style.cursor = "pointer";
+    svg.addEventListener("click", (ev) => {
+      if (!validPtIndices.length) return;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const svgX = ((ev.clientX - rect.left) / rect.width) * width;
+      let nearest = validPtIndices[0];
+      let bestDist = Infinity;
+      for (const idx of validPtIndices) {
+        const dist = Math.abs(xFor(idx) - svgX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = idx;
+        }
+      }
+      if (pinnedIdx === nearest && typeof onSelectDate === "function") {
+        onSelectDate(shiftIso(points[nearest].date, -lagDays));
+        return;
+      }
+      showTooltipFor(nearest, { pin: true });
+    });
+  } else {
+    const hitW = Math.max(26, Math.min(36, colW));
+    const hitLayer = el("g", { class: "chart-hit-layer" });
+    for (const idx of validPtIndices) {
+      const pt = points[idx];
+      const actionDate = shiftIso(pt.date, -lagDays);
+      const x = xFor(idx);
+      const hit = el("rect", {
+        x: Math.max(padL - 4, x - hitW / 2).toFixed(1),
+        y: padT - 4,
+        width: hitW.toFixed(1),
+        height: innerH + 10,
+        class: "chart-hit-col",
+        tabindex: "0",
+        role: "button",
+        "aria-label": `${prettyDate(pt.date)}: ${fmtVal(pt.value, unit)}`,
+      });
+      let lastPointerType = "";
+      hit.addEventListener("pointerdown", (ev) => {
+        lastPointerType = ev.pointerType || "";
+      });
+      hit.addEventListener("pointerenter", (ev) => {
+        if (ev.pointerType === "mouse") showTooltipFor(idx, { pin: false });
+      });
+      hit.addEventListener("focus", () => {
+        if (lastPointerType === "touch") return;
+        showTooltipFor(idx, { pin: false });
+      });
+      hit.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const isTouch =
+          ev.pointerType === "touch" ||
+          ev.pointerType === "pen" ||
+          window.matchMedia("(pointer: coarse)").matches;
+        if (isTouch && pinnedIdx !== idx) {
+          showTooltipFor(idx, { pin: true });
+          return;
+        }
+        if (typeof onSelectDate === "function") onSelectDate(actionDate);
+      });
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          if (typeof onSelectDate === "function") onSelectDate(actionDate);
+        } else if (ev.key === "Escape") {
+          hideTooltip();
+        }
+      });
+      hitLayer.append(hit);
+    }
+
+    svg.append(hitLayer);
+    svg.addEventListener("click", () => {
+      if (pinnedIdx !== -1) hideTooltip();
+    });
+  }
   stage.addEventListener("pointerleave", (ev) => {
     if (ev.pointerType === "mouse" && pinnedIdx === -1) hideTooltip();
   });
@@ -1234,18 +1335,19 @@ export function renderScatterChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 780;
-  const height = 224;
-  const padL = 56;
-  const padR = 26;
-  const padT = 22;
-  const padB = 38;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
+  const { isCompact, width, height, padL, padR, padT, padB, innerW, innerH } = chartDimensions(container, {
+    desktopW: 780,
+    desktopH: 224,
+    compactH: 180,
+    desktopPadL: 56,
+    compactPadL: 36,
+    padT: 22,
+    padB: 38,
+  });
 
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`,
-    class: "trend-svg",
+    class: isCompact ? "trend-svg is-compact" : "trend-svg",
     role: "img",
     "aria-label": `${vcfg.label || "Variable"} vs ${outcomeSpec?.label || "Outcome"} scatter plot`,
   });
@@ -1266,14 +1368,16 @@ export function renderScatterChart(
     svg.append(el("text", { x: padL - 10, y: y + 4, "text-anchor": "end", class: "chart-axis-label" }, lbl));
   }
 
-  // X ticks (4 evenly spaced)
-  for (let i = 0; i <= 3; i += 1) {
-    const xv = xMin + (i / 3) * (xMax - xMin);
+  // X ticks
+  const tickCount = isCompact ? 2 : 3;
+  for (let i = 0; i <= tickCount; i += 1) {
+    const xv = xMin + (i / tickCount) * (xMax - xMin);
     const x = xFor(xv);
     const lbl = isTimeX
       ? fmtMinutes12h(xv)
       : `${Math.abs(xv - Math.round(xv)) < 0.1 ? Math.round(xv) : xv.toFixed(1)}${xUnit && xUnit !== "time" ? ` ${xUnit}` : ""}`;
-    svg.append(el("text", { x, y: height - 10, "text-anchor": "middle", class: "chart-axis-label" }, lbl));
+    const anchor = isCompact && i === 0 ? "start" : isCompact && i === tickCount ? "end" : "middle";
+    svg.append(el("text", { x, y: height - 8, "text-anchor": anchor, class: "chart-axis-label" }, lbl));
   }
 
   // Median split reference line & group averages
@@ -1388,60 +1492,88 @@ export function renderScatterChart(
       el("circle", {
         cx: cx.toFixed(1),
         cy: cy.toFixed(1),
-        r: isSel ? 7 : 5.5,
+        r: isSel ? 7 : isCompact ? 4.8 : 5.5,
         class: dotClasses.join(" "),
       }),
     );
 
-    const hit = el("circle", {
-      cx: cx.toFixed(1),
-      cy: cy.toFixed(1),
-      r: 14,
-      class: "scatter-hit",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `${prettyDate(pt.date)}: ${pt.x_display}, ${fmtVal(pt.y, yUnit, isScaleY)}`,
-    });
-    let lastPointerType = "";
-    hit.addEventListener("pointerdown", (ev) => {
-      lastPointerType = ev.pointerType || "";
-    });
-    hit.addEventListener("pointerenter", (ev) => {
-      if (ev.pointerType === "mouse") showTip(pt, cx, { pin: false });
-    });
-    hit.addEventListener("focus", () => {
-      if (lastPointerType === "touch") return;
-      showTip(pt, cx, { pin: false });
-    });
-    hit.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const isTouch =
-        ev.pointerType === "touch" ||
-        ev.pointerType === "pen" ||
-        window.matchMedia("(pointer: coarse)").matches;
-      if (isTouch && pinnedDate !== pt.date) {
-        showTip(pt, cx, { pin: true });
-        return;
-      }
-      if (typeof onSelectDate === "function") onSelectDate(pt.date);
-      else showTip(pt, cx, { pin: true });
-    });
-    hit.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
+    if (!isCompact) {
+      const hit = el("circle", {
+        cx: cx.toFixed(1),
+        cy: cy.toFixed(1),
+        r: 14,
+        class: "scatter-hit",
+        tabindex: "0",
+        role: "button",
+        "aria-label": `${prettyDate(pt.date)}: ${pt.x_display}, ${fmtVal(pt.y, yUnit, isScaleY)}`,
+      });
+      let lastPointerType = "";
+      hit.addEventListener("pointerdown", (ev) => {
+        lastPointerType = ev.pointerType || "";
+      });
+      hit.addEventListener("pointerenter", (ev) => {
+        if (ev.pointerType === "mouse") showTip(pt, cx, { pin: false });
+      });
+      hit.addEventListener("focus", () => {
+        if (lastPointerType === "touch") return;
+        showTip(pt, cx, { pin: false });
+      });
+      hit.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const isTouch =
+          ev.pointerType === "touch" ||
+          ev.pointerType === "pen" ||
+          window.matchMedia("(pointer: coarse)").matches;
+        if (isTouch && pinnedDate !== pt.date) {
+          showTip(pt, cx, { pin: true });
+          return;
+        }
         if (typeof onSelectDate === "function") onSelectDate(pt.date);
-      } else if (ev.key === "Escape") {
-        pinnedDate = "";
-        tooltip.hidden = true;
-      }
-    });
-    svg.append(hit);
+        else showTip(pt, cx, { pin: true });
+      });
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          if (typeof onSelectDate === "function") onSelectDate(pt.date);
+        } else if (ev.key === "Escape") {
+          pinnedDate = "";
+          tooltip.hidden = true;
+        }
+      });
+      svg.append(hit);
+    }
   });
 
-  svg.addEventListener("click", () => {
-    pinnedDate = "";
-    tooltip.hidden = true;
-  });
+  if (isCompact) {
+    svg.style.cursor = "pointer";
+    svg.addEventListener("click", (ev) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const sx = ((ev.clientX - rect.left) / rect.width) * width;
+      const sy = ((ev.clientY - rect.top) / rect.height) * height;
+      let nearest = points[0];
+      let best = Infinity;
+      for (const pt of points) {
+        const dx = xFor(Number(pt.x)) - sx;
+        const dy = yFor(Number(pt.y)) - sy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+          best = d2;
+          nearest = pt;
+        }
+      }
+      if (pinnedDate === nearest.date && typeof onSelectDate === "function") {
+        onSelectDate(nearest.date);
+        return;
+      }
+      showTip(nearest, xFor(Number(nearest.x)), { pin: true });
+    });
+  } else {
+    svg.addEventListener("click", () => {
+      pinnedDate = "";
+      tooltip.hidden = true;
+    });
+  }
   stage.addEventListener("pointerleave", (ev) => {
     if (ev.pointerType === "mouse" && !pinnedDate) tooltip.hidden = true;
   });
@@ -1519,19 +1651,20 @@ export function renderSessionCompareChart(
 
   const stage = document.createElement("div");
   stage.className = "chart-stage";
-  const width = 780;
-  const height = 220;
-  const padL = 58;
-  const padR = 26;
-  const padT = 22;
-  const padB = 38;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
+  const { isCompact, width, height, padL, padR, padT, innerW, innerH } = chartDimensions(container, {
+    desktopW: 780,
+    desktopH: 220,
+    compactH: 178,
+    desktopPadL: 58,
+    compactPadL: 38,
+    padT: 22,
+    padB: 38,
+  });
   const yFor = (v) => padT + innerH - ((v - yMin) / Math.max(0.01, yMax - yMin)) * innerH;
 
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`,
-    class: "trend-svg",
+    class: isCompact ? "trend-svg is-compact" : "trend-svg",
     role: "img",
     "aria-label": `${exp.title} ${mode === "timeline" ? "session timeline" : "With vs Without comparison"} chart`,
   });
@@ -1595,16 +1728,21 @@ export function renderSessionCompareChart(
   };
 
   let pinnedSid = "";
+  const compactSessionHits = [];
   const wireSessionHit = (s, cx, cy, dotCls) => {
     const hasNote = Boolean(s.note && String(s.note).trim());
     svg.append(
       el("circle", {
         cx: cx.toFixed(1),
         cy: cy.toFixed(1),
-        r: 5.5,
+        r: isCompact ? 4.8 : 5.5,
         class: hasNote ? `${dotCls} has-note` : dotCls,
       }),
     );
+    if (isCompact) {
+      compactSessionHits.push({ s, cx, cy });
+      return;
+    }
     const hit = el("circle", {
       cx: cx.toFixed(1),
       cy: cy.toFixed(1),
@@ -1702,7 +1840,7 @@ export function renderSessionCompareChart(
     ];
 
     const baseLineY = yFor(yMin);
-    const barW = 104;
+    const barW = isCompact ? 68 : 104;
     for (const grp of groups) {
       if (grp.avg != null) {
         const topY = yFor(grp.avg);
@@ -1750,6 +1888,34 @@ export function renderSessionCompareChart(
         el("text", { x: grp.cx, y: height - 10, "text-anchor": "middle", class: "chart-axis-label" }, grp.label),
       );
     }
+  }
+
+  if (isCompact) {
+    svg.style.cursor = "pointer";
+    svg.addEventListener("click", (ev) => {
+      if (!compactSessionHits.length) return;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const sx = ((ev.clientX - rect.left) / rect.width) * width;
+      const sy = ((ev.clientY - rect.top) / rect.height) * height;
+      let nearest = compactSessionHits[0];
+      let best = Infinity;
+      for (const item of compactSessionHits) {
+        const dx = item.cx - sx;
+        const dy = item.cy - sy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+          best = d2;
+          nearest = item;
+        }
+      }
+      if (pinnedSid === nearest.s.id && typeof onSelectSession === "function") {
+        onSelectSession(nearest.s);
+        return;
+      }
+      pinnedSid = nearest.s.id;
+      showSessionTip(nearest.s, nearest.cx);
+    });
   }
 
   stage.addEventListener("pointerleave", () => {

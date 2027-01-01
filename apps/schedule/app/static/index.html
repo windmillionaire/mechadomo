@@ -119,7 +119,7 @@
       <!-- Main Workspace -->
       <main id="workspace-main" class="workspace-main" tabindex="-1">
         <div class="tabs-bar-wrap no-print">
-          <nav class="tabs-bar" role="tablist" aria-label="Sections">
+          <nav class="tabs-bar tabs-bar-fit" role="tablist" aria-label="Sections">
             <button type="button" class="tab-btn active" role="tab" data-tab="today" aria-selected="true">
               <span>Today</span>
               <span id="tab-badge-today" class="tb-count tb-count-accent" hidden><span>0</span></span>
@@ -160,20 +160,37 @@
 
             <!-- Calm Carryover Strip -->
             <section id="carryover-strip" class="carryover-strip" aria-label="Unfinished from earlier days" hidden>
-              <div class="carryover-head">
-                <div>
-                  <span class="eyebrow">From Earlier Days</span>
-                  <span id="carryover-count-note" class="muted tiny"></span>
+              <div class="carryover-mobile-bar">
+                <div class="carryover-mobile-copy">
+                  <strong id="carryover-mobile-title" class="carryover-mobile-title">Unfinished from earlier</strong>
+                  <span id="carryover-mobile-sub" class="muted tiny carryover-mobile-sub"></span>
                 </div>
-                <div class="carryover-head-actions">
-                  <button type="button" id="carryover-all-today-btn" class="btn btn-secondary btn-sm"><span>Move all to Today</span></button>
-                  <button type="button" id="carryover-rebalance-btn" class="btn btn-ai btn-sm">
-                    <tb-icon name="robot"></tb-icon>
-                    <span>Ask AI to Rebalance</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  id="carryover-toggle-btn"
+                  class="btn btn-secondary btn-sm carryover-toggle-btn"
+                  aria-expanded="false"
+                  aria-controls="carryover-body"
+                >
+                  <span>Review</span>
+                </button>
               </div>
-              <div id="carryover-list" class="carryover-list"></div>
+              <div id="carryover-body" class="carryover-body">
+                <div class="carryover-head">
+                  <div>
+                    <span class="eyebrow">From Earlier Days</span>
+                    <span id="carryover-count-note" class="muted tiny"></span>
+                  </div>
+                  <div class="carryover-head-actions">
+                    <button type="button" id="carryover-all-today-btn" class="btn btn-secondary btn-sm"><span>Move all to Today</span></button>
+                    <button type="button" id="carryover-rebalance-btn" class="btn btn-ai btn-sm">
+                      <tb-icon name="robot"></tb-icon>
+                      <span>Ask AI to Rebalance</span>
+                    </button>
+                  </div>
+                </div>
+                <div id="carryover-list" class="carryover-list"></div>
+              </div>
             </section>
 
             <!-- Today Header & Capacity Card -->
@@ -189,10 +206,12 @@
                 <div class="today-hero-actions">
                   <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm">
                     <tb-icon name="settings" size="sm"></tb-icon>
-                    <span>Adjust Day</span>
+                    <span class="lbl-full">Adjust Day</span>
+                    <span class="lbl-short" aria-hidden="true">Adjust</span>
                   </button>
                   <button type="button" id="today-print-btn" class="btn btn-secondary btn-sm" title="Print 3x5 or half-page Daily Focus Card">
-                    <span>Focus Card</span>
+                    <span class="lbl-full">Focus Card</span>
+                    <span class="lbl-short" aria-hidden="true">Card</span>
                   </button>
                   <button type="button" id="today-wrapup-btn" class="btn btn-secondary btn-sm">
                     <tb-icon name="check" size="sm"></tb-icon>
@@ -200,7 +219,8 @@
                   </button>
                   <button type="button" id="today-rebalance-btn" class="btn btn-ai btn-sm" hidden>
                     <tb-icon name="robot"></tb-icon>
-                    <span>Rebalance with AI</span>
+                    <span class="lbl-full">Rebalance with AI</span>
+                    <span class="lbl-short" aria-hidden="true">Rebalance</span>
                   </button>
                 </div>
               </div>
@@ -243,7 +263,20 @@
                 >
                 <button type="submit" class="btn btn-primary btn-sm"><span>Add</span></button>
               </div>
-              <div class="quick-add-meta">
+              <div class="quick-add-options-bar">
+                <span id="quick-add-defaults-summary" class="muted tiny">Defaults: 30m · Should · Anytime</span>
+                <button
+                  type="button"
+                  id="quick-add-options-btn"
+                  class="btn btn-ghost btn-sm quick-add-options-btn"
+                  aria-expanded="false"
+                  aria-controls="quick-add-meta"
+                >
+                  <span>Options</span>
+                  <tb-icon name="chevron-down" size="sm"></tb-icon>
+                </button>
+              </div>
+              <div id="quick-add-meta" class="quick-add-meta">
                 <div class="tb-chip-bar" role="group" aria-label="Estimated duration">
                   <button type="button" class="tb-chip" data-qa-mins="15" aria-pressed="false"><span>15m</span></button>
                   <button type="button" class="tb-chip" data-qa-mins="30" aria-pressed="true"><span>30m</span></button>
@@ -294,14 +327,14 @@
         <section id="tab-upcoming" class="tab-panel" aria-label="Upcoming" hidden>
           <div class="days-toolbar no-print">
             <div class="days-toolbar-left">
-              <div class="tb-segmented" role="group" aria-label="Upcoming view mode">
+              <div class="tb-segmented days-view-seg" role="group" aria-label="Upcoming view mode">
                 <button type="button" data-upcoming-view="matrix" aria-pressed="true"><span>Matrix</span></button>
                 <button type="button" data-upcoming-view="board" aria-pressed="false"><span>Board</span></button>
               </div>
-              <div class="tb-segmented" role="group" aria-label="Number of days">
-                <button type="button" data-board-span="3" aria-pressed="true"><span>3 Days</span></button>
-                <button type="button" data-board-span="5" aria-pressed="false"><span>5 Days</span></button>
-                <button type="button" data-board-span="7" aria-pressed="false"><span>7 Days</span></button>
+              <div class="tb-segmented days-span-seg" role="group" aria-label="Number of days">
+                <button type="button" data-board-span="3" aria-label="3 Days" aria-pressed="true"><span class="lbl-full">3 Days</span><span class="lbl-short" aria-hidden="true">3d</span></button>
+                <button type="button" data-board-span="5" aria-label="5 Days" aria-pressed="false"><span class="lbl-full">5 Days</span><span class="lbl-short" aria-hidden="true">5d</span></button>
+                <button type="button" data-board-span="7" aria-label="7 Days" aria-pressed="false"><span class="lbl-full">7 Days</span><span class="lbl-short" aria-hidden="true">7d</span></button>
               </div>
               <div class="days-nav">
                 <button type="button" id="board-prev-btn" class="btn-icon" aria-label="Earlier days" title="Shift earlier">
@@ -314,13 +347,24 @@
               </div>
             </div>
             <div class="days-toolbar-right">
+              <button
+                type="button"
+                id="upcoming-filters-toggle"
+                class="btn btn-secondary btn-sm upcoming-filters-toggle"
+                aria-expanded="false"
+                aria-controls="upcoming-filter-strip"
+              >
+                <tb-icon name="filter" size="sm"></tb-icon>
+                <span>Filters</span>
+                <span id="upcoming-filter-count" class="tb-count"><span>0</span></span>
+              </button>
               <button type="button" id="board-toggle-backlog-btn" class="btn btn-secondary btn-sm" aria-pressed="true">
                 <span>Backlog</span>
                 <span id="board-backlog-count" class="tb-count"><span>0</span></span>
               </button>
-              <button type="button" id="board-add-task-btn" class="btn btn-primary btn-sm">
+              <button type="button" id="board-add-task-btn" class="btn btn-primary btn-sm" aria-label="New task">
                 <tb-icon name="plus" size="sm"></tb-icon>
-                <span>Task</span>
+                <span class="lbl-full">Task</span>
               </button>
             </div>
           </div>
@@ -390,28 +434,29 @@
           <div class="panel-container">
             <div class="plan-header">
               <div>
+                <span id="plan-mobile-step-eyebrow" class="eyebrow plan-mobile-step-eyebrow">Step 1 of 4 · Time</span>
                 <h2>Guided Multi-Day Plan</h2>
-                <p class="muted tiny">Turn a task list into realistic daily plans.</p>
+                <p class="muted tiny plan-header-sub">Turn a task list into realistic daily plans.</p>
               </div>
-              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm"><span>Start Fresh</span></button>
+              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm"><span class="lbl-full">Start Fresh</span><span class="lbl-short" aria-hidden="true">Reset</span></button>
             </div>
 
             <nav class="step-rail no-print" aria-label="Planning steps">
-              <button type="button" class="step-pill active" data-plan-step="1"><span>1. Time</span></button>
-              <button type="button" class="step-pill" data-plan-step="2"><span>2. Dump &amp; Size</span></button>
-              <button type="button" class="step-pill" data-plan-step="3"><span>3. Reality Check</span></button>
-              <button type="button" class="step-pill" data-plan-step="4"><span>4. Draft Days</span></button>
+              <button type="button" class="step-pill active" data-plan-step="1" aria-label="Step 1: Time"><span>1. Time</span></button>
+              <button type="button" class="step-pill" data-plan-step="2" aria-label="Step 2: Dump and Size"><span>2. Dump &amp; Size</span></button>
+              <button type="button" class="step-pill" data-plan-step="3" aria-label="Step 3: Reality Check"><span>3. Reality Check</span></button>
+              <button type="button" class="step-pill" data-plan-step="4" aria-label="Step 4: Draft Days"><span>4. Draft Days</span></button>
             </nav>
 
             <!-- Step 1: Horizon & Available Time -->
             <div id="plan-step-1" class="plan-step-card card">
               <h3>How many days are you planning?</h3>
               <div class="horizon-picker">
-                <div class="tb-segmented" role="group" aria-label="Planning horizon">
-                  <button type="button" data-horizon-days="1" aria-pressed="false"><span>Today</span></button>
-                  <button type="button" data-horizon-days="3" aria-pressed="true"><span>Next 3 Days</span></button>
-                  <button type="button" data-horizon-days="5" aria-pressed="false"><span>Next 5 Days</span></button>
-                  <button type="button" data-horizon-days="7" aria-pressed="false"><span>7 Days</span></button>
+                <div class="tb-segmented horizon-segmented" role="group" aria-label="Planning horizon">
+                  <button type="button" data-horizon-days="1" aria-label="Today (1 day)" aria-pressed="false"><span class="lbl-full">Today</span><span class="lbl-short" aria-hidden="true">1d</span></button>
+                  <button type="button" data-horizon-days="3" aria-label="Next 3 Days" aria-pressed="true"><span class="lbl-full">Next 3 Days</span><span class="lbl-short" aria-hidden="true">3d</span></button>
+                  <button type="button" data-horizon-days="5" aria-label="Next 5 Days" aria-pressed="false"><span class="lbl-full">Next 5 Days</span><span class="lbl-short" aria-hidden="true">5d</span></button>
+                  <button type="button" data-horizon-days="7" aria-label="7 Days" aria-pressed="false"><span class="lbl-full">7 Days</span><span class="lbl-short" aria-hidden="true">7d</span></button>
                 </div>
                 <div class="horizon-start-wrap">
                   <label for="plan-start-date" class="tiny muted">Starting</label>
@@ -436,7 +481,8 @@
               <div class="plan-step-foot">
                 <span id="plan-step1-total" class="muted tiny num"></span>
                 <button type="button" id="plan-to-step2-btn" class="btn btn-primary">
-                  <span>Next: What's on your plate</span>
+                  <span class="lbl-full">Next: What's on your plate</span>
+                  <span class="lbl-short" aria-hidden="true">Next: Dump</span>
                   <tb-icon name="arrow-right"></tb-icon>
                 </button>
               </div>
@@ -473,7 +519,7 @@
                   <input
                     type="file"
                     id="plan-dump-file"
-                    class="visually-hidden"
+                    hidden
                     accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
                     autocomplete="off"
                     data-1p-ignore="true"
@@ -620,8 +666,8 @@
                   <h3>Actual Rhythm vs. Routine Target</h3>
                 </div>
                 <div class="tb-segmented" role="group" aria-label="Lookback window">
-                  <button type="button" data-rhythm-days="14" aria-pressed="true"><span>14 Days</span></button>
-                  <button type="button" data-rhythm-days="30" aria-pressed="false"><span>30 Days</span></button>
+                  <button type="button" data-rhythm-days="14" aria-label="14 Days" aria-pressed="true"><span class="lbl-full">14 Days</span><span class="lbl-short" aria-hidden="true">14d</span></button>
+                  <button type="button" data-rhythm-days="30" aria-label="30 Days" aria-pressed="false"><span class="lbl-full">30 Days</span><span class="lbl-short" aria-hidden="true">30d</span></button>
                 </div>
               </div>
 
@@ -642,7 +688,7 @@
 
               <div id="rhythm-calib-bar" class="rhythm-calib-bar">
                 <span id="rhythm-calib-text">Loading recent rhythm...</span>
-                <button type="button" id="rhythm-apply-btn" class="btn btn-primary btn-sm" hidden><span>Apply Suggested Minutes</span></button>
+                <button type="button" id="rhythm-apply-btn" class="btn btn-primary btn-sm" hidden><span class="lbl-full">Apply Suggested Minutes</span><span class="lbl-short" aria-hidden="true">Calibrate</span></button>
               </div>
 
               <details id="rhythm-dropped-details" class="tb-disclosure dropped-details" hidden>
@@ -659,7 +705,8 @@
                 </div>
                 <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
-                  <span>New Routine</span>
+                  <span class="lbl-full">New Routine</span>
+                  <span class="lbl-short" aria-hidden="true">New</span>
                 </button>
               </div>
               <div id="presets-grid" class="presets-grid"></div>
@@ -933,6 +980,23 @@
           </div>
 
           <section id="td-chunks-section" class="td-chunks-section" aria-label="Sub-chunks progress" hidden></section>
+
+          <section id="td-mobile-actions" class="td-mobile-actions" aria-label="Task actions" hidden>
+            <span class="eyebrow">Task Actions</span>
+            <div class="td-mobile-actions-row">
+              <button type="button" id="td-mobile-split-btn" class="btn btn-secondary" hidden>
+                <span>Split Task</span>
+              </button>
+              <button type="button" id="td-mobile-split-ai-btn" class="btn btn-ai" hidden>
+                <tb-icon name="robot"></tb-icon>
+                <span>AI Split</span>
+              </button>
+            </div>
+            <button type="button" id="td-mobile-delete-btn" class="btn btn-danger-ghost td-mobile-delete-btn" hidden>
+              <tb-icon name="trash" size="sm"></tb-icon>
+              <span>Delete Task</span>
+            </button>
+          </section>
 
           <section id="td-split-panel" class="td-split-panel" aria-label="Split task into chunks" hidden>
             <div class="td-split-head">

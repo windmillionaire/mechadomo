@@ -6,6 +6,20 @@ import { api } from "../api.js";
 import { $, el, makeUiIcon, showToast } from "../dom.js";
 import { actions, state } from "../state.js";
 
+/** @type {Set<string>} */
+const _expandedBucketIds = new Set();
+
+function bucketTaxLabel(key) {
+  return (
+    {
+      taxable: "Taxable",
+      tax_deferred: "Tax-Deferred",
+      tax_free: "Tax-Free",
+      any: "Any",
+    }[key] || "Any"
+  );
+}
+
 export function setSectionDirty(section, isDirty) {
   state.dirty[section] = Boolean(isDirty);
   const pill = $(`dirty-${section}-pill`);
@@ -56,6 +70,7 @@ export function wireTargetsAndPolicy() {
       proxy_tickers: [],
       color: "#1e663b",
     });
+    _expandedBucketIds.add(tempId);
     setSectionDirty("targets", true);
     renderTargetsEditor();
   });
@@ -237,6 +252,7 @@ function _renderTargetsEditorBody() {
   });
 
   state.bucketsDraft.forEach((b, idx) => {
+    const isExpanded = _expandedBucketIds.has(b.id);
     const colorId = `bucket-color-${idx}`;
     const colorIn = el("input", {
       id: colorId,
@@ -245,14 +261,30 @@ function _renderTargetsEditorBody() {
       className: "bucket-color-input",
       "aria-label": `${b.name || "Bucket"} swatch color`,
     });
+    const mobileTitle = el("strong", { className: "bucket-mobile-title", textContent: b.name || "(Unnamed)" });
+    const buildMobileMeta = () => {
+      const parts = [bucketTaxLabel(b.preferred_tax_bucket || "any")];
+      if ((b.proxy_tickers || []).length) parts.push((b.proxy_tickers || []).slice(0, 3).join(", "));
+      else if (b.is_flyer_sleeve) parts.push("Flyer cap");
+      return parts.join(" · ");
+    };
+    const mobileMeta = el("span", { className: "muted bucket-mobile-meta", textContent: buildMobileMeta() });
+    const mobileSwatchBar = el("span", {
+      className: "bucket-mobile-swatch",
+      style: { background: b.color || "#1e663b" },
+      "aria-hidden": "true",
+    });
+
     colorIn.addEventListener("input", () => {
       b.color = colorIn.value;
+      mobileSwatchBar.style.background = colorIn.value;
       setSectionDirty("targets", true);
     });
 
     const nameIn = el("input", { type: "text", value: b.name || "", placeholder: "Bucket name" });
     nameIn.addEventListener("input", () => {
       b.name = nameIn.value;
+      mobileTitle.textContent = b.name || "(Unnamed)";
       colorIn.setAttribute("aria-label", `${b.name || "Bucket"} swatch color`);
       setSectionDirty("targets", true);
       // Sync option label in other rows' parent selectors without losing focus
@@ -279,7 +311,15 @@ function _renderTargetsEditorBody() {
       renderTargetsEditor();
     });
 
-    const pctIn = el("input", { type: "number", step: "0.5", min: "0", max: "100", value: b.target_pct ?? 0 });
+    const pctIn = el("input", {
+      type: "number",
+      step: "0.5",
+      min: "0",
+      max: "100",
+      value: b.target_pct ?? 0,
+      className: "num bucket-pct-input",
+      "aria-label": `${b.name || "Bucket"} target percentage`,
+    });
     pctIn.addEventListener("input", () => {
       b.target_pct = parseFloat(pctIn.value) || 0;
       setSectionDirty("targets", true);
@@ -297,18 +337,25 @@ function _renderTargetsEditorBody() {
     taxSel.value = b.preferred_tax_bucket || "any";
     taxSel.addEventListener("change", () => {
       b.preferred_tax_bucket = taxSel.value;
+      mobileMeta.textContent = buildMobileMeta();
       setSectionDirty("targets", true);
     });
 
     const proxyIn = el("input", { type: "text", value: (b.proxy_tickers || []).join(", "), placeholder: "VTI, FSKAX" });
     proxyIn.addEventListener("input", () => {
       b.proxy_tickers = proxyIn.value.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+      mobileMeta.textContent = buildMobileMeta();
       setSectionDirty("targets", true);
     });
 
-    const flyerChk = el("input", { type: "checkbox", checked: Boolean(b.is_flyer_sleeve) });
+    const flyerChk = el("input", {
+      type: "checkbox",
+      role: "switch",
+      checked: Boolean(b.is_flyer_sleeve),
+    });
     flyerChk.addEventListener("change", () => {
       b.is_flyer_sleeve = flyerChk.checked;
+      mobileMeta.textContent = buildMobileMeta();
       setSectionDirty("targets", true);
     });
 
@@ -321,48 +368,91 @@ function _renderTargetsEditorBody() {
       renderTargetsEditor();
     };
 
+    const detailsId = `bucket-details-${idx}`;
+    const expandBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-ghost btn-sm bucket-expand-btn",
+        "aria-expanded": isExpanded ? "true" : "false",
+        "aria-controls": detailsId,
+        "aria-label": `${isExpanded ? "Collapse" : "Expand"} ${b.name || "bucket"} settings`,
+      },
+      tbIcon("chevron-down"),
+    );
+
     const rowCard = el(
       "div",
-      { className: `bucket-editor-row${b.parent_id ? " is-child" : ""}` },
+      { className: `bucket-editor-row${b.parent_id ? " is-child" : ""}${isExpanded ? " is-expanded" : ""}` },
       el(
         "div",
         { className: "bucket-editor-top" },
-        el("div", { className: "field bucket-field-color" }, el("label", { for: colorId, textContent: "Color" }), colorIn),
-        el("div", { className: "field bucket-field-name" }, el("label", { textContent: "Bucket Name" }), nameIn),
+        el(
+          "div",
+          { className: "field bucket-field-color" },
+          el("label", { for: colorId, textContent: "Color" }),
+          colorIn,
+        ),
+        el(
+          "div",
+          { className: "bucket-mobile-summary" },
+          mobileSwatchBar,
+          el("div", { className: "bucket-mobile-summary-text" }, mobileTitle, mobileMeta),
+        ),
         el("div", { className: "field bucket-field-pct" }, el("label", { textContent: "Target %" }), pctIn),
+        expandBtn,
+      ),
+      el(
+        "div",
+        { id: detailsId, className: "bucket-editor-details" },
+        el("div", { className: "field bucket-field-name" }, el("label", { textContent: "Bucket Name" }), nameIn),
+        el("div", { className: "field bucket-field-parent" }, el("label", { textContent: "Parent" }), parentSel),
+        el("div", { className: "field bucket-field-tax" }, el("label", { textContent: "Preferred Tax" }), taxSel),
+        el("div", { className: "field bucket-field-proxies" }, el("label", { textContent: "Proxy Tickers" }), proxyIn),
+        el(
+          "label",
+          { className: "row-inline tb-switch-inline bucket-flyer-toggle" },
+          el("span", { textContent: "Speculative Flyer Sleeve" }),
+          flyerChk,
+        ),
         el(
           "div",
           { className: "bucket-row-actions" },
           el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              disabled: idx === 0,
-              "aria-label": `Move ${b.name} up`,
-              onClick: () => moveRow(-1),
-            },
-            makeUiIcon("arrow-up"),
+            "div",
+            { className: "bucket-move-group" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm bucket-move-btn",
+                disabled: idx === 0,
+                "aria-label": `Move ${b.name} up`,
+                onClick: () => moveRow(-1),
+              },
+              makeUiIcon("arrow-up"),
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm bucket-move-btn",
+                disabled: idx === state.bucketsDraft.length - 1,
+                "aria-label": `Move ${b.name} down`,
+                onClick: () => moveRow(1),
+              },
+              makeUiIcon("arrow-down"),
+            ),
           ),
           el(
             "button",
             {
               type: "button",
-              className: "btn btn-ghost btn-sm",
-              disabled: idx === state.bucketsDraft.length - 1,
-              "aria-label": `Move ${b.name} down`,
-              onClick: () => moveRow(1),
-            },
-            makeUiIcon("arrow-down"),
-          ),
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn-icon btn-icon-danger",
+              className: "btn btn-danger-ghost btn-sm bucket-remove-btn",
               "aria-label": `Remove ${b.name}`,
               onClick: () => {
                 const removedId = b.id;
+                _expandedBucketIds.delete(removedId);
                 state.bucketsDraft.splice(idx, 1);
                 state.bucketsDraft.forEach((other) => {
                   if (other.parent_id === removedId) other.parent_id = null;
@@ -371,24 +461,22 @@ function _renderTargetsEditorBody() {
                 renderTargetsEditor();
               },
             },
-            makeUiIcon("close"),
+            tbIcon("trash"),
+            el("span", { className: "bucket-remove-label", textContent: "Remove" }),
           ),
         ),
       ),
-      el(
-        "div",
-        { className: "bucket-editor-bottom" },
-        el("div", { className: "field" }, el("label", { textContent: "Parent" }), parentSel),
-        el("div", { className: "field" }, el("label", { textContent: "Preferred Tax" }), taxSel),
-        el("div", { className: "field bucket-field-proxies" }, el("label", { textContent: "Proxy Tickers" }), proxyIn),
-        el(
-          "label",
-          { className: "row-inline bucket-flyer-toggle" },
-          flyerChk,
-          el("span", { textContent: "Flyer Sleeve" }),
-        ),
-      ),
     );
+
+    expandBtn.addEventListener("click", () => {
+      const next = !rowCard.classList.contains("is-expanded");
+      rowCard.classList.toggle("is-expanded", next);
+      expandBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      expandBtn.setAttribute("aria-label", `${next ? "Collapse" : "Expand"} ${b.name || "bucket"} settings`);
+      if (next) _expandedBucketIds.add(b.id);
+      else _expandedBucketIds.delete(b.id);
+    });
+
     list.append(rowCard);
   });
 

@@ -5,6 +5,7 @@ import { api, draftCommitForDecision, refreshDecisions, setCurrentBundle } from 
 import {
   addDaysIso,
   formatShortDate,
+  makeDisclosureSummary,
   makeForm,
   makeGeneratingCard,
   makeInput,
@@ -261,25 +262,8 @@ export function renderCommitStep(container, dec, analysis) {
   });
   pivField.append(pLbl, pTa);
 
-  // Separate Pre-Commit Safeguards card ABOVE Commit in Guided mode (hidden until Decide agent is done)
-  if (dec.mode === "guided" && !isDecideLoading) {
-    const safeguardsCard = document.createElement("div");
-    safeguardsCard.className = "card";
-    const sHead = document.createElement("div");
-    sHead.className = "card-head";
-    const sHeadCopy = document.createElement("div");
-    const sH3 = document.createElement("h3");
-    sH3.textContent = "Pre-Commit Safeguards";
-    const sSub = document.createElement("p");
-    sSub.className = "muted tiny";
-    sSub.textContent = "Optional checks before committing — edit or skip any.";
-    sHeadCopy.append(sH3, sSub);
-    sHead.append(sHeadCopy);
-    safeguardsCard.append(sHead);
-
-    const safeguardsStack = document.createElement("div");
-    safeguardsStack.className = "stack-md";
-
+  // Build optional Pre-Commit Safeguards fields (open card in Guided, collapsed disclosure in Manual)
+  const buildSafeguardsFields = () => {
     const pmField = document.createElement("div");
     pmField.className = "field";
     const pmLbl = document.createElement("label");
@@ -330,9 +314,46 @@ export function renderCommitStep(container, dec, analysis) {
     doneLbl.append(doneChk, doneTxt);
     infoField.append(infoLbl, infoTa, doneLbl);
 
+    return { pmField, mitField, infoField };
+  };
+
+  if (dec.mode === "guided" && !isDecideLoading) {
+    const safeguardsCard = document.createElement("div");
+    safeguardsCard.className = "card";
+    const sHead = document.createElement("div");
+    sHead.className = "card-head";
+    const sHeadCopy = document.createElement("div");
+    const sH3 = document.createElement("h3");
+    sH3.textContent = "Pre-Commit Safeguards";
+    const sSub = document.createElement("p");
+    sSub.className = "muted tiny";
+    sSub.textContent = "Optional checks before committing — edit or skip any.";
+    sHeadCopy.append(sH3, sSub);
+    sHead.append(sHeadCopy);
+    safeguardsCard.append(sHead);
+
+    const safeguardsStack = document.createElement("div");
+    safeguardsStack.className = "stack-md";
+    const { pmField, mitField, infoField } = buildSafeguardsFields();
     safeguardsStack.append(pmField, mitField, pivField, infoField);
     safeguardsCard.append(safeguardsStack);
     container.append(safeguardsCard);
+  } else if (dec.mode !== "guided") {
+    const hasStressContent = Boolean(
+      String(guidedStress.premortem || "").trim() ||
+        String(guidedStress.mitigation || "").trim() ||
+        String(guidedStress.info_check || "").trim(),
+    );
+    const safeguardsDet = document.createElement("details");
+    safeguardsDet.className = "tb-disclosure";
+    safeguardsDet.open = hasStressContent;
+    const sum = makeDisclosureSummary("Pre-Commit Safeguards (optional)");
+    const body = document.createElement("div");
+    body.className = "disclosure-body stack-md";
+    const { pmField, mitField, infoField } = buildSafeguardsFields();
+    body.append(pmField, mitField, infoField);
+    safeguardsDet.append(sum, body);
+    container.append(safeguardsDet);
   }
 
   const card = document.createElement("div");

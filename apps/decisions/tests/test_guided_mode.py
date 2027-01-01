@@ -40,8 +40,8 @@ def test_guided_is_default_mode_with_six_steps(tmp_path: Path) -> None:
     back = client.patch(f"/api/decisions/{dec['id']}", json={"current_step": 2}).json()["decision"]
     assert back["current_step"] == 2
     assert back["guided"]["max_step_reached"] == 6
-    # Guided decisions are never "promoted" into Deep
-    assert client.post(f"/api/decisions/{dec['id']}/promote").json()["decision"]["mode"] == "guided"
+    # Legacy /promote endpoint is retired (Quick/Deep merged into Manual)
+    assert client.post(f"/api/decisions/{dec['id']}/promote").status_code == 404
 
     # Frontend step gating & explicit robot-icon AI triggers
     guided_steps_js = (STATIC_DIR / "js" / "views" / "guided_steps.js").read_text(encoding="utf-8")

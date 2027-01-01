@@ -98,40 +98,27 @@ function safeRedirectTarget(raw) {
   return checked || "/";
 }
 
-/**
- * @param {string} label
- * @param {string} [className="btn btn-sm"]
- * @returns {HTMLButtonElement}
- */
-function makeActionButton(label, className = "btn btn-sm") {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = `${className} btn-loadable`;
-  const content = document.createElement("span");
-  content.className = "btn-content";
-  const text = document.createElement("span");
-  text.textContent = label;
-  content.append(text);
-  const spinner = document.createElement("progress");
-  spinner.className = "tb-spinner tb-spinner-sm";
-  spinner.setAttribute("aria-label", "Working");
-  btn.append(content, spinner);
-  return btn;
+const CURRENT_VALUE = "__current__";
+const SCENARIO_PREFIX = "scenario:";
+const ROLE_PREFIX = "role:";
+const ACTION_RESET = "action:reset";
+const ACTION_EXIT = "action:exit";
+
+/** @returns {boolean} */
+function supportsBaseSelect() {
+  return (
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("appearance", "base-select")
+  );
 }
 
 /**
- * @param {HTMLButtonElement | null} btn
- * @param {boolean} loading
+ * @param {string} role
+ * @returns {string}
  */
-function setLoading(btn, loading) {
-  if (!btn) return;
-  btn.dataset.loading = loading ? "true" : "false";
-  btn.disabled = loading;
-  if (loading) {
-    btn.setAttribute("aria-busy", "true");
-  } else {
-    btn.removeAttribute("aria-busy");
-  }
+function formatRoleLabel(role) {
+  return role === "admin" ? "Admin" : "Member";
 }
 
 const BaseElement = /** @type {typeof HTMLElement} */ (
@@ -148,16 +135,16 @@ export class TbSampleBannerElement extends BaseElement {
     this._busy = false;
     /** @type {ResizeObserver | null} */
     this._ro = null;
-    /** @type {HTMLSelectElement | null} */
-    this._roleSelect = null;
-    /** @type {HTMLSelectElement | null} */
-    this._scenarioSelect = null;
-    /** @type {HTMLButtonElement | null} */
-    this._resetBtn = null;
-    /** @type {HTMLButtonElement | null} */
-    this._exitBtn = null;
     /** @type {HTMLElement | null} */
-    this._metaEl = null;
+    this._labelEl = null;
+    /** @type {HTMLSelectElement | null} */
+    this._select = null;
+    /** @type {HTMLButtonElement | null} */
+    this._triggerBtn = null;
+    /** @type {HTMLOptionElement | null} */
+    this._summaryOpt = null;
+    /** @type {string} */
+    this._stateSignature = "";
     /** @type {boolean} */
     this._rendered = false;
   }
@@ -196,13 +183,24 @@ export class TbSampleBannerElement extends BaseElement {
     document.documentElement.style.setProperty("--tb-sample-banner-h", `${Math.max(0, px)}px`);
   }
 
-  /** @param {boolean} busy */
-  _setControlsBusy(busy) {
+  /**
+   * @param {boolean} busy
+   * @param {string} [statusText]
+   */
+  _setControlsBusy(busy, statusText = "") {
     this._busy = busy;
-    if (this._roleSelect) this._roleSelect.disabled = busy;
-    if (this._scenarioSelect) this._scenarioSelect.disabled = busy;
-    if (this._resetBtn) this._resetBtn.disabled = busy;
-    if (this._exitBtn) this._exitBtn.disabled = busy;
+    if (this._select) {
+      this._select.disabled = busy;
+      if (busy) {
+        this._select.setAttribute("aria-busy", "true");
+      } else {
+        this._select.removeAttribute("aria-busy");
+      }
+    }
+    if (busy && statusText && this._summaryOpt) {
+      this._summaryOpt.textContent = statusText;
+      if (this._select) this._select.value = CURRENT_VALUE;
+    }
   }
 
   /**
@@ -221,78 +219,41 @@ export class TbSampleBannerElement extends BaseElement {
     const bar = document.createElement("div");
     bar.className = "tb-sample-banner";
     bar.setAttribute("role", "region");
-    bar.setAttribute("aria-label", "Sample workspace controls");
+    bar.setAttribute("aria-label", "Sample workspace");
 
-    const lead = document.createElement("div");
-    lead.className = "tb-sample-banner-lead";
-    const badge = document.createElement("span");
-    badge.className = "tb-sample-banner-badge";
-    badge.append(tbIcon("flask", "sm"));
-    const badgeLabel = document.createElement("span");
-    badgeLabel.textContent = "Sample workspace";
-    badge.append(badgeLabel);
+    const label = document.createElement("span");
+    label.className = "tb-sample-banner-label";
+    label.append(tbIcon("flask", "sm"));
+    const labelText = document.createElement("span");
+    labelText.textContent = "Sample";
+    label.append(labelText);
+    this._labelEl = label;
 
-    const meta = document.createElement("span");
-    meta.className = "tb-sample-banner-meta";
-    this._metaEl = meta;
-    lead.append(badge, meta);
+    const sel = document.createElement("select");
+    sel.className = "tb-sample-select";
+    sel.name = "sample_workspace_control";
+    sel.setAttribute("aria-label", "Sample workspace controls");
+    disableAutofill(sel);
 
-    const controls = document.createElement("div");
-    controls.className = "tb-sample-banner-controls";
-
-    const roleWrap = document.createElement("label");
-    roleWrap.className = "tb-sample-control";
-    const roleLbl = document.createElement("span");
-    roleLbl.className = "tb-sample-control-label";
-    roleLbl.textContent = "Role";
-    const roleSel = document.createElement("select");
-    roleSel.className = "tb-sample-select";
-    roleSel.setAttribute("aria-label", "Sample workspace role");
-    disableAutofill(roleSel);
-    for (const [val, txt] of [
-      ["member", "Member"],
-      ["admin", "Admin"],
-    ]) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = txt;
-      roleSel.append(opt);
+    if (supportsBaseSelect()) {
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "tb-sample-select-trigger";
+      const val = document.createElement("selectedcontent");
+      val.className = "tb-sample-select-value";
+      const caret = tbIcon("chevron-down", "sm");
+      caret.classList.add("tb-sample-select-caret");
+      trigger.append(val, caret);
+      sel.append(trigger);
+      this._triggerBtn = trigger;
     }
-    roleSel.addEventListener("change", () => {
-      void this._handleSwitch({ role: roleSel.value });
-    });
-    this._roleSelect = roleSel;
-    roleWrap.append(roleLbl, roleSel);
 
-    const scWrap = document.createElement("label");
-    scWrap.className = "tb-sample-control";
-    const scLbl = document.createElement("span");
-    scLbl.className = "tb-sample-control-label";
-    scLbl.textContent = "Scenario";
-    const scSel = document.createElement("select");
-    scSel.className = "tb-sample-select";
-    scSel.setAttribute("aria-label", "Sample workspace scenario");
-    disableAutofill(scSel);
-    scSel.addEventListener("change", () => {
-      void this._handleSwitch({ scenario: scSel.value });
+    sel.addEventListener("change", () => {
+      void this._handleSelectChange();
     });
-    this._scenarioSelect = scSel;
-    scWrap.append(scLbl, scSel);
+    this._select = sel;
 
-    const resetBtn = makeActionButton("Reset", "btn btn-sm");
-    resetBtn.addEventListener("click", () => {
-      void this._handleReset();
-    });
-    this._resetBtn = resetBtn;
-
-    const exitBtn = makeActionButton("Exit", "btn btn-sm");
-    exitBtn.addEventListener("click", () => {
-      void this._handleExit();
-    });
-    this._exitBtn = exitBtn;
-
-    controls.append(roleWrap, scWrap, resetBtn, exitBtn);
-    bar.append(lead, controls);
+    bar.append(label, sel);
     this.replaceChildren(bar);
   }
 
@@ -305,42 +266,141 @@ export class TbSampleBannerElement extends BaseElement {
     this._ensureShell();
     this.hidden = false;
 
-    const role = String(this._state.role || "member").toLowerCase();
+    const role = String(this._state.role || "member").toLowerCase() === "admin" ? "admin" : "member";
+    const roleLabel = formatRoleLabel(role);
     const scenario = String(this._state.scenario || this._state.default_scenario || "");
     const scenarios = Array.isArray(this._state.scenarios) ? this._state.scenarios : [];
+    const activeScenario = scenarios.find((s) => String(s.key || "") === scenario);
+    const scenarioLabel = activeScenario
+      ? String(activeScenario.label || activeScenario.key || "")
+      : scenario;
+    const summaryText = scenarioLabel ? `${roleLabel} · ${scenarioLabel}` : roleLabel;
 
-    if (this._roleSelect) {
-      this._roleSelect.value = role === "admin" ? "admin" : "member";
+    if (this._labelEl) {
+      this._labelEl.title = this._state.sample_email
+        ? `Sample workspace (${String(this._state.sample_email)})`
+        : "Sample workspace";
     }
-    if (this._scenarioSelect) {
-      const existingKeys = Array.from(this._scenarioSelect.options).map((o) => o.value);
-      const nextKeys = scenarios.map((s) => String(s.key || ""));
-      if (existingKeys.join("|") !== nextKeys.join("|")) {
-        this._scenarioSelect.replaceChildren();
-        for (const sc of scenarios) {
-          const opt = document.createElement("option");
-          opt.value = String(sc.key || "");
-          opt.textContent = String(sc.label || sc.key || "");
-          if (sc.description) opt.title = String(sc.description);
-          this._scenarioSelect.append(opt);
+
+    if (this._select) {
+      this._select.title = summaryText;
+      const baseSelect = supportsBaseSelect();
+      const sig = JSON.stringify([
+        role,
+        scenario,
+        baseSelect,
+        scenarios.map((s) => [String(s.key || ""), String(s.label || ""), String(s.description || "")]),
+      ]);
+
+      if (sig !== this._stateSignature || !this._summaryOpt) {
+        this._stateSignature = sig;
+        for (const child of Array.from(this._select.children)) {
+          if (child !== this._triggerBtn) child.remove();
         }
+
+        const summaryOpt = document.createElement("option");
+        summaryOpt.value = CURRENT_VALUE;
+        summaryOpt.hidden = true;
+        summaryOpt.disabled = true;
+        summaryOpt.selected = true;
+        summaryOpt.textContent = summaryText;
+        this._summaryOpt = summaryOpt;
+        this._select.append(summaryOpt);
+
+        if (scenarios.length > 0) {
+          const scGroup = document.createElement("optgroup");
+          scGroup.label = "Scenario";
+          for (const sc of scenarios) {
+            const key = String(sc.key || "");
+            const txt = String(sc.label || key);
+            const isCurrent = key === scenario;
+            const opt = document.createElement("option");
+            opt.value = `${SCENARIO_PREFIX}${key}`;
+            opt.textContent = !baseSelect && isCurrent ? `✓ ${txt}` : txt;
+            if (isCurrent) opt.dataset.current = "true";
+            if (sc.description) opt.title = String(sc.description);
+            scGroup.append(opt);
+          }
+          this._select.append(scGroup);
+        }
+
+        const roleGroup = document.createElement("optgroup");
+        roleGroup.label = "Role";
+        for (const [val, txt] of [
+          ["member", "Member"],
+          ["admin", "Admin"],
+        ]) {
+          const isCurrent = val === role;
+          const opt = document.createElement("option");
+          opt.value = `${ROLE_PREFIX}${val}`;
+          opt.textContent = !baseSelect && isCurrent ? `✓ ${txt}` : txt;
+          if (isCurrent) opt.dataset.current = "true";
+          roleGroup.append(opt);
+        }
+        this._select.append(roleGroup);
+
+        const actionsGroup = document.createElement("optgroup");
+        actionsGroup.label = "Workspace";
+        const resetOpt = document.createElement("option");
+        resetOpt.value = ACTION_RESET;
+        resetOpt.textContent = "Reset sample data";
+        const exitOpt = document.createElement("option");
+        exitOpt.value = ACTION_EXIT;
+        exitOpt.textContent = "Exit sample workspace";
+        actionsGroup.append(resetOpt, exitOpt);
+        this._select.append(actionsGroup);
+      } else {
+        this._summaryOpt.textContent = summaryText;
       }
-      if (scenario) {
-        this._scenarioSelect.value = scenario;
-      }
-    }
-    if (this._metaEl) {
-      this._metaEl.textContent = this._state.sample_email ? String(this._state.sample_email) : "";
+
+      this._select.value = CURRENT_VALUE;
     }
 
     const h = Math.ceil(this.getBoundingClientRect().height || 0);
     if (h > 0) this._syncHeightVar(h);
   }
 
-  /** @param {{ role?: string, scenario?: string }} patch */
-  async _handleSwitch(patch) {
+  async _handleSelectChange() {
+    if (!this._select) return;
+    const choice = String(this._select.value || "");
+    this._select.value = CURRENT_VALUE;
+    if (this._busy || !choice || choice === CURRENT_VALUE) return;
+
+    const currentRole =
+      String(this._state?.role || "member").toLowerCase() === "admin" ? "admin" : "member";
+    const currentScenario = String(this._state?.scenario || this._state?.default_scenario || "");
+
+    if (choice.startsWith(SCENARIO_PREFIX)) {
+      const nextScenario = choice.slice(SCENARIO_PREFIX.length);
+      if (!nextScenario || nextScenario === currentScenario) return;
+      await this._handleSwitch({ scenario: nextScenario }, "Switching scenario…");
+      return;
+    }
+
+    if (choice.startsWith(ROLE_PREFIX)) {
+      const nextRole = choice.slice(ROLE_PREFIX.length);
+      if (!nextRole || nextRole === currentRole) return;
+      await this._handleSwitch({ role: nextRole }, "Switching role…");
+      return;
+    }
+
+    if (choice === ACTION_RESET) {
+      await this._handleReset();
+      return;
+    }
+
+    if (choice === ACTION_EXIT) {
+      await this._handleExit();
+    }
+  }
+
+  /**
+   * @param {{ role?: string, scenario?: string }} patch
+   * @param {string} [statusText]
+   */
+  async _handleSwitch(patch, statusText = "Switching…") {
     if (this._busy) return;
-    this._setControlsBusy(true);
+    this._setControlsBusy(true, statusText);
     try {
       await postSampleJson("/api/sample-workspace/switch", patch);
       await clearSampleDataCaches();
@@ -355,22 +415,21 @@ export class TbSampleBannerElement extends BaseElement {
 
   async _handleReset() {
     if (this._busy) return;
-    const scenario = this._scenarioSelect?.value || this._state?.scenario || "";
+    const scenario = String(this._state?.scenario || this._state?.default_scenario || "");
     const ok = await confirmDialog({
       title: "Reset sample workspace?",
       message: "Replaces your changes in this sample workspace with fresh demo data. Your real account is untouched.",
       confirmLabel: "Reset",
     });
     if (!ok) return;
-    this._setControlsBusy(true);
-    setLoading(this._resetBtn, true);
+    this._setControlsBusy(true, "Resetting…");
     try {
       await postSampleJson("/api/sample-workspace/reset", { scenario });
       await clearSampleDataCaches();
       window.location.reload();
     } catch (err) {
-      setLoading(this._resetBtn, false);
       this._setControlsBusy(false);
+      this._renderState();
       const msg = err instanceof Error ? err.message : "Could not reset sample workspace.";
       showToast(msg, { tone: "danger" });
     }
@@ -378,15 +437,14 @@ export class TbSampleBannerElement extends BaseElement {
 
   async _handleExit() {
     if (this._busy) return;
-    this._setControlsBusy(true);
-    setLoading(this._exitBtn, true);
+    this._setControlsBusy(true, "Exiting…");
     try {
       const res = await postSampleJson("/api/sample-workspace/exit", {});
       await clearSampleDataCaches();
       window.location.assign(safeRedirectTarget(res?.redirect || "/"));
     } catch (err) {
-      setLoading(this._exitBtn, false);
       this._setControlsBusy(false);
+      this._renderState();
       const msg = err instanceof Error ? err.message : "Could not exit sample workspace.";
       showToast(msg, { tone: "danger" });
     }

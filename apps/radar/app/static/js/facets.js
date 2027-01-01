@@ -168,10 +168,17 @@ export function renderFacetSelects() {
   const pToggleBtn = $("places-filters-toggle-btn");
   const pBadge = $("places-filters-badge");
   const pFooter = $("places-filters-footer");
+  const mapFilterBtn = $("map-mobile-filters-btn");
+  const mapFilterCount = $("map-mobile-filters-count");
   if (pToggleBtn) pToggleBtn.classList.toggle("has-filters", pActiveCount > 0);
   if (pBadge) {
     setCountBadge(pBadge, pActiveCount);
     pBadge.hidden = pActiveCount === 0;
+  }
+  if (mapFilterBtn) mapFilterBtn.setAttribute("aria-pressed", String(pActiveCount > 0));
+  if (mapFilterCount) {
+    setCountBadge(mapFilterCount, pActiveCount);
+    mapFilterCount.hidden = pActiveCount === 0;
   }
   if (pFooter) pFooter.hidden = pActiveCount === 0 && !state.placeFilters.q.trim();
 
@@ -233,6 +240,7 @@ export function wireFacetEvents() {
       { revealSelector: "#places-filters-drawer" },
     );
     $("places-filters-toggle-btn").setAttribute("aria-expanded", String(open));
+    $("map-mobile-filters-btn")?.setAttribute("aria-expanded", String(open));
   });
 
   let placeSearchTimer = null;

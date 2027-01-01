@@ -560,8 +560,6 @@ class GeminiPriorityGenerator:
                     sc = max(1, min(5, int(item.get("score") or 3)))
                 except (TypeError, ValueError):
                     sc = 3
-                if bundle.get("mode") == "quick":
-                    sc = 1 if sc <= 2 else (5 if sc >= 4 else 3)
                 out.append({"option_id": oid, "criterion_id": cid, "score": sc, "note": str(item.get("note") or "").strip()[:200]})
             if out:
                 # Guarantee 100% coverage even if the model omits an edge pair

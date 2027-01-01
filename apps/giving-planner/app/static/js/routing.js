@@ -59,6 +59,18 @@ export function updateChannelButtons() {
   });
 }
 
+function _syncScopeBarVisibility() {
+  const scopeBar = $("scope-filter-bar");
+  if (!scopeBar) return;
+  const showDossier = Boolean(state.selectedOrgId);
+  const showCompare = !showDossier && state.compareViewOpen && state.activeTab === "orgs";
+  const ledgerNeedsScope = state.ledgerSubview === "grants" || state.ledgerSubview === "contributions";
+  scopeBar.hidden =
+    showDossier ||
+    showCompare ||
+    !(state.activeTab === "overview" || (state.activeTab === "ledger" && ledgerNeedsScope));
+}
+
 export function switchTab(tabKey, { updateHash = true, clearOrg = true, clearCompare = true, pushHistory = false } = {}) {
   const wasViewingOrg = Boolean(state.selectedOrgId);
   if (clearOrg && state.selectedOrgId) {
@@ -86,10 +98,7 @@ export function switchTab(tabKey, { updateHash = true, clearOrg = true, clearCom
     $("panel-org-detail").hidden = !showDossier;
     $("panel-org-compare").hidden = !showCompare;
   });
-  const scopeBar = $("scope-filter-bar");
-  if (scopeBar) {
-    scopeBar.hidden = showDossier || showCompare || !(tabKey === "overview" || tabKey === "ledger");
-  }
+  _syncScopeBarVisibility();
   if (updateHash) syncHashState({ push: pushHistory || wasViewingOrg });
 }
 
@@ -113,12 +122,15 @@ export function switchLedgerSubview(subKey, { updateHash = true } = {}) {
   if (addContribBtn) addContribBtn.hidden = nextSub !== "contributions";
   const addCheckpointBtn = $("add-checkpoint-btn");
   if (addCheckpointBtn) addCheckpointBtn.hidden = nextSub !== "checkpoints";
+  const mobileScanBtn = $("mobile-scan-receipt-btn");
+  if (mobileScanBtn) mobileScanBtn.hidden = !(nextSub === "grants" || nextSub === "contributions");
   $("new-slate-btn").hidden = nextSub !== "slates";
   $("ledger-search-input").hidden = nextSub === "tax" || nextSub === "slates";
   const scopeNote = $("ledger-scope-note");
   if (scopeNote) {
     scopeNote.hidden = !(nextSub === "grants" || nextSub === "contributions");
   }
+  _syncScopeBarVisibility();
   if (updateHash && state.activeTab === "ledger") {
     syncHashState({ push: false });
   }

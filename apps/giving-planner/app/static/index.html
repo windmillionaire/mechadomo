@@ -191,7 +191,13 @@
 
           <div id="kpi-grid" class="kpi-grid"></div>
 
-          <section id="pacing-runway-strip" class="pacing-strip" aria-label="Portfolio giving pace and recurring DAF runway" hidden></section>
+          <details id="pacing-disclosure" class="tb-disclosure pacing-disclosure" hidden>
+            <summary id="pacing-disclosure-summary" class="pacing-disclosure-summary">
+              <span id="pacing-summary-text" class="pacing-summary-text num">Pacing &amp; Runway</span>
+              <span id="pacing-summary-badge" class="tb-badge" hidden></span>
+            </summary>
+            <section id="pacing-runway-strip" class="pacing-strip" aria-label="Portfolio giving pace and recurring DAF runway" hidden></section>
+          </details>
 
           <div class="two-col-grid">
             <div class="card">
@@ -200,7 +206,7 @@
                   <h2 class="card-title">Cause Allocation (Target vs. Actual)</h2>
                   <p id="cause-alloc-sub" class="card-sub">Select a cause to filter organizations.</p>
                 </div>
-                <div class="row-inline">
+                <div class="row-inline cause-head-actions">
                   <button id="overview-proforma-toggle" type="button" class="tb-chip" aria-pressed="false" hidden>
                     <span id="overview-proforma-label">Include draft slate</span>
                   </button>
@@ -256,32 +262,46 @@
 
         <!-- TAB 2: ORGANIZATIONS -->
         <section id="panel-orgs" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-orgs" hidden>
-          <div class="toolbar">
-            <div class="row-inline">
-              <input
-                id="org-search-input"
-                type="search"
-                placeholder="Search organizations or EIN…"
-                aria-label="Search organizations"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              >
-              <select id="org-filter-select" class="select-sm" aria-label="Filter organizations">
-                <option value="all">All Organizations</option>
-                <option value="audited">Audited / Analyzed</option>
-                <option value="needs_audit">Needs Audit / Overdue</option>
-                <option value="active">Active Recipients</option>
-                <option value="candidate">Candidates</option>
-                <option value="watch_sunset">Watch / Trim / Sunset</option>
-              </select>
-              <select id="org-cause-filter" class="select-sm" aria-label="Filter by cause">
-                <option value="">All Causes</option>
-              </select>
+          <div id="orgs-toolbar" class="toolbar orgs-toolbar">
+            <div class="row-inline orgs-filter-group">
+              <div class="orgs-search-row">
+                <input
+                  id="org-search-input"
+                  type="search"
+                  placeholder="Search orgs or EIN…"
+                  aria-label="Search organizations"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <button
+                  id="org-filters-toggle-btn"
+                  type="button"
+                  class="btn btn-sm orgs-filters-toggle"
+                  aria-expanded="false"
+                  aria-controls="orgs-filter-selects"
+                >
+                  <tb-icon name="filter" size="sm"></tb-icon>
+                  <span>Filters</span>
+                </button>
+              </div>
+              <div id="orgs-filter-selects" class="row-inline orgs-filter-selects">
+                <select id="org-filter-select" class="select-sm" aria-label="Filter organizations">
+                  <option value="all">All Organizations</option>
+                  <option value="audited">Audited / Analyzed</option>
+                  <option value="needs_audit">Needs Audit / Overdue</option>
+                  <option value="active">Active Recipients</option>
+                  <option value="candidate">Candidates</option>
+                  <option value="watch_sunset">Watch / Trim / Sunset</option>
+                </select>
+                <select id="org-cause-filter" class="select-sm" aria-label="Filter by cause">
+                  <option value="">All Causes</option>
+                </select>
+              </div>
             </div>
-            <div class="row-inline">
+            <div class="row-inline orgs-toolbar-actions">
               <button id="auto-assign-causes-btn" type="button" class="btn btn-ai btn-sm" hidden>
                 <tb-icon name="robot"></tb-icon>
                 <span>Auto-Assign Causes</span>
@@ -525,6 +545,7 @@
 
         <!-- TAB 3: GRANTS -->
         <section id="panel-ledger" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ledger" hidden>
+          <input id="receipt-file-input" type="file" accept=".pdf,image/*" hidden>
           <div class="card tb-no-print ledger-importer-card">
             <div class="card-head">
               <div>
@@ -534,10 +555,9 @@
                 </p>
               </div>
               <div class="row-inline">
-                <label class="btn btn-sm" style="cursor:pointer;">
+                <label for="receipt-file-input" class="btn btn-sm" style="cursor:pointer;">
                   <tb-icon name="upload" size="sm"></tb-icon>
                   <span>Scan Receipt PDF/Photo</span>
-                  <input id="receipt-file-input" type="file" accept=".pdf,image/*" hidden>
                 </label>
               </div>
             </div>
@@ -579,18 +599,20 @@
           </div>
 
           <div class="toolbar ledger-toolbar tb-no-print">
-            <div id="ledger-subview-segmented" class="tb-segmented" role="group" aria-label="Ledger section">
-              <button type="button" data-subview="grants" aria-pressed="true"><span>Ledger</span></button>
-              <button type="button" data-subview="contributions" aria-pressed="false"><span>Contributions</span></button>
-              <button type="button" data-subview="slates" aria-pressed="false"><span>Slates</span></button>
-              <button type="button" data-subview="checkpoints" aria-pressed="false"><span>Balance History</span></button>
-              <button type="button" data-subview="tax" aria-pressed="false"><span>Tax Sheet</span></button>
+            <div class="ledger-subview-wrap">
+              <div id="ledger-subview-segmented" class="tb-segmented" role="group" aria-label="Ledger section">
+                <button type="button" data-subview="grants" aria-pressed="true"><span>Ledger</span></button>
+                <button type="button" data-subview="contributions" aria-pressed="false"><span>Contributions</span></button>
+                <button type="button" data-subview="slates" aria-pressed="false"><span>Slates</span></button>
+                <button type="button" data-subview="checkpoints" aria-pressed="false"><span>Balances</span></button>
+                <button type="button" data-subview="tax" aria-pressed="false"><span>Tax Sheet</span></button>
+              </div>
             </div>
             <div class="row-inline ledger-toolbar-actions">
               <input
                 id="ledger-search-input"
                 type="search"
-                placeholder="Filter ledger…"
+                placeholder="Filter grants…"
                 aria-label="Filter grants or contributions"
                 autocomplete="off"
                 data-1p-ignore="true"
@@ -598,15 +620,24 @@
                 data-bwignore="true"
                 data-form-type="other"
               >
-              <button id="add-grant-btn" type="button" class="btn btn-sm">
+              <button
+                id="mobile-scan-receipt-btn"
+                type="button"
+                class="btn btn-sm mobile-scan-btn"
+                aria-label="Scan receipt PDF or photo"
+              >
+                <tb-icon name="upload" size="sm"></tb-icon>
+                <span>Scan</span>
+              </button>
+              <button id="add-grant-btn" type="button" class="btn btn-primary btn-sm">
                 <tb-icon name="plus" size="sm"></tb-icon>
                 <span>Grant</span>
               </button>
-              <button id="add-contrib-btn" type="button" class="btn btn-sm" hidden>
+              <button id="add-contrib-btn" type="button" class="btn btn-primary btn-sm" hidden>
                 <tb-icon name="plus" size="sm"></tb-icon>
                 <span>DAF Transfer</span>
               </button>
-              <button id="add-checkpoint-btn" type="button" class="btn btn-sm" hidden>
+              <button id="add-checkpoint-btn" type="button" class="btn btn-primary btn-sm" hidden>
                 <tb-icon name="plus" size="sm"></tb-icon>
                 <span>Balance</span>
               </button>
@@ -695,7 +726,7 @@
                     Form 8283 Sec. A stock lots &amp; direct gifts (synced read-only to Tax Checkup).
                   </p>
                 </div>
-                <div class="row-inline tb-no-print">
+                <div class="row-inline tb-no-print tax-head-actions">
                   <select id="tax-year-select" class="select-sm" aria-label="Tax year"></select>
                   <button id="tax-print-btn" type="button" class="btn btn-sm">Print CPA Sheet</button>
                   <a id="tax-export-csv-btn" class="btn btn-primary btn-sm" href="/api/export?format=tax_csv" download>
@@ -877,9 +908,9 @@
       </div>
 
       <div id="org-modal-tabs" class="modal-tabs" role="tablist" aria-label="Organization detail sections">
-        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="analysis" aria-selected="true" aria-controls="org-modal-pane-analysis">Analysis &amp; Audits</button>
+        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="analysis" aria-selected="true" aria-controls="org-modal-pane-analysis">Analysis</button>
         <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="scorecard" aria-selected="false" aria-controls="org-modal-pane-scorecard">Record Audit</button>
-        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="profile" aria-selected="false" aria-controls="org-modal-pane-profile">Profile, 990 &amp; PDFs</button>
+        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="profile" aria-selected="false" aria-controls="org-modal-pane-profile">Profile &amp; 990</button>
       </div>
 
       <div class="modal-body">
@@ -889,13 +920,18 @@
         </div>
 
         <div id="org-modal-pane-scorecard" class="modal-tab-pane" role="tabpanel" hidden>
-          <form id="org-audit-form" class="card" style="padding:0.9rem;" autocomplete="off">
-            <div class="card-head">
-              <div>
-                <strong style="font-size:0.92rem;">Record Effectiveness Audit (1–5 Rubric)</strong>
-              </div>
-              <div class="row-inline">
+          <form id="org-audit-form" class="card audit-form-card" autocomplete="off">
+            <div class="audit-form-head">
+              <strong class="audit-form-title">Record Effectiveness Audit (1–5 Rubric)</strong>
+              <span id="audit-live-avg" class="tb-badge num" hidden></span>
+            </div>
+            <div class="audit-meta-grid">
+              <div class="field">
+                <label for="audit-reviewed-at">Audit Date</label>
                 <input id="audit-reviewed-at" type="date" class="select-sm num" aria-label="Audit date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="audit-verdict">Verdict</label>
                 <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
                   <option value="core">Core / Increase</option>
                   <option value="keep" selected>Keep</option>
@@ -906,25 +942,45 @@
               </div>
             </div>
             <div class="score-grid">
-              <div class="field">
-                <label for="audit-evidence">Evidence &amp; Outcomes (1–5)</label>
-                <input id="audit-evidence" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <div class="field audit-axis-field" data-score-input="audit-evidence">
+                <div class="audit-axis-head">
+                  <label for="audit-evidence">Evidence &amp; Outcomes</label>
+                  <span class="audit-axis-val num" data-score-readout="audit-evidence">— / 5</span>
+                </div>
+                <input id="audit-evidence" type="number" min="1" max="5" step="1" class="audit-score-input" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <div class="audit-stepper-host" data-stepper-for="audit-evidence"></div>
               </div>
-              <div class="field">
-                <label for="audit-cost-eff">Cost-Effectiveness (1–5)</label>
-                <input id="audit-cost-eff" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <div class="field audit-axis-field" data-score-input="audit-cost-eff">
+                <div class="audit-axis-head">
+                  <label for="audit-cost-eff">Cost-Effectiveness</label>
+                  <span class="audit-axis-val num" data-score-readout="audit-cost-eff">— / 5</span>
+                </div>
+                <input id="audit-cost-eff" type="number" min="1" max="5" step="1" class="audit-score-input" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <div class="audit-stepper-host" data-stepper-for="audit-cost-eff"></div>
               </div>
-              <div class="field">
-                <label for="audit-room">Room for Funding (1–5)</label>
-                <input id="audit-room" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <div class="field audit-axis-field" data-score-input="audit-room">
+                <div class="audit-axis-head">
+                  <label for="audit-room">Room for Funding</label>
+                  <span class="audit-axis-val num" data-score-readout="audit-room">— / 5</span>
+                </div>
+                <input id="audit-room" type="number" min="1" max="5" step="1" class="audit-score-input" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <div class="audit-stepper-host" data-stepper-for="audit-room"></div>
               </div>
-              <div class="field">
-                <label for="audit-transparency">Transparency &amp; 990 (1–5)</label>
-                <input id="audit-transparency" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <div class="field audit-axis-field" data-score-input="audit-transparency">
+                <div class="audit-axis-head">
+                  <label for="audit-transparency">Transparency &amp; 990</label>
+                  <span class="audit-axis-val num" data-score-readout="audit-transparency">— / 5</span>
+                </div>
+                <input id="audit-transparency" type="number" min="1" max="5" step="1" class="audit-score-input" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <div class="audit-stepper-host" data-stepper-for="audit-transparency"></div>
               </div>
-              <div class="field">
-                <label for="audit-alignment">Values Alignment (1–5)</label>
-                <input id="audit-alignment" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <div class="field audit-axis-field" data-score-input="audit-alignment">
+                <div class="audit-axis-head">
+                  <label for="audit-alignment">Values Alignment</label>
+                  <span class="audit-axis-val num" data-score-readout="audit-alignment">— / 5</span>
+                </div>
+                <input id="audit-alignment" type="number" min="1" max="5" step="1" class="audit-score-input" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <div class="audit-stepper-host" data-stepper-for="audit-alignment"></div>
               </div>
             </div>
             <div class="field">
@@ -939,10 +995,7 @@
             </div>
             <div class="field">
               <label for="audit-rationale">Audit Notes &amp; Evidence Summary (Markdown supported)</label>
-              <textarea id="audit-rationale" rows="7" placeholder="Independent reviews, reserves, and rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-            </div>
-            <div class="row-inline" style="justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary btn-sm">Save Audit Scorecard</button>
+              <textarea id="audit-rationale" rows="5" placeholder="Independent reviews, reserves, and rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
             </div>
           </form>
         </div>
@@ -1068,6 +1121,7 @@
       <div class="modal-foot">
         <button id="org-modal-delete-btn" type="button" class="btn btn-danger-ghost btn-sm" style="margin-right:auto;">Delete Org</button>
         <button id="org-modal-done-btn" type="button" class="btn btn-sm">Close</button>
+        <button id="org-modal-save-audit-btn" type="submit" form="org-audit-form" class="btn btn-primary btn-sm" hidden>Save Audit Scorecard</button>
       </div>
     </div>
   </dialog>

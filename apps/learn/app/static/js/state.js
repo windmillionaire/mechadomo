@@ -62,6 +62,7 @@ export const state = {
   atlasLayout: "trails",
   atlasDomainFilter: "",
   atlasStatusFilter: "",
+  atlasFiltersOpen: false,
   atlasPageLimit: 40,
   atlasDetailLesson: null,
   atlasOpenTrailRecs: new Set(),

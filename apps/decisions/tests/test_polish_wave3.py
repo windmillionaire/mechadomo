@@ -161,10 +161,9 @@ def test_polish_decisions_1_soft_eliminate_restore_cleanliness_and_gut_note(tmp_
 
     # Frontend surfaces wire .option-item.eliminated, eliminate/restore endpoints, and gut_note in renderGutCheckCard
     opt_js = (STATIC_DIR / "js" / "views" / "options_criteria.js").read_text(encoding="utf-8")
-    quick_js = (STATIC_DIR / "js" / "views" / "quick_compare.js").read_text(encoding="utf-8")
     scoring_js = (STATIC_DIR / "js" / "views" / "scoring.js").read_text(encoding="utf-8")
     assert "/eliminate" in opt_js and "/restore" in opt_js and "eliminated" in opt_js
-    assert "/eliminate" in quick_js and "/restore" in quick_js and "eliminated" in quick_js
+    assert not (STATIC_DIR / "js" / "views" / "quick_compare.js").exists()
     assert "gut_note" in scoring_js and "gut-note-input" in scoring_js
     assert "gutCheckEpoch" in scoring_js and "gutOptEpochs" in scoring_js
     api_js = (STATIC_DIR / "js" / "api.js").read_text(encoding="utf-8")

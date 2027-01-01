@@ -1,11 +1,536 @@
-import { disableAutofill, tbIcon } from "toolbox-ui";
-import { fmtExactUsd } from "../../charts.js";
+import { closeDialog, disableAutofill, openDialog, rafThrottle, tbIcon } from "toolbox-ui";
+import { fmtExactUsd, fmtUsd } from "../../charts.js";
 import { api, downloadExport } from "../api.js";
 import { $, confirmAction, formatBadgeLabel, formatMonthLabel, llcLabel, scopeLabel, showToast } from "../dom.js";
 import { parseSmartTxSearch } from "../nl_parser.js";
 import { refreshPendingOfflineActions, removeOfflineActions } from "../offline.js";
-import { buildCategoryPickerOptions, createCategoryPicker } from "../picker.js";
+import { buildCategoryPickerOptions, closeActivePicker, createCategoryPicker } from "../picker.js";
 import { actions, controllers, state } from "../state.js";
+
+const SUPPORTS_POPOVER =
+  typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+
+const SHORT_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+let activeEditTx = null;
+let editTxCategoryPicker = null;
+let editTxScope = "personal";
+
+function formatShortTxDate(iso) {
+  if (!iso || iso.length < 10) return iso || "";
+  const m = Number(iso.slice(5, 7));
+  const d = Number(iso.slice(8, 10));
+  const mon = SHORT_MONTH_NAMES[m - 1] || iso.slice(5, 7);
+  return `${mon} ${d}`;
+}
+
+function fmtCompactStripUsd(value, signed = false) {
+  const num = Number(value || 0);
+  const abs = Math.abs(num);
+  if (abs >= 100000) {
+    const k = (abs / 1000).toFixed(1).replace(/\.0$/, "");
+    const prefix = num < 0 ? "-" : (signed && num > 0 ? "+" : "");
+    return `${prefix}$${k}k`;
+  }
+  return fmtUsd(num, signed);
+}
+
+function hideActionPopover(pop) {
+  if (!pop) return;
+  if (SUPPORTS_POPOVER) {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      // ignore if disconnected
+    }
+  }
+  pop.classList.remove(":popover-open");
+}
+
+function showActionPopover(pop, anchorEl) {
+  if (!pop || !anchorEl) return;
+  if (SUPPORTS_POPOVER) {
+    try {
+      if (!pop.matches(":popover-open")) pop.showPopover();
+    } catch {
+      pop.classList.add(":popover-open");
+    }
+  } else {
+    pop.classList.add(":popover-open");
+  }
+  const pad = 8;
+  const vv = window.visualViewport;
+  const vvLeft = vv ? vv.offsetLeft : 0;
+  const vvTop = vv ? vv.offsetTop : 0;
+  const vvW = vv ? vv.width : window.innerWidth;
+  const vvH = vv ? vv.height : window.innerHeight;
+  const aRect = anchorEl.getBoundingClientRect();
+  const pRect = pop.getBoundingClientRect();
+  const pW = pRect.width || 200;
+  const pH = pRect.height || 180;
+  let x = aRect.right - pW;
+  let y = aRect.bottom + 6;
+  if (y + pH > vvTop + vvH - pad) {
+    y = aRect.top - pH - 6;
+  }
+  x = Math.max(vvLeft + pad, Math.min(x, vvLeft + vvW - pW - pad));
+  y = Math.max(vvTop + pad, Math.min(y, vvTop + vvH - pH - pad));
+  pop.style.left = `${Math.round(x)}px`;
+  pop.style.top = `${Math.round(y)}px`;
+}
+
+function countActiveTxFilters() {
+  const f = state.txFilters;
+  let n = 0;
+  if (f.account_id) n += 1;
+  if (f.category_id) n += 1;
+  if (f.flow_kind) n += 1;
+  if (f.date_from || f.date_to) n += 1;
+  if (f.min_amount || f.max_amount) n += 1;
+  if (f.only_one_off) n += 1;
+  if (f.month) n += 1;
+  return n;
+}
+
+function syncMobileFilterBadge() {
+  const btn = $("tx-open-filters-btn");
+  const badge = $("tx-filter-count");
+  const count = countActiveTxFilters();
+  if (btn) btn.classList.toggle("has-active", count > 0);
+  if (badge) {
+    const sp = badge.querySelector("span") || badge;
+    sp.textContent = String(count);
+    badge.hidden = count === 0;
+  }
+}
+
+async function deleteTransactionWithConfirm(tx) {
+  if (!tx) return;
+  const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+  const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+  const ok = await confirmAction({
+    title: "Delete transaction?",
+    body: `Delete "${tx.merchant_name || tx.raw_description}" (${fmtExactUsd(tx.amount_usd)}) on ${tx.tx_date}?`,
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+  const snapshot = {
+    account_id: tx.account_id,
+    tx_date: tx.tx_date,
+    merchant_name: tx.merchant_name || tx.raw_description,
+    raw_description: tx.raw_description || tx.merchant_name,
+    amount_usd: Number(tx.amount_usd),
+    flow_kind: tx.flow_kind,
+    entity_scope: tx.entity_scope,
+    category_id: tx.category_id || null,
+    is_one_off: Boolean(tx.is_one_off),
+    memo: tx.memo || "",
+  };
+  const prevSplits = isSplit
+    ? txSplits.map((sp) => ({
+        category_id: sp.category_id || null,
+        entity_scope: sp.entity_scope || "personal",
+        flow_kind: sp.flow_kind || "expense",
+        is_one_off: Boolean(sp.is_one_off),
+        amount_usd: Number(sp.amount_usd),
+        memo: sp.memo || "",
+      }))
+    : [];
+  try {
+    await api(`/api/transactions/${tx.id}`, { method: "DELETE" });
+    state.selectedTxIds.delete(tx.id);
+    state.expandedSplitTxIds.delete(tx.id);
+    await actions.refreshAll({ preserveTxScroll: true });
+    showToast(`Deleted "${snapshot.merchant_name}".`, {
+      tone: "warm",
+      onUndo: async () => {
+        const restored = await api("/api/transactions", { method: "POST", body: snapshot });
+        if (prevSplits.length >= 2 && restored?.transaction?.id) {
+          await api(`/api/transactions/${restored.transaction.id}/splits`, {
+            method: "PUT",
+            body: { splits: prevSplits },
+          });
+        }
+        await actions.refreshAll({ preserveTxScroll: true });
+        showToast(`Restored "${snapshot.merchant_name}".`, { tone: "ok" });
+      },
+    });
+  } catch (err) {
+    showToast(err.message, { tone: "danger" });
+  }
+}
+
+function syncEditScopeButtons(scope) {
+  editTxScope = scope === "llc" ? "llc" : "personal";
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-tx-edit-scope]")).forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.txEditScope === editTxScope));
+  });
+}
+
+function mountEditCategoryPicker(scope, value) {
+  const slot = $("tx-edit-cat-slot");
+  if (!slot) return;
+  editTxCategoryPicker = createCategoryPicker({
+    options: buildCategoryPickerOptions(scope, { valueKey: "id", includeBlank: true }),
+    value: value || "",
+    ariaLabel: "Transaction category",
+    onChange: (newVal) => {
+      if (newVal) {
+        const cat = state.categories.find((c) => c.id === newVal);
+        if (cat && (cat.entity_scope === "personal" || cat.entity_scope === "llc")) {
+          syncEditScopeButtons(cat.entity_scope);
+        }
+      }
+    },
+  });
+  slot.replaceChildren(editTxCategoryPicker);
+}
+
+export function openTxEditDialog(tx) {
+  if (!tx) return;
+  const dlg = $("tx-edit-dialog");
+  if (!dlg) return;
+  activeEditTx = tx;
+  const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+  const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+
+  $("tx-edit-merchant").textContent = tx.merchant_name || tx.raw_description || "Transaction";
+  $("tx-edit-meta").textContent = [tx.tx_date, tx.account_name].filter(Boolean).join(" · ");
+  const rawEl = $("tx-edit-raw");
+  if (rawEl) {
+    const showRaw = tx.raw_description && tx.raw_description !== tx.merchant_name;
+    rawEl.hidden = !showRaw;
+    rawEl.textContent = showRaw ? tx.raw_description : "";
+  }
+  const amtEl = $("tx-edit-amount");
+  if (amtEl) {
+    amtEl.textContent = fmtExactUsd(tx.amount_usd, Number(tx.amount_usd || 0) > 0);
+    amtEl.className = `tx-edit-amount num ${Number(tx.amount_usd || 0) > 0 ? "text-ok" : ""}`;
+  }
+
+  const splitBanner = $("tx-edit-split-banner");
+  const fieldsBox = $("tx-edit-fields");
+  if (splitBanner) {
+    splitBanner.hidden = !isSplit;
+    if (isSplit) {
+      $("tx-edit-split-info").textContent = `Split into ${txSplits.length} allocation lines`;
+    }
+  }
+  if (fieldsBox) fieldsBox.hidden = isSplit;
+
+  if (!isSplit) {
+    const flowSel = $("tx-edit-flow");
+    if (flowSel) flowSel.value = tx.flow_kind || "expense";
+    syncEditScopeButtons(tx.entity_scope || "personal");
+    const catField = $("tx-edit-cat-field");
+    const showCat = tx.flow_kind === "expense" || tx.flow_kind === "refund";
+    if (catField) catField.hidden = !showCat;
+    mountEditCategoryPicker(editTxScope, tx.category_id || "");
+    const oneOffIn = $("tx-edit-oneoff");
+    if (oneOffIn) oneOffIn.checked = Boolean(tx.is_one_off);
+  }
+
+  const memoIn = $("tx-edit-memo");
+  if (memoIn) memoIn.value = tx.memo || "";
+
+  const splitBtn = $("tx-edit-split-btn");
+  if (splitBtn) {
+    splitBtn.hidden = Math.abs(Number(tx.amount_usd || 0)) < 0.01;
+    (splitBtn.querySelector("span") || splitBtn).textContent = isSplit ? "Edit Split" : "Split";
+  }
+
+  openDialog(dlg);
+}
+
+function openRowActionsPopover(tx, anchorEl) {
+  const pop = $("tx-row-actions-popover");
+  if (!pop || !tx) return;
+  const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+  const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+  pop.replaceChildren();
+
+  const addItem = (label, iconName, onClick, { danger = false } = {}) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `tx-action-pop-item${danger ? " is-danger" : ""}`;
+    if (iconName) btn.append(tbIcon(iconName, "sm"));
+    const sp = document.createElement("span");
+    sp.textContent = label;
+    btn.append(sp);
+    btn.addEventListener("click", () => {
+      hideActionPopover(pop);
+      onClick();
+    });
+    pop.append(btn);
+  };
+
+  addItem("Edit Details", "edit", () => openTxEditDialog(tx));
+  if (Math.abs(Number(tx.amount_usd || 0)) >= 0.01) {
+    addItem(isSplit ? "Edit Split" : "Split Transaction", "plus", () => actions.openSplitDialog(tx));
+  }
+  addItem("Create Rule", "filter", () => actions.openRuleDialogFromTx(tx));
+  addItem("Merchant History", "search", () => actions.openMerchantDrilldown(tx));
+  if (!isSplit) {
+    addItem(tx.is_one_off ? "Clear One-off Flag" : "Flag as One-off", "bookmark", async () => {
+      const prevOneOff = Boolean(tx.is_one_off);
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
+        await actions.refreshAll({ preserveTxScroll: true });
+        showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
+          onUndo: async () => {
+            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
+            await actions.refreshAll({ preserveTxScroll: true });
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+  }
+  const sep = document.createElement("div");
+  sep.className = "tx-action-pop-sep";
+  pop.append(sep);
+  addItem("Delete", "trash", () => deleteTransactionWithConfirm(tx), { danger: true });
+
+  showActionPopover(pop, anchorEl);
+}
+
+function openMobileActionsPopover(anchorEl) {
+  const pop = $("tx-mobile-actions-popover");
+  if (!pop) return;
+  pop.replaceChildren();
+
+  const addItem = (label, iconName, onClick, { accent = false } = {}) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `tx-action-pop-item${accent ? " is-accent" : ""}`;
+    if (iconName) btn.append(tbIcon(iconName, "sm"));
+    const sp = document.createElement("span");
+    sp.textContent = label;
+    btn.append(sp);
+    btn.addEventListener("click", () => {
+      hideActionPopover(pop);
+      onClick();
+    });
+    pop.append(btn);
+  };
+
+  addItem(
+    state.txMobileSelectMode ? "Done Selecting" : "Select Multiple",
+    "check",
+    () => {
+      state.txMobileSelectMode = !state.txMobileSelectMode;
+      if (!state.txMobileSelectMode) state.selectedTxIds.clear();
+      renderTransactionsTable();
+    },
+  );
+  const aiBtn = $("tx-ai-categorize-btn");
+  if (aiBtn && !aiBtn.hidden) {
+    addItem("Categorize Unknowns", "robot", () => actions.launchInlineCategorizer({ autoStart: false }), { accent: true });
+  }
+  addItem("Match Transfers", "retry", () => $("match-transfers-btn")?.click());
+  addItem("Export CSV", "download", () => downloadExport("csv"));
+  if (countActiveTxFilters() > 0 || state.txFilters.search) {
+    const sep = document.createElement("div");
+    sep.className = "tx-action-pop-sep";
+    pop.append(sep);
+    addItem("Reset Filters", "close", () => $("tx-reset-filters-btn")?.click());
+  }
+
+  showActionPopover(pop, anchorEl);
+}
+
+function renderMobileTransactionsList(rows, queuedTxs) {
+  const list = $("tx-mobile-list");
+  const mobStrip = $("tx-mobile-totals-strip");
+  if (mobStrip) {
+    mobStrip.replaceChildren();
+    const s = state.txSummary;
+    if (s && s.total_count > 0) {
+      mobStrip.hidden = false;
+      const addKpi = (label, value, extraClass = "") => {
+        const box = document.createElement("div");
+        box.className = "tx-mob-kpi";
+        const k = document.createElement("span");
+        k.className = "tx-mob-kpi-k";
+        k.textContent = label;
+        const v = document.createElement("span");
+        v.className = `tx-mob-kpi-v${extraClass ? ` ${extraClass}` : ""}`;
+        v.textContent = value;
+        box.append(k, v);
+        mobStrip.append(box);
+      };
+      const fk = state.txFilters.flow_kind;
+      if (fk === "tax" || fk === "transfer" || fk === "income") {
+        addKpi("Outflows", fmtCompactStripUsd(s.outflows_usd || 0));
+        addKpi("Inflows", fmtCompactStripUsd(s.inflows_usd || 0, true), s.inflows_usd > 0 ? "text-ok" : "");
+        addKpi("Net", fmtCompactStripUsd(s.net_cashflow_usd || 0, true));
+      } else {
+        addKpi("Net Spend", fmtCompactStripUsd(s.net_spend_usd || 0));
+        addKpi("Avg Row", s.expense_count > 0 ? fmtCompactStripUsd(s.avg_expense_usd || 0) : "—");
+        addKpi("Inflows", s.inflows_usd > 0 ? fmtCompactStripUsd(s.inflows_usd, true) : "$0", s.inflows_usd > 0 ? "text-ok" : "");
+      }
+    } else {
+      mobStrip.hidden = true;
+    }
+  }
+
+  if (!list) return;
+  list.replaceChildren();
+
+  for (const qItem of queuedTxs) {
+    const p = qItem.payload || {};
+    const card = document.createElement("div");
+    card.className = "tx-mob-card tx-mob-card-queued";
+
+    const top = document.createElement("div");
+    top.className = "tx-mob-top";
+    const merch = document.createElement("span");
+    merch.className = "tx-mob-merch";
+    merch.textContent = p.merchant_name || "Queued transaction";
+    const amt = document.createElement("span");
+    amt.className = `tx-mob-amt num ${Number(p.amount_usd || 0) >= 0 ? "text-ok" : ""}`;
+    amt.textContent = fmtExactUsd(p.amount_usd || 0, Number(p.amount_usd || 0) > 0);
+    top.append(merch, amt);
+
+    const bot = document.createElement("div");
+    bot.className = "tx-mob-bot";
+    const meta = document.createElement("span");
+    meta.className = "num";
+    meta.textContent = `${formatShortTxDate(p.tx_date)} · ${p._account_name || "Account"}`;
+    const badges = document.createElement("span");
+    badges.className = "tx-mob-badges";
+    const qPill = document.createElement("span");
+    qPill.className = "pill pill-queued";
+    qPill.textContent = "Queued Offline";
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-ghost btn-sm text-danger";
+    rmBtn.textContent = "Remove";
+    rmBtn.addEventListener("click", async () => {
+      await removeOfflineActions([qItem.client_id]);
+      await refreshPendingOfflineActions();
+      renderTransactionsTable();
+      showToast("Removed queued transaction.");
+    });
+    badges.append(qPill, rmBtn);
+    bot.append(meta, badges);
+    card.append(top, bot);
+    list.append(card);
+  }
+
+  if (!rows.length && !queuedTxs.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted tx-mob-empty";
+    empty.textContent = "No transactions match the current filters.";
+    list.append(empty);
+    return;
+  }
+
+  const lbl = llcLabel();
+  for (const tx of rows) {
+    const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+    const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+    const isSelected = state.selectedTxIds.has(tx.id);
+
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `tx-mob-card${isSelected ? " is-selected" : ""}`;
+    if (state.txMobileSelectMode) {
+      card.setAttribute("aria-pressed", String(isSelected));
+    }
+    card.addEventListener("click", () => {
+      if (state.txMobileSelectMode) {
+        if (state.selectedTxIds.has(tx.id)) state.selectedTxIds.delete(tx.id);
+        else state.selectedTxIds.add(tx.id);
+        card.classList.toggle("is-selected", state.selectedTxIds.has(tx.id));
+        card.setAttribute("aria-pressed", String(state.selectedTxIds.has(tx.id)));
+        syncTxBulkBar();
+        return;
+      }
+      openTxEditDialog(tx);
+    });
+
+    const top = document.createElement("span");
+    top.className = "tx-mob-top";
+
+    const merchWrap = document.createElement("span");
+    merchWrap.className = "tx-mob-merch-wrap";
+    if (state.txMobileSelectMode) {
+      const checkMark = document.createElement("span");
+      checkMark.className = `tx-mob-select-box${isSelected ? " is-checked" : ""}`;
+      checkMark.setAttribute("aria-hidden", "true");
+      if (isSelected) checkMark.append(tbIcon("check", "sm"));
+      merchWrap.append(checkMark);
+    }
+    const merch = document.createElement("span");
+    merch.className = "tx-mob-merch";
+    merch.textContent = tx.merchant_name || tx.raw_description || "Transaction";
+    merchWrap.append(merch);
+
+    const amt = document.createElement("span");
+    amt.className = `tx-mob-amt num ${Number(tx.amount_usd || 0) > 0 ? "text-ok" : ""}`;
+    amt.textContent = fmtExactUsd(tx.amount_usd, Number(tx.amount_usd || 0) > 0);
+    top.append(merchWrap, amt);
+
+    const bot = document.createElement("span");
+    bot.className = "tx-mob-bot";
+    const meta = document.createElement("span");
+    meta.className = "tx-mob-meta num";
+    meta.textContent = `${formatShortTxDate(tx.tx_date)} · ${tx.account_name || ""}`;
+
+    const badges = document.createElement("span");
+    badges.className = "tx-mob-badges";
+
+    if (isSplit) {
+      const spPill = document.createElement("span");
+      spPill.className = "pill pill-accent";
+      spPill.textContent = `Split · ${txSplits.length}`;
+      badges.append(spPill);
+    } else {
+      if (tx.entity_scope === "llc") {
+        const llcPill = document.createElement("span");
+        llcPill.className = "pill pill-llc";
+        llcPill.textContent = lbl;
+        badges.append(llcPill);
+      }
+      if (tx.is_one_off) {
+        const ooPill = document.createElement("span");
+        ooPill.className = "pill pill-warm";
+        ooPill.textContent = "One-off";
+        badges.append(ooPill);
+      }
+      if (tx.flow_kind === "expense" || tx.flow_kind === "refund") {
+        if (tx.category_name) {
+          const catTag = document.createElement("span");
+          catTag.className = "tx-mob-cat-tag";
+          const dot = document.createElement("span");
+          dot.className = "tx-mob-dot";
+          dot.style.background = tx.category_color || "var(--accent)";
+          const txt = document.createElement("span");
+          txt.textContent = tx.category_name;
+          catTag.append(dot, txt);
+          badges.append(catTag);
+        } else {
+          const unc = document.createElement("span");
+          unc.className = "pill pill-warm";
+          unc.textContent = "Uncategorized";
+          badges.append(unc);
+        }
+      } else {
+        const flowPill = document.createElement("span");
+        flowPill.className = "pill";
+        flowPill.textContent = formatBadgeLabel(tx.transfer_subtype || tx.flow_kind);
+        badges.append(flowPill);
+      }
+    }
+
+    bot.append(meta, badges);
+    card.append(top, bot);
+    list.append(card);
+  }
+}
 
 // ── Tab 2: Transactions Ledger ────────────────────────────────────────────────
 
@@ -161,6 +686,7 @@ export function renderTransactionsTable() {
 
   syncTxCategoryFilterPicker();
   syncTxBulkCategoryPicker();
+  syncMobileFilterBadge();
 
   const tbody = $("tx-tbody");
   tbody.replaceChildren();
@@ -180,6 +706,15 @@ export function renderTransactionsTable() {
   const queuedTxs = (state.pendingOfflineActions || []).filter((a) => a.kind === "create_transaction");
   const queuedSuffix = queuedTxs.length ? ` · +${queuedTxs.length} queued offline` : "";
   $("tx-count-caption").textContent = `${countStr} (${windowLabel})${sortSuffix}${smartSuffix}${queuedSuffix}`;
+
+  const isMobileTx =
+    typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 700px)")?.matches);
+  if (isMobileTx) {
+    renderMobileTransactionsList(rows, queuedTxs);
+    syncTxBulkBar();
+    return;
+  }
+  $("tx-mobile-list")?.replaceChildren();
 
   // S2: Live filtered ledger totals strip (accurate across all matched rows, beyond 500-row page cap)
   const totalsStrip = $("tx-totals-strip");
@@ -409,6 +944,10 @@ export function renderTransactionsTable() {
     mRaw.textContent = tx.raw_description;
     mRaw.title = tx.raw_description;
 
+    const mAcctSub = document.createElement("span");
+    mAcctSub.className = "tx-acct-sub muted";
+    mAcctSub.textContent = tx.account_name || "";
+
     const memoIn = disableAutofill(document.createElement("input"));
     memoIn.className = "tx-memo-input";
     memoIn.value = tx.memo || "";
@@ -452,7 +991,7 @@ export function renderTransactionsTable() {
         showToast(err.message, { tone: "danger" });
       }
     });
-    mBox.append(mHead, mRaw, memoIn);
+    mBox.append(mHead, mAcctSub, mRaw, memoIn);
     tdMerch.append(mBox);
 
     // Account
@@ -588,7 +1127,7 @@ export function renderTransactionsTable() {
 
       const scopeBtn = document.createElement("button");
       scopeBtn.type = "button";
-      scopeBtn.className = `pill ${tx.entity_scope === "llc" ? "pill-llc" : ""}`;
+      scopeBtn.className = `pill tx-scope-pill ${tx.entity_scope === "llc" ? "pill-llc" : ""}${tx.flow_kind !== "expense" ? " is-non-expense" : ""}`;
       scopeBtn.style.cursor = "pointer";
       scopeBtn.title = `Click to toggle Personal vs. ${llcLabel()}`;
       scopeBtn.textContent = scopeLabel(tx.entity_scope);
@@ -619,7 +1158,10 @@ export function renderTransactionsTable() {
       oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
       oneOffBtn.style.cursor = "pointer";
       oneOffBtn.title = "Flag as One-off / Extraordinary expense";
-      oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+      oneOffBtn.textContent = tx.is_one_off ? "One-off" : "One-off";
+      if (tx.is_one_off) {
+        oneOffBtn.replaceChildren(tbIcon("check", "sm"), document.createTextNode("One-off"));
+      }
       oneOffBtn.addEventListener("click", async () => {
         const prevOneOff = Boolean(tx.is_one_off);
         try {
@@ -636,7 +1178,14 @@ export function renderTransactionsTable() {
         }
       });
 
-      flowWrap.append(flowSel, scopeBtn, oneOffBtn);
+      flowWrap.append(flowSel);
+      if (tx.flow_kind !== "expense") {
+        const compactFlow = document.createElement("span");
+        compactFlow.className = "pill tx-flow-compact-pill";
+        compactFlow.textContent = formatBadgeLabel(tx.flow_kind);
+        flowWrap.append(compactFlow);
+      }
+      flowWrap.append(scopeBtn, oneOffBtn);
     }
     tdFlow.append(flowWrap);
 
@@ -646,11 +1195,15 @@ export function renderTransactionsTable() {
     tdAmt.className = `num strong tx-amt-td ${tx.amount_usd > 0 ? "text-ok" : ""}`;
     tdAmt.textContent = fmtExactUsd(tx.amount_usd, tx.amount_usd > 0);
 
-    // Actions (single compact row)
+    // Actions (single compact row; condenses to overflow trigger under @container <= 1100px)
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Actions";
+    tdAct.className = "col-act";
     const actWrap = document.createElement("div");
     actWrap.className = "tx-act-row";
+
+    const inlineActs = document.createElement("span");
+    inlineActs.className = "tx-act-inline";
 
     if (Math.abs(Number(tx.amount_usd || 0)) >= 0.01) {
       const splitBtn = document.createElement("button");
@@ -659,7 +1212,7 @@ export function renderTransactionsTable() {
       splitBtn.title = isSplit ? "Edit split lines for this transaction" : "Split this transaction across categories or scopes";
       splitBtn.textContent = isSplit ? "Edit Split" : "Split";
       splitBtn.addEventListener("click", () => actions.openSplitDialog(tx));
-      actWrap.append(splitBtn);
+      inlineActs.append(splitBtn);
     }
 
     const ruleBtn = document.createElement("button");
@@ -675,60 +1228,24 @@ export function renderTransactionsTable() {
     delBtn.title = "Delete transaction";
     delBtn.setAttribute("aria-label", `Delete ${tx.merchant_name}`);
     delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", async () => {
-      const ok = await confirmAction({
-        title: "Delete transaction?",
-        body: `Delete "${tx.merchant_name || tx.raw_description}" (${fmtExactUsd(tx.amount_usd)}) on ${tx.tx_date}?`,
-        confirmLabel: "Delete",
-        danger: true,
-      });
-      if (!ok) return;
-      const snapshot = {
-        account_id: tx.account_id,
-        tx_date: tx.tx_date,
-        merchant_name: tx.merchant_name || tx.raw_description,
-        raw_description: tx.raw_description || tx.merchant_name,
-        amount_usd: Number(tx.amount_usd),
-        flow_kind: tx.flow_kind,
-        entity_scope: tx.entity_scope,
-        category_id: tx.category_id || null,
-        is_one_off: Boolean(tx.is_one_off),
-        memo: tx.memo || "",
-      };
-      const prevSplits = isSplit
-        ? txSplits.map((sp) => ({
-            category_id: sp.category_id || null,
-            entity_scope: sp.entity_scope || "personal",
-            flow_kind: sp.flow_kind || "expense",
-            is_one_off: Boolean(sp.is_one_off),
-            amount_usd: Number(sp.amount_usd),
-            memo: sp.memo || "",
-          }))
-        : [];
-      try {
-        await api(`/api/transactions/${tx.id}`, { method: "DELETE" });
-        state.selectedTxIds.delete(tx.id);
-        state.expandedSplitTxIds.delete(tx.id);
-        await actions.refreshAll({ preserveTxScroll: true });
-        showToast(`Deleted "${snapshot.merchant_name}".`, {
-          tone: "warm",
-          onUndo: async () => {
-            const restored = await api("/api/transactions", { method: "POST", body: snapshot });
-            if (prevSplits.length >= 2 && restored?.transaction?.id) {
-              await api(`/api/transactions/${restored.transaction.id}/splits`, {
-                method: "PUT",
-                body: { splits: prevSplits },
-              });
-            }
-            await actions.refreshAll({ preserveTxScroll: true });
-            showToast(`Restored "${snapshot.merchant_name}".`, { tone: "ok" });
-          },
-        });
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
+    delBtn.addEventListener("click", () => deleteTransactionWithConfirm(tx));
+
+    inlineActs.append(ruleBtn, delBtn);
+
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn-icon tx-row-more-btn";
+    moreBtn.title = "Transaction actions";
+    moreBtn.setAttribute("aria-label", `Actions for ${tx.merchant_name || tx.raw_description}`);
+    moreBtn.setAttribute("aria-haspopup", "menu");
+    moreBtn.setAttribute("aria-controls", "tx-row-actions-popover");
+    moreBtn.append(tbIcon("more", "sm"));
+    moreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openRowActionsPopover(tx, moreBtn);
     });
-    actWrap.append(ruleBtn, delBtn);
+
+    actWrap.append(inlineActs, moreBtn);
     tdAct.append(actWrap);
 
     tr.append(tdSel, tdDate, tdMerch, tdAcct, tdCat, tdFlow, tdAmt, tdAct);
@@ -915,8 +1432,202 @@ export function wireTransactionsEvents() {
   });
   $("tx-bulk-clear-btn").addEventListener("click", () => {
     state.selectedTxIds.clear();
+    state.txMobileSelectMode = false;
     renderTransactionsTable();
   });
+
+  // Mobile overflow menu & Filter Bottom Sheet
+  $("tx-mobile-more-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openMobileActionsPopover($("tx-mobile-more-btn"));
+  });
+
+  const filtersDlg = $("tx-filters-dialog");
+  const secFilters = $("tx-secondary-filters");
+  const filtersSlot = $("tx-filters-dialog-slot");
+  const filterBar = document.querySelector(".tx-filter-bar");
+
+  $("tx-open-filters-btn")?.addEventListener("click", () => {
+    if (!filtersDlg) return;
+    const sortSel = $("tx-mobile-sort-select");
+    if (sortSel) {
+      const key = `${state.txSort.by}:${state.txSort.dir}`;
+      if ([...sortSel.options].some((o) => o.value === key)) {
+        sortSel.value = key;
+      }
+    }
+    if (secFilters && filtersSlot) {
+      filtersSlot.append(secFilters);
+    }
+    openDialog(filtersDlg);
+  });
+
+  filtersDlg?.addEventListener("close", () => {
+    closeActivePicker({ restoreLabel: true });
+    if (secFilters && filterBar) {
+      const monthChip = $("tx-month-chip");
+      if (monthChip && monthChip.parentElement === filterBar) {
+        filterBar.insertBefore(secFilters, monthChip);
+      } else {
+        filterBar.append(secFilters);
+      }
+    }
+  });
+
+  $("tx-mobile-sort-select")?.addEventListener("change", (e) => {
+    const [by, dir] = String(e.target.value || "date:desc").split(":");
+    if (by && dir) {
+      state.txSort = { by, dir };
+      actions.refreshTransactions();
+    }
+  });
+
+  $("tx-filters-sheet-reset-btn")?.addEventListener("click", () => {
+    $("tx-reset-filters-btn")?.click();
+    if (filtersDlg) closeDialog(filtersDlg);
+  });
+
+  // Transaction Detail / Edit Bottom Sheet
+  const editDlg = $("tx-edit-dialog");
+  editDlg?.addEventListener("close", () => {
+    closeActivePicker({ restoreLabel: true });
+    activeEditTx = null;
+    editTxCategoryPicker = null;
+  });
+
+  $("tx-edit-flow")?.addEventListener("change", (e) => {
+    const fk = e.target.value;
+    const catField = $("tx-edit-cat-field");
+    if (catField) catField.hidden = !(fk === "expense" || fk === "refund");
+  });
+
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-tx-edit-scope]")).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const prevVal = editTxCategoryPicker?.getValue?.() || "";
+      syncEditScopeButtons(btn.dataset.txEditScope || "personal");
+      mountEditCategoryPicker(editTxScope, prevVal);
+    });
+  });
+
+  const openEditSplit = () => {
+    const tx = activeEditTx;
+    if (!tx || !editDlg) return;
+    closeDialog(editDlg);
+    actions.openSplitDialog(tx);
+  };
+  $("tx-edit-split-btn")?.addEventListener("click", openEditSplit);
+  $("tx-edit-open-split-inline-btn")?.addEventListener("click", openEditSplit);
+
+  $("tx-edit-rule-btn")?.addEventListener("click", () => {
+    const tx = activeEditTx;
+    if (!tx || !editDlg) return;
+    closeDialog(editDlg);
+    actions.openRuleDialogFromTx(tx);
+  });
+
+  $("tx-edit-history-btn")?.addEventListener("click", () => {
+    const tx = activeEditTx;
+    if (!tx || !editDlg) return;
+    closeDialog(editDlg);
+    actions.openMerchantDrilldown(tx);
+  });
+
+  $("tx-edit-delete-btn")?.addEventListener("click", () => {
+    const tx = activeEditTx;
+    if (!tx || !editDlg) return;
+    closeDialog(editDlg);
+    deleteTransactionWithConfirm(tx);
+  });
+
+  $("tx-edit-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tx = activeEditTx;
+    if (!tx || !editDlg) return;
+    const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+    const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+    const nextMemo = $("tx-edit-memo")?.value ?? "";
+    const patch = {};
+    const prev = {};
+
+    if (nextMemo !== (tx.memo || "")) {
+      patch.memo = nextMemo;
+      prev.memo = tx.memo || "";
+    }
+    if (!isSplit) {
+      const nextFlow = $("tx-edit-flow")?.value || tx.flow_kind;
+      const nextScope = editTxScope;
+      const nextOneOff = Boolean($("tx-edit-oneoff")?.checked);
+      const nextCat = (nextFlow === "expense" || nextFlow === "refund")
+        ? (editTxCategoryPicker?.getValue?.() || null)
+        : null;
+      if (nextFlow !== tx.flow_kind) {
+        patch.flow_kind = nextFlow;
+        prev.flow_kind = tx.flow_kind;
+      }
+      if (nextScope !== tx.entity_scope) {
+        patch.entity_scope = nextScope;
+        prev.entity_scope = tx.entity_scope;
+      }
+      if (nextOneOff !== Boolean(tx.is_one_off)) {
+        patch.is_one_off = nextOneOff;
+        prev.is_one_off = Boolean(tx.is_one_off);
+      }
+      if ((nextFlow === "expense" || nextFlow === "refund") && nextCat !== (tx.category_id || null)) {
+        patch.category_id = nextCat;
+        prev.category_id = tx.category_id || null;
+      }
+    }
+
+    if (!Object.keys(patch).length) {
+      closeDialog(editDlg);
+      return;
+    }
+
+    try {
+      await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: patch });
+      closeDialog(editDlg);
+      await actions.refreshAll({ preserveTxScroll: true });
+      showToast("Transaction updated.", {
+        tone: "ok",
+        onUndo: async () => {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: prev });
+          await actions.refreshAll({ preserveTxScroll: true });
+          showToast("Reverted transaction edit.");
+        },
+      });
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  let lastMobileTx =
+    typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 700px)")?.matches);
+  const onTxResize = rafThrottle(() => {
+    const nowMobile = Boolean(window.matchMedia?.("(max-width: 700px)")?.matches);
+    if (nowMobile !== lastMobileTx) {
+      lastMobileTx = nowMobile;
+      renderTransactionsTable();
+    }
+  });
+  window.addEventListener("resize", onTxResize, { passive: true });
+
+  if (!SUPPORTS_POPOVER) {
+    document.addEventListener("click", (e) => {
+      const target = /** @type {HTMLElement | null} */ (e.target);
+      for (const popId of ["tx-row-actions-popover", "tx-mobile-actions-popover"]) {
+        const pop = $(popId);
+        if (!pop || !pop.classList.contains(":popover-open")) continue;
+        if (target && (pop.contains(target) || target.closest?.(".tx-row-more-btn, #tx-mobile-more-btn"))) continue;
+        hideActionPopover(pop);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        hideActionPopover($("tx-row-actions-popover"));
+        hideActionPopover($("tx-mobile-actions-popover"));
+      }
+    });
+  }
 
   $("tx-month-chip").addEventListener("click", () => {
     state.txFilters.month = "";

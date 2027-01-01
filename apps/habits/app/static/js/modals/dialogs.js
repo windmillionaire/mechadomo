@@ -203,22 +203,23 @@ function syncManualOutcomeUi() {
 
 function setDesignManualExpanded(expanded) {
   state.designModal.manualExpanded = Boolean(expanded);
+  const goalSection = $("design-goal-section");
   const panel = $("design-manual-panel");
-  const toggleBtn = $("design-toggle-manual-btn");
+  const guidedModeBtn = $("design-mode-guided-btn");
+  const manualModeBtn = $("design-toggle-manual-btn");
   const guidedBtn = $("design-guided-btn");
   const submitBtn = $("design-manual-submit-btn");
 
+  if (goalSection) goalSection.hidden = state.designModal.manualExpanded;
   if (panel) panel.hidden = !state.designModal.manualExpanded;
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(state.designModal.manualExpanded));
-    setBtnLabel(toggleBtn, state.designModal.manualExpanded ? "Hide Manual" : "Manual");
+  if (guidedModeBtn) {
+    guidedModeBtn.setAttribute("aria-pressed", String(!state.designModal.manualExpanded));
   }
+  if (manualModeBtn) {
+    manualModeBtn.setAttribute("aria-pressed", String(state.designModal.manualExpanded));
+  }
+  if (guidedBtn) guidedBtn.hidden = state.designModal.manualExpanded;
   if (submitBtn) submitBtn.hidden = !state.designModal.manualExpanded;
-  if (guidedBtn) {
-    guidedBtn.className = state.designModal.manualExpanded
-      ? "btn btn-ai btn-sm"
-      : "btn btn-primary btn-ai";
-  }
 
   if (state.designModal.manualExpanded) {
     // Seed manual name/rule from goal textarea if empty
@@ -1764,8 +1765,11 @@ export function wireModalEvents() {
       else launchGuidedDesignerFromModal();
     }
   });
+  $("design-mode-guided-btn")?.addEventListener("click", () => {
+    setDesignManualExpanded(false);
+  });
   $("design-toggle-manual-btn")?.addEventListener("click", () => {
-    setDesignManualExpanded(!state.designModal.manualExpanded);
+    setDesignManualExpanded(true);
   });
   $("design-guided-btn")?.addEventListener("click", launchGuidedDesignerFromModal);
   $("design-exp-form")?.addEventListener("submit", submitManualNewExperiment);

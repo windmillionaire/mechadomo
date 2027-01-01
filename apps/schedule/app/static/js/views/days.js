@@ -349,7 +349,7 @@ export function buildBoardTaskCard(task, idx, siblings, dateIso, cutoffIso = "")
     const isOpen = state.expandedNoteTaskId === task.id;
     const noteBtn = document.createElement("button");
     noteBtn.type = "button";
-    noteBtn.className = "badge matrix-note-btn";
+    noteBtn.className = "task-mini-btn board-note-btn";
     noteBtn.dataset.focusKey = `board-note:${task.id}`;
     noteBtn.setAttribute("aria-expanded", String(isOpen));
     noteBtn.setAttribute("aria-label", `Toggle notes for ${task.title}`);

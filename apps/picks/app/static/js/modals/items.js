@@ -11,7 +11,14 @@ import {
   tbIcon,
 } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
-import { $, googleSearchUrl, isAcceptedAttachment, renderRatingButtons, setBtnLoading } from "../dom.js";
+import {
+  $,
+  buildCoverMonogramTile,
+  googleSearchUrl,
+  isAcceptedAttachment,
+  renderRatingButtons,
+  setBtnLoading,
+} from "../dom.js";
 import { appHooks, state } from "../state.js";
 
 let _addItemFile = null;
@@ -395,11 +402,8 @@ export function initEditItemDialog() {
   });
 }
 
-function makeDetailCoverPlaceholder(isBook) {
-  const ph = document.createElement("div");
-  ph.className = "pick-cover-placeholder";
-  ph.textContent = isBook ? "Book" : "Film";
-  return ph;
+function makeDetailCoverPlaceholder(item) {
+  return buildCoverMonogramTile(item, { className: "pick-cover-placeholder" });
 }
 
 function detailStatusLabel(item) {
@@ -444,10 +448,10 @@ function renderItemDetailDialog(item, { enriching = false } = {}) {
     img.className = "pick-cover";
     img.src = coverUrl;
     img.alt = `${item.title} cover`;
-    img.onerror = () => img.replaceWith(makeDetailCoverPlaceholder(isBook));
+    img.onerror = () => img.replaceWith(makeDetailCoverPlaceholder(item));
     top.append(img);
   } else {
-    top.append(makeDetailCoverPlaceholder(isBook));
+    top.append(makeDetailCoverPlaceholder(item));
   }
 
   const head = document.createElement("header");

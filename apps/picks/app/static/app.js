@@ -176,6 +176,10 @@ function setActiveTab(tab, { updateHash = true } = {}) {
     },
     { revealSelector: ".tab-panel" },
   );
+  if (!sameTab) {
+    const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
+    if (scroller) scroller.scrollTop = 0;
+  }
   if (updateHash) syncHash({ push: true });
   if (tab === "shelf") loadShelf();
   if (tab === "taste") renderTasteTab();
@@ -266,6 +270,8 @@ function wireEvents() {
       }
       if (detail.action === "external_sync") {
         setActiveTab("taste");
+        const syncDetails = $("sync-details");
+        if (syncDetails) syncDetails.open = true;
         const syncCard = $("sync-card");
         if (syncCard) scrollIntoViewSafe(syncCard, { block: "nearest" });
         return;

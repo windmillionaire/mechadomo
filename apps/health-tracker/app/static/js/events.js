@@ -127,6 +127,15 @@ export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}
     loadDoctorSummary();
   }
   if (jumpToDoctor) {
+    state.labsSubView = "doctor";
+    const labsPanel = $("panel-labs");
+    if (labsPanel) labsPanel.dataset.labsSubview = "doctor";
+    const labsToggle = $("labs-subview-toggle");
+    if (labsToggle) {
+      for (const b of labsToggle.querySelectorAll("button[data-labs-subview]")) {
+        b.setAttribute("aria-pressed", String(b.dataset.labsSubview === "doctor"));
+      }
+    }
     const card = $("doctor-summary-card");
     if (card) scrollIntoViewSafe(card, { block: "start" });
   }
@@ -383,6 +392,14 @@ export function wireEvents() {
     window.clearTimeout(timelineSearchTimer);
     timelineSearchTimer = window.setTimeout(() => loadTimelineOnly(), 240);
   });
+  $("timeline-dates-toggle")?.addEventListener("click", () => {
+    state.timelineDatesOpen = !state.timelineDatesOpen;
+    const controlsEl = $("timeline-controls");
+    const toggleBtn = $("timeline-dates-toggle");
+    const open = state.timelineDatesOpen || Boolean(state.timelineStart || state.timelineEnd);
+    if (controlsEl) controlsEl.dataset.datesOpen = String(open);
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(open));
+  });
   $("timeline-start")?.addEventListener("change", (e) => {
     state.timelineStart = e.target.value || "";
     state.timelineVisible = 60;
@@ -397,6 +414,7 @@ export function wireEvents() {
     state.timelineSearch = "";
     state.timelineStart = "";
     state.timelineEnd = "";
+    state.timelineDatesOpen = false;
     state.timelineVisible = 60;
     if ($("timeline-search")) $("timeline-search").value = "";
     if ($("timeline-start")) $("timeline-start").value = "";
@@ -419,6 +437,49 @@ export function wireEvents() {
 
   // Modal forms, autofill controllers & lab PDF upload
   wireModalForms();
+
+  // Trends & Labs mobile sub-view segmented toggles
+  $("trends-subview-toggle")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-trends-subview]");
+    if (!btn) return;
+    const nextView = btn.dataset.trendsSubview || "charts";
+    state.trendsSubView = nextView;
+    const panel = $("panel-trends");
+    if (panel) panel.dataset.trendsSubview = nextView;
+    for (const b of $("trends-subview-toggle").querySelectorAll("button[data-trends-subview]")) {
+      b.setAttribute("aria-pressed", String(b === btn));
+    }
+  });
+  $("labs-subview-toggle")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-labs-subview]");
+    if (!btn) return;
+    const nextView = btn.dataset.labsSubview || "biomarkers";
+    state.labsSubView = nextView;
+    const panel = $("panel-labs");
+    if (panel) panel.dataset.labsSubview = nextView;
+    for (const b of $("labs-subview-toggle").querySelectorAll("button[data-labs-subview]")) {
+      b.setAttribute("aria-pressed", String(b === btn));
+    }
+    if (nextView === "doctor" && state.user && !state.doctorSummary) {
+      loadDoctorSummary();
+    }
+  });
+
+  // Light-dismiss open overflow/export <details> menus on outside click or Escape
+  document.addEventListener("click", (e) => {
+    const target = e.target instanceof Node ? e.target : null;
+    for (const menu of document.querySelectorAll("details.med-overflow-menu[open], details.doctor-export-menu[open]")) {
+      if (!target || !menu.contains(target)) {
+        menu.removeAttribute("open");
+      }
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (const menu of document.querySelectorAll("details.med-overflow-menu[open], details.doctor-export-menu[open]")) {
+      menu.removeAttribute("open");
+    }
+  });
 
   // Regimen Trial Ledger filter chips & Flowsheet clear control
   $("meds-kind-filters")?.addEventListener("click", (e) => {
@@ -530,17 +591,42 @@ export function wireEvents() {
   });
   $("doctor-labs-select")?.addEventListener("change", (e) => {
     state.doctorLabsMode = e.target.value || "none";
+    const mobileSel = $("doctor-labs-mobile-select");
+    if (mobileSel) mobileSel.value = state.doctorLabsMode;
     if (state.user) loadDoctorSummary();
+  });
+  $("doctor-labs-mobile-select")?.addEventListener("change", (e) => {
+    state.doctorLabsMode = e.target.value || "none";
+    const desktopSel = $("doctor-labs-select");
+    if (desktopSel) desktopSel.value = state.doctorLabsMode;
+    $("doctor-export-menu")?.removeAttribute("open");
+    if (state.user) loadDoctorSummary();
+  });
+  $("doctor-export-menu")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-doctor-export]");
+    if (!btn) return;
+    $("doctor-export-menu")?.removeAttribute("open");
+    const kind = btn.dataset.doctorExport;
+    if (kind === "print") $("print-doctor-btn")?.click();
+    else if (kind === "json") downloadExport("json");
+    else if (kind === "csv") downloadExport("csv");
   });
   $("copy-doctor-md-btn").addEventListener("click", async () => {
     if (!state.doctorSummary?.markdown) return;
     const ok = await copyTextSafe(state.doctorSummary.markdown);
     if (ok) {
       const btn = $("copy-doctor-md-btn");
-      const span = btn.querySelector("span") || btn;
-      span.textContent = "Copied!";
+      const fullSpan = btn.querySelector(".label-full");
+      const shortSpan = btn.querySelector(".label-short");
+      if (fullSpan) fullSpan.textContent = "Copied!";
+      if (shortSpan) shortSpan.textContent = "Copied!";
+      if (!fullSpan && !shortSpan) btn.textContent = "Copied!";
       announceToast("Copied doctor summary markdown", false);
-      setTimeout(() => (span.textContent = "Copy Markdown"), 1500);
+      setTimeout(() => {
+        if (fullSpan) fullSpan.textContent = "Copy Markdown";
+        if (shortSpan) shortSpan.textContent = "Copy Brief";
+        if (!fullSpan && !shortSpan) btn.textContent = "Copy Markdown";
+      }, 1500);
     }
   });
   $("print-doctor-btn").addEventListener("click", async () => {

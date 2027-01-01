@@ -14,10 +14,10 @@ import { PROPOSAL_FENCE, STORAGE_PREFIX, appHooks, loadBoard, runtime, state } f
 let _controller = null;
 
 const SCHEDULE_STARTER_PROMPTS = [
-  "Plan today and tomorrow",
-  "Rebalance the next 3 days",
-  "Fit in downtime without falling behind",
-  "Break my biggest task into 20–30 min pieces",
+  { label: "Plan 2 days", prompt: "Plan today and tomorrow" },
+  { label: "Rebalance 3d", prompt: "Rebalance the next 3 days" },
+  { label: "Fit downtime", prompt: "Fit in downtime without falling behind" },
+  { label: "Split big task", prompt: "Break my biggest task into 20–30 min pieces" },
 ];
 
 /**

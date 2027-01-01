@@ -32,6 +32,55 @@ export function setLabelWithRobotIcon(btn, label) {
   btn.replaceChildren(tbIcon("robot"), span);
 }
 
+const _MONOGRAM_STOP_WORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "of",
+  "in",
+  "on",
+  "at",
+  "to",
+  "for",
+  "and",
+  "or",
+]);
+
+/**
+ * Compute a clean 2-letter editorial monogram from significant title words
+ * so cover fallbacks never clip mid-word at narrow tile widths.
+ */
+export function computeCoverMonogram(title, fallback = "BK") {
+  const clean = String(title || "")
+    .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
+    .trim();
+  if (!clean) return fallback;
+  const words = clean.split(/\s+/).filter(Boolean);
+  const significant = words.filter((w) => !_MONOGRAM_STOP_WORDS.has(w.toLowerCase()));
+  const pool = significant.length ? significant : words;
+  if (pool.length >= 2) {
+    return `${pool[0][0]}${pool[1][0]}`.toUpperCase();
+  }
+  return pool[0].slice(0, 2).toUpperCase();
+}
+
+export function buildCoverMonogramTile(item, { className = "stack-cover-placeholder" } = {}) {
+  const box = document.createElement("div");
+  box.className = `${className} cover-monogram`;
+  box.setAttribute("aria-hidden", "true");
+  const letters = document.createElement("span");
+  letters.className = "cover-monogram-letters";
+  letters.textContent = computeCoverMonogram(item?.title, item?.medium === "movie" ? "FM" : "BK");
+  box.append(letters);
+  if (item?.release_year) {
+    const year = document.createElement("span");
+    year.className = "cover-monogram-year num";
+    year.textContent = String(item.release_year);
+    box.append(year);
+  }
+  return box;
+}
+
 export function googleSearchUrl(item) {
   const title = String(item?.title || "").trim();
   if (!title) return "";

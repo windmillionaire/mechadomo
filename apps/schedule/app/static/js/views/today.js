@@ -26,16 +26,39 @@ export function renderCarryoverStrip() {
   const strip = $("carryover-strip");
   const list = $("carryover-list");
   const countNote = $("carryover-count-note");
+  const mobileTitle = $("carryover-mobile-title");
+  const mobileSub = $("carryover-mobile-sub");
+  const toggleBtn = $("carryover-toggle-btn");
   if (!strip || !list) return;
 
   if (!state.carryover.length) {
     strip.hidden = true;
+    state.carryoverExpanded = false;
     return;
   }
   strip.hidden = false;
+  strip.classList.toggle("is-expanded", Boolean(state.carryoverExpanded));
+  const mins = state.carryover.reduce((acc, t) => acc + (t.est_minutes || 0), 0);
   if (countNote) {
-    const mins = state.carryover.reduce((acc, t) => acc + (t.est_minutes || 0), 0);
     countNote.textContent = ` · ${state.carryover.length} item${state.carryover.length === 1 ? "" : "s"} (${formatMins(mins)})`;
+  }
+  if (mobileTitle) {
+    mobileTitle.textContent = `${state.carryover.length} unfinished from earlier`;
+  }
+  if (mobileSub) {
+    const names = state.carryover
+      .slice(0, 2)
+      .map((t) => String(t.title || "").trim())
+      .filter(Boolean);
+    const suffix = state.carryover.length > 2 ? ` +${state.carryover.length - 2}` : "";
+    mobileSub.textContent = names.length
+      ? `${formatMins(mins)} total · ${names.join(", ")}${suffix}`
+      : `${formatMins(mins)} total`;
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(Boolean(state.carryoverExpanded)));
+    const lbl = toggleBtn.querySelector("span") || toggleBtn;
+    lbl.textContent = state.carryoverExpanded ? "Hide" : "Review";
   }
   list.replaceChildren();
   for (const task of state.carryover) {
@@ -131,8 +154,25 @@ function renderTodaySlotDock(dateIso) {
   dock.hidden = !state.todayDragTaskId;
 }
 
+export function syncQuickAddOptionsUi() {
+  const meta = $("quick-add-meta");
+  const btn = $("quick-add-options-btn");
+  const summary = $("quick-add-defaults-summary");
+  const slotVal = $("quick-add-slot")?.value || "anytime";
+  if (summary) {
+    summary.textContent = `Defaults: ${formatMins(state.quickAddMins)} · ${TIER_LABELS[state.quickAddTier] || "Should"} · ${SLOT_LABELS[slotVal] || "Anytime"}`;
+  }
+  if (meta) {
+    meta.classList.toggle("is-open", Boolean(state.quickAddOptionsOpen));
+  }
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(Boolean(state.quickAddOptionsOpen)));
+  }
+}
+
 export function renderTodayView() {
   renderCarryoverStrip();
+  syncQuickAddOptionsUi();
   const todayObj = state.todayDay || state.days.find((d) => d.date === state.today) || state.days[0];
   if (!todayObj) return;
 
@@ -218,12 +258,24 @@ export function renderTodayView() {
   if (state.expandedSlotTaskId && !openTasks.some((t) => t.id === state.expandedSlotTaskId)) {
     state.expandedSlotTaskId = "";
   }
+  if (state.expandedTodayActionsTaskId && !openTasks.some((t) => t.id === state.expandedTodayActionsTaskId)) {
+    state.expandedTodayActionsTaskId = "";
+  }
 
   const wrapupBtn = $("today-wrapup-btn");
   const wrapupLabel = $("today-wrapup-label");
   if (wrapupLabel) {
-    wrapupLabel.textContent =
+    wrapupLabel.replaceChildren();
+    const fullSp = document.createElement("span");
+    fullSp.className = "lbl-full";
+    fullSp.textContent =
       openTasks.length > 0 ? `Wrap Up Day (${openTasks.length} open)` : "Wrap Up Day";
+    const shortSp = document.createElement("span");
+    shortSp.className = "lbl-short";
+    shortSp.setAttribute("aria-hidden", "true");
+    shortSp.textContent =
+      openTasks.length > 0 ? `Wrap Up (${openTasks.length})` : "Wrap Up";
+    wrapupLabel.append(fullSp, shortSp);
   }
   if (wrapupBtn) {
     wrapupBtn.classList.toggle("btn-accent-soft", openTasks.length > 0);
@@ -323,8 +375,10 @@ export function renderTodayView() {
 export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   const isTodo = task.status === "todo";
   const currentSlot = SLOT_ORDER.includes(task.time_slot) ? task.time_slot : "anytime";
+  const actionsOpen =
+    isTodo && (state.expandedTodayActionsTaskId === task.id || state.expandedSlotTaskId === task.id);
   const card = document.createElement("article");
-  card.className = `task-card today-task-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}`;
+  card.className = `task-card today-task-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}${actionsOpen ? " is-actions-open" : ""}`;
   card.dataset.taskId = task.id;
   card.dataset.slot = currentSlot;
 
@@ -525,6 +579,26 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
 
     actions.append(slotBtn, tmrwBtn, moveBtn, upBtn, downBtn);
   }
-  card.append(handle, checkLabel, main, actions);
+  if (isTodo) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn-icon today-actions-more-btn";
+    moreBtn.dataset.focusKey = `today-more:${task.id}`;
+    moreBtn.setAttribute("aria-expanded", String(actionsOpen));
+    moreBtn.setAttribute("aria-label", `Actions for "${task.title}"`);
+    moreBtn.append(tbIcon("more"));
+    moreBtn.addEventListener("click", () => {
+      if (actionsOpen) {
+        state.expandedTodayActionsTaskId = "";
+        if (state.expandedSlotTaskId === task.id) state.expandedSlotTaskId = "";
+      } else {
+        state.expandedTodayActionsTaskId = task.id;
+      }
+      renderTodayView();
+    });
+    card.append(handle, checkLabel, main, moreBtn, actions);
+  } else {
+    card.append(handle, checkLabel, main, actions);
+  }
   return card;
 }

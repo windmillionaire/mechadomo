@@ -19,7 +19,6 @@ import {
   goToStep,
   renderWorkbench,
   setActiveTab,
-  syncUrlHash,
 } from "./views/workbench.js";
 import { initWorriesJarDialog, openWorriesJarDialog } from "./views/worries_jar.js";
 
@@ -89,17 +88,6 @@ export function bindEvents() {
   $("dec-close-btn").addEventListener("click", () => {
     setActiveTab("list", { closeDecision: true });
     renderAdvisorQuickChips();
-  });
-  $("dec-promote-btn").addEventListener("click", async () => {
-    if (!state.currentDecision) return;
-    const data = await api(`/api/decisions/${encodeURIComponent(state.currentDecision.id)}/promote`, {
-      method: "POST",
-    });
-    setCurrentBundle(data.decision, data.analysis);
-    await refreshDecisions();
-    renderWorkbench();
-    syncUrlHash();
-    showToast("Upgraded to Deep Mode (5 steps).");
   });
 
   // Step Prev / Next (Back never fires AI; Next is the explicit AI-kicker-offer when needed)
@@ -171,7 +159,7 @@ export function bindEvents() {
       const nextStep = pw.advanceToStep;
       closeDialog($("pairwise-dialog"), "ok");
       if (nextStep) {
-        await goToStep(nextStep, { bypassPairwiseGuard: true, triggerAi: false });
+        await goToStep(nextStep, { triggerAi: false });
         showToast("Priorities ranked — now compare options one factor at a time.");
       } else {
         renderWorkbench();

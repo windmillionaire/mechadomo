@@ -16,6 +16,24 @@ let _advisorDrawer = null;
 /** @type {import("toolbox-ui").AdvisorController | null} */
 let _controller = null;
 
+function syncIdeasToggle() {
+  const ideasBtn = $("advisor-ideas-btn");
+  const promptsEl = $("advisor-prompts");
+  if (!ideasBtn || !promptsEl) return;
+  const msgCount = _controller?.getMessages()?.length || 0;
+  const hasPrompts = promptsEl.childElementCount > 0;
+  const showBtn = msgCount > 0 && hasPrompts;
+  ideasBtn.hidden = !showBtn;
+  if (!showBtn) {
+    promptsEl.dataset.promptsPinned = "false";
+    ideasBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const pinned = promptsEl.dataset.promptsPinned === "true";
+  promptsEl.hidden = !pinned;
+  ideasBtn.setAttribute("aria-expanded", String(pinned));
+}
+
 export function isAdvisorOpen() {
   return Boolean(_advisorDrawer?.isOpen());
 }
@@ -147,10 +165,12 @@ export function initAdvisor() {
     onThreadsChanged: (threads, activeId) => {
       state.advisorThreads = threads;
       state.advisorThreadId = activeId;
+      syncIdeasToggle();
     },
     onEvent: (evType) => {
       if (evType === "done" || evType === "error") {
         state.advisorMessages = _controller?.getMessages() || [];
+        syncIdeasToggle();
       }
     },
   });
@@ -161,6 +181,7 @@ export async function ensureAdvisorLoaded() {
   try {
     await _controller.ensureLoaded();
     state.advisorMessages = _controller.getMessages();
+    syncIdeasToggle();
   } catch {
     // ignore initial load error
   }
@@ -170,10 +191,12 @@ export async function loadAdvisorThread(threadId) {
   if (!_controller || !threadId) return;
   await _controller.selectThread(threadId);
   state.advisorMessages = _controller.getMessages();
+  syncIdeasToggle();
 }
 
 export function renderAdvisorPrompts() {
   _controller?.refreshPrompts();
+  syncIdeasToggle();
 }
 
 export async function sendAdvisorMessage(rawText) {
@@ -183,15 +206,45 @@ export async function sendAdvisorMessage(rawText) {
   if (!_controller.getThreadId()) {
     await _controller.ensureLoaded();
   }
+  const promptsEl = $("advisor-prompts");
+  if (promptsEl) promptsEl.dataset.promptsPinned = "false";
   state.advisorStreaming = true;
   try {
     await _controller.send(text);
   } finally {
     state.advisorStreaming = _controller.isStreaming();
     state.advisorMessages = _controller.getMessages();
+    syncIdeasToggle();
   }
 }
 
 export function wireAdvisorEvents() {
-  // Thread switcher, cancel, and composer submit are wired by createAdvisorController.
+  const ideasBtn = $("advisor-ideas-btn");
+  const promptsEl = $("advisor-prompts");
+  if (ideasBtn && promptsEl) {
+    ideasBtn.addEventListener("click", () => {
+      const nextPinned = promptsEl.dataset.promptsPinned !== "true";
+      promptsEl.dataset.promptsPinned = nextPinned ? "true" : "false";
+      syncIdeasToggle();
+    });
+    promptsEl.addEventListener("click", (e) => {
+      const target = /** @type {HTMLElement | null} */ (e.target);
+      if (target?.closest?.("button")) {
+        promptsEl.dataset.promptsPinned = "false";
+        syncIdeasToggle();
+      }
+    });
+  }
+  $("advisor-form")?.addEventListener("submit", () => {
+    if (promptsEl) promptsEl.dataset.promptsPinned = "false";
+    window.setTimeout(syncIdeasToggle, 0);
+  });
+  $("chat-reset-btn")?.addEventListener("click", () => {
+    if (promptsEl) promptsEl.dataset.promptsPinned = "false";
+    window.setTimeout(syncIdeasToggle, 0);
+  });
+  $("chat-thread-select")?.addEventListener("change", () => {
+    if (promptsEl) promptsEl.dataset.promptsPinned = "false";
+    window.setTimeout(syncIdeasToggle, 50);
+  });
 }

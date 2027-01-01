@@ -198,26 +198,10 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
 
   const venueLoc = [ev.venue_name, formatLocationLabel(ev)].filter(Boolean).join(" — ");
   if (ev.linked_place) {
-    const vRow = document.createElement("div");
-    vRow.className = "shelf-item-meta";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "inline-icon-link inline-link-btn";
-    const sp = document.createElement("span");
-    sp.textContent = ev.linked_place.name;
-    btn.append(tbIcon("pin", "sm"), sp);
-    btn.addEventListener("click", () => {
-      closeDialog($("event-detail-dialog"));
-      appHooks.openPlaceDetailDialog(ev.linked_place.id);
-    });
-    vRow.append(btn);
-    const locRest = formatLocationLabel(ev);
-    if (locRest) {
-      const rest = document.createElement("span");
-      rest.textContent = `· ${locRest}`;
-      vRow.append(rest);
-    }
-    meta.append(vRow);
+    const vDiv = document.createElement("div");
+    vDiv.className = "muted tiny";
+    vDiv.textContent = [ev.linked_place.name, formatLocationLabel(ev)].filter(Boolean).join(" · ");
+    meta.append(vDiv);
   } else if (venueLoc) {
     const vDiv = document.createElement("div");
     vDiv.className = "muted tiny";
@@ -254,21 +238,6 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
     desc.textContent = ev.description;
     meta.append(desc);
   }
-  if (ev.recommended_by) {
-    const rWrap = document.createElement("div");
-    rWrap.className = "muted tiny";
-    const rPrefix = document.createTextNode("Recommended by: ");
-    const rBtn = document.createElement("button");
-    rBtn.type = "button";
-    rBtn.className = "inline-icon-link inline-link-btn";
-    rBtn.textContent = ev.recommended_by;
-    rBtn.addEventListener("click", () => {
-      closeDialog($("event-detail-dialog"));
-      appHooks.filterByRecommendedSource(ev.recommended_by, { preferredMode: "event" });
-    });
-    rWrap.append(rPrefix, rBtn);
-    meta.append(rWrap);
-  }
   if (ev.tags?.length) {
     const tRow = document.createElement("div");
     tRow.className = "tb-chip-bar";
@@ -283,34 +252,47 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
 
   const links = $("event-detail-links");
   links.replaceChildren();
+  if (ev.linked_place) {
+    const vpBtn = document.createElement("button");
+    vpBtn.type = "button";
+    vpBtn.className = "detail-action-pill";
+    const sp = document.createElement("span");
+    sp.textContent = ev.linked_place.name;
+    vpBtn.append(tbIcon("pin", "sm"), sp);
+    vpBtn.addEventListener("click", () => {
+      closeDialog($("event-detail-dialog"));
+      appHooks.openPlaceDetailDialog(ev.linked_place.id);
+    });
+    links.append(vpBtn);
+  }
   const ticketUrl = safeExternalEventUrl(ev.ticket_url);
   const infoUrl = safeExternalEventUrl(ev.info_url);
   if (ticketUrl) {
     const a = document.createElement("a");
-    a.className = "inline-icon-link";
+    a.className = "detail-action-pill";
     a.href = ticketUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const sp = document.createElement("span");
     sp.textContent = "Tickets";
-    a.append(sp, tbIcon("external", "sm"));
+    a.append(tbIcon("external", "sm"), sp);
     links.append(a);
   }
   if (infoUrl && infoUrl !== ticketUrl) {
     const a = document.createElement("a");
-    a.className = "inline-icon-link";
+    a.className = "detail-action-pill";
     a.href = infoUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const sp = document.createElement("span");
     sp.textContent = "Event Info";
-    a.append(sp, tbIcon("external", "sm"));
+    a.append(tbIcon("external", "sm"), sp);
     links.append(a);
   }
   if (ev.venue_name && !ev.place_id) {
     const svBtn = document.createElement("button");
     svBtn.type = "button";
-    svBtn.className = "inline-icon-link inline-link-btn";
+    svBtn.className = "detail-action-pill";
     const sp = document.createElement("span");
     sp.textContent = "Save Venue to Places";
     svBtn.append(tbIcon("plus", "sm"), sp);
@@ -325,6 +307,21 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
     });
     links.append(svBtn);
   }
+  if (ev.recommended_by) {
+    const rBtn = document.createElement("button");
+    rBtn.type = "button";
+    rBtn.className = "detail-action-pill";
+    rBtn.setAttribute("aria-label", `Filter saved items recommended by ${ev.recommended_by}`);
+    const sp = document.createElement("span");
+    sp.textContent = `Via ${ev.recommended_by}`;
+    rBtn.append(tbIcon("bookmark", "sm"), sp);
+    rBtn.addEventListener("click", () => {
+      closeDialog($("event-detail-dialog"));
+      appHooks.filterByRecommendedSource(ev.recommended_by, { preferredMode: "event" });
+    });
+    links.append(rBtn);
+  }
+  links.hidden = links.childElementCount === 0;
 
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#event-detail-status-row button")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.eventDetailStatus === ev.status));

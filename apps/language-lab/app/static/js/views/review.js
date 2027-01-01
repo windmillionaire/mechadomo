@@ -100,13 +100,21 @@ export function renderDeckContextHeader() {
   if (!p) return;
 
   $("deck-profile-name").textContent = p.name;
-  $("profile-chip").textContent = `${String(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
+  const langLevel = `${String(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
+  $("profile-chip").textContent = langLevel;
 
+  const pickerLabel = $("deck-picker-label");
+  if (pickerLabel) {
+    const shortName = String(p.name || "").split(/\s*[—–-]\s*/)[0].trim() || p.name;
+    pickerLabel.textContent = `${shortName} · ${p.cefr_level || "A2"}`;
+  }
+
+  const isCards = state.deckView === "cards";
   const days = computeDaysUntil(p.goal_date);
   const cdChip = $("countdown-chip");
   if (days !== null && days >= 0) {
     cdChip.textContent = `${p.goal_title || "Goal"} · ${days}d`;
-    cdChip.hidden = false;
+    cdChip.hidden = !isCards;
     $("kpi-goal-label").textContent = p.goal_title || "Goal";
     $("kpi-goal-value").textContent = `${days}d`;
   } else {
@@ -127,7 +135,6 @@ export function renderDeckContextHeader() {
       : Number(p.card_count ?? 0);
   setCountBadge($("deck-cards-count-badge"), totalCards);
 
-  const isCards = state.deckView === "cards";
   /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#deck-view-toggle button[data-deck-view]")
   ).forEach((btn) => {
@@ -135,6 +142,50 @@ export function renderDeckContextHeader() {
   });
   $("deck-study-pane").hidden = isCards;
   $("deck-cards-pane").hidden = !isCards;
+
+  const pickerList = $("deck-picker-list");
+  if (pickerList) {
+    pickerList.replaceChildren();
+    for (const prof of state.profiles) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `list-item-card interactive deck-picker-item${prof.id === p.id ? " active" : ""}`;
+      item.setAttribute("aria-pressed", String(prof.id === p.id));
+
+      const topRow = document.createElement("div");
+      topRow.className = "row-between";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = prof.name;
+      const rightBadges = document.createElement("div");
+      rightBadges.className = "row-inline";
+      const lvl = document.createElement("span");
+      lvl.className = "badge badge-quiet";
+      lvl.textContent = `${String(prof.target_lang || "es").toUpperCase()} · ${prof.cefr_level || "A2"}`;
+      rightBadges.append(lvl);
+      const due = Number(prof.due_count ?? 0);
+      if (due > 0) {
+        const cnt = document.createElement("span");
+        cnt.className = "tb-count tb-count-accent";
+        const inner = document.createElement("span");
+        inner.textContent = String(due);
+        cnt.append(inner);
+        rightBadges.append(cnt);
+      }
+      topRow.append(nameEl, rightBadges);
+
+      const subRow = document.createElement("div");
+      subRow.className = "muted tiny";
+      subRow.textContent = `Speak: ${prof.spoken_dialect} · Listen: ${prof.listening_dialect}`;
+
+      item.append(topRow, subRow);
+      item.addEventListener("click", () => {
+        actions.closeDialogById?.("deck-picker-dialog");
+        if (prof.id === p.id) return;
+        actions.openProfileDeck?.(prof.id, { view: state.deckView });
+      });
+      pickerList.append(item);
+    }
+  }
 
   const chipsWrap = $("review-profile-chips-wrap");
   const chipsHost = $("review-profile-chips");
@@ -590,7 +641,7 @@ export function renderReviewTab() {
 
   const modeChip = document.createElement("button");
   modeChip.type = "button";
-  modeChip.className = "tb-chip";
+  modeChip.className = "tb-chip flashcard-mode-chip";
   modeChip.setAttribute("aria-pressed", String(state.user?.accent_mode !== "fast"));
   modeChip.title = "Tap to toggle between Detailed 2-Pass and Fast (~1s)";
   const mcSpan = document.createElement("span");
@@ -928,6 +979,13 @@ export function wireReviewEvents() {
   $("deck-profiles-link").addEventListener("click", (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
+    actions.switchTab?.("profile");
+  });
+  $("deck-picker-btn")?.addEventListener("click", () => {
+    actions.openDialogById?.("deck-picker-dialog");
+  });
+  $("deck-picker-manage-btn")?.addEventListener("click", () => {
+    actions.closeDialogById?.("deck-picker-dialog");
     actions.switchTab?.("profile");
   });
   $("review-undo-btn").addEventListener("click", () => {

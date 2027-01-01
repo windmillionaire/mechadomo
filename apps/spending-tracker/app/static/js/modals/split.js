@@ -117,7 +117,10 @@ function updateBalanceFooter() {
   if (fillBtn) {
     fillBtn.hidden = diffCents <= 0;
     if (diffCents > 0) {
-      (fillBtn.querySelector("span") || fillBtn).textContent = `Fill Remaining (${fmtExactUsd(diffCents / 100)})`;
+      const lbl = fillBtn.querySelector("span") || fillBtn;
+      lbl.textContent = `Fill Rest`;
+      fillBtn.title = `Fill remaining ${fmtExactUsd(diffCents / 100)}`;
+      fillBtn.setAttribute("aria-label", `Fill remaining ${fmtExactUsd(diffCents / 100)}`);
     }
   }
 
@@ -147,7 +150,12 @@ function renderSplitLegs() {
 
     const indexEl = document.createElement("span");
     indexEl.className = "split-leg-idx num muted";
-    indexEl.textContent = String(idx + 1);
+    const idxPrefix = document.createElement("span");
+    idxPrefix.className = "split-leg-idx-prefix";
+    idxPrefix.textContent = "Line ";
+    const idxNum = document.createElement("span");
+    idxNum.textContent = String(idx + 1);
+    indexEl.append(idxPrefix, idxNum);
 
     const catWrap = document.createElement("div");
     catWrap.className = "split-leg-cat";
@@ -184,14 +192,19 @@ function renderSplitLegs() {
 
     const oneOffBtn = document.createElement("button");
     oneOffBtn.type = "button";
-    oneOffBtn.className = `pill split-leg-oneoff ${leg.is_one_off ? "pill-warm" : "pill-toggle"}`;
-    oneOffBtn.setAttribute("aria-pressed", String(Boolean(leg.is_one_off)));
-    oneOffBtn.textContent = leg.is_one_off ? "One-off ✓" : "One-off";
-    oneOffBtn.addEventListener("click", () => {
-      leg.is_one_off = !leg.is_one_off;
+    const syncOneOffBtn = () => {
       oneOffBtn.className = `pill split-leg-oneoff ${leg.is_one_off ? "pill-warm" : "pill-toggle"}`;
       oneOffBtn.setAttribute("aria-pressed", String(Boolean(leg.is_one_off)));
-      oneOffBtn.textContent = leg.is_one_off ? "One-off ✓" : "One-off";
+      oneOffBtn.replaceChildren();
+      if (leg.is_one_off) oneOffBtn.append(tbIcon("check", "sm"));
+      const txt = document.createElement("span");
+      txt.textContent = "One-off";
+      oneOffBtn.append(txt);
+    };
+    syncOneOffBtn();
+    oneOffBtn.addEventListener("click", () => {
+      leg.is_one_off = !leg.is_one_off;
+      syncOneOffBtn();
     });
 
     const amtIn = disableAutofill(document.createElement("input"));
@@ -211,7 +224,7 @@ function renderSplitLegs() {
     const memoIn = disableAutofill(document.createElement("input"));
     memoIn.type = "text";
     memoIn.className = "split-leg-memo";
-    memoIn.placeholder = "Line memo (optional)";
+    memoIn.placeholder = "Optional note";
     memoIn.value = leg.memo;
     memoIn.setAttribute("aria-label", `Split line ${idx + 1} memo`);
     memoIn.addEventListener("input", () => {
@@ -223,7 +236,7 @@ function renderSplitLegs() {
     rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger split-leg-remove";
     rmBtn.setAttribute("aria-label", `Remove split line ${idx + 1}`);
     rmBtn.disabled = draftLegs.length <= 2;
-    rmBtn.append(tbIcon("close"));
+    rmBtn.append(tbIcon("trash", "sm"));
     rmBtn.addEventListener("click", () => {
       if (draftLegs.length <= 2) return;
       draftLegs.splice(idx, 1);
@@ -250,7 +263,7 @@ export function openSplitDialog(tx, { onSaved = null } = {}) {
 
   $("split-dialog-title").textContent = tx.is_split ? "Edit Split Transaction" : "Split Transaction";
   $("split-anchor-merchant").textContent = tx.merchant_name || tx.raw_description || "Transaction";
-  $("split-anchor-meta").textContent = `${tx.tx_date || ""} · ${tx.account_name || ""} · Parent bank row stays immutable for CSV dedup`;
+  $("split-anchor-meta").textContent = [tx.tx_date, tx.account_name].filter(Boolean).join(" · ");
   $("split-anchor-amount").textContent = fmtExactUsd(tx.amount_usd, Number(tx.amount_usd || 0) > 0);
 
   const existingSplits = Array.isArray(tx.splits) ? tx.splits : [];

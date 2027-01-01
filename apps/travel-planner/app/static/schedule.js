@@ -742,74 +742,184 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
     callbacks.reorderScheduleItems(next);
   };
 
+  const itemMorePopId = `sched-item-more-${String(item.id || "x").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  const closeItemPopover = () => {
+    const pop = document.getElementById(itemMorePopId);
+    if (!pop) return;
+    try { pop.hidePopover?.(); } catch { /* ignore */ }
+    pop.classList.remove(":popover-open");
+  };
+
+  const hasOverflowActions = Boolean(reorderContext || days.length || canDelete);
+  const itemMoreBtn = hasOverflowActions
+    ? el("button", {
+        type: "button",
+        className: "btn-icon sched-item-mobile-more",
+        popovertarget: itemMorePopId,
+        "aria-label": `More actions for ${item.title}`,
+        title: "Move, reorder, or remove",
+      }, tbIcon("more", "sm"))
+    : null;
+
+  let itemMorePopover = null;
+  if (hasOverflowActions) {
+    const popItems = [];
+    if (reorderContext) {
+      popItems.push(
+        el("button", {
+          type: "button",
+          className: "sched-popover-item",
+          disabled: reorderContext.index === 0,
+          onClick: () => {
+            closeItemPopover();
+            swapOrder(-1);
+          },
+        }, makeUiIcon("arrow-up"), el("span", { textContent: "Move earlier" })),
+        el("button", {
+          type: "button",
+          className: "sched-popover-item",
+          disabled: reorderContext.index === reorderContext.itemIds.length - 1,
+          onClick: () => {
+            closeItemPopover();
+            swapOrder(1);
+          },
+        }, makeUiIcon("arrow-down"), el("span", { textContent: "Move later" })),
+      );
+    }
+    if (days.length) {
+      const popMoveSel = el("select", {
+        className: "sched-move-select sched-popover-select",
+        "aria-label": `Move ${item.title} to another day`,
+        onChange: (ev) => {
+          const val = ev.target.value;
+          if (!val) return;
+          closeItemPopover();
+          callbacks.quickMoveScheduleItem(item, val);
+        },
+      },
+        el("option", { value: "", textContent: item.day_date || item.day_index ? "Move to day…" : "Schedule on day…" }),
+        el("option", { value: "pool", textContent: "Ideas Pool (unscheduled)" }),
+        ...days.map((d) =>
+          el("option", {
+            value: d.day_date ? `date:${d.day_date}:${d.leg_id || ""}` : `idx:${d.day_index}:${d.leg_id || ""}`,
+            textContent: d.day_date
+              ? `Day ${d.day_index} · ${formatPlainDate(d.day_date)} (${d.leg_name || ""})`
+              : `Day ${d.day_index} (${d.leg_name || ""})`,
+          }),
+        ),
+      );
+      popItems.push(
+        el("div", { className: "sched-popover-field" },
+          el("span", { className: "muted-small", textContent: "Move to day" }),
+          popMoveSel,
+        ),
+      );
+    }
+    if (canDelete) {
+      if (popItems.length) popItems.push(el("div", { className: "sched-popover-divider" }));
+      popItems.push(
+        el("button", {
+          type: "button",
+          className: "sched-popover-item sched-popover-danger",
+          onClick: () => {
+            closeItemPopover();
+            callbacks.deleteScheduleItem(item);
+          },
+        }, makeUiIcon("close"), el("span", { textContent: "Remove item" })),
+      );
+    }
+    itemMorePopover = el("div", {
+      id: itemMorePopId,
+      className: "suite-popover sched-item-more-popover",
+      popover: "auto",
+      "aria-label": `Actions for ${item.title}`,
+    }, ...popItems);
+
+    if (!Object.hasOwn(HTMLElement.prototype, "popover") && itemMoreBtn) {
+      itemMoreBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        itemMorePopover.classList.toggle(":popover-open");
+      });
+    }
+  }
+
+  const editLabel = item.day_date || item.day_index !== null ? "Edit" : "Schedule / Book";
+
   const card = el("article", { className: "sched-item-card", draggable: dndContext ? "true" : null },
     el("div", { className: "sched-item-top" },
-      el("div", { className: "meta-row", style: "align-items:center" },
-        dndContext ? el("span", { className: "drag-handle", "aria-hidden": "true", title: "Drag to reorder or move to another day", textContent: "⠿" }) : null,
-        el("span", { className: "tag-chip num", textContent: timeText }),
-        el("strong", { textContent: item.title }),
-        el("span", { className: `tag-chip ${statusClass}`, textContent: formatBookingStatusLabel(item.booking_status) }),
-        item.confirmation_code
-          ? makeCopyTagButton({
-              value: item.confirmation_code,
-              display: `Conf: ${item.confirmation_code}`,
-              ariaLabel: `Copy confirmation code ${item.confirmation_code}`,
-              toastLabel: "confirmation code",
-              callbacks,
-            })
-          : null,
-        item.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(item.estimated_cost, item.currency) }) : null,
+      el("div", { className: "sched-item-head" },
+        el("div", { className: "meta-row sched-item-badges", style: "align-items:center" },
+          dndContext ? el("span", { className: "drag-handle", "aria-hidden": "true", title: "Drag to reorder or move to another day", textContent: "⠿" }) : null,
+          el("span", { className: "tag-chip num", textContent: timeText }),
+          el("span", { className: `tag-chip ${statusClass}`, textContent: formatBookingStatusLabel(item.booking_status) }),
+          item.confirmation_code
+            ? makeCopyTagButton({
+                value: item.confirmation_code,
+                display: `Conf: ${item.confirmation_code}`,
+                ariaLabel: `Copy confirmation code ${item.confirmation_code}`,
+                toastLabel: "confirmation code",
+                callbacks,
+              })
+            : null,
+          item.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(item.estimated_cost, item.currency) }) : null,
+        ),
+        el("strong", { className: "sched-item-title", textContent: item.title }),
       ),
-      el("div", { className: "option-actions" },
+      el("div", { className: "option-actions sched-item-controls" },
         reorderContext
-          ? el("button", {
-              type: "button",
-              className: "order-btn",
-              title: "Move item up",
-              "aria-label": `Move ${item.title} up`,
-              disabled: reorderContext.index === 0,
-              onClick: () => swapOrder(-1),
-            }, makeUiIcon("arrow-up"))
-          : null,
-        reorderContext
-          ? el("button", {
-              type: "button",
-              className: "order-btn",
-              title: "Move item down",
-              "aria-label": `Move ${item.title} down`,
-              disabled: reorderContext.index === reorderContext.itemIds.length - 1,
-              onClick: () => swapOrder(1),
-            }, makeUiIcon("arrow-down"))
+          ? el("div", { className: "sched-item-reorder-btns" },
+              el("button", {
+                type: "button",
+                className: "order-btn",
+                title: "Move item up",
+                "aria-label": `Move ${item.title} up`,
+                disabled: reorderContext.index === 0,
+                onClick: () => swapOrder(-1),
+              }, makeUiIcon("arrow-up")),
+              el("button", {
+                type: "button",
+                className: "order-btn",
+                title: "Move item down",
+                "aria-label": `Move ${item.title} down`,
+                disabled: reorderContext.index === reorderContext.itemIds.length - 1,
+                onClick: () => swapOrder(1),
+              }, makeUiIcon("arrow-down")),
+            )
           : null,
         !isBooked
-          ? renderVoteControls({
-              approvals: approvers,
-              currentUser: user,
-              compact: true,
-              onVote: (v) => callbacks.toggleScheduleApproval(item.id, v),
-            })
+          ? el("div", { className: "sched-item-vote-slot" },
+              renderVoteControls({
+                approvals: approvers,
+                currentUser: user,
+                compact: true,
+                onVote: (v) => callbacks.toggleScheduleApproval(item.id, v),
+              }),
+            )
           : null,
-        el("button", {
-          type: "button",
-          className: "btn btn-ai btn-sm",
-          onClick: toggleItemAsk,
-        }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
-        el("button", {
-          type: "button",
-          className: "btn btn-sm",
-          textContent: item.day_date || item.day_index !== null ? "Edit" : "Schedule / Book",
-          "aria-label": `${item.day_date || item.day_index !== null ? "Edit" : "Schedule / Book"} ${item.title}`,
-          onClick: () => callbacks.openScheduleDialog(item),
-        }),
-        canDelete
-          ? el("button", {
-              type: "button",
-              className: "btn-icon btn-icon-danger",
-              title: "Remove item",
-              "aria-label": `Remove ${item.title}`,
-              onClick: () => callbacks.deleteScheduleItem(item),
-            }, makeUiIcon("close"))
-          : null,
+        el("div", { className: `sched-item-action-bar${hasOverflowActions ? "" : " no-more"}` },
+          el("button", {
+            type: "button",
+            className: "btn btn-ai btn-sm",
+            onClick: toggleItemAsk,
+          }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            "aria-label": `${editLabel} ${item.title}`,
+            onClick: () => callbacks.openScheduleDialog(item),
+          }, tbIcon("edit", "sm"), el("span", { textContent: editLabel })),
+          canDelete
+            ? el("button", {
+                type: "button",
+                className: "btn-icon btn-icon-danger sched-item-desktop-del",
+                title: "Remove item",
+                "aria-label": `Remove ${item.title}`,
+                onClick: () => callbacks.deleteScheduleItem(item),
+              }, makeUiIcon("close"))
+            : null,
+          itemMoreBtn,
+          itemMorePopover,
+        ),
       ),
     ),
     askSlot,
@@ -831,10 +941,10 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
     card.append(makeCopyAddressButton({ value: addrToCopy, display: displayAddr, label: "address", callbacks }));
   }
   if (item.notes) {
-    card.append(el("div", { className: "muted-small", textContent: item.notes }));
+    card.append(el("div", { className: "muted-small sched-item-notes", textContent: item.notes }));
   }
 
-  const linkRow = el("div", { className: "meta-row" });
+  const linkRow = el("div", { className: "meta-row sched-item-links" });
   if (gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
   if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")));
   if (item.attachment_filename) {
@@ -846,10 +956,10 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
       }, tbIcon("download", "sm"), el("span", { textContent: item.attachment_filename })),
     );
   }
-  // Quick Move-to-Day dropdown for unscheduled ideas or quick rescheduling
+  // Quick Move-to-Day dropdown (desktop inline; on mobile it lives in the overflow menu)
   if (days.length) {
     const moveSel = el("select", {
-      className: "sched-move-select",
+      className: "sched-move-select desktop-only",
       "aria-label": "Move to day",
       onChange: (ev) => {
         const val = ev.target.value;
@@ -1058,9 +1168,10 @@ function renderScheduleSpread(
     ),
   );
 
-  // Mobile Horizontal Swipe-Deck Day Scrubber (visible on narrow screens)
+  // Mobile Day Scrubber (48px pills with stop counts; switches active single-day card on mobile)
   const scrubberNav = el("nav", { className: "spread-deck-scrubber", "aria-label": "Jump to day card" });
   const scrubberButtons = new Map();
+  const spreadCards = new Map();
   const syncScrubber = (dayKey) => {
     activeSnapKey = dayKey;
     callbacks.setSpreadActiveSnapDay?.(dayKey);
@@ -1068,25 +1179,32 @@ function renderScheduleSpread(
       if (k === dayKey) btn.setAttribute("aria-current", "location");
       else btn.removeAttribute("aria-current");
     }
+    for (const [k, cardNode] of spreadCards.entries()) {
+      cardNode.classList.toggle("is-mobile-active", k === dayKey);
+    }
   };
 
   for (const d of days) {
     const dk = `d-${d.day_index}`;
     const shortDate = d.day_date ? formatPlainDate(d.day_date).replace(/^[A-Za-z]+,\s*/, "") : "";
+    const stopCount = (d.items || []).filter((it) => matchesScheduleFilter(it, scheduleFilter)).length;
+    const stopLabel = stopCount ? `${stopCount} stop${stopCount === 1 ? "" : "s"}` : "Open";
     const pill = el("button", {
       type: "button",
       className: "tb-chip num spread-scrubber-pill",
       "data-day-key": dk,
       "aria-current": activeSnapKey === dk ? "location" : null,
-      textContent: shortDate ? `D${d.day_index} ${shortDate}` : `D${d.day_index}`,
       onClick: () => {
+        syncScrubber(dk);
         const cardEl = document.getElementById(`spread-day-${d.day_index}`);
-        if (cardEl) {
+        if (cardEl && window.innerWidth > 820) {
           scrollIntoViewSafe(cardEl, { behavior: "smooth", inline: "start", block: "nearest" });
-          syncScrubber(dk);
         }
       },
-    });
+    },
+      el("strong", { className: "spread-scrubber-day num", textContent: shortDate ? `D${d.day_index} · ${shortDate}` : `D${d.day_index}` }),
+      el("span", { className: "spread-scrubber-count", textContent: stopLabel }),
+    );
     scrubberButtons.set(dk, pill);
     scrubberNav.append(pill);
   }
@@ -1122,11 +1240,12 @@ function renderScheduleSpread(
 
     const card = el("article", {
       id: `spread-day-${day.day_index}`,
-      className: "spread-index-card",
+      className: `spread-index-card${activeSnapKey === dk ? " is-mobile-active" : ""}`,
       "data-day-key": dk,
       tabindex: "-1",
       style: `--spread-leg-color:${chapterColor}`,
     });
+    spreadCards.set(dk, card);
 
     card.addEventListener("dragover", (ev) => {
       if (!activeScheduleDrag) return;
@@ -1233,7 +1352,7 @@ function renderScheduleSpread(
 
           const slip = el("button", {
             type: "button",
-            className: `spread-slip${isSelected ? " is-selected" : ""}${hasDangerWarn ? " has-conflict" : ""}`,
+            className: `spread-slip status-${statusKey}${isSelected ? " is-selected" : ""}${hasDangerWarn ? " has-conflict" : ""}`,
             draggable: "true",
             "aria-pressed": String(isSelected),
             title: itemWarnings.length
@@ -1249,6 +1368,7 @@ function renderScheduleSpread(
             itemWarnings.length
               ? el("span", { className: `spread-slip-warn ${hasDangerWarn ? "danger" : "warm"}`, "aria-hidden": "true" }, tbIcon("alert", "sm"))
               : null,
+            el("span", { className: "spread-slip-more", "aria-hidden": "true" }, tbIcon("more", "sm")),
           );
 
           slip.addEventListener("dragstart", (ev) => {
@@ -1481,6 +1601,7 @@ export function renderScheduleStage(container, state, callbacks) {
     spreadSelectedItemId = "",
     spreadActiveSnapDay = "",
     scheduleFilter = "all",
+    scheduleMobileFiltersOpen = false,
     scheduleMapDay = "all",
     scheduleMapShowStays = true,
     scheduleMapShowIdeas = true,
@@ -1495,13 +1616,21 @@ export function renderScheduleStage(container, state, callbacks) {
   const scheduleArtifacts = artifacts.filter((a) => a.stage === "schedule");
   const scheduledCount = scheduleItems.filter((it) => it.day_date || it.day_index !== null).length;
 
+  container.classList.toggle("is-mobile-tools-open", Boolean(scheduleMobileFiltersOpen));
+  container.classList.toggle(
+    "is-spread-mode",
+    scheduleSubTab === "timeline" && scheduleTimelineLayout === "spread",
+  );
+
   // Header & Actions (compact single-row toolbar + More popover)
   const costLines = [];
+  const compactCostChips = [];
   for (const [cur, totals] of Object.entries(costRollup || {})) {
     if (totals.total > 0) {
       costLines.push(
         `Est. ${formatMoney(totals.total, cur)} · Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`,
       );
+      compactCostChips.push(formatMoney(totals.total, cur));
     }
   }
 
@@ -1628,18 +1757,23 @@ export function renderScheduleStage(container, state, callbacks) {
   container.append(
     el("section", { className: "stage-header-card schedule-stage-header" },
       el("div", { className: "stage-header-copy" },
-        el("h2", { textContent: "4. Schedule & Reservations" }),
+        el("h2", {},
+          el("span", { textContent: "4. Schedule" }),
+          el("span", { className: "sched-header-title-ext", textContent: " & Reservations" }),
+        ),
         costLines.length
-          ? el("div", { className: "muted-small num", textContent: costLines.join(" · ") })
-          : el("div", { className: "muted-small", textContent: "Day-by-day itinerary synced to /plan." }),
+          ? el("div", { className: "muted-small num sched-header-subtitle", textContent: costLines.join(" · ") })
+          : el("div", { className: "muted-small sched-header-subtitle", textContent: "Day-by-day itinerary synced to /plan." }),
       ),
       el("div", { className: "stage-header-actions schedule-primary-actions" },
+        compactCostChips.length
+          ? el("span", { className: "tag-chip num sched-mobile-cost-chip", textContent: compactCostChips.join(" + ") })
+          : null,
         el("button", {
           type: "button",
           className: "btn btn-primary btn-sm",
-          textContent: "+ Add Activity",
           onClick: () => callbacks.openScheduleDialog(null),
-        }),
+        }, tbIcon("plus", "sm"), el("span", {}, "Add", el("span", { className: "sched-add-ext", textContent: " Activity" }))),
         el("a", {
           className: "btn btn-sm pocket-plan-cta",
           href: `/plan/${encodeURIComponent(trip.id)}`,
@@ -1684,7 +1818,13 @@ export function renderScheduleStage(container, state, callbacks) {
     firstIncompleteChecklist = prepChecklists[0];
   }
 
-  const readinessStrip = el("nav", { className: "readiness-strip", "aria-label": "Pre-trip readiness summary" });
+  const mobileAlertCount =
+    (missingStayLegs.length > 0 ? 1 : 0)
+    + (totalToBook > 0 ? 1 : 0)
+    + (totalMissingConf > 0 ? 1 : 0)
+    + (scheduleFilter !== "all" ? 1 : 0);
+
+  const readinessStrip = el("nav", { className: "readiness-strip schedule-mobile-collapsible", "aria-label": "Pre-trip readiness summary" });
   if (timing) {
     const tone = timing.mode === "active" ? "accent" : (timing.mode === "upcoming" ? "accent" : "ok");
     const timingIcon = timing.mode === "active" ? "pin" : (timing.mode === "upcoming" ? "info" : "check");
@@ -1814,7 +1954,7 @@ export function renderScheduleStage(container, state, callbacks) {
   }
 
   // Legs & Start-Date Shift Bar
-  const legBar = el("div", { className: "legs-strip" },
+  const legBar = el("div", { className: "legs-strip schedule-mobile-collapsible" },
     el("span", { className: "muted-small", textContent: "Stops:" }),
   );
   legs.forEach((leg, idx) => {
@@ -1896,9 +2036,8 @@ export function renderScheduleStage(container, state, callbacks) {
   const ideasTabBtn = el("button", {
     type: "button",
     className: `board-tab ${scheduleSubTab === "ideas" ? "active" : ""}`,
-    textContent: `Ideas Pool (${ideasPool.length})`,
     onClick: () => callbacks.setScheduleSubTab("ideas"),
-  });
+  }, el("span", { textContent: `Ideas Pool (${ideasPool.length})` }));
   ideasTabBtn.addEventListener("dragover", (ev) => {
     if (!activeScheduleDrag || activeScheduleDrag.sourceKey === "pool") return;
     ev.preventDefault();
@@ -1920,9 +2059,8 @@ export function renderScheduleStage(container, state, callbacks) {
     el("button", {
       type: "button",
       className: `board-tab ${scheduleSubTab === "timeline" ? "active" : ""}`,
-      textContent: scheduledCount ? `Timeline (${days.length}d · ${scheduledCount})` : `Timeline (${days.length}d)`,
       onClick: () => callbacks.setScheduleSubTab("timeline"),
-    }),
+    }, el("span", { textContent: scheduledCount ? `Timeline (${days.length}d · ${scheduledCount})` : `Timeline (${days.length}d)` })),
     ideasTabBtn,
     el("button", {
       type: "button",
@@ -2191,7 +2329,7 @@ export function renderScheduleStage(container, state, callbacks) {
     });
 
     const quickForm = el("form", {
-      className: "quick-add-bar",
+      className: "quick-add-bar schedule-mobile-collapsible",
       autocomplete: "off",
       onSubmit: async (ev) => {
         ev.preventDefault();
@@ -2224,7 +2362,7 @@ export function renderScheduleStage(container, state, callbacks) {
       { key: "food", label: "Food" },
       { key: "sight", label: "Sights" },
     ];
-    const filterRow = el("div", { className: "filter-pills-row", role: "group", "aria-label": "Filter schedule items" });
+    const filterRow = el("div", { className: "filter-pills-row schedule-mobile-collapsible", role: "group", "aria-label": "Filter schedule items" });
     for (const def of filterDefs) {
       const cnt = scopeItems.filter((it) => matchesScheduleFilter(it, def.key)).length;
       filterRow.append(
@@ -2237,6 +2375,15 @@ export function renderScheduleStage(container, state, callbacks) {
         }),
       );
     }
+    const mobileFilterToggleBtn = el("button", {
+      type: "button",
+      className: `btn btn-sm schedule-mobile-filter-toggle${scheduleMobileFiltersOpen || scheduleFilter !== "all" ? " is-active" : ""}`,
+      "aria-expanded": String(Boolean(scheduleMobileFiltersOpen)),
+      onClick: () => callbacks.toggleScheduleMobileFilters?.(),
+    },
+      tbIcon("filter", "sm"),
+      el("span", { textContent: mobileAlertCount > 0 ? `Filters (${mobileAlertCount})` : "Filters" }),
+    );
     if (scheduleSubTab === "timeline") {
       const isSpread = scheduleTimelineLayout === "spread";
       const layoutToggle = el("div", { className: "tb-segmented schedule-layout-segmented", role: "group", "aria-label": "Schedule layout" },
@@ -2253,12 +2400,18 @@ export function renderScheduleStage(container, state, callbacks) {
       );
       container.append(
         el("div", { className: "schedule-filter-layout-bar" },
+          mobileFilterToggleBtn,
           filterRow,
           layoutToggle,
         ),
       );
     } else {
-      container.append(filterRow);
+      container.append(
+        el("div", { className: "schedule-filter-layout-bar" },
+          mobileFilterToggleBtn,
+          filterRow,
+        ),
+      );
     }
   }
 
@@ -2321,7 +2474,7 @@ export function renderScheduleStage(container, state, callbacks) {
   }
 
   if (days.length >= 2) {
-    const jumpBar = el("nav", { className: "day-jump-bar", "aria-label": "Jump to day" });
+    const jumpBar = el("nav", { className: "day-jump-bar schedule-mobile-collapsible", "aria-label": "Jump to day" });
     for (const d of days) {
       const shortLabel = d.day_date
         ? `Day ${d.day_index} · ${formatPlainDate(d.day_date).replace(/^[A-Za-z]+,\s*/, "")}`

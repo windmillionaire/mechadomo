@@ -141,7 +141,7 @@
       <!-- Main Tabbed Workspace -->
       <main id="workspace-main" class="workspace-main" tabindex="-1">
         <div class="tabs-bar-wrap no-print">
-          <div id="main-tablist" class="tabs-bar" role="tablist" aria-label="Language Lab sections">
+          <div id="main-tablist" class="tabs-bar tabs-bar-fit" role="tablist" aria-label="Language Lab sections">
             <button type="button" role="tab" id="tab-review" class="tab-btn active" data-tab="review" aria-selected="true">
               <span>Review</span>
               <span id="tab-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
@@ -162,8 +162,8 @@
           <!-- TAB 1: REVIEW & DECK (FSRS Daily Queue + Scoped Deck Cards) -->
           <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="tab-panel">
             <div class="card deck-context-card">
-              <div class="section-head">
-                <div class="min-w-0">
+              <div class="section-head deck-context-head">
+                <div class="min-w-0 deck-context-desktop-copy">
                   <div class="row-inline wrap">
                     <h2 id="deck-profile-name" class="deck-profile-title">Language Deck</h2>
                     <span id="profile-chip" class="badge badge-quiet" title="Active deck language"></span>
@@ -171,7 +171,17 @@
                   </div>
                   <p id="deck-profile-dialects" class="muted small-copy"></p>
                 </div>
-                <div class="row-inline wrap">
+                <button
+                  type="button"
+                  id="deck-picker-btn"
+                  class="deck-picker-btn"
+                  aria-haspopup="dialog"
+                  aria-label="Switch language deck"
+                >
+                  <span id="deck-picker-label" class="truncate">Language Deck</span>
+                  <tb-icon name="chevron-down" size="sm"></tb-icon>
+                </button>
+                <div class="row-inline wrap deck-context-controls">
                   <div id="deck-view-toggle" class="tb-segmented" role="group" aria-label="Deck view mode">
                     <button type="button" data-deck-view="study" aria-pressed="true">
                       <span>Study</span>
@@ -201,7 +211,7 @@
                   <div id="kpi-due" class="kpi-value num">0</div>
                 </div>
                 <div class="kpi-card">
-                  <div class="kpi-label">Reviewed Today</div>
+                  <div class="kpi-label">Today</div>
                   <div id="kpi-reviewed" class="kpi-value num">0</div>
                 </div>
                 <div class="kpi-card">
@@ -248,17 +258,17 @@
             </div>
 
             <div id="deck-cards-pane" class="deck-pane tb-panel-swap" hidden>
-              <div class="card">
-                <div class="section-head">
+              <div class="card cards-manager-card">
+                <div class="section-head cards-manager-head">
                   <h3>Cards (<span id="cards-total-count" class="num">0</span>)</h3>
-                  <div class="row-inline wrap">
-                    <button type="button" id="open-print-sheet-btn" class="btn btn-secondary btn-sm">
+                  <div class="row-inline wrap cards-header-actions">
+                    <button type="button" id="open-print-sheet-btn" class="btn btn-secondary btn-sm cards-icon-collapse-btn" aria-label="Print Study Sheet" title="Print Study Sheet">
                       <tb-icon name="bookmark" size="sm"></tb-icon>
-                      <span>Print Sheet</span>
+                      <span class="cards-btn-label">Print Sheet</span>
                     </button>
-                    <a id="deck-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>
+                    <a id="deck-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm cards-icon-collapse-btn" aria-label="Export CSV" title="Export CSV" download>
                       <tb-icon name="download" size="sm"></tb-icon>
-                      <span>Export CSV</span>
+                      <span class="cards-btn-label">Export CSV</span>
                     </a>
                     <button type="button" id="add-card-btn" class="btn btn-primary btn-sm">
                       <tb-icon name="plus" size="sm"></tb-icon>
@@ -270,32 +280,47 @@
                 <div id="leitner-filter-strip" class="leitner-strip" role="group" aria-label="Filter by Leitner mastery box"></div>
 
                 <div class="filter-bar">
-                  <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
-                  <input
-                    id="cards-search-input"
-                    class="tb-input"
-                    type="search"
-                    placeholder="Search cards or notes..."
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  >
-                  <select id="cards-deck-filter" class="tb-select" aria-label="Filter by sub-deck">
-                    <option value="">All sub-decks</option>
-                  </select>
-                  <select id="cards-type-filter" class="tb-select" aria-label="Filter by card type">
-                    <option value="">All types</option>
-                    <option value="speak">Speak</option>
-                    <option value="recall">Recall</option>
-                    <option value="listen">Listen</option>
-                    <option value="cloze">Cloze</option>
-                    <option value="sign">Sign</option>
-                  </select>
+                  <div class="filter-search-row">
+                    <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
+                    <input
+                      id="cards-search-input"
+                      class="tb-input"
+                      type="search"
+                      placeholder="Search cards or notes..."
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                    <button
+                      type="button"
+                      id="cards-filter-toggle-btn"
+                      class="btn-icon cards-filter-toggle-btn"
+                      aria-expanded="false"
+                      aria-controls="cards-filter-selects"
+                      aria-label="Filter by sub-deck and type"
+                      title="Filter by sub-deck and type"
+                    >
+                      <tb-icon name="filter"></tb-icon>
+                    </button>
+                  </div>
+                  <div id="cards-filter-selects" class="filter-bar-selects">
+                    <select id="cards-deck-filter" class="tb-select" aria-label="Filter by sub-deck">
+                      <option value="">All sub-decks</option>
+                    </select>
+                    <select id="cards-type-filter" class="tb-select" aria-label="Filter by card type">
+                      <option value="">All types</option>
+                      <option value="speak">Speak</option>
+                      <option value="recall">Recall</option>
+                      <option value="listen">Listen</option>
+                      <option value="cloze">Cloze</option>
+                      <option value="sign">Sign</option>
+                    </select>
+                  </div>
                 </div>
 
-                <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Flashcards table">
+                <div class="tb-table-wrapper stackable cards-table-wrapper" tabindex="0" role="region" aria-label="Flashcards table">
                   <table id="cards-table">
                     <caption class="visually-hidden">Flashcards in active deck</caption>
                     <thead>
@@ -312,12 +337,7 @@
                         </th>
                         <th scope="col" data-sort-key="deck" data-sort-type="text">
                           <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="deck">
-                            <span>Deck</span>
-                          </button>
-                        </th>
-                        <th scope="col" data-sort-key="card_type" data-sort-type="text">
-                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="card_type">
-                            <span>Type</span>
+                            <span>Deck &amp; Type</span>
                           </button>
                         </th>
                         <th scope="col" data-sort-key="interval_days" data-sort-type="number">
@@ -337,6 +357,17 @@
 
           <!-- TAB 2: WATCH (Curated YouTube Immersion) -->
           <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="tab-panel" hidden>
+            <div class="watch-mobile-triggers">
+              <button type="button" id="watch-open-add-btn" class="btn btn-primary">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add URL</span>
+              </button>
+              <button type="button" id="watch-open-curate-btn" class="btn btn-ai">
+                <tb-icon name="robot"></tb-icon>
+                <span>Curate</span>
+              </button>
+            </div>
+
             <div class="card watch-controls-card">
               <div class="section-head">
                 <div>
@@ -396,29 +427,31 @@
             </div>
 
             <!-- Active Video Theater & Timestamped Study Sheet -->
-            <div id="video-theater" class="card video-theater tb-panel-swap" hidden>
+            <div id="video-theater" class="card video-theater tb-panel-swap" data-mobile-tab="phrases" hidden>
               <div class="theater-head">
-                <div class="min-w-0">
-                  <div class="row-inline wrap">
+                <div class="theater-title-row">
+                  <div class="min-w-0 theater-title-copy">
                     <h3 id="theater-title" class="theater-title"></h3>
-                    <span id="theater-dialect-badge" class="badge" hidden></span>
-                    <span id="theater-cefr-badge" class="pill pill-accent" hidden></span>
-                    <span id="theater-pace-badge" class="badge" hidden></span>
+                    <div id="theater-meta" class="muted small-copy"></div>
+                    <div class="row-inline wrap theater-badges">
+                      <span id="theater-dialect-badge" class="badge" hidden></span>
+                      <span id="theater-cefr-badge" class="pill pill-accent" hidden></span>
+                      <span id="theater-pace-badge" class="badge" hidden></span>
+                    </div>
                   </div>
-                  <div id="theater-meta" class="muted small-copy"></div>
+                  <button type="button" id="theater-close-btn" class="btn-icon" aria-label="Close video player">
+                    <tb-icon name="close"></tb-icon>
+                  </button>
                 </div>
-                <div class="row-inline">
+                <div class="theater-actions">
                   <button type="button" id="theater-analyze-btn" class="btn btn-ai btn-sm btn-loadable" data-loading="false">
                     <span class="btn-content">
                       <tb-icon name="robot"></tb-icon>
-                      <span class="btn-label">Break Down with Gemini</span>
+                      <span class="btn-label">AI Breakdown</span>
                     </span>
                     <progress class="tb-spinner tb-spinner-sm" aria-label="Analyzing video"></progress>
                   </button>
                   <button type="button" id="theater-watched-btn" class="btn btn-secondary btn-sm"><span>Mark Watched</span></button>
-                  <button type="button" id="theater-close-btn" class="btn-icon" aria-label="Close video player">
-                    <tb-icon name="close"></tb-icon>
-                  </button>
                 </div>
               </div>
 
@@ -426,6 +459,17 @@
                 <div class="player-col">
                   <div class="video-frame-wrap">
                     <div id="yt-player-mount"></div>
+                  </div>
+                  <div id="theater-mobile-tabs" class="tb-segmented theater-mobile-tabs" role="group" aria-label="Video study sections">
+                    <button type="button" data-theater-tab="phrases" aria-pressed="true">
+                      <span id="theater-tab-phrases-count">Phrases</span>
+                    </button>
+                    <button type="button" data-theater-tab="controls" aria-pressed="false">
+                      <span>Controls</span>
+                    </button>
+                    <button type="button" data-theater-tab="quiz" aria-pressed="false">
+                      <span id="theater-tab-quiz-count">Quiz</span>
+                    </button>
                   </div>
                   <div id="watch-shadow-console" class="shadow-console" role="group" aria-label="Shadowing playback controls">
                     <div class="shadow-console-row">
@@ -600,8 +644,8 @@
 
           <!-- TAB 4: PROFILE (Multi-Profile Management Table) -->
           <section id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" class="tab-panel" hidden>
-            <div class="card">
-              <div class="section-head">
+            <div class="card profiles-list-card">
+              <div class="section-head profiles-section-head">
                 <h2>Language Profiles</h2>
                 <button type="button" id="add-profile-btn" class="btn btn-primary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
@@ -609,7 +653,7 @@
                 </button>
               </div>
 
-              <div class="tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Language profiles">
+              <div class="tb-table-wrapper stackable profiles-table-wrapper" tabindex="0" role="region" aria-label="Language profiles">
                 <table>
                   <thead>
                     <tr>
@@ -1046,16 +1090,18 @@
           </button>
         </div>
 
-        <div class="row-between wrap print-options-row">
-          <div class="row-inline wrap">
-            <label class="print-opt-check" for="print-opt-notes">
-              <input type="checkbox" id="print-opt-notes" checked>
+        <div class="print-options-row">
+          <div class="print-switches-grid">
+            <button type="button" id="print-opt-notes" role="switch" aria-checked="true" class="print-switch-btn">
               <span>Include dialect notes</span>
-            </label>
-            <label id="print-opt-ticks-wrap" class="print-opt-check" for="print-opt-ticks">
-              <input type="checkbox" id="print-opt-ticks" checked>
-              <span>Include recall boxes</span>
-            </label>
+              <span class="print-switch-track" aria-hidden="true"></span>
+            </button>
+            <div id="print-opt-ticks-wrap" class="print-switch-wrap">
+              <button type="button" id="print-opt-ticks" role="switch" aria-checked="true" class="print-switch-btn">
+                <span>Include recall boxes</span>
+                <span class="print-switch-track" aria-hidden="true"></span>
+              </button>
+            </div>
           </div>
           <span id="print-sheet-meta" class="muted tiny num"></span>
         </div>
@@ -1069,6 +1115,107 @@
         </button>
       </div>
     </div>
+  </dialog>
+
+  <!-- Mobile Deck Picker Sheet -->
+  <dialog id="deck-picker-dialog" class="tb-dialog" closedby="any" aria-labelledby="deck-picker-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="deck-picker-dialog-title" class="tb-dialog-title">Switch Language Deck</h2>
+        <button type="button" class="btn-icon" commandfor="deck-picker-dialog" command="close" aria-label="Close deck picker">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="deck-picker-list" class="stack-list"></div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" id="deck-picker-manage-btn" class="btn btn-secondary">
+          <span>Manage Profiles</span>
+        </button>
+        <button type="button" class="btn btn-ghost" commandfor="deck-picker-dialog" command="close">
+          <span>Done</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Watch Mobile Add URL Sheet -->
+  <dialog id="watch-add-dialog" class="tb-dialog" closedby="any" aria-labelledby="watch-add-dialog-title">
+    <form id="watch-mobile-paste-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="watch-add-dialog-title" class="tb-dialog-title">Add YouTube Video</h2>
+        <button type="button" class="btn-icon" commandfor="watch-add-dialog" command="close" aria-label="Close add video dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <label class="tb-field" for="watch-mobile-url-input">
+          <span>YouTube URL</span>
+          <input
+            id="watch-mobile-url-input"
+            class="tb-input"
+            type="text"
+            placeholder="Paste YouTube URL..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            required
+          >
+        </label>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="watch-add-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="watch-mobile-paste-btn" class="btn btn-primary btn-loadable" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="plus" size="sm"></tb-icon>
+            <span>Add Video</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Adding video"></progress>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Watch Mobile Curate Sheet -->
+  <dialog id="watch-curate-dialog" class="tb-dialog" closedby="any" aria-labelledby="watch-curate-dialog-title">
+    <form id="watch-mobile-search-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="watch-curate-dialog-title" class="tb-dialog-title">Curate Immersion Videos</h2>
+        <button type="button" class="btn-icon" commandfor="watch-curate-dialog" command="close" aria-label="Close curate dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="watch-mobile-curate-chips" class="tb-chip-bar"></div>
+        <label class="tb-field" for="watch-mobile-search-input">
+          <span>Custom Topic</span>
+          <input
+            id="watch-mobile-search-input"
+            class="tb-input"
+            type="text"
+            placeholder="Topic (e.g. street food)"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </label>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="watch-curate-dialog" command="close"><span>Close</span></button>
+        <button type="submit" id="watch-mobile-curate-btn" class="btn btn-ai btn-loadable" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span class="btn-label">Curate</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Curating videos"></progress>
+        </button>
+      </div>
+    </form>
   </dialog>
 
   <!-- CORE-1 Isolated Print Sheet Target -->

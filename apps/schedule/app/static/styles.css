@@ -22,6 +22,26 @@
     rotate: 180deg;
   }
 
+  .lbl-short {
+    display: none;
+  }
+
+  .carryover-mobile-bar,
+  .quick-add-options-bar,
+  .today-actions-more-btn,
+  .upcoming-filters-toggle,
+  .plan-mobile-step-eyebrow,
+  .preset-week-groups,
+  .td-mobile-actions {
+    display: none;
+  }
+
+  .carryover-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
   .badge-must {
     color: var(--accent);
     background: var(--accent-tint);
@@ -1198,6 +1218,7 @@
   }
 
   .matrix-task-title {
+    flex: 1 1 auto;
     font-size: 0.86rem;
     padding-top: 0.12rem;
   }
@@ -1212,14 +1233,12 @@
   }
 
   .matrix-note-btn {
-    cursor: pointer;
-    font-family: inherit;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.22rem;
+    margin-inline-start: auto;
+    flex-shrink: 0;
   }
 
-  .matrix-note-btn[aria-expanded="true"] {
+  .matrix-note-btn[aria-expanded="true"],
+  .board-note-btn[aria-expanded="true"] {
     background: var(--accent-tint);
     border-color: var(--accent-border);
     color: var(--accent);
@@ -1388,6 +1407,26 @@
       display: grid;
     }
 
+    .matrix-mobile-cap-summary[data-day-count="5"],
+    .matrix-mobile-cap-summary[data-day-count="7"] {
+      grid-template-columns: none;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(82px, 1fr);
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+
+    .matrix-mobile-cap-summary::-webkit-scrollbar {
+      display: none;
+    }
+
+    .matrix-region {
+      border: 0;
+      background: transparent;
+      overflow-x: visible;
+    }
+
     .alastair-table,
     .alastair-table tbody {
       display: block;
@@ -1401,9 +1440,12 @@
     .alastair-table tbody tr {
       display: grid;
       grid-template-columns: repeat(var(--matrix-mobile-cols, 4), minmax(0, 1fr));
-      border-bottom: 1px solid var(--border);
-      padding: 0.5rem;
-      gap: 0.3rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      padding: 0.55rem;
+      margin-bottom: 0.55rem;
+      gap: 0.32rem;
     }
 
     .alastair-table tbody tr.matrix-empty-row {
@@ -1411,7 +1453,7 @@
     }
 
     .alastair-table tbody tr:last-child {
-      border-bottom: 0;
+      margin-bottom: 0;
     }
 
     .alastair-table tbody th.task-cell {
@@ -1419,7 +1461,11 @@
       position: static;
       border: 0;
       border-inline-start: 3px solid var(--border);
-      padding: 0.15rem 0.45rem 0.35rem;
+      padding: 0.1rem 0.25rem 0.3rem 0.45rem;
+    }
+
+    .matrix-task-meta {
+      padding-inline-start: 2.75rem;
     }
 
     .alastair-table tbody td.dot-cell {
@@ -1599,6 +1645,7 @@
   }
 
   .board-card .task-mini-btn {
+    min-inline-size: max(30px, var(--target-size));
     min-block-size: max(24px, var(--target-size));
     padding: 0.14rem 0.42rem;
     font-size: 0.72rem;
@@ -3374,10 +3421,223 @@
     }
   }
 
+  @media (max-width: 640px), (pointer: coarse) {
+    .task-title-btn {
+      min-block-size: 44px;
+      display: inline-flex;
+      align-items: center;
+      padding-block: 0.2rem;
+    }
+
+    .task-check-wrap input[type="checkbox"],
+    .chunk-check-wrap input[type="checkbox"],
+    .backlog-check-chip input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      inline-size: 44px;
+      block-size: 44px;
+      margin: 0;
+      border: 0;
+      background: transparent;
+      display: inline-grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .backlog-check-chip input[type="checkbox"] {
+      margin: -8px -4px -8px -10px;
+    }
+
+    .task-check-wrap input[type="checkbox"]::before,
+    .chunk-check-wrap input[type="checkbox"]::before,
+    .backlog-check-chip input[type="checkbox"]::before {
+      content: "";
+      inline-size: 18px;
+      block-size: 18px;
+      border-radius: 5px;
+      border: 1.5px solid color-mix(in oklab, var(--muted) 60%, var(--border));
+      background: var(--surface);
+      transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+    }
+
+    .task-check-wrap input[type="checkbox"]:checked::before,
+    .chunk-check-wrap input[type="checkbox"]:checked::before,
+    .backlog-check-chip input[type="checkbox"]:checked::before {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+
+    .task-check-wrap input[type="checkbox"]:checked::after,
+    .chunk-check-wrap input[type="checkbox"]:checked::after,
+    .backlog-check-chip input[type="checkbox"]:checked::after {
+      content: "";
+      position: absolute;
+      inline-size: 13px;
+      block-size: 13px;
+      background: var(--accent-fg);
+      forced-color-adjust: none;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.2 8.5l3 3 6.6-6.6'/%3E%3C/svg%3E") no-repeat center / contain;
+    }
+
+    @media (forced-colors: active) {
+      .task-check-wrap input[type="checkbox"]::before,
+      .chunk-check-wrap input[type="checkbox"]::before,
+      .backlog-check-chip input[type="checkbox"]::before {
+        border-color: ButtonText;
+        background: Canvas;
+      }
+
+      .task-check-wrap input[type="checkbox"]:checked::before,
+      .chunk-check-wrap input[type="checkbox"]:checked::before,
+      .backlog-check-chip input[type="checkbox"]:checked::before {
+        border-color: Highlight;
+        background: Highlight;
+      }
+
+      .task-check-wrap input[type="checkbox"]:checked::after,
+      .chunk-check-wrap input[type="checkbox"]:checked::after,
+      .backlog-check-chip input[type="checkbox"]:checked::after {
+        background: HighlightText;
+      }
+    }
+  }
+
   @media (max-width: 640px) {
-    .task-card,
-    .today-task-card {
+    .lbl-full {
+      display: none;
+    }
+
+    .lbl-short {
+      display: inline;
+    }
+
+    /* ── schedule-04: Today Collapsible Carryover, Compact Hero & 1-Row Quick-Add ── */
+    .carryover-strip {
+      padding: 0.55rem 0.75rem;
+      gap: 0.55rem;
+    }
+
+    .carryover-mobile-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.55rem;
+    }
+
+    .carryover-mobile-copy {
+      min-inline-size: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.1rem;
+    }
+
+    .carryover-mobile-title {
+      font-size: 0.88rem;
+      line-height: 1.25;
+      color: var(--warm);
+    }
+
+    .carryover-mobile-sub {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .carryover-toggle-btn {
+      flex-shrink: 0;
+    }
+
+    .carryover-strip:not(.is-expanded) > .carryover-body {
+      display: none;
+    }
+
+    .carryover-strip.is-expanded > .carryover-body {
+      padding-top: 0.55rem;
+      border-top: 1px solid var(--warm-border);
+    }
+
+    .today-hero {
+      padding: 0.72rem 0.85rem;
+      gap: 0.55rem;
+    }
+
+    .today-anchors-row {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .today-hero .capacity-breakdown {
+      display: none;
+    }
+
+    .today-hero-actions {
+      inline-size: 100%;
+      gap: 0.4rem;
+    }
+
+    .today-hero-actions > .btn {
+      min-block-size: 44px;
+    }
+
+    #today-wrapup-btn {
+      flex: 1 1 auto;
+      justify-content: center;
+    }
+
+    .quick-add {
+      padding: 0.72rem 0.8rem;
+      gap: 0.45rem;
+    }
+
+    .quick-add-options-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .quick-add-options-btn[aria-expanded="true"] svg {
+      rotate: 180deg;
+    }
+
+    .quick-add-meta:not(.is-open) {
+      display: none;
+    }
+
+    .task-card {
       grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .today-task-card:not(.is-done) {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: start;
+      padding: 0.48rem 0.5rem 0.55rem 0.3rem;
+      gap: 0.3rem;
+    }
+
+    .today-actions-more-btn {
+      display: inline-grid;
+      align-self: center;
+      flex-shrink: 0;
+    }
+
+    .today-task-card:not(.is-actions-open) > .task-actions {
+      display: none;
+    }
+
+    .today-task-card.is-actions-open > .task-actions {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 0.35rem;
+      padding-top: 0.45rem;
+      margin-top: 0.2rem;
+      border-top: 1px solid var(--border);
     }
 
     .today-slot-bar {
@@ -3388,15 +3648,386 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .task-card .task-actions {
+    .task-card:not(.today-task-card) .task-actions {
       grid-column: 2;
       flex-wrap: wrap;
       justify-content: flex-start;
       margin-top: 0.25rem;
     }
 
+    /* ── schedule-02: Compact 2-Row Upcoming Command Bar + Collapsible Filter Drawer ── */
+    .days-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .days-toolbar-left,
+    .days-toolbar-right {
+      display: contents;
+    }
+
+    .days-view-seg {
+      order: 1;
+    }
+
+    .days-span-seg {
+      order: 2;
+    }
+
+    .days-view-seg > button {
+      padding-inline: 0.52rem;
+    }
+
+    .days-span-seg > button {
+      min-inline-size: 40px;
+      padding-inline: 0.45rem;
+    }
+
+    #board-add-task-btn {
+      order: 3;
+      margin-inline-start: auto;
+      min-inline-size: 44px;
+      min-block-size: 44px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .days-nav {
+      order: 4;
+      gap: 0.25rem;
+    }
+
+    .upcoming-filters-toggle {
+      display: inline-flex;
+      order: 5;
+      margin-inline-start: auto;
+      min-block-size: 44px;
+    }
+
+    .upcoming-filters-toggle.is-filtered {
+      border-color: var(--accent-border);
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+
+    .upcoming-filter-strip:not(.is-open) {
+      display: none;
+    }
+
+    .triage-alert {
+      flex-wrap: nowrap;
+      align-items: center;
+      padding: 0.48rem 0.65rem;
+      gap: 0.5rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .triage-prefix,
+    .triage-filter-btn {
+      display: none;
+    }
+
+    .triage-alert-actions {
+      flex-shrink: 0;
+    }
+
+    /* ── schedule-03: Guided Plan 4-Segment Progress Rail, Full 4-Col Horizon Bar & Chip Rail ── */
+    .plan-mobile-step-eyebrow {
+      display: block;
+      margin-bottom: 0.12rem;
+    }
+
+    .plan-header-sub {
+      display: none;
+    }
+
+    .step-rail {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.35rem;
+    }
+
+    .step-pill,
+    .step-pill.active,
+    .step-pill.done {
+      position: relative;
+      display: flex;
+      align-items: center;
+      min-block-size: 40px;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .step-pill > span {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .step-pill::after {
+      content: "";
+      inline-size: 100%;
+      block-size: 4px;
+      border-radius: 999px;
+      background: var(--border);
+    }
+
+    .step-pill.active::after {
+      background: var(--accent);
+    }
+
+    .step-pill.done::after {
+      background: var(--ok);
+    }
+
+    .horizon-picker {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.6rem;
+    }
+
+    .horizon-segmented {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      inline-size: 100%;
+      overflow: visible;
+    }
+
+    .horizon-segmented > button {
+      min-inline-size: 0;
+      padding-inline: 0.25rem;
+    }
+
+    .horizon-start-wrap {
+      inline-size: 100%;
+    }
+
+    .horizon-start-wrap > input {
+      flex: 1 1 auto;
+    }
+
+    .plan-day-row .tb-chip-bar {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      gap: 0.35rem;
+      inline-size: 100%;
+      padding-bottom: 2px;
+    }
+
+    .plan-day-row .tb-chip-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .plan-day-row .tb-chip-bar > .tb-chip {
+      flex: 0 0 auto;
+      min-inline-size: 44px;
+      justify-content: center;
+    }
+
+    .plan-day-row-controls {
+      gap: 0.45rem;
+    }
+
+    .plan-day-note-input {
+      min-inline-size: 0;
+      flex: 1 1 140px;
+    }
+
+    /* ── schedule-05: Horizontal 44px Rhythm Bars & Grouped Routine Presets ── */
     .rhythm-stats-grid {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    .rhythm-chart {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      block-size: auto;
+      padding-top: 0;
+    }
+
+    .day-bar-col {
+      display: grid;
+      grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 0.65rem;
+      block-size: auto;
+      min-block-size: 44px;
+      inline-size: 100%;
+      padding: 0.45rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xs);
+      background: var(--surface);
+      text-align: start;
+    }
+
+    .day-bar-col[aria-pressed="true"] {
+      background: var(--accent-tint);
+      border-color: var(--accent-border);
+    }
+
+    .day-bar-col > .bar-day-lbl {
+      order: 1;
+      font-size: 0.84rem;
+    }
+
+    .day-bar-col > .bar-track {
+      order: 2;
+      inline-size: 100%;
+      block-size: 10px;
+      flex: none;
+      border-radius: 999px;
+      overflow: visible;
+    }
+
+    .day-bar-col > .bar-val-lbl {
+      order: 3;
+      font-size: 0.8rem;
+      color: var(--muted);
+      white-space: nowrap;
+      text-align: end;
+      min-inline-size: 3.2rem;
+    }
+
+    .bar-planned,
+    .bar-actual {
+      inset-inline: 0;
+      inset-block: 0;
+      border-top: 0;
+      border-radius: 999px;
+      transform-origin: left center;
+      transform: scaleX(var(--bar-scale, 0));
+    }
+
+    .bar-target-line {
+      inset-block: -3px;
+      inset-inline-start: var(--target-bottom, 0%);
+      inset-inline-end: auto;
+      inline-size: 2px;
+      border-top: 0;
+      border-inline-start: 2px solid var(--text);
+    }
+
+    .preset-card-head {
+      flex-wrap: wrap;
+      gap: 0.3rem 0.5rem;
+    }
+
+    .preset-week-strip {
+      display: none;
+    }
+
+    .preset-week-groups {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.45rem;
+    }
+
+    .preset-week-groups.is-single {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .preset-group-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xs);
+      background: var(--surface);
+      padding: 0.5rem 0.6rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      min-inline-size: 0;
+    }
+
+    .preset-group-box.is-off {
+      opacity: 0.72;
+      background: var(--surface-2);
+    }
+
+    .preset-group-val {
+      font-size: 0.82rem;
+      line-height: 1.35;
+      overflow-wrap: break-word;
+    }
+
+    .preset-card-actions > .btn {
+      flex: 1 1 0;
+      justify-content: center;
+      min-block-size: 44px;
+    }
+
+    /* ── schedule-01: Edit Task Sticky Cancel/Save Footer & In-Form Task Actions ── */
+    .tb-dialog-foot-split {
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .modal-foot-left,
+    .modal-foot-right {
+      flex-wrap: wrap;
+    }
+
+    .td-mobile-actions:not([hidden]) {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      padding: 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+    }
+
+    .td-mobile-actions-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+
+    .td-mobile-actions-row:not(:has(> :not([hidden]))) {
+      display: none;
+    }
+
+    .td-mobile-actions-row:has(> [hidden]) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .td-mobile-actions-row > .btn,
+    .td-mobile-delete-btn {
+      inline-size: 100%;
+      justify-content: center;
+      min-block-size: 44px;
+    }
+
+    .td-mobile-delete-btn {
+      border: 1px solid var(--danger-border);
+      background: var(--danger-tint);
+      color: var(--danger);
+    }
+
+    #task-dialog .modal-foot-left {
+      display: none;
+    }
+
+    #task-dialog .modal-foot-right {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+      inline-size: 100%;
+      gap: 0.5rem;
+    }
+
+    #task-dialog .modal-foot-right > .btn {
+      inline-size: 100%;
+      justify-content: center;
+      min-block-size: 44px;
     }
 
     .anchor-row {

@@ -19,7 +19,6 @@ import {
   makeInput,
   makeTextarea,
   makeUiIcon,
-  setLabelWithIcon,
   setLabelWithRobotIcon,
   splitFrameAnswer,
 } from "../dom.js";
@@ -643,7 +642,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     ? "Define the criteria that separate your options."
     : dec.pairwise_completed_at
       ? "Priorities ranked. Edit or re-rank anytime."
-      : "List key criteria, then rank them pairwise.";
+      : "List key criteria. Optionally rank them pairwise.";
   text.append(h3, sub);
 
   const headActs = document.createElement("div");
@@ -666,12 +665,8 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     });
     const pairBtn = document.createElement("button");
     pairBtn.type = "button";
-    pairBtn.className = `btn btn-sm ${dec.pairwise_completed_at ? "btn-secondary" : "btn-primary"}`;
-    if (dec.pairwise_completed_at) {
-      pairBtn.textContent = "Re-rank (Pairwise)";
-    } else {
-      setLabelWithIcon(pairBtn, "Rank Two at a Time", "arrow-right");
-    }
+    pairBtn.className = "btn btn-sm btn-secondary";
+    pairBtn.textContent = dec.pairwise_completed_at ? "Re-rank (Pairwise)" : "Rank Pairwise";
     pairBtn.disabled = criteria.length < 2 || isGenerating;
     pairBtn.addEventListener("click", () => openPairwiseDialog(dec));
     headActs.append(genBtn, pairBtn);
@@ -915,22 +910,6 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     }
   });
   card.append(addForm);
-
-  // Required Pairwise Priority Check banner when priorities haven't been ranked yet
-  if (!guided && criteria.length >= 2 && !dec.pairwise_completed_at) {
-    const nudge = document.createElement("div");
-    nudge.className = "calm-nudge";
-    const msg = document.createElement("span");
-    msg.className = "tiny";
-    msg.textContent = "Compare priorities in pairs to set weights for Step 4.";
-    const goBtn = document.createElement("button");
-    goBtn.type = "button";
-    goBtn.className = "btn btn-primary btn-sm";
-    setLabelWithIcon(goBtn, "Start Pairwise Check", "arrow-right");
-    goBtn.addEventListener("click", () => openPairwiseDialog(dec, { advanceToStep: 4 }));
-    nudge.append(msg, goBtn);
-    card.append(nudge);
-  }
 
   container.append(card);
 }

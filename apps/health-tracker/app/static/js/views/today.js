@@ -87,6 +87,7 @@ export function saveDismissedNudge(dismissKey) {
 export function renderEveningCheckinButton(info) {
   const btn = $("evening-checkin-btn");
   const lbl = $("evening-checkin-label");
+  const shortLbl = $("evening-checkin-short");
   if (!btn || !lbl) return;
   const iconEl = btn.querySelector("tb-icon");
   const completed = Boolean(info?.completed);
@@ -98,6 +99,7 @@ export function renderEveningCheckinButton(info) {
       iconEl.removeAttribute("size");
     }
     lbl.textContent = "Checked In";
+    if (shortLbl) shortLbl.textContent = "Checked In";
     btn.classList.add("is-done");
     btn.title = "Reopen today's Evening Check-In thread";
   } else if (isEvening) {
@@ -106,6 +108,7 @@ export function renderEveningCheckinButton(info) {
       iconEl.setAttribute("size", "md");
     }
     lbl.textContent = "Evening Check-In";
+    if (shortLbl) shortLbl.textContent = "Check-In";
     btn.classList.add("btn-primary");
     btn.title = "Start or resume tonight's guided AI Check-In";
   } else {
@@ -114,6 +117,7 @@ export function renderEveningCheckinButton(info) {
       iconEl.setAttribute("size", "md");
     }
     lbl.textContent = "Daily Check-In";
+    if (shortLbl) shortLbl.textContent = "Check-In";
     btn.title = "Start a guided AI Check-In for today";
   }
 }

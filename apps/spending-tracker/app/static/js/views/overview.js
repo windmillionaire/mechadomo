@@ -990,20 +990,306 @@ export function renderMonthlyTrendSection() {
   panel.append(head, barsWrap);
 }
 
+function formatShortMonthYear(ym) {
+  if (!ym || ym.length < 7) return ym || "";
+  const [y, m] = ym.split("-").map(Number);
+  if (!y || !m) return ym;
+  return new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+}
+
+function medianOfValues(values) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function renderMobileLedgerView(ov, series, lbl) {
+  const host = $("ledger-mobile-view");
+  if (!host) return null;
+  host.replaceChildren();
+
+  if (!series.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "Monthly category spending will appear here once transactions are imported.";
+    host.append(empty);
+    return null;
+  }
+
+  const n = series.length;
+  if (state.ledgerMobMonthIdx < 0 || state.ledgerMobMonthIdx >= n) {
+    state.ledgerMobMonthIdx = n - 1;
+  }
+  const activeIdx = state.ledgerMobMonthIdx;
+  const activeMonth = series[activeIdx];
+  const basis = state.ledgerBasis;
+  const showOutliers = Boolean(state.ledgerOutliers);
+
+  // Build full category matrix across series for 3M averages, outliers, and 3-bar sparklines
+  const catMap = new Map();
+  let monthSum = 0;
+  series.forEach((m, colIdx) => {
+    for (const c of m.top_categories || []) {
+      const val = Number(basis === "baseline" ? (c.baseline_usd || 0) : (c.total_usd || 0));
+      const baseVal = Number(c.baseline_usd || 0);
+      const oneOffVal = Number(c.one_off_usd || 0);
+      const cid = c.category_id || "__uncategorized__";
+      if (!catMap.has(cid)) {
+        catMap.set(cid, {
+          category_id: cid,
+          name: c.name || "Uncategorized",
+          color: c.color || "var(--muted)",
+          entity_scope: c.entity_scope || "personal",
+          cells: series.map(() => ({ value: 0, baseline: 0, oneOff: 0 })),
+        });
+      }
+      const entry = catMap.get(cid);
+      entry.cells[colIdx].value += val;
+      entry.cells[colIdx].baseline += baseVal;
+      entry.cells[colIdx].oneOff += oneOffVal;
+      if (colIdx === activeIdx) monthSum += val;
+    }
+  });
+
+  const expectedMonthTotal = Number(
+    basis === "baseline" ? (activeMonth.baseline_usd || 0) : (activeMonth.total_usd || 0),
+  );
+  const crossFootOk = Math.abs(monthSum - expectedMonthTotal) < 0.05;
+
+  // 1. Month Stepper (< Dec 2026 >)
+  const stepper = document.createElement("div");
+  stepper.className = "ledger-mob-stepper";
+
+  const prevBtn = document.createElement("button");
+  prevBtn.type = "button";
+  prevBtn.className = "ledger-mob-step-btn";
+  prevBtn.setAttribute("aria-label", "Previous month");
+  prevBtn.disabled = activeIdx <= 0;
+  prevBtn.append(tbIcon("arrow-left", "sm"));
+  prevBtn.addEventListener("click", () => {
+    if (state.ledgerMobMonthIdx > 0) {
+      state.ledgerMobMonthIdx -= 1;
+      state.ledgerSelectedCell = null;
+      renderMonthlyLedgerSheet(ov, series, lbl);
+    }
+  });
+
+  const mid = document.createElement("div");
+  mid.className = "ledger-mob-step-mid num";
+  const monthTitle = document.createElement("strong");
+  monthTitle.className = "ledger-mob-month-title";
+  monthTitle.textContent = formatShortMonthYear(activeMonth.month);
+  const monthSub = document.createElement("span");
+  monthSub.className = "muted ledger-mob-month-sub";
+  monthSub.textContent = `${crossFootOk ? "Cross-footed" : "Total"} · ${fmtUsd(monthSum)}`;
+  mid.append(monthTitle, monthSub);
+
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "ledger-mob-step-btn";
+  nextBtn.setAttribute("aria-label", "Next month");
+  nextBtn.disabled = activeIdx >= n - 1;
+  nextBtn.append(tbIcon("arrow-right", "sm"));
+  nextBtn.addEventListener("click", () => {
+    if (state.ledgerMobMonthIdx < n - 1) {
+      state.ledgerMobMonthIdx += 1;
+      state.ledgerSelectedCell = null;
+      renderMonthlyLedgerSheet(ov, series, lbl);
+    }
+  });
+
+  stepper.append(prevBtn, mid, nextBtn);
+
+  // 2. Compact 2-Button Toggle Row (Incl. One-offs | Outliers >= +35%)
+  const toggles = document.createElement("div");
+  toggles.className = "ledger-mob-toggles";
+
+  const basisBtn = document.createElement("button");
+  basisBtn.type = "button";
+  basisBtn.className = `ledger-mob-toggle-btn${basis === "total" ? " is-active" : ""}`;
+  basisBtn.setAttribute("aria-pressed", String(basis === "total"));
+  const basisSpan = document.createElement("span");
+  basisSpan.textContent = basis === "total" ? "Incl. One-offs" : "Baseline Only";
+  basisBtn.append(basisSpan);
+  basisBtn.addEventListener("click", () => {
+    state.ledgerBasis = state.ledgerBasis === "total" ? "baseline" : "total";
+    renderMonthlyLedgerSheet(ov, series, lbl);
+  });
+
+  const outBtn = document.createElement("button");
+  outBtn.type = "button";
+  outBtn.className = `ledger-mob-toggle-btn${showOutliers ? " is-active" : ""}`;
+  outBtn.setAttribute("aria-pressed", String(showOutliers));
+  const outSpan = document.createElement("span");
+  outSpan.textContent = "Outliers ≥ +35%";
+  outBtn.append(outSpan);
+  outBtn.addEventListener("click", () => {
+    state.ledgerOutliers = !state.ledgerOutliers;
+    renderMonthlyLedgerSheet(ov, series, lbl);
+  });
+
+  toggles.append(basisBtn, outBtn);
+
+  // 3. Untruncated Category Cards with 3M Mini-Bars
+  const cardsWrap = document.createElement("div");
+  cardsWrap.className = "ledger-mobile-cards";
+
+  // 3-month sparkline indices centered/anchored on activeIdx
+  const sparkIndices = (() => {
+    if (n <= 3) return series.map((_, i) => i);
+    if (activeIdx === 0) return [0, 1, 2];
+    if (activeIdx === n - 1) return [n - 3, n - 2, n - 1];
+    return [activeIdx - 1, activeIdx, activeIdx + 1];
+  })();
+
+  const activeRows = [];
+  for (const row of catMap.values()) {
+    const activeCell = row.cells[activeIdx];
+    if (Math.abs(activeCell.value) < 0.005) continue;
+    const positiveVals = row.cells.map((c) => c.value).filter((v) => v > 0);
+    const rowMedian = positiveVals.length >= 2 ? medianOfValues(positiveVals) : 0;
+    const isOutlier = showOutliers && rowMedian >= 100 && activeCell.value >= rowMedian * 1.35;
+
+    // 3M average (up to 3 prior months when available, otherwise the sparkline window)
+    const priorStart = Math.max(0, activeIdx - 3);
+    const priorSlice = activeIdx > 0
+      ? row.cells.slice(priorStart, activeIdx).map((c) => c.value)
+      : sparkIndices.map((i) => row.cells[i].value);
+    const avg3m = priorSlice.length
+      ? priorSlice.reduce((a, b) => a + b, 0) / priorSlice.length
+      : activeCell.value;
+
+    activeRows.push({
+      ...row,
+      activeCell,
+      rowMedian,
+      isOutlier,
+      avg3m,
+    });
+  }
+
+  activeRows.sort((a, b) => b.activeCell.value - a.activeCell.value || a.name.localeCompare(b.name));
+
+  let mobileSelectedDetail = null;
+
+  if (!activeRows.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = `No spending recorded in ${formatShortMonthYear(activeMonth.month)}.`;
+    cardsWrap.append(p);
+  } else {
+    for (const row of activeRows) {
+      const isSelected =
+        Boolean(state.ledgerSelectedCell) &&
+        state.ledgerSelectedCell.category_id === row.category_id &&
+        state.ledgerSelectedCell.month === activeMonth.month;
+
+      if (isSelected) {
+        mobileSelectedDetail = {
+          month: activeMonth.month,
+          category_id: row.category_id,
+          category_name: row.name,
+          entity_scope: row.entity_scope,
+          value: row.activeCell.value,
+          baseline: row.activeCell.baseline,
+          oneOff: row.activeCell.oneOff,
+          rowMedian: row.rowMedian,
+          isOutlier: row.isOutlier,
+        };
+      }
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `ledger-mob-card${row.isOutlier ? " is-outlier" : ""}${isSelected ? " is-selected" : ""}`;
+      btn.setAttribute("aria-pressed", String(isSelected));
+      btn.addEventListener("click", () => {
+        if (isSelected) {
+          jumpToMonthTransactions(activeMonth.month, row.category_id);
+        } else {
+          state.ledgerSelectedCell = { month: activeMonth.month, category_id: row.category_id };
+          renderMonthlyLedgerSheet(ov, series, lbl);
+        }
+      });
+
+      const left = document.createElement("span");
+      left.className = "ledger-mob-card-left";
+
+      const titleLine = document.createElement("span");
+      titleLine.className = "ledger-mob-card-name";
+      const sw = document.createElement("span");
+      sw.className = "swatch";
+      sw.style.background = row.color;
+      const nm = document.createElement("span");
+      nm.textContent = row.name;
+      titleLine.append(sw, nm);
+      if (row.entity_scope === "llc") {
+        const tag = document.createElement("span");
+        tag.className = "pill pill-llc";
+        tag.textContent = lbl;
+        titleLine.append(tag);
+      }
+
+      const subLine = document.createElement("span");
+      subLine.className = "ledger-mob-card-sub num";
+      const avgVal = row.avg3m;
+      let statusTxt = "On pace";
+      if (avgVal > 0) {
+        const pct = Math.round(((row.activeCell.value - avgVal) / avgVal) * 100);
+        if (row.isOutlier && pct > 0) {
+          statusTxt = `+${pct}% spike`;
+        } else if (Math.abs(pct) > 10) {
+          statusTxt = `${pct > 0 ? "+" : ""}${pct}%`;
+        }
+      } else if (row.isOutlier) {
+        statusTxt = "Spike";
+      }
+      const oneOffTxt = basis === "total" && row.activeCell.oneOff > 0.005
+        ? ` · ${fmtUsd(row.activeCell.oneOff)} 1-off`
+        : "";
+      subLine.textContent = `3M avg ${fmtUsd(avgVal)} · ${statusTxt}${oneOffTxt}`;
+      left.append(titleLine, subLine);
+
+      const right = document.createElement("span");
+      right.className = "ledger-mob-card-right";
+      const amtEl = document.createElement("span");
+      amtEl.className = "ledger-mob-card-amt num";
+      amtEl.textContent = fmtUsd(row.activeCell.value);
+
+      const spark = document.createElement("span");
+      spark.className = "ledger-mob-spark";
+      spark.setAttribute("aria-hidden", "true");
+      const sparkMax = Math.max(1, ...sparkIndices.map((i) => row.cells[i].value));
+      for (const sIdx of sparkIndices) {
+        const bar = document.createElement("span");
+        const hPx = Math.max(3, Math.round((row.cells[sIdx].value / sparkMax) * 16));
+        bar.style.height = `${hPx}px`;
+        if (sIdx === activeIdx) {
+          bar.className = row.isOutlier ? "is-hot" : "is-cur";
+        }
+        spark.append(bar);
+      }
+
+      right.append(amtEl, spark);
+      btn.append(left, right);
+      cardsWrap.append(btn);
+    }
+  }
+
+  host.append(stepper, toggles, cardsWrap);
+  return mobileSelectedDetail;
+}
+
 function getVisibleLedgerSlice(series) {
   const n = series.length;
-  const isNarrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 560px)")?.matches;
-  if (isNarrow && n > 3) {
-    const maxStart = Math.max(0, n - 3);
-    if (state.ledgerMobOffset < 0 || state.ledgerMobOffset > maxStart) {
-      state.ledgerMobOffset = maxStart;
-    }
+  const isNarrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 640px)")?.matches;
+  if (isNarrow) {
     return {
-      slice: series.slice(state.ledgerMobOffset, state.ledgerMobOffset + 3),
+      slice: series,
       mode: "mobile",
-      start: state.ledgerMobOffset,
-      end: Math.min(n, state.ledgerMobOffset + 3),
-      maxStart,
+      start: 0,
+      end: n,
+      maxStart: 0,
     };
   }
   if (!state.ledgerShowAllMonths && n > 6) {
@@ -1065,21 +1351,10 @@ function renderMonthlyLedgerSheet(ov, series, lbl) {
     }
   }
 
-  // Mobile 3-month pager (<= 560px)
+  // Mobile card view (<= 640px)
   const mobPager = $("ledger-mobile-pager");
   if (mobPager) {
-    const showMob = win.mode === "mobile";
-    mobPager.hidden = !showMob;
-    if (showMob && visibleSeries.length) {
-      const prevBtn = $("ledger-mob-prev");
-      const nextBtn = $("ledger-mob-next");
-      const rangeEl = $("ledger-mob-range");
-      if (prevBtn) prevBtn.disabled = win.start <= 0;
-      if (nextBtn) nextBtn.disabled = win.start >= win.maxStart;
-      if (rangeEl) {
-        rangeEl.textContent = `${visibleSeries[0].month} – ${visibleSeries[visibleSeries.length - 1].month}`;
-      }
-    }
+    mobPager.hidden = true;
   }
 
   // Keep selectedCell only if its month is visible
@@ -1089,6 +1364,8 @@ function renderMonthlyLedgerSheet(ov, series, lbl) {
   ) {
     state.ledgerSelectedCell = null;
   }
+
+  const mobileSelectedDetail = renderMobileLedgerView(ov, series, lbl);
 
   const result = renderColumnarLedgerSheet(tableEl, visibleSeries, {
     basis: state.ledgerBasis,
@@ -1137,7 +1414,7 @@ function renderMonthlyLedgerSheet(ov, series, lbl) {
   // Cell drilldown inspector bar
   const drill = $("ledger-cell-drilldown");
   if (drill) {
-    const d = result.selectedCellDetail;
+    const d = (win.mode === "mobile" ? mobileSelectedDetail : result.selectedCellDetail) || result.selectedCellDetail;
     if (!d) {
       drill.hidden = true;
       drill.replaceChildren();
@@ -1274,9 +1551,9 @@ export function wireOverviewEvents() {
     });
   });
 
-  let lastNarrow = typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 560px)")?.matches);
+  let lastNarrow = typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 640px)")?.matches);
   const onResize = rafThrottle(() => {
-    const nowNarrow = Boolean(window.matchMedia?.("(max-width: 560px)")?.matches);
+    const nowNarrow = Boolean(window.matchMedia?.("(max-width: 640px)")?.matches);
     if (nowNarrow !== lastNarrow) {
       lastNarrow = nowNarrow;
       if (state.trendView === "sheet" && state.overview) {

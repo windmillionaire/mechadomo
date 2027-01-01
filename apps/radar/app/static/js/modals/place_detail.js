@@ -61,21 +61,6 @@ function renderPlaceDetail(place, linkedEvents) {
     d.textContent = place.description;
     meta.append(d);
   }
-  if (place.recommended_by) {
-    const rWrap = document.createElement("div");
-    rWrap.className = "muted tiny";
-    const rPrefix = document.createTextNode("Recommended by: ");
-    const rBtn = document.createElement("button");
-    rBtn.type = "button";
-    rBtn.className = "inline-icon-link inline-link-btn";
-    rBtn.textContent = place.recommended_by;
-    rBtn.addEventListener("click", () => {
-      closeDialog($("place-detail-dialog"));
-      appHooks.filterByRecommendedSource(place.recommended_by, { preferredMode: "place" });
-    });
-    rWrap.append(rPrefix, rBtn);
-    meta.append(rWrap);
-  }
   if (place.tags?.length) {
     const tRow = document.createElement("div");
     tRow.className = "tb-chip-bar";
@@ -93,27 +78,42 @@ function renderPlaceDetail(place, linkedEvents) {
   const mapsUrl = safeHttpUrl(googleMapsFallbackUrl(place));
   if (mapsUrl) {
     const a = document.createElement("a");
-    a.className = "inline-icon-link";
+    a.className = "detail-action-pill";
     a.href = mapsUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const sp = document.createElement("span");
-    sp.textContent = "Open in Google Maps";
-    a.append(sp, tbIcon("external", "sm"));
+    sp.textContent = "Google Maps";
+    a.append(tbIcon("external", "sm"), sp);
     links.append(a);
   }
   const websiteUrl = safeHttpUrl(place.website_url);
   if (websiteUrl) {
     const a = document.createElement("a");
-    a.className = "inline-icon-link";
+    a.className = "detail-action-pill";
     a.href = websiteUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const sp = document.createElement("span");
     sp.textContent = "Website";
-    a.append(sp, tbIcon("external", "sm"));
+    a.append(tbIcon("external", "sm"), sp);
     links.append(a);
   }
+  if (place.recommended_by) {
+    const rBtn = document.createElement("button");
+    rBtn.type = "button";
+    rBtn.className = "detail-action-pill";
+    rBtn.setAttribute("aria-label", `Filter saved items recommended by ${place.recommended_by}`);
+    const sp = document.createElement("span");
+    sp.textContent = `Via ${place.recommended_by}`;
+    rBtn.append(tbIcon("bookmark", "sm"), sp);
+    rBtn.addEventListener("click", () => {
+      closeDialog($("place-detail-dialog"));
+      appHooks.filterByRecommendedSource(place.recommended_by, { preferredMode: "place" });
+    });
+    links.append(rBtn);
+  }
+  links.hidden = links.childElementCount === 0;
 
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#place-detail-status-row button")).forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.detailStatus === place.status));
@@ -190,7 +190,9 @@ function renderPlaceDetail(place, linkedEvents) {
   const visitMetaParts = [];
   if (visitCount > 0) visitMetaParts.push(`${visitCount} visit${visitCount === 1 ? "" : "s"}`);
   if (place.last_visited_at) {
-    visitMetaParts.push(`Last ${formatPlainDate(place.last_visited_at, { includeYear: true }) || place.last_visited_at}`);
+    const shortLast =
+      formatPlainDate(place.last_visited_at, { includeYear: true, includeWeekday: false }) || place.last_visited_at;
+    visitMetaParts.push(`Last ${shortLast}`);
   }
   countBadge.textContent = visitMetaParts.join(" · ");
   countBadge.hidden = visitMetaParts.length === 0;

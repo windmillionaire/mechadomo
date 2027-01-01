@@ -59,16 +59,18 @@
         <span id="offline-pill" class="badge badge-warn" hidden>Offline Queue</span>
       </div>
 
-      <div id="nav-switch" class="tb-segmented nav-switch topbar-switch" role="group" aria-label="Sections">
+      <nav id="nav-switch" class="tb-segmented nav-switch topbar-switch no-print" aria-label="Sections">
         <button type="button" class="nav-switch-btn" data-nav="experiments" aria-pressed="true">
+          <tb-icon class="nav-switch-icon" name="flask" size="sm"></tb-icon>
           <span>Experiments</span>
           <span id="badge-review" class="tb-count tb-count-warm" hidden><span>0</span></span>
         </button>
         <button type="button" class="nav-switch-btn" data-nav="habits" aria-pressed="false">
+          <tb-icon class="nav-switch-icon" name="check" size="sm"></tb-icon>
           <span>Habits</span>
           <span id="badge-habits" class="tb-count" hidden><span>0</span></span>
         </button>
-      </div>
+      </nav>
 
       <div class="topbar-right">
         <button
@@ -205,9 +207,20 @@
             <div class="detail-context-bar">
               <button type="button" id="detail-back-btn" class="btn btn-secondary btn-sm">
                 <tb-icon name="arrow-left" size="sm"></tb-icon>
-                <span id="detail-back-label">All Experiments</span>
+                <span id="detail-back-label">Experiments</span>
               </button>
               <div id="detail-header-actions" class="toolbar-actions"></div>
+            </div>
+
+            <div id="detail-mobile-hero" class="detail-mobile-hero">
+              <h1 id="detail-mobile-title" class="card-title-lg"></h1>
+              <p id="detail-mobile-sub" class="muted tiny"></p>
+            </div>
+
+            <div id="detail-mobile-tabs" class="tb-segmented detail-mobile-tabs" role="group" aria-label="Experiment sections">
+              <button type="button" data-detail-tab="overview" aria-pressed="false"><span>Overview</span></button>
+              <button type="button" data-detail-tab="analysis" aria-pressed="true"><span>Analysis</span></button>
+              <button type="button" data-detail-tab="log" aria-pressed="false"><span id="detail-tab-log-lbl">Log</span></button>
             </div>
 
             <article id="detail-summary-card" class="card stack-sm"></article>
@@ -290,9 +303,17 @@
               </div>
               <div class="habits-toolbar-right">
                 <span id="habits-weekly-summary" class="tiny muted num"></span>
-                <button type="button" id="habits-print-ledger-btn" class="btn btn-secondary btn-sm">
+                <button type="button" id="habits-print-ledger-btn" class="btn btn-secondary btn-sm habits-print-desktop-btn">
                   <span>Print Pocket Card</span>
                 </button>
+                <details id="habits-toolbar-overflow" class="habit-overflow habits-toolbar-overflow">
+                  <summary class="btn-icon" aria-label="More habits options">
+                    <tb-icon name="more" size="sm"></tb-icon>
+                  </summary>
+                  <div class="habit-overflow-menu">
+                    <button type="button" id="habits-mobile-print-btn">Print Pocket Card</button>
+                  </div>
+                </details>
               </div>
             </div>
             <div id="habits-list" class="stack-sm"></div>
@@ -314,6 +335,16 @@
       </div>
 
       <div class="tb-dialog-body stack-md">
+        <div id="design-mode-switch" class="tb-segmented design-mode-switch" role="group" aria-label="Experiment creation mode">
+          <button type="button" id="design-mode-guided-btn" data-ai aria-pressed="true">
+            <tb-icon name="robot" size="sm"></tb-icon>
+            <span>Guided</span>
+          </button>
+          <button type="button" id="design-toggle-manual-btn" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
         <div id="design-goal-section" class="stack-sm">
           <div class="field-row">
             <span class="field-label">Quick start</span>
@@ -343,79 +374,19 @@
           </div>
         </div>
 
-        <!-- Expandable Manual Variable -> Outcome Form -->
+        <!-- Manual Variable -> Outcome Form (Mutually Exclusive with Guided Pane) -->
         <div id="design-manual-panel" class="design-manual-panel stack-md" hidden>
-          <div class="design-manual-divider">
-            <span class="tiny muted">Manual Variable &amp; Outcome Setup</span>
-          </div>
+          <div class="design-section-card stack-sm">
+            <span class="design-section-eyebrow">1. Variable &amp; Rule</span>
 
-          <div class="field-row">
-            <label for="design-manual-title" class="field-label">Experiment name</label>
-            <input
-              type="text"
-              id="design-manual-title"
-              name="title"
-              maxlength="120"
-              placeholder="e.g. No caffeine after 1 PM"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-
-          <div class="field-row">
-            <label for="design-manual-rule" class="field-label">Rule / protocol</label>
-            <textarea
-              id="design-manual-rule"
-              name="rule_text"
-              rows="2"
-              maxlength="300"
-              placeholder="One clear, testable rule..."
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </div>
-
-          <div class="two-col compact-two-col">
             <div class="field-row">
-              <label for="design-manual-cadence" class="field-label">Cadence</label>
-              <select id="design-manual-cadence" name="cadence">
-                <option value="daily" selected>Daily (1×/day)</option>
-                <option value="session">Per-session (multiple×/day)</option>
-              </select>
-            </div>
-            <div class="field-row">
-              <label for="design-manual-var-source" class="field-label">Variable source</label>
-              <select id="design-manual-var-source" name="variable_source">
-                <option value="manual" selected>Manual entry in Habits</option>
-                <option value="health">Auto-sync from Health</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Manual Variable Type -->
-          <div id="design-manual-var-manual-box" class="two-col compact-two-col">
-            <div class="field-row" id="design-manual-var-type-row">
-              <label for="design-manual-var-type" class="field-label">Input type</label>
-              <select id="design-manual-var-type" name="variable_type">
-                <option value="binary" selected>Done / Partial / Skip</option>
-                <option value="timed">Done + Clock time</option>
-                <option value="number">Number (dose / count / min)</option>
-              </select>
-            </div>
-            <div class="field-row" id="design-manual-var-unit-row" hidden>
-              <label for="design-manual-var-unit" class="field-label">Input unit</label>
+              <label for="design-manual-title" class="field-label">Experiment name</label>
               <input
                 type="text"
-                id="design-manual-var-unit"
-                name="variable_unit"
-                maxlength="16"
-                placeholder="e.g. min, mg, pages"
+                id="design-manual-title"
+                name="title"
+                maxlength="120"
+                placeholder="e.g. No caffeine after 1 PM"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -423,42 +394,58 @@
                 data-form-type="other"
               >
             </div>
-          </div>
 
-          <!-- Health Variable Picker -->
-          <div id="design-manual-var-health-box" class="sub-panel stack-sm" hidden>
-            <div class="two-col compact-two-col">
+            <div class="field-row">
+              <label for="design-manual-rule" class="field-label">Rule / protocol</label>
+              <textarea
+                id="design-manual-rule"
+                name="rule_text"
+                rows="2"
+                maxlength="300"
+                placeholder="One clear, testable rule..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </div>
+
+            <div class="two-col compact-two-col design-keep-two-col">
               <div class="field-row">
-                <label for="design-manual-var-health-field" class="field-label">Health input</label>
-                <select id="design-manual-var-health-field" name="variable_health_field"></select>
+                <label for="design-manual-cadence" class="field-label">Cadence</label>
+                <select id="design-manual-cadence" name="cadence">
+                  <option value="daily" selected>Daily (1×/day)</option>
+                  <option value="session">Per-session</option>
+                </select>
               </div>
               <div class="field-row">
-                <label for="design-manual-var-health-mode" class="field-label">How to evaluate</label>
-                <select id="design-manual-var-health-mode" name="variable_health_mode">
-                  <option value="rule" selected>Rule / cutoff (On vs Off)</option>
-                  <option value="continuous">Continuous / time (Scatter)</option>
+                <label for="design-manual-var-source" class="field-label">Source</label>
+                <select id="design-manual-var-source" name="variable_source">
+                  <option value="manual" selected>Manual</option>
+                  <option value="health">Health sync</option>
                 </select>
               </div>
             </div>
-            <div id="design-manual-var-rule-row" class="two-col compact-two-col">
-              <div class="field-row">
-                <label for="design-manual-var-rule-op" class="field-label">Condition</label>
-                <select id="design-manual-var-rule-op" name="variable_rule_op">
-                  <option value="absent_or_lte">None or before / ≤</option>
-                  <option value="lte">Before / ≤</option>
-                  <option value="gte">At least / ≥</option>
-                  <option value="bool_true">Logged / taken</option>
-                  <option value="bool_false">Avoided / none</option>
+
+            <!-- Manual Variable Type -->
+            <div id="design-manual-var-manual-box" class="two-col compact-two-col">
+              <div class="field-row" id="design-manual-var-type-row">
+                <label for="design-manual-var-type" class="field-label">Input type</label>
+                <select id="design-manual-var-type" name="variable_type">
+                  <option value="binary" selected>Done / Partial / Skip</option>
+                  <option value="timed">Done + Clock time</option>
+                  <option value="number">Number (dose / count / min)</option>
                 </select>
               </div>
-              <div class="field-row" id="design-manual-var-rule-val-wrap">
-                <label for="design-manual-var-rule-val" class="field-label" id="design-manual-var-rule-val-lbl">Threshold</label>
+              <div class="field-row" id="design-manual-var-unit-row" hidden>
+                <label for="design-manual-var-unit" class="field-label">Input unit</label>
                 <input
                   type="text"
-                  id="design-manual-var-rule-val"
-                  name="variable_rule_val"
-                  maxlength="20"
-                  placeholder="e.g. 13:00 or 30"
+                  id="design-manual-var-unit"
+                  name="variable_unit"
+                  maxlength="16"
+                  placeholder="e.g. min, mg, pages"
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -467,33 +454,147 @@
                 >
               </div>
             </div>
+
+            <!-- Health Variable Picker -->
+            <div id="design-manual-var-health-box" class="sub-panel stack-sm" hidden>
+              <div class="two-col compact-two-col">
+                <div class="field-row">
+                  <label for="design-manual-var-health-field" class="field-label">Health input</label>
+                  <select id="design-manual-var-health-field" name="variable_health_field"></select>
+                </div>
+                <div class="field-row">
+                  <label for="design-manual-var-health-mode" class="field-label">How to evaluate</label>
+                  <select id="design-manual-var-health-mode" name="variable_health_mode">
+                    <option value="rule" selected>Rule / cutoff (On vs Off)</option>
+                    <option value="continuous">Continuous / time (Scatter)</option>
+                  </select>
+                </div>
+              </div>
+              <div id="design-manual-var-rule-row" class="two-col compact-two-col">
+                <div class="field-row">
+                  <label for="design-manual-var-rule-op" class="field-label">Condition</label>
+                  <select id="design-manual-var-rule-op" name="variable_rule_op">
+                    <option value="absent_or_lte">None or before / ≤</option>
+                    <option value="lte">Before / ≤</option>
+                    <option value="gte">At least / ≥</option>
+                    <option value="bool_true">Logged / taken</option>
+                    <option value="bool_false">Avoided / none</option>
+                  </select>
+                </div>
+                <div class="field-row" id="design-manual-var-rule-val-wrap">
+                  <label for="design-manual-var-rule-val" class="field-label" id="design-manual-var-rule-val-lbl">Threshold</label>
+                  <input
+                    type="text"
+                    id="design-manual-var-rule-val"
+                    name="variable_rule_val"
+                    maxlength="20"
+                    placeholder="e.g. 13:00 or 30"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+              </div>
+            </div>
           </div>
 
-          <!-- Outcome Selector -->
-          <div class="two-col compact-two-col">
+          <div class="design-section-card stack-sm">
+            <span class="design-section-eyebrow">2. Outcome &amp; Trial</span>
+
             <div class="field-row">
-              <label for="design-manual-outcome" class="field-label">Outcome (target metric)</label>
+              <label for="design-manual-outcome" class="field-label">Outcome metric</label>
               <select id="design-manual-outcome" name="target_metric"></select>
             </div>
-            <div class="field-row">
-              <label for="design-manual-lag" class="field-label">Outcome timing</label>
-              <select id="design-manual-lag" name="outcome_lag_days">
-                <option value="0">Same day</option>
-                <option value="1">Next morning (+1d lag)</option>
-              </select>
+
+            <!-- Optional Custom Manual Outcome -->
+            <div id="design-manual-custom-outcome" class="sub-panel stack-sm" hidden>
+              <div class="two-col compact-two-col">
+                <div class="field-row">
+                  <label for="design-custom-out-label" class="field-label">Outcome name</label>
+                  <input
+                    type="text"
+                    id="design-custom-out-label"
+                    maxlength="28"
+                    placeholder="e.g. Clarity, Latency"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+                <div class="field-row">
+                  <label for="design-custom-out-type" class="field-label">Scale</label>
+                  <select id="design-custom-out-type">
+                    <option value="scale_1_3" selected>1–3 quick taps</option>
+                    <option value="number">Number</option>
+                  </select>
+                </div>
+              </div>
+              <div class="two-col compact-two-col">
+                <div class="field-row" id="design-custom-out-unit-wrap" hidden>
+                  <label for="design-custom-out-unit" class="field-label">Unit</label>
+                  <input
+                    type="text"
+                    id="design-custom-out-unit"
+                    maxlength="12"
+                    placeholder="e.g. min, /10"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+                <div class="field-row">
+                  <label for="design-custom-out-dir" class="field-label">Goal direction</label>
+                  <select id="design-custom-out-dir">
+                    <option value="higher" selected>Higher is better</option>
+                    <option value="lower">Lower is better</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="two-col compact-two-col design-keep-two-col">
+              <div class="field-row">
+                <label for="design-manual-days" class="field-label">Trial length</label>
+                <select id="design-manual-days" name="target_days">
+                  <option value="7" selected>7 days</option>
+                  <option value="10">10 days</option>
+                  <option value="14">14 days</option>
+                  <option value="21">21 days</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="design-manual-lag" class="field-label">Timing</label>
+                <select id="design-manual-lag" name="outcome_lag_days">
+                  <option value="0">Same day</option>
+                  <option value="1">Next AM (+1d)</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <!-- Optional Custom Manual Outcome -->
-          <div id="design-manual-custom-outcome" class="sub-panel stack-sm" hidden>
-            <div class="two-col compact-two-col">
+          <details class="tb-disclosure design-advanced-disclosure">
+            <summary><span>Advanced: effort &amp; reminder</span></summary>
+            <div class="design-disclosure-body two-col compact-two-col design-keep-two-col">
               <div class="field-row">
-                <label for="design-custom-out-label" class="field-label">Outcome name</label>
+                <label for="design-manual-effort" class="field-label">Effort</label>
+                <select id="design-manual-effort" name="effort">
+                  <option value="low" selected>Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="design-manual-reminder" class="field-label">Reminder</label>
                 <input
-                  type="text"
-                  id="design-custom-out-label"
-                  maxlength="28"
-                  placeholder="e.g. Clarity, Latency"
+                  type="time"
+                  id="design-manual-reminder"
+                  name="reminder_time"
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -501,88 +602,20 @@
                   data-form-type="other"
                 >
               </div>
-              <div class="field-row">
-                <label for="design-custom-out-type" class="field-label">Scale</label>
-                <select id="design-custom-out-type">
-                  <option value="scale_1_3" selected>1–3 quick taps</option>
-                  <option value="number">Number</option>
-                </select>
-              </div>
             </div>
-            <div class="two-col compact-two-col">
-              <div class="field-row" id="design-custom-out-unit-wrap" hidden>
-                <label for="design-custom-out-unit" class="field-label">Unit</label>
-                <input
-                  type="text"
-                  id="design-custom-out-unit"
-                  maxlength="12"
-                  placeholder="e.g. min, /10"
-                  autocomplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                >
-              </div>
-              <div class="field-row">
-                <label for="design-custom-out-dir" class="field-label">Goal direction</label>
-                <select id="design-custom-out-dir">
-                  <option value="higher" selected>Higher is better</option>
-                  <option value="lower">Lower is better</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <div class="three-col compact-three-col">
-            <div class="field-row">
-              <label for="design-manual-days" class="field-label">Trial length</label>
-              <select id="design-manual-days" name="target_days">
-                <option value="7" selected>7 days</option>
-                <option value="10">10 days</option>
-                <option value="14">14 days</option>
-                <option value="21">21 days</option>
-              </select>
-            </div>
-            <div class="field-row">
-              <label for="design-manual-effort" class="field-label">Effort</label>
-              <select id="design-manual-effort" name="effort">
-                <option value="low" selected>Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
-            </div>
-            <div class="field-row">
-              <label for="design-manual-reminder" class="field-label">Reminder</label>
-              <input
-                type="time"
-                id="design-manual-reminder"
-                name="reminder_time"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              >
-            </div>
-          </div>
+          </details>
         </div>
       </div>
 
-      <div class="tb-dialog-foot daily-checkin-foot">
-        <button type="button" id="design-toggle-manual-btn" class="btn btn-secondary btn-sm" aria-expanded="false">
-          <span>Manual</span>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="design-exp-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="design-guided-btn" class="btn btn-primary btn-ai">
+          <tb-icon name="robot"></tb-icon>
+          <span>Design with AI</span>
         </button>
-        <div class="verdict-foot-actions">
-          <button type="button" class="btn btn-ghost" commandfor="design-exp-dialog" command="close"><span>Cancel</span></button>
-          <button type="button" id="design-guided-btn" class="btn btn-primary btn-ai">
-            <tb-icon name="robot"></tb-icon>
-            <span>Guided</span>
-          </button>
-          <button type="submit" id="design-manual-submit-btn" class="btn btn-primary" hidden>
-            <span>Start Experiment</span>
-          </button>
-        </div>
+        <button type="submit" id="design-manual-submit-btn" class="btn btn-primary" hidden>
+          <span>Start Experiment</span>
+        </button>
       </div>
     </form>
   </dialog>

@@ -153,7 +153,7 @@ def test_decisions_extract_autofill_endpoint(tmp_path: Path, monkeypatch: pytest
     assert body["ok"] is True
     fields = body["fields"]
     assert fields["title"] == "Choose between Job Offer A and Staying"
-    assert fields["mode"] == "deep"
+    assert fields["mode"] == "manual"
     assert fields["reversibility"] == "costly"
     assert len(fields["options"]) == 2
     assert len(fields["criteria"]) == 1
@@ -293,12 +293,12 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     app_patch = client.patch(
         "/api/suite/app-settings",
         json={
-            "values": {"default_mode": "deep"},
+            "values": {"default_mode": "manual"},
             "ai_notes": "Prefer reversible experiments before irreversible commitments.",
         },
     )
     assert app_patch.status_code == 200, app_patch.text
-    assert app_patch.json()["values"]["default_mode"] == "deep"
+    assert app_patch.json()["values"]["default_mode"] == "manual"
     assert app_patch.json()["ai_notes"] == "Prefer reversible experiments before irreversible commitments."
     # Invalid default_mode rejected cleanly
     assert client.patch("/api/suite/app-settings", json={"values": {"default_mode": "invalid"}}).status_code == 400

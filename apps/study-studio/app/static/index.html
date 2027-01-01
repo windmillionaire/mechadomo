@@ -79,7 +79,7 @@
         <span id="mobile-artifact-count" class="tb-count" hidden><span>0</span></span>
       </button>
       <button type="button" class="tab-btn" data-mobile-panel="files">
-        <span>Files</span>
+        <span>Overview</span>
         <span id="mobile-files-count" class="tb-count" hidden><span>0</span></span>
       </button>
     </nav>
@@ -97,7 +97,7 @@
           </button>
         </div>
 
-        <section class="sidebar-section">
+        <section id="sidebar-topics-section" class="sidebar-section">
           <h2 class="section-label">Topics</h2>
           <div class="topic-search-wrap">
             <label for="topic-search-input" class="visually-hidden">Search topics, messages, and files</label>
@@ -120,14 +120,41 @@
 
         <div id="sidebar-active-topic-group" class="sidebar-topic-group" hidden>
           <div class="sidebar-topic-group-header">
-            <span class="sidebar-topic-group-kicker">Current Topic</span>
-            <strong id="sidebar-active-topic-name" class="sidebar-topic-group-name"></strong>
+            <div class="sidebar-topic-title-row">
+              <div class="sidebar-topic-title-copy">
+                <span class="sidebar-topic-group-kicker">Current Topic</span>
+                <strong id="sidebar-active-topic-name" class="sidebar-topic-group-name"></strong>
+              </div>
+              <button
+                id="topic-actions-btn"
+                type="button"
+                class="btn-icon btn-icon-ghost topic-actions-btn"
+                popovertarget="topic-actions-menu"
+                aria-label="Topic actions"
+                title="Topic actions"
+              >
+                <tb-icon name="more" size="md"></tb-icon>
+              </button>
+            </div>
             <p id="sidebar-active-topic-desc" class="sidebar-topic-group-desc" hidden></p>
-            <div class="sidebar-topic-actions">
-              <button id="rename-topic-btn" type="button" class="btn btn-ghost btn-sm"><span>Rename</span></button>
-              <button id="export-topic-btn" type="button" class="btn btn-ghost btn-sm" title="Download chat transcript as Markdown"><span>Export .md</span></button>
-              <button id="print-topic-btn" type="button" class="btn btn-ghost btn-sm" title="Print conversation transcript"><span>Print</span></button>
-              <button id="delete-topic-btn" type="button" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
+            <div id="topic-actions-menu" class="study-popover topic-actions-popover" popover="auto" aria-label="Topic actions">
+              <button id="rename-topic-btn" type="button" class="study-menu-item">
+                <tb-icon name="edit" size="sm"></tb-icon>
+                <span>Rename topic</span>
+              </button>
+              <button id="export-topic-btn" type="button" class="study-menu-item" title="Download chat transcript as Markdown">
+                <tb-icon name="download" size="sm"></tb-icon>
+                <span>Export transcript (.md)</span>
+              </button>
+              <button id="print-topic-btn" type="button" class="study-menu-item" title="Print conversation transcript">
+                <tb-icon name="external" size="sm"></tb-icon>
+                <span>Print transcript</span>
+              </button>
+              <div class="study-menu-sep" role="separator"></div>
+              <button id="delete-topic-btn" type="button" class="study-menu-item study-menu-item-danger">
+                <tb-icon name="trash" size="sm"></tb-icon>
+                <span>Delete topic</span>
+              </button>
             </div>
           </div>
 
@@ -250,6 +277,16 @@
           </div>
           <div class="topic-bar-right">
             <button
+              id="topic-tune-btn"
+              type="button"
+              class="btn btn-sm topic-tune-btn mobile-only"
+              aria-label="Tune model, level, and effort"
+              title="Model, level &amp; effort"
+            >
+              <tb-icon name="filter" size="sm"></tb-icon>
+              <span id="topic-tune-label">Auto</span>
+            </button>
+            <button
               id="pinned-turns-btn"
               type="button"
               class="btn btn-ghost btn-sm pinned-turns-btn"
@@ -259,7 +296,7 @@
               hidden
             >
               <tb-icon name="pin" size="sm"></tb-icon>
-              <span class="pinned-btn-text"><span class="pinned-btn-label">Pinned </span>(<span id="pinned-turns-count" class="num">0</span>)</span>
+              <span class="pinned-btn-text"><span class="pinned-btn-label">Pinned </span><span class="pinned-btn-parens">(</span><span id="pinned-turns-count" class="num">0</span><span class="pinned-btn-parens">)</span></span>
             </button>
             <div id="pinned-turns-popover" class="study-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
               <div class="pinned-popover-header">
@@ -389,6 +426,15 @@
       <section class="artifact-pane studio-right-pane tb-panel-swap no-print" aria-label="Study artifact preview">
         <div class="artifact-header">
           <div id="artifact-tabs" class="artifact-tabs"></div>
+          <button
+            id="artifact-switcher-btn"
+            type="button"
+            class="artifact-switcher-btn mobile-only"
+            aria-label="Switch study tool"
+          >
+            <span id="artifact-switcher-label" class="artifact-switcher-label">Study Tools</span>
+            <tb-icon name="chevron-down" size="sm"></tb-icon>
+          </button>
           <div class="artifact-actions">
             <button id="artifact-attach-btn" type="button" class="btn btn-ghost btn-sm" title="Attach this uploaded file to your next chat message" hidden><span>Attach to Chat</span></button>
             <a id="artifact-download-btn" class="btn btn-ghost btn-sm" download hidden><span>Download</span></a>
@@ -413,6 +459,50 @@
             <button id="artifact-expand-btn" type="button" class="btn btn-ghost btn-sm desktop-only" aria-pressed="false" hidden><span>Expand</span></button>
             <button id="artifact-reload-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Reload</span></button>
             <button id="artifact-collapse-btn" type="button" class="btn btn-ghost btn-sm desktop-only" title="Collapse Study Tool pane"><span>Hide</span></button>
+            <button
+              id="artifact-more-btn"
+              type="button"
+              class="btn-icon artifact-more-btn mobile-only"
+              popovertarget="artifact-more-popover"
+              aria-label="Study tool actions"
+              hidden
+            >
+              <tb-icon name="more" size="md"></tb-icon>
+            </button>
+            <div id="artifact-more-popover" class="study-popover artifact-more-popover" popover="auto" aria-label="Study tool actions">
+              <button id="artifact-more-attach" type="button" class="study-menu-item" hidden>
+                <tb-icon name="upload" size="sm"></tb-icon>
+                <span>Attach to Chat</span>
+              </button>
+              <a id="artifact-more-download" class="study-menu-item" download hidden>
+                <tb-icon name="download" size="sm"></tb-icon>
+                <span>Download</span>
+              </a>
+              <button id="artifact-more-print" type="button" class="study-menu-item" hidden>
+                <tb-icon name="external" size="sm"></tb-icon>
+                <span>Print</span>
+              </button>
+              <button id="artifact-more-print-worksheet" type="button" class="study-menu-item" data-print-test-mode="worksheet" hidden>
+                <tb-icon name="external" size="sm"></tb-icon>
+                <span>Print Blank Worksheet</span>
+              </button>
+              <button id="artifact-more-print-key" type="button" class="study-menu-item" data-print-test-mode="worksheet-key" hidden>
+                <tb-icon name="external" size="sm"></tb-icon>
+                <span>Print Worksheet + Key</span>
+              </button>
+              <button id="artifact-more-print-graded" type="button" class="study-menu-item" data-print-test-mode="graded" hidden>
+                <tb-icon name="external" size="sm"></tb-icon>
+                <span>Print Graded Report</span>
+              </button>
+              <button id="artifact-more-export-pinned" type="button" class="study-menu-item" hidden>
+                <tb-icon name="download" size="sm"></tb-icon>
+                <span>Export .md</span>
+              </button>
+              <button id="artifact-more-reload" type="button" class="study-menu-item" hidden>
+                <tb-icon name="retry" size="sm"></tb-icon>
+                <span>Reload</span>
+              </button>
+            </div>
           </div>
         </div>
         <div id="artifact-empty" class="artifact-empty">
@@ -594,6 +684,53 @@
         </button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Mobile Topic Tune Sheet (Model, Level, Effort) -->
+  <dialog id="topic-tune-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="topic-tune-dialog-title">
+    <form id="topic-tune-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="topic-tune-dialog-title" class="tb-dialog-title">Tutor Settings</h2>
+        <button id="topic-tune-close" type="button" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <label class="field" for="mobile-model-select">
+          <span>Model</span>
+          <select id="mobile-model-select" aria-label="Model"></select>
+        </label>
+        <label class="field" for="mobile-level-select">
+          <span>Study Level</span>
+          <select id="mobile-level-select" aria-label="Study level"></select>
+        </label>
+        <label id="mobile-effort-field" class="field" for="mobile-effort-select" hidden>
+          <span>Reasoning Effort</span>
+          <select id="mobile-effort-select" aria-label="Reasoning effort">
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="xhigh">Extra High</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="done" class="btn btn-primary full-width"><span>Done</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Mobile Study Tool Switcher Sheet -->
+  <dialog id="artifact-picker-dialog" class="tb-dialog" closedby="any" aria-labelledby="artifact-picker-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="artifact-picker-title" class="tb-dialog-title">Switch Study Tool</h2>
+        <button id="artifact-picker-close" type="button" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div id="artifact-picker-body" class="tb-dialog-body artifact-picker-body"></div>
+    </div>
   </dialog>
 
   <!-- Native Keyboard Shortcuts Dialog (populated by toolbox-ui initShortcutsDialog) -->

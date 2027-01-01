@@ -123,17 +123,19 @@ function normalizeNavTab(raw) {
 function restoreInitialViewPrefs() {
   const hash = readHashState();
   const hashDays = Number(hash.days);
-  let savedDays = 30;
+  const defaultDays = window.innerWidth <= 640 ? 14 : 30;
+  let savedDays = 0;
   try {
-    savedDays = Number(localStorage.getItem("habits.windowDays") || "30");
+    const rawSaved = localStorage.getItem("habits.windowDays");
+    if (rawSaved) savedDays = Number(rawSaved);
   } catch {
-    savedDays = 30;
+    savedDays = 0;
   }
   const chosenDays = VALID_WINDOWS.has(hashDays)
     ? hashDays
     : VALID_WINDOWS.has(savedDays)
       ? savedDays
-      : 30;
+      : defaultDays;
   state.windowDays = chosenDays;
   syncWindowSelects(chosenDays);
 
@@ -251,6 +253,29 @@ function updateNavBadges() {
   }
 }
 
+function syncNavPlacement() {
+  const nav = $("nav-switch");
+  const appShell = $("app-shell");
+  const topbar = document.querySelector("#app-shell > header.topbar");
+  const topbarRight = topbar?.querySelector(".topbar-right");
+  if (!nav || !appShell || !topbar) return;
+  const isMobile = window.matchMedia("(max-width: 680px)").matches;
+  if (isMobile) {
+    nav.classList.remove("tb-segmented", "topbar-switch");
+    nav.classList.add("tb-mobile-bottom-nav");
+    if (nav.parentElement !== appShell) {
+      appShell.append(nav);
+    }
+  } else {
+    nav.classList.remove("tb-mobile-bottom-nav");
+    nav.classList.add("tb-segmented", "topbar-switch");
+    if (nav.parentElement !== topbar) {
+      if (topbarRight) topbar.insertBefore(nav, topbarRight);
+      else topbar.append(nav);
+    }
+  }
+}
+
 function syncNavSliderUi() {
   const navGroup = state.activeView === "habits" ? "habits" : "experiments";
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
@@ -316,6 +341,7 @@ function openExperimentDetail(expId, { syncHash = true, returnTo = "" } = {}) {
   state.detailReturnView =
     returnTo || (state.activeView === "habits" ? "habits" : "experiments");
   state.activeExperimentId = expId;
+  state.detailMobileTab = "analysis";
   state.detailChartView = "primary";
   state.activeView = "detail";
   syncNavSliderUi();
@@ -433,6 +459,9 @@ function registerActions() {
 function wireEvents() {
   registerActions();
   restoreInitialViewPrefs();
+  syncNavPlacement();
+  const mobileNavMq = window.matchMedia("(max-width: 680px)");
+  mobileNavMq.addEventListener("change", syncNavPlacement);
   wireDialogs();
   wireAdvisorEvents();
   wireLogCaptureEvents();

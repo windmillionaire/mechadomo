@@ -33,6 +33,8 @@ export const els = {
   sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
   sidebarActiveTopicName: $("sidebar-active-topic-name"),
   sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
+  topicActionsBtn: $("topic-actions-btn"),
+  topicActionsMenu: $("topic-actions-menu"),
   topicNotesDisclosure: $("topic-notes-disclosure"),
   topicNotesBadge: $("topic-notes-badge"),
   topicNotesForm: $("topic-notes-form"),
@@ -59,6 +61,14 @@ export const els = {
   quotaBarTrack: $("quota-bar-track"),
   quotaBarFill: $("quota-bar-fill"),
   topicBar: $("topic-bar"),
+  topicTuneBtn: $("topic-tune-btn"),
+  topicTuneLabel: $("topic-tune-label"),
+  topicTuneDialog: $("topic-tune-dialog"),
+  topicTuneClose: $("topic-tune-close"),
+  mobileModelSelect: $("mobile-model-select"),
+  mobileLevelSelect: $("mobile-level-select"),
+  mobileEffortSelect: $("mobile-effort-select"),
+  mobileEffortField: $("mobile-effort-field"),
   pinnedTurnsBtn: $("pinned-turns-btn"),
   pinnedTurnsCount: $("pinned-turns-count"),
   pinnedTurnsPopover: $("pinned-turns-popover"),
@@ -95,6 +105,22 @@ export const els = {
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
   artifactTabs: $("artifact-tabs"),
+  artifactSwitcherBtn: $("artifact-switcher-btn"),
+  artifactSwitcherLabel: $("artifact-switcher-label"),
+  artifactMoreBtn: $("artifact-more-btn"),
+  artifactMorePopover: $("artifact-more-popover"),
+  artifactMoreAttach: $("artifact-more-attach"),
+  artifactMoreDownload: $("artifact-more-download"),
+  artifactMorePrint: $("artifact-more-print"),
+  artifactMorePrintWorksheet: $("artifact-more-print-worksheet"),
+  artifactMorePrintKey: $("artifact-more-print-key"),
+  artifactMorePrintGraded: $("artifact-more-print-graded"),
+  artifactMoreExportPinned: $("artifact-more-export-pinned"),
+  artifactMoreReload: $("artifact-more-reload"),
+  artifactPickerDialog: $("artifact-picker-dialog"),
+  artifactPickerTitle: $("artifact-picker-title"),
+  artifactPickerClose: $("artifact-picker-close"),
+  artifactPickerBody: $("artifact-picker-body"),
   artifactAttachBtn: $("artifact-attach-btn"),
   artifactDownloadBtn: $("artifact-download-btn"),
   artifactPrintBtn: $("artifact-print-btn"),
@@ -176,9 +202,6 @@ export function setArtifactPaneCollapsed(collapsed) {
 export function setDrawerOpen(open) {
   const isTablet = window.innerWidth <= 1180;
   if (!isTablet) return;
-  if (open && window.innerWidth <= 960 && els.workspace.dataset.mobileView === "files") {
-    return;
-  }
   const wasOpen = els.workspace.classList.contains("drawer-open");
   els.workspace.classList.toggle("drawer-open", open);
   els.drawerScrim.hidden = !open;
@@ -273,12 +296,60 @@ export function syncRetryButtonsState() {
   }
 }
 
+const COMPACT_TUNE_LEVEL = {
+  elementary: "Elem",
+  middle: "Mid",
+  high_school: "HS",
+  college: "College",
+  graduate: "Grad",
+};
+
+function syncMirrorSelectOptions(source, target) {
+  if (!source || !target) return;
+  target.replaceChildren();
+  for (const opt of Array.from(source.options)) {
+    const clone = document.createElement("option");
+    clone.value = opt.value;
+    clone.textContent = opt.textContent;
+    target.append(clone);
+  }
+  target.value = source.value;
+}
+
+export function syncTopicTuneSummary() {
+  const lvlKey = String(els.levelSelect?.value || "").trim().toLowerCase();
+  const lvlShort = COMPACT_TUNE_LEVEL[lvlKey] || els.levelSelect?.selectedOptions?.[0]?.textContent?.trim() || "";
+  const rawModelLabel = String(els.modelSelect?.selectedOptions?.[0]?.textContent || "Auto").trim();
+  let modelShort = "Auto";
+  if (els.modelSelect?.value) {
+    const firstWord = rawModelLabel.split(/[\s(—–-]/)[0]?.trim() || rawModelLabel;
+    modelShort = firstWord.slice(0, 12);
+  }
+  if (els.topicTuneLabel) {
+    els.topicTuneLabel.textContent = lvlShort ? `${lvlShort} · ${modelShort}` : modelShort;
+  }
+  if (els.mobileModelSelect) {
+    syncMirrorSelectOptions(els.modelSelect, els.mobileModelSelect);
+  }
+  if (els.mobileLevelSelect) {
+    syncMirrorSelectOptions(els.levelSelect, els.mobileLevelSelect);
+  }
+  if (els.mobileEffortSelect && els.effortSelect) {
+    els.mobileEffortSelect.value = els.effortSelect.value;
+  }
+  if (els.mobileEffortField) {
+    const wrap = els.effortSelect?.closest(".inline-control");
+    els.mobileEffortField.hidden = wrap ? Boolean(wrap.hidden) : true;
+  }
+}
+
 export function syncEffortVisibility() {
   const wrap = els.effortSelect.closest(".inline-control");
   if (!wrap) return;
   const val = els.modelSelect.value || "";
   const hasTier = !val || /-(low|medium|high|xhigh)$/.test(val);
   wrap.hidden = hasTier;
+  syncTopicTuneSummary();
 }
 
 export function renderModelOptions(models, defaultModel) {
@@ -320,6 +391,7 @@ export function renderLevelOptions(levels, defaultLevel) {
       sel.value = defaultLevel;
     }
   }
+  syncTopicTuneSummary();
 }
 
 export function closePopover(pop) {
@@ -431,16 +503,9 @@ export function wireStudioSplitPane(appPrefix, defaultChatPct) {
   const TABLET_BP = 1180;
   const MOBILE_BP = 960;
   const isTablet = () => window.innerWidth <= TABLET_BP;
-  const isInlineFilesView = () => window.innerWidth <= MOBILE_BP && ws.dataset.mobileView === "files";
 
   const setSidebarOpen = (open, { persist = true } = {}) => {
     const next = Boolean(open);
-    if (isInlineFilesView()) {
-      ws.classList.remove("drawer-open");
-      if (scrim) scrim.hidden = true;
-      toggleBtn?.setAttribute("aria-expanded", "false");
-      return;
-    }
     if (isTablet()) {
       const wasOpen = ws.classList.contains("drawer-open");
       ws.classList.toggle("drawer-open", next);
@@ -465,7 +530,6 @@ export function wireStudioSplitPane(appPrefix, defaultChatPct) {
   }
 
   toggleBtn?.addEventListener("click", () => {
-    if (isInlineFilesView()) return;
     const openNow = isTablet()
       ? ws.classList.contains("drawer-open")
       : !ws.classList.contains("sidebar-collapsed");
@@ -517,7 +581,6 @@ export function wireStudioSplitPane(appPrefix, defaultChatPct) {
     if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
       e.preventDefault();
-      if (isInlineFilesView()) return;
       const openNow = isTablet()
         ? ws.classList.contains("drawer-open")
         : !ws.classList.contains("sidebar-collapsed");
@@ -538,10 +601,6 @@ export function wireStudioSplitPane(appPrefix, defaultChatPct) {
       ws.classList.remove("drawer-open");
       const openDesktop = !ws.classList.contains("sidebar-collapsed");
       toggleBtn?.setAttribute("aria-expanded", openDesktop ? "true" : "false");
-    } else if (isInlineFilesView()) {
-      if (scrim) scrim.hidden = true;
-      ws.classList.remove("drawer-open");
-      toggleBtn?.setAttribute("aria-expanded", "false");
     } else {
       const openDrawer = ws.classList.contains("drawer-open");
       toggleBtn?.setAttribute("aria-expanded", openDrawer ? "true" : "false");

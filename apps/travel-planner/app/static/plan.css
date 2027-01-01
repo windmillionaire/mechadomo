@@ -844,17 +844,52 @@
       text-box: trim-both cap alphabetic;
     }
   }
-  @media (pointer: coarse) {
-    .copyable-chip::after,
-    .quick-nav-pill::after,
-    .quiet-link::after {
-      content: "";
-      position: absolute;
-      inset: -7px -4px;
-    }
+  @media (pointer: coarse), (max-width: 640px) {
     .back-link {
-      min-block-size: 38px;
-      min-inline-size: 38px;
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      justify-content: center;
+    }
+    .plan-more-btn {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+    .quick-nav-pill {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      padding: 0.42rem 0.72rem;
+      font-size: 0.82rem;
+    }
+    .code-pill.copyable-chip {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      padding: 0.42rem 0.7rem;
+      font-size: 0.8rem;
+    }
+    .copy-addr-btn {
+      min-block-size: 44px;
+      padding: 0.45rem 0.65rem;
+    }
+    .quiet-link {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      padding: 0.4rem 0.68rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.82rem;
+    }
+    .sub-card .quiet-link {
+      background: var(--surface);
+    }
+    a.chip,
+    .route-chip {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      padding: 0.4rem 0.68rem;
+    }
+    .item-links-row {
+      gap: 0.45rem;
     }
   }
 
@@ -899,20 +934,48 @@
     margin-inline-start: auto;
   }
 
-  dialog.plan-taxi-dialog {
-    inline-size: min(520px, calc(100vw - 1.5rem));
+  .plan-taxi-handle {
+    display: none;
+  }
+
+  @media (min-width: 641px) {
+    dialog.plan-taxi-dialog {
+      inline-size: min(520px, calc(100vw - 1.5rem));
+    }
   }
 
   .plan-taxi-head {
-    flex-wrap: wrap;
-    gap: 0.5rem;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
   }
 
   .plan-taxi-head-left {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
+    gap: 0.5rem;
+    flex-wrap: nowrap;
+    min-inline-size: 0;
+  }
+
+  .plan-taxi-offline-note {
+    font-size: 0.78rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .plan-taxi-mode-seg {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    inline-size: 100%;
+  }
+
+  .plan-taxi-mode-seg > button {
+    min-inline-size: 0;
+    inline-size: 100%;
   }
 
   .plan-taxi-body {
@@ -1027,6 +1090,53 @@
     align-items: center;
     gap: 0.45rem;
     margin-inline-start: auto;
+  }
+
+  @media (max-width: 640px) {
+    .plan-taxi-handle {
+      display: block;
+      inline-size: 38px;
+      block-size: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      margin: 0.5rem auto 0;
+      flex-shrink: 0;
+    }
+
+    .plan-taxi-head {
+      padding: 0.65rem 1rem 0.7rem;
+    }
+
+    .plan-taxi-body {
+      padding: 0.85rem 1rem;
+    }
+
+    .plan-taxi-mode-seg > button {
+      min-block-size: 44px;
+    }
+
+    .plan-taxi-foot {
+      flex-direction: column;
+      align-items: stretch;
+      padding: 0.7rem 1rem calc(0.85rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .plan-taxi-status {
+      display: none;
+    }
+
+    .plan-taxi-foot-actions {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+      inline-size: 100%;
+      margin-inline-start: 0;
+      gap: 0.55rem;
+    }
+
+    .plan-taxi-foot-actions .btn {
+      inline-size: 100%;
+      min-block-size: 44px;
+    }
   }
 
   /* Bifold Pocket Print Sheet Layout (CORE-1 print kit) */

@@ -14,7 +14,7 @@ from app.analytics import build_calibration_summary, compute_pairwise_weights, e
 from app.main import STATIC_DIR
 
 
-def test_quick_mode_template_promote_and_export(tmp_path: Path) -> None:
+def test_manual_mode_template_legacy_alias_and_export(tmp_path: Path) -> None:
     client = client_authed(tmp_path)
 
     tpls = client.get("/api/templates")
@@ -32,7 +32,7 @@ def test_quick_mode_template_promote_and_export(tmp_path: Path) -> None:
     )
     assert created.status_code == 200
     dec = created.json()["decision"]
-    assert dec["mode"] == "quick"
+    assert dec["mode"] == "manual"
     assert len(dec["options"]) == 3
     assert len(dec["criteria"]) == 3
 
@@ -72,11 +72,8 @@ def test_quick_mode_template_promote_and_export(tmp_path: Path) -> None:
     assert gut.status_code == 200
     assert gut.json()["option"]["gut_reaction"] == "relief"
 
-    # Promote quick -> deep (maps step 2 -> step 4)
-    promoted = client.post(f"/api/decisions/{dec['id']}/promote")
-    assert promoted.status_code == 200
-    assert promoted.json()["decision"]["mode"] == "deep"
-    assert promoted.json()["decision"]["current_step"] == 4
+    # Legacy /promote endpoint retired
+    assert client.post(f"/api/decisions/{dec['id']}/promote").status_code == 404
 
     # Export Markdown brief
     md = client.get(f"/api/export?format=md&decision_id={dec['id']}")
@@ -511,11 +508,11 @@ def test_confidence_buckets_archive_unarchive_and_markdown_export(tmp_path: Path
     assert restored.json()["decision"]["decided_at"] == orig_decided_at
     assert restored.json()["decision"]["current_step"] == 6
 
-    # Marking a fresh active decision decided/archived advances current_step to Commit
-    quick_new = client.post("/api/decisions", json={"title": "Grinder upgrade", "mode": "quick"}).json()["decision"]
-    assert quick_new["current_step"] == 1
-    quick_done = client.patch(f"/api/decisions/{quick_new['id']}", json={"status": "decided"}).json()["decision"]
-    assert quick_done["current_step"] == 3
+    # Marking a fresh active decision decided/archived advances current_step to Commit (step 5 in Manual)
+    manual_new = client.post("/api/decisions", json={"title": "Grinder upgrade", "mode": "manual"}).json()["decision"]
+    assert manual_new["current_step"] == 1
+    manual_done = client.patch(f"/api/decisions/{manual_new['id']}", json={"status": "decided"}).json()["decision"]
+    assert manual_done["current_step"] == 5
 
     api_js = (STATIC_DIR / "js" / "api.js").read_text(encoding="utf-8")
     assert 'state.currentDecision.status === "decided" || state.currentDecision.status === "archived"' in api_js
@@ -745,9 +742,8 @@ def test_option_refine_create_and_existing_pass(tmp_path: Path) -> None:
     assert "Not burning out" in body3["criterion"]["name"]
     assert len(body3["decision"]["criteria"]) == 1
 
-    # Frontend surfaces wire robot-icon Refine & Add + Refine buttons
+    # Frontend surfaces wire robot-icon Refine & Add + Refine buttons (quick_compare.js retired)
     opt_js = (STATIC_DIR / "js" / "views" / "options_criteria.js").read_text(encoding="utf-8")
-    quick_js = (STATIC_DIR / "js" / "views" / "quick_compare.js").read_text(encoding="utf-8")
+    assert not (STATIC_DIR / "js" / "views" / "quick_compare.js").exists()
     assert "refineAndAddOption" in opt_js and "refineExistingOption" in opt_js
     assert "refineAndAddPriority" in opt_js
-    assert "refineAndAddOption" in quick_js and "refineExistingOption" in quick_js

@@ -1,4 +1,4 @@
-"""Decisions CRUD, promote, commit, commit-draft, and reopen routes."""
+"""Decisions CRUD, commit, commit-draft, and reopen routes."""
 
 from __future__ import annotations
 
@@ -137,19 +137,6 @@ def patch_decision(
             user,
             tz_override=user_tz(request, db, user["id"], user=user),
         )
-    return bundle_response(bundle)
-
-
-@router.post("/api/decisions/{decision_id}/promote")
-def promote_decision(
-    request: Request,
-    decision_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    bundle = db.promote_to_deep(user["id"], decision_id)
-    if not bundle:
-        raise HTTPException(status_code=404, detail="Decision not found.")
     return bundle_response(bundle)
 
 

@@ -73,6 +73,8 @@ export async function runSyncPull(full) {
 
 export function renderSyncBadges() {
   const s = state.sync;
+  const syncCard = $("sync-card");
+  const syncDetails = $("sync-details");
   const cardBadge = $("sync-status-badge");
   const cardTitle = $("sync-card-title");
   const metaRows = $("sync-meta-rows");
@@ -82,6 +84,8 @@ export function renderSyncBadges() {
   const flushBtn = $("sync-flush-btn");
 
   if (!s || !s.configured) {
+    if (syncCard) syncCard.dataset.configured = "false";
+    if (syncDetails) syncDetails.open = false;
     cardTitle.textContent = "External Sync Connector";
     cardBadge.className = "badge";
     cardBadge.textContent = "Not configured";
@@ -93,6 +97,8 @@ export function renderSyncBadges() {
     return;
   }
 
+  if (syncCard) syncCard.dataset.configured = "true";
+  if (syncDetails) syncDetails.open = true;
   cardTitle.textContent = s.name || "External Sync Connector";
   pullBtn.hidden = false;
   fullPullBtn.hidden = false;
@@ -206,8 +212,11 @@ export function renderTasteTab() {
       btn.type = "button";
       btn.className = "tb-chip";
       const lbl = document.createElement("span");
-      lbl.textContent = `${c.name} (${c.count})`;
-      btn.append(lbl);
+      lbl.textContent = c.name;
+      const cnt = document.createElement("span");
+      cnt.className = "genre-chip-count num";
+      cnt.textContent = String(c.count);
+      btn.append(lbl, cnt);
       btn.addEventListener("click", () => {
         appHooks.setActiveTab?.("explore");
         appHooks.startExploration?.({
@@ -223,6 +232,21 @@ export function renderTasteTab() {
 }
 
 export function wireSettingsEvents() {
+  const statsGroup = document.querySelector(".taste-stats-group");
+  if (statsGroup) {
+    /** @type {NodeListOf<HTMLElement>} */ (statsGroup.querySelectorAll(".taste-stat-tab")).forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => {
+        const nextPanel = tabBtn.dataset.statPanel || "genres";
+        statsGroup.setAttribute("data-active-stat", nextPanel);
+        statsGroup.querySelectorAll(".taste-stat-tab").forEach((btn) => {
+          const active = btn === tabBtn;
+          btn.setAttribute("aria-selected", String(active));
+          btn.setAttribute("aria-pressed", String(active));
+        });
+      });
+    });
+  }
+
   $("taste-notes-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const notes = $("taste-notes-input").value;

@@ -102,14 +102,7 @@
       </div>
     </header>
 
-    <!-- Mobile Stage Strip + Panel Tabs -->
-    <nav id="mobile-stage-bar" class="mobile-stage-bar mobile-only" aria-label="Trip stages" hidden>
-      <button type="button" class="stage-pill compact" data-stage="destinations">1. Dest</button>
-      <button type="button" class="stage-pill compact" data-stage="flights">2. Flights</button>
-      <button type="button" class="stage-pill compact" data-stage="accommodations">3. Stays</button>
-      <button type="button" class="stage-pill compact" data-stage="schedule">4. Plan</button>
-    </nav>
-
+    <!-- Mobile Panel Tabs + Stage Strip (Stage Strip shown on Board view only) -->
     <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
       <button type="button" class="tab-btn active" data-mobile-panel="board" aria-current="page">Stage Board</button>
       <button type="button" class="tab-btn" data-mobile-panel="chat">
@@ -117,6 +110,13 @@
         <span id="mobile-chat-count" class="tb-count" hidden><span>0</span></span>
       </button>
       <button type="button" class="tab-btn" data-mobile-panel="files">Trip &amp; Files</button>
+    </nav>
+
+    <nav id="mobile-stage-bar" class="mobile-stage-bar mobile-only" aria-label="Trip stages" hidden>
+      <button type="button" class="stage-pill compact" data-stage="destinations"><span>1. Dest</span></button>
+      <button type="button" class="stage-pill compact" data-stage="flights"><span>2. Flights</span></button>
+      <button type="button" class="stage-pill compact" data-stage="accommodations"><span>3. Stays</span></button>
+      <button type="button" class="stage-pill compact" data-stage="schedule"><span>4. Plan</span></button>
     </nav>
 
     <div class="workspace" data-mobile-view="board">

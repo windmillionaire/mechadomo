@@ -172,16 +172,16 @@ export function renderStudySheetView() {
 
   const pinBadge = document.createElement("span");
   pinBadge.className = "tb-badge tb-badge-warm num";
-  pinBadge.textContent = `${pinned.length} pinned turn${pinned.length === 1 ? "" : "s"}`;
+  pinBadge.textContent = `${pinned.length} pinned`;
 
   tbLeft.append(modeSeg, pinBadge);
 
   const tbRight = document.createElement("div");
-  tbRight.className = "study-sheet-toolbar-group";
+  tbRight.className = "study-sheet-toolbar-group study-sheet-toolbar-actions";
 
   const foldBtn = document.createElement("button");
   foldBtn.type = "button";
-  foldBtn.className = `btn btn-ghost btn-sm${s.foldGuide ? " is-active" : ""}`;
+  foldBtn.className = `btn btn-ghost btn-sm study-sheet-fold-btn${s.foldGuide ? " is-active" : ""}`;
   foldBtn.setAttribute("aria-pressed", String(s.foldGuide));
   const foldSpan = document.createElement("span");
   foldSpan.textContent = "Fold-Over Print Guide";
@@ -191,20 +191,9 @@ export function renderStudySheetView() {
     renderStudySheetView();
   });
 
-  const printBtn = document.createElement("button");
-  printBtn.type = "button";
-  printBtn.className = "btn btn-sm";
-  printBtn.disabled = pinned.length === 0;
-  const printSpan = document.createElement("span");
-  printSpan.textContent = "Print Sheet";
-  printBtn.append(printSpan);
-  printBtn.addEventListener("click", () => {
-    printCornellStudySheet();
-  });
-
   const exportBtn = document.createElement("button");
   exportBtn.type = "button";
-  exportBtn.className = "btn btn-ghost btn-sm";
+  exportBtn.className = "btn btn-ghost btn-sm study-sheet-export-btn";
   exportBtn.disabled = pinned.length === 0;
   const exportSpan = document.createElement("span");
   exportSpan.textContent = "Export .md";
@@ -214,7 +203,7 @@ export function renderStudySheetView() {
     window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md&pinned_only=1`;
   });
 
-  tbRight.append(foldBtn, printBtn, exportBtn);
+  tbRight.append(foldBtn, exportBtn);
   toolbar.append(tbLeft, tbRight);
   shell.append(toolbar);
 

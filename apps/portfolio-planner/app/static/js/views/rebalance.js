@@ -267,10 +267,71 @@ export function renderRebalanceWorksheet() {
       );
     }
 
+    const mobileDriftList = el(
+      "div",
+      { className: "ws-drift-list", role: "region", "aria-label": "Projected sleeve drift summary" },
+      projs.map((b) => {
+        const deltaUsd = Number(b.delta_usd || 0);
+        const projDrift = Number(b.projected_drift_pct || 0);
+        const pillCls = b.projected_breached
+          ? projDrift > 0
+            ? "pill-warm"
+            : "pill-info"
+          : "pill-ok";
+        const moveText =
+          Math.abs(deltaUsd) >= 1
+            ? `${fmtUsd(deltaUsd, true)} ${deltaUsd > 0 ? "buy" : "trim"}`
+            : "Hold";
+        return el(
+          "div",
+          { className: "ws-drift-item" },
+          el(
+            "div",
+            { className: "ws-drift-item-top" },
+            el(
+              "span",
+              { className: "ws-drift-item-name" },
+              el("span", { className: "swatch", style: { background: b.color || "var(--accent)" } }),
+              el("strong", { textContent: b.name }),
+            ),
+            el("span", {
+              className: `num ws-drift-item-move ${deltaUsd > 0 ? "text-ok strong" : deltaUsd < 0 ? "text-warm strong" : "muted"}`,
+              textContent: moveText,
+            }),
+          ),
+          el(
+            "div",
+            { className: "ws-drift-item-bot" },
+            el("span", { className: "muted num ws-drift-item-pcts", textContent: `${fmtPct(b.current_pct)} → ${fmtPct(b.projected_pct)}` }),
+            el(
+              "span",
+              { className: "drift-mini ws-drift-item-bar", "aria-hidden": "true" },
+              el("span", {
+                className: "drift-mini-before",
+                style: { width: `${Math.min(100, (Number(b.current_pct || 0) / maxScale) * 100).toFixed(1)}%`, background: b.color || "var(--accent)" },
+              }),
+              el("span", {
+                className: "drift-mini-after",
+                style: { width: `${Math.min(100, (Number(b.projected_pct || 0) / maxScale) * 100).toFixed(1)}%`, background: b.color || "var(--accent)" },
+              }),
+              el("span", {
+                className: "drift-mini-target",
+                style: { left: `${Math.min(100, (Number(b.target_pct || 0) / maxScale) * 100).toFixed(1)}%` },
+              }),
+            ),
+            el("span", {
+              className: `pill num ${pillCls}`,
+              textContent: b.projected_breached ? fmtPct(projDrift, true) : "On band",
+            }),
+          ),
+        );
+      }),
+    );
+
     driftWrap.append(
       el(
         "div",
-        { className: "tb-table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Before to after projected allocation drift" },
+        { className: "tb-table-wrapper stackable ws-drift-desktop", tabIndex: 0, role: "region", "aria-label": "Before to after projected allocation drift" },
         el(
           "table",
           {},
@@ -291,6 +352,7 @@ export function renderRebalanceWorksheet() {
           tbody,
         ),
       ),
+      mobileDriftList,
     );
   }
 

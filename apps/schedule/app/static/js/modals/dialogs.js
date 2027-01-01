@@ -497,7 +497,19 @@ function renderTaskDialogChunkSections(task) {
       task && task.status === "todo" && !task.parent_id && !(task.chunk_progress?.total > 0),
     );
     splitBtn.hidden = !canSplit;
+    const mobSplitBtn = $("td-mobile-split-btn");
+    if (mobSplitBtn) mobSplitBtn.hidden = !canSplit;
   }
+  syncMobileTaskActionsSection(task);
+}
+
+function syncMobileTaskActionsSection(task) {
+  const sec = $("td-mobile-actions");
+  if (!sec) return;
+  const splitHidden = $("td-mobile-split-btn")?.hidden !== false;
+  const aiHidden = $("td-mobile-split-ai-btn")?.hidden !== false;
+  const delHidden = $("td-mobile-delete-btn")?.hidden !== false;
+  sec.hidden = !task || (splitHidden && aiHidden && delHidden);
 }
 
 export function openTaskDialog(task = null, defaultDate = "") {
@@ -516,6 +528,10 @@ export function openTaskDialog(task = null, defaultDate = "") {
   $("td-notes").value = task ? (task.notes || "") : "";
   $("td-delete-btn").hidden = !task;
   $("td-split-ai-btn").hidden = !task || task.status !== "todo";
+  const mobDelBtn = $("td-mobile-delete-btn");
+  if (mobDelBtn) mobDelBtn.hidden = !task;
+  const mobAiBtn = $("td-mobile-split-ai-btn");
+  if (mobAiBtn) mobAiBtn.hidden = !task || task.status !== "todo";
 
   renderTaskDialogChunkSections(task);
 

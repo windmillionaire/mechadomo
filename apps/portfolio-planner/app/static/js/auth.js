@@ -291,8 +291,10 @@ export function wireTopbarAndTabs() {
 
   $("refresh-prices-btn").addEventListener("click", async () => {
     const btn = $("refresh-prices-btn");
+    const labelEl = btn.querySelector(".refresh-btn-label");
     btn.disabled = true;
-    btn.textContent = "Refreshing...";
+    if (labelEl) labelEl.textContent = "Refreshing...";
+    else btn.textContent = "Refreshing...";
     try {
       persistPricingMode("live");
       state.overview = await api("/api/portfolio/refresh-prices?include_analytics=true", { method: "POST" });
@@ -302,7 +304,8 @@ export function wireTopbarAndTabs() {
       showToast(err.message, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Refresh Prices";
+      if (labelEl) labelEl.textContent = "Refresh Prices";
+      else btn.textContent = "Refresh Prices";
     }
   });
 

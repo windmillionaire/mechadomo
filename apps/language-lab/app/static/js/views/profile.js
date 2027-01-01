@@ -289,6 +289,7 @@ export function renderProfilesTab() {
 
         // Col 2: Language, CEFR, dialects
         const tdLang = document.createElement("td");
+        tdLang.className = "profile-col-lang";
         tdLang.dataset.label = "Language";
         const langCell = document.createElement("div");
         langCell.className = "profile-lang-cell";
@@ -307,6 +308,7 @@ export function renderProfilesTab() {
 
         // Col 3: Direct Deck link for this profile (review separately + jump to cards)
         const tdDeck = document.createElement("td");
+        tdDeck.className = "profile-col-deck";
         tdDeck.dataset.label = "Deck";
         const deckCell = document.createElement("div");
         deckCell.className = "profile-deck-cell";
@@ -315,7 +317,7 @@ export function renderProfilesTab() {
         const cardCount = Number(prof.card_count ?? 0);
 
         const deckLink = document.createElement("a");
-        deckLink.className = "btn btn-secondary btn-sm profile-deck-link";
+        deckLink.className = `btn ${isActive ? "btn-primary" : "btn-secondary"} btn-sm profile-deck-link`;
         deckLink.href = `#tab=review&profile=${encodeURIComponent(prof.id)}`;
         deckLink.dataset.focusKey = `prof-deck:${prof.id}`;
         deckLink.setAttribute("aria-label", `Open ${prof.name} deck`);
@@ -324,7 +326,7 @@ export function renderProfilesTab() {
         deckLink.append(dlSpan);
         if (dueCount > 0) {
           const duePill = document.createElement("span");
-          duePill.className = "tb-count tb-count-accent";
+          duePill.className = isActive ? "tb-count" : "tb-count tb-count-accent";
           const inner = document.createElement("span");
           inner.textContent = String(dueCount);
           duePill.append(inner);
@@ -337,9 +339,11 @@ export function renderProfilesTab() {
         });
 
         const cardsLink = document.createElement("a");
-        cardsLink.className = "profile-cards-link muted tiny num";
+        cardsLink.className = "btn btn-secondary btn-sm profile-cards-link num";
         cardsLink.href = `#tab=review&profile=${encodeURIComponent(prof.id)}&view=cards`;
-        cardsLink.textContent = `${cardCount} card${cardCount === 1 ? "" : "s"}`;
+        const clSpan = document.createElement("span");
+        clSpan.textContent = `${cardCount} Card${cardCount === 1 ? "" : "s"}`;
+        cardsLink.append(clSpan);
         cardsLink.addEventListener("click", (e) => {
           if (!isPlainLeftClick(e)) return;
           e.preventDefault();
@@ -352,20 +356,20 @@ export function renderProfilesTab() {
         // Col 4: Daily New Limit
         const tdPace = document.createElement("td");
         tdPace.dataset.label = "Daily New";
-        tdPace.className = "num";
+        tdPace.className = "num profile-col-pace";
         tdPace.textContent = `${prof.daily_new_limit || 12} / day`;
 
         // Col 5: Actions
         const tdAct = document.createElement("td");
         tdAct.dataset.label = "Actions";
-        tdAct.className = "actions-col";
+        tdAct.className = "actions-col profile-col-actions";
         const rowActions = document.createElement("div");
-        rowActions.className = "row-actions";
+        rowActions.className = "row-actions profile-row-actions";
 
         if (!isActive) {
           const actBtn = document.createElement("button");
           actBtn.type = "button";
-          actBtn.className = "btn btn-ghost btn-sm";
+          actBtn.className = "btn btn-secondary btn-sm profile-set-active-btn";
           actBtn.dataset.focusKey = `prof-use:${prof.id}`;
           const aSpan = document.createElement("span");
           aSpan.textContent = "Set Active";
@@ -376,11 +380,14 @@ export function renderProfilesTab() {
 
         const editBtn = document.createElement("button");
         editBtn.type = "button";
-        editBtn.className = "btn btn-ghost btn-sm";
+        editBtn.className = "btn btn-ghost btn-sm profile-edit-btn";
         editBtn.dataset.focusKey = `prof-edit:${prof.id}`;
+        editBtn.setAttribute("aria-label", `Edit profile ${prof.name}`);
+        editBtn.title = `Edit ${prof.name}`;
         const eSpan = document.createElement("span");
+        eSpan.className = "profile-edit-label";
         eSpan.textContent = "Edit";
-        editBtn.append(eSpan);
+        editBtn.append(tbIcon("edit", "sm"), eSpan);
         editBtn.addEventListener("click", () => actions.openProfileDialog?.("edit", prof));
         rowActions.append(editBtn);
 
