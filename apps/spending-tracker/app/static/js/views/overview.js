@@ -376,16 +376,16 @@ export function renderTaxSchedulePopover(ov, fallbackYear = resolveActiveTaxYear
 
   const thead = document.createElement("thead");
   const htr = document.createElement("tr");
-  for (const [label, isNum] of [
-    ["Period", false],
-    ["Federal", true],
-    ["State", true],
-    ["Total", true],
+  for (const col of [
+    { label: "Period", isNum: false },
+    { label: "Federal", isNum: true },
+    { label: "State", isNum: true },
+    { label: "Total", isNum: true },
   ]) {
     const th = document.createElement("th");
     th.scope = "col";
-    if (isNum) th.className = "num";
-    th.textContent = label;
+    if (col.isNum) th.className = "num";
+    th.textContent = col.label;
     htr.append(th);
   }
   thead.append(htr);

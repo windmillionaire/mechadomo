@@ -460,6 +460,48 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         if (pathname === "/api/entries") return jsonResponse({ entries: [] });
         if (pathname === "/api/vitals") return jsonResponse({ vitals: [] });
         if (pathname === "/api/meds") return jsonResponse({ meds: [], med_events: [] });
+        if (/^\/api\/meds\/[^/]+\/response$/.test(pathname)) {
+          return jsonResponse({
+            med: { id: "med-1", name: "Sample Med", dose: "10 mg", schedule_slot: "morning" },
+            steps: [],
+            dose_eras: [],
+            timing_profile: null,
+          });
+        }
+        if (pathname === "/api/doctor-summary") {
+          return jsonResponse({
+            days: 90,
+            window_start: "2025-10-18",
+            window_end: "2026-01-15",
+            profile: { timezone: "UTC", units: "us" },
+            blood_pressure: {},
+            weight: {},
+            sleep: {},
+            activity: {},
+            nutrition: {},
+            doctor_questions: [],
+            active_medications: [],
+            recent_changes: [],
+            symptoms: [],
+            playbook_interventions: [],
+            active_experiments: [],
+            recent_labs: [],
+            labs_mode: "none",
+            labs_abnormal_count: 0,
+            labs_total_count: 0,
+            markdown: "",
+            flowsheet: {
+              window_start: "2025-10-18",
+              window_end: "2026-01-15",
+              days: 90,
+              daily_points: [],
+              med_rails: [],
+              milestones: [],
+              lab_markers: [],
+              lanes: { bp: false, sleep: false, weight: false, meds: false, labs: false },
+            },
+          });
+        }
         if (pathname === "/api/labs") return jsonResponse({ labs: [] });
         if (pathname === "/api/interventions") return jsonResponse({ interventions: [] });
         if (pathname === "/api/protocols") return jsonResponse({ protocols: [] });

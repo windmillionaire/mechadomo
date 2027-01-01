@@ -108,7 +108,9 @@ function renderTodaySlotDock(dateIso) {
       zone.classList.add("drag-over");
     });
     zone.addEventListener("dragleave", (e) => {
-      if (!zone.contains(e.relatedTarget)) zone.classList.remove("drag-over");
+      if (!(e.relatedTarget instanceof Node) || !zone.contains(e.relatedTarget)) {
+        zone.classList.remove("drag-over");
+      }
     });
     zone.addEventListener("drop", async (e) => {
       if (!state.todayDragTaskId) return;
@@ -259,7 +261,9 @@ export function renderTodayView() {
             sec.classList.add("drag-over");
           });
           sec.addEventListener("dragleave", (e) => {
-            if (!sec.contains(e.relatedTarget)) sec.classList.remove("drag-over");
+            if (!(e.relatedTarget instanceof Node) || !sec.contains(e.relatedTarget)) {
+              sec.classList.remove("drag-over");
+            }
           });
           sec.addEventListener("drop", async (e) => {
             if (!state.todayDragTaskId) return;
