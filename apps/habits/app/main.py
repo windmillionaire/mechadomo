@@ -83,7 +83,7 @@ def build_focus_push_rules(
     user: dict[str, Any],
     suite_prefs: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge built-in Focus push slots with per-user custom reminders (capped at Worker's 8-rule limit)."""
+    """Merge built-in Habits push slots with per-user custom reminders (capped at Worker's 8-rule limit)."""
     base_rules = build_reminder_rules(
         FOCUS_PUSH_SLOTS,
         prefs,
@@ -400,7 +400,7 @@ def create_focus_app(
             try:
                 resync_fn(user, request)
             except (PushClientError, Exception) as exc:  # noqa: BLE001
-                logger.warning("Focus push resync after suite settings update skipped: %s", exc)
+                logger.warning("Habits push resync after suite settings update skipped: %s", exc)
 
     register_settings_routes(
         app,

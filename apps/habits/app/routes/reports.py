@@ -31,6 +31,9 @@ def export_user_data(
     today_local = today_iso_in_tz(tz)
     pulses = rt.db.list_pulses(uid, limit=10000)
     metric_values = rt.db.list_metric_values(uid, limit=10000)
+    experiments = rt.db.list_experiments(uid)
+    experiment_checkins = rt.db.list_experiment_checkins(uid)
+    experiment_sessions = rt.db.list_experiment_sessions(uid, limit=10000)
 
     if fmt == "csv":
         buf = io.StringIO()
@@ -50,6 +53,12 @@ def export_user_data(
                 "energy",
                 "tags",
                 "note",
+                "experiment_id",
+                "experiment_title",
+                "status",
+                "cadence",
+                "exposure",
+                "variable_num",
             ]
         )
         for p in pulses:
@@ -69,6 +78,12 @@ def export_user_data(
                         "" if p.get("energy") is None else p["energy"],
                         ",".join(p.get("tags") or []),
                         p.get("note", ""),
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
                     ]
                 )
             )
@@ -89,6 +104,102 @@ def export_user_data(
                         "",
                         "",
                         mv.get("note", ""),
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                    ]
+                )
+            )
+        exp_by_id = {str(e.get("id") or ""): e for e in experiments}
+        for exp in experiments:
+            raw_vcfg = exp.get("variable_config")
+            vcfg: dict[str, Any] = raw_vcfg if isinstance(raw_vcfg, dict) else {}
+            rule_txt = str(exp.get("rule_text") or "").strip()
+            verdict_txt = str(exp.get("verdict_note") or "").strip()
+            exp_note = (
+                f"{rule_txt} | Verdict: {verdict_txt}"
+                if (rule_txt and verdict_txt)
+                else (rule_txt or verdict_txt)
+            )
+            writer.writerow(
+                sanitize_csv_row(
+                    [
+                        "experiment",
+                        exp.get("id", ""),
+                        exp.get("start_date", ""),
+                        exp.get("created_at", ""),
+                        "",
+                        exp.get("target_metric", ""),
+                        "",
+                        str(vcfg.get("source") or "manual"),
+                        "",
+                        "",
+                        "",
+                        "",
+                        exp_note,
+                        exp.get("id", ""),
+                        exp.get("title", ""),
+                        exp.get("status", ""),
+                        exp.get("cadence", "daily"),
+                        "",
+                        "",
+                    ]
+                )
+            )
+        for ci in experiment_checkins:
+            parent_exp = exp_by_id.get(str(ci.get("experiment_id") or "")) or {}
+            writer.writerow(
+                sanitize_csv_row(
+                    [
+                        "experiment_checkin",
+                        ci.get("id", ""),
+                        ci.get("local_date", ""),
+                        ci.get("created_at", ""),
+                        ci.get("logged_time", ""),
+                        parent_exp.get("target_metric", ""),
+                        "",
+                        "manual",
+                        "",
+                        "",
+                        "",
+                        "",
+                        ci.get("note", ""),
+                        ci.get("experiment_id", ""),
+                        parent_exp.get("title", ""),
+                        ci.get("status", ""),
+                        parent_exp.get("cadence", "daily"),
+                        "",
+                        "" if ci.get("variable_num") is None else ci["variable_num"],
+                    ]
+                )
+            )
+        for sess in experiment_sessions:
+            parent_exp = exp_by_id.get(str(sess.get("experiment_id") or "")) or {}
+            writer.writerow(
+                sanitize_csv_row(
+                    [
+                        "experiment_session",
+                        sess.get("id", ""),
+                        sess.get("local_date", ""),
+                        sess.get("occurred_at", ""),
+                        sess.get("time_label", ""),
+                        parent_exp.get("target_metric", ""),
+                        "" if sess.get("outcome_num") is None else sess["outcome_num"],
+                        "manual",
+                        "",
+                        "",
+                        "",
+                        "",
+                        sess.get("note", ""),
+                        sess.get("experiment_id", ""),
+                        parent_exp.get("title", ""),
+                        "",
+                        parent_exp.get("cadence", "session"),
+                        sess.get("exposure", "with"),
+                        "" if sess.get("variable_num") is None else sess["variable_num"],
                     ]
                 )
             )
@@ -124,8 +235,9 @@ def export_user_data(
             "metric_values": metric_values,
             "pulses": pulses,
             "daily_logs": rt.db.list_daily_logs(uid, limit=10000),
-            "experiments": rt.db.list_experiments(uid),
-            "experiment_checkins": rt.db.list_experiment_checkins(uid),
+            "experiments": experiments,
+            "experiment_checkins": experiment_checkins,
+            "experiment_sessions": experiment_sessions,
             "custom_ideas": rt.db.list_custom_ideas(uid, include_archived=True),
         },
     }

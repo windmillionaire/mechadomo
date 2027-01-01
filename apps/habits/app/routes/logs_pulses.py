@@ -793,11 +793,46 @@ def sync_offline(
                 if status == "clear":
                     rt.db.delete_experiment_checkin(uid, eid, day)
                 else:
+                    raw_vnum = p.get("variable_num")
+                    vnum: float | None = (
+                        None if (raw_vnum is None or raw_vnum == "") else float(raw_vnum)
+                    )
                     saved_ci = rt.db.upsert_experiment_checkin(
-                        uid, eid, day, status, str(p.get("note") or "")
+                        uid,
+                        eid,
+                        day,
+                        status,
+                        str(p.get("note") or ""),
+                        helpful=str(p.get("helpful") or ""),
+                        logged_time=str(p.get("logged_time") or ""),
+                        variable_num=vnum,
                     )
                     if saved_ci and status.strip().lower() in {"done", "partial", "skipped"}:
                         fire_focus_push_mark_done(rt, user["email"], day, slot=eid.strip().lower())
+            elif item.kind == "experiment_session":
+                eid = str(p.get("experiment_id") or "")
+                day = validate_date(str(p.get("local_date") or ""), fallback=today_fb)
+                raw_onum = p.get("outcome_num")
+                if raw_onum is None or raw_onum == "":
+                    raise ValueError("outcome_num is required for experiment_session.")
+                onum = float(raw_onum)
+                raw_svnum = p.get("variable_num")
+                svnum: float | None = (
+                    None if (raw_svnum is None or raw_svnum == "") else float(raw_svnum)
+                )
+                saved_sess = rt.db.create_experiment_session(
+                    uid,
+                    eid,
+                    local_date=day,
+                    exposure=str(p.get("exposure") or "with"),
+                    outcome_num=onum,
+                    variable_num=svnum,
+                    occurred_at=str(p.get("occurred_at") or ""),
+                    time_label=str(p.get("time_label") or ""),
+                    note=str(p.get("note") or ""),
+                )
+                if saved_sess:
+                    fire_focus_push_mark_done(rt, user["email"], day, slot=eid.strip().lower())
             synced.append(item.client_id)
         except Exception as exc:
             errors.append({"client_id": item.client_id, "error": str(exc)})

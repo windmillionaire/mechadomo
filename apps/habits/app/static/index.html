@@ -29,7 +29,7 @@
         <span>Habits</span>
       </div>
       <p class="muted auth-sub">
-        Guided N-of-1 experiments, effortless check-ins, and personal habits.
+        Quick daily tracking, N-of-1 experiments, and personal habits.
       </p>
       <div id="google-signin-slot" class="auth-btn-slot"></div>
       <div id="dev-login-wrap" hidden>
@@ -629,11 +629,26 @@
         <div id="daily-checkin-tags-wrap" class="daily-checkin-tags" hidden>
           <div class="daily-checkin-tags-head">
             <span class="field-label">Tags for today</span>
-            <button type="button" id="daily-checkin-edit-tags-btn" class="inline-link-btn">Adjust tags</button>
+            <button
+              type="button"
+              id="daily-checkin-edit-tags-btn"
+              class="inline-link-btn"
+              aria-expanded="false"
+              aria-controls="daily-checkin-tag-picker"
+            >Adjust tags</button>
           </div>
           <div id="daily-checkin-matched-tags" class="chip-row compact-chips"></div>
           <div id="daily-checkin-tag-picker" class="sub-panel daily-checkin-tag-picker" hidden>
             <div id="daily-checkin-all-tags" class="chip-row compact-chips"></div>
+            <div id="daily-checkin-suggestions-wrap" class="checkin-suggestions-wrap" hidden>
+              <span class="tiny muted checkin-suggestions-label">From recent notes</span>
+              <div
+                id="daily-checkin-suggestions-row"
+                class="tb-chip-bar checkin-suggestions-row"
+                role="group"
+                aria-label="Suggested recurring tags"
+              ></div>
+            </div>
             <div class="inline-add-form checkin-tag-add-row">
               <label for="checkin-new-tag-input" class="visually-hidden">Add new tag</label>
               <input

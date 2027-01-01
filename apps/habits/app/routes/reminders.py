@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.routes.deps import get_current_user, get_runtime
 from toolbox_core.push import PushClientError
 
-logger = logging.getLogger("focus.reminders")
+logger = logging.getLogger("habits.reminders")
 
 router = APIRouter()
 

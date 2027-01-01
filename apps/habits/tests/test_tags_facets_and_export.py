@@ -118,8 +118,145 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     assert body_b["user"]["email"] == "son@example.com"
     assert body_b["data"]["pulses"] == []
     assert body_b["data"]["metric_values"] == []
+    assert body_b["data"]["experiment_sessions"] == []
     assert body_b["data"]["profile"]["notes"] == ""
     assert "Private A pulse" not in client_b.get("/api/export?format=csv").text
+
+
+def test_export_json_and_csv_include_experiments_checkins_and_sessions(tmp_path: Path) -> None:
+    import csv
+    import io
+
+    from app.config import SESSION_COOKIE, make_session_signer
+    from app.db import FocusDB
+
+    cfg = make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client_a = TestClient(app)
+    login_as(client_a, cfg, "admin@example.com")
+
+    daily_exp = client_a.post(
+        "/api/experiments",
+        json={
+            "title": "=SUM(1,2) Magnesium",
+            "rule_text": "+Take 400mg before bed",
+            "cadence": "daily",
+            "variable_config": {"label": "Magnesium", "source": "manual", "type": "number", "unit": "mg"},
+            "target_metric": "sleep_hours",
+            "track_time": True,
+            "start_date": "2026-12-20",
+        },
+    ).json()["experiment"]
+    assert (
+        client_a.put(
+            f"/api/experiments/{daily_exp['id']}/checkin",
+            json={
+                "local_date": "2026-12-21",
+                "status": "done",
+                "logged_time": "21:30",
+                "variable_num": 400.0,
+                "note": "@formula_checkin_note",
+            },
+        ).status_code
+        == 200
+    )
+
+    sess_exp = client_a.post(
+        "/api/experiments",
+        json={
+            "title": "Brown noise blocks",
+            "rule_text": "Compare blocks with vs without brown noise",
+            "cadence": "session",
+            "target_metric": "focus",
+            "start_date": "2026-12-21",
+        },
+    ).json()["experiment"]
+    assert (
+        client_a.post(
+            f"/api/experiments/{sess_exp['id']}/sessions",
+            json={
+                "local_date": "2026-12-22",
+                "time_label": "09:15",
+                "exposure": "with",
+                "outcome_num": 3.0,
+                "variable_num": 25.0,
+                "note": "=cmd|' /C calc'!A0",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client_a.post(
+            f"/api/experiments/{sess_exp['id']}/sessions",
+            json={
+                "local_date": "2026-12-22",
+                "time_label": "14:00",
+                "exposure": "without",
+                "outcome_num": 1.0,
+                "note": "Noisy room",
+            },
+        ).status_code
+        == 200
+    )
+
+    # JSON export includes experiments, experiment_checkins, and experiment_sessions
+    json_res = client_a.get("/api/export?format=json")
+    assert json_res.status_code == 200
+    data = json_res.json()["data"]
+    assert {e["id"] for e in data["experiments"]} == {daily_exp["id"], sess_exp["id"]}
+    assert len(data["experiment_checkins"]) == 1
+    assert data["experiment_checkins"][0]["logged_time"] == "21:30"
+    assert data["experiment_checkins"][0]["variable_num"] == 400.0
+    assert len(data["experiment_sessions"]) == 2
+    assert {s["exposure"] for s in data["experiment_sessions"]} == {"with", "without"}
+
+    # CSV export includes experiments, experiment_checkins, and experiment_sessions with formula neutralization
+    csv_res = client_a.get("/api/export?format=csv")
+    assert csv_res.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(csv_res.text)))
+    by_kind: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        by_kind.setdefault(row["kind"], []).append(row)
+
+    assert len(by_kind["experiment"]) == 2
+    assert len(by_kind["experiment_checkin"]) == 1
+    assert len(by_kind["experiment_session"]) == 2
+
+    exp_row = next(r for r in by_kind["experiment"] if r["experiment_id"] == daily_exp["id"])
+    assert exp_row["experiment_title"] == "'=SUM(1,2) Magnesium"
+    assert exp_row["note"] == "'+Take 400mg before bed"
+    assert exp_row["status"] == "active"
+    assert exp_row["cadence"] == "daily"
+
+    ci_row = by_kind["experiment_checkin"][0]
+    assert ci_row["experiment_id"] == daily_exp["id"]
+    assert ci_row["experiment_title"] == "'=SUM(1,2) Magnesium"
+    assert ci_row["local_date"] == "2026-12-21"
+    assert ci_row["time_label"] == "21:30"
+    assert ci_row["status"] == "done"
+    assert ci_row["variable_num"] == "400.0"
+    assert ci_row["note"] == "'@formula_checkin_note"
+
+    with_row = next(r for r in by_kind["experiment_session"] if r["exposure"] == "with")
+    assert with_row["experiment_id"] == sess_exp["id"]
+    assert with_row["experiment_title"] == "Brown noise blocks"
+    assert with_row["time_label"] == "09:15"
+    assert with_row["value_num"] == "3.0"
+    assert with_row["variable_num"] == "25.0"
+    assert with_row["cadence"] == "session"
+    assert with_row["note"] == "'=cmd|' /C calc'!A0"
+
+    # Strict per-user isolation on experiment exports
+    db = FocusDB(cfg.db_path)
+    user_b = db.upsert_user(email="son@example.com", name="Son", picture="", role="member")
+    signer = make_session_signer(cfg.app_secret_key)
+    client_b = TestClient(app)
+    client_b.cookies.set(SESSION_COOKIE, signer.sign_session(user_b["id"], user_b["email"], "member"))
+    b_data = client_b.get("/api/export?format=json").json()["data"]
+    assert b_data["experiments"] == []
+    assert b_data["experiment_checkins"] == []
+    assert b_data["experiment_sessions"] == []
+    assert "Brown noise blocks" not in client_b.get("/api/export?format=csv").text
 
 
 def test_patterns_returns_more_than_8_activity_and_context_signals(tmp_path: Path) -> None:

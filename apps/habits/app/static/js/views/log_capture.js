@@ -191,15 +191,27 @@ export function renderDailyCheckinButton() {
   btn.classList.toggle("is-done", hasCheckin);
 }
 
+function visibleTagSuggestions() {
+  const existingSlugs = new Set((state.userTags || []).map((t) => t.slug));
+  return (state.tagSuggestions || []).filter((s) => s && s.slug && !existingSlugs.has(s.slug));
+}
+
 function renderDailyCheckinTags() {
   const wrap = $("daily-checkin-tags-wrap");
   const matchedBox = $("daily-checkin-matched-tags");
   const pickerBox = $("daily-checkin-tag-picker");
   const allBox = $("daily-checkin-all-tags");
+  const editBtn = $("daily-checkin-edit-tags-btn");
+  const sugWrap = $("daily-checkin-suggestions-wrap");
+  const sugRow = $("daily-checkin-suggestions-row");
   if (!wrap || !matchedBox || !pickerBox || !allBox) return;
 
   const selected = state.dailyCheckin.tags || [];
-  wrap.hidden = selected.length === 0 && !state.dailyCheckin.pickerOpen;
+  const suggestions = visibleTagSuggestions();
+  wrap.hidden = selected.length === 0 && !state.dailyCheckin.pickerOpen && suggestions.length === 0;
+  if (editBtn) {
+    editBtn.setAttribute("aria-expanded", String(Boolean(state.dailyCheckin.pickerOpen)));
+  }
 
   matchedBox.replaceChildren();
   if (!selected.length) {
@@ -233,6 +245,71 @@ function renderDailyCheckinTags() {
       chip.addEventListener("click", () => toggleCheckinTag(t.slug));
       allBox.append(chip);
     }
+
+    if (sugWrap && sugRow) {
+      sugRow.replaceChildren();
+      if (!suggestions.length) {
+        sugWrap.hidden = true;
+      } else {
+        sugWrap.hidden = false;
+        for (const sug of suggestions) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "tb-chip checkin-suggestion-chip";
+          chip.dataset.suggestedSlug = sug.slug;
+          const labelText = sug.label || tagLabelFor(sug.slug);
+          chip.setAttribute("aria-label", `Add tag ${labelText}`);
+          chip.title = sug.count
+            ? `Seen ${sug.count}× in recent notes — tap to add`
+            : "Tap to add tag";
+          const lbl = document.createElement("span");
+          lbl.textContent = labelText;
+          chip.append(tbIcon("plus", "sm"), lbl);
+          chip.addEventListener("click", () => addSuggestedTagFromCheckin(sug, chip));
+          sugRow.append(chip);
+        }
+      }
+    }
+  }
+}
+
+async function addSuggestedTagFromCheckin(sug, btn = null) {
+  if (!sug || !sug.slug) return;
+  const label = String(sug.label || tagLabelFor(sug.slug)).trim();
+  if (!label) return;
+  const existing = (state.userTags || []).find((t) => t.slug === sug.slug);
+  if (existing) {
+    if (!state.dailyCheckin.tags.includes(existing.slug)) {
+      await toggleCheckinTag(existing.slug);
+    }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson("/api/tags", {
+      method: "POST",
+      body: JSON.stringify({
+        label,
+        slug: sug.slug,
+        category: sug.category || "context",
+      }),
+    });
+    const createdTag = res?.tag;
+    const createdSlug = createdTag?.slug || sug.slug;
+    if (createdTag && !(state.userTags || []).some((t) => t.slug === createdSlug)) {
+      state.userTags = [...(state.userTags || []), createdTag];
+    }
+    state.tagSuggestions = (state.tagSuggestions || []).filter((s) => s.slug !== sug.slug);
+    if (createdSlug && !state.dailyCheckin.tags.includes(createdSlug)) {
+      await toggleCheckinTag(createdSlug);
+    } else {
+      await actions.loadDashboard();
+      renderDailyCheckinTags();
+    }
+    showToast(`Added tag "${label}"`, { tone: "ok" });
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    showToast(err.message || "Could not add tag", { tone: "danger" });
   }
 }
 
@@ -359,13 +436,26 @@ export async function toggleExperimentCheckin(
 
   if (nextStatus === "clear") {
     try {
+      if (!navigator.onLine) throw new TypeError("offline");
       await apiJson(
         `/api/experiments/${encodeURIComponent(expId)}/checkin/${encodeURIComponent(targetDate)}`,
         { method: "DELETE" },
       );
       await actions.loadDashboard();
     } catch (err) {
-      showToast(err.message || "Could not clear check-in", { tone: "danger" });
+      if (err instanceof TypeError || !navigator.onLine || (err.status && err.status >= 500)) {
+        await enqueueOfflineAction(
+          "experiment_checkin",
+          { experiment_id: expId, local_date: targetDate, status: "clear" },
+          makeClientId("exp"),
+        );
+        await updateOfflineBadge();
+        actions.renderCurrentView();
+        actions.updateNavBadges();
+        showToast("Cleared check-in offline.", { tone: "warm" });
+      } else {
+        showToast(err.message || "Could not clear check-in", { tone: "danger" });
+      }
     }
     return;
   }
@@ -411,7 +501,7 @@ export async function toggleExperimentCheckin(
     });
     await actions.loadDashboard();
   } catch (err) {
-    if (err instanceof TypeError || !navigator.onLine) {
+    if (err instanceof TypeError || !navigator.onLine || (err.status && err.status >= 500)) {
       await enqueueOfflineAction(
         "experiment_checkin",
         { ...payload, experiment_id: expId },
@@ -461,21 +551,24 @@ export async function logExperimentSession(
         ? fmtMetricVal(num, metric)
         : String(num);
 
+  const sessionPayload = {
+    local_date: dateStr,
+    occurred_at: occurredAt,
+    time_label: timeStr,
+    exposure: exposure === "without" ? "without" : "with",
+    outcome_num: num,
+    variable_num:
+      variableNum !== null && variableNum !== "" && !Number.isNaN(Number(variableNum))
+        ? Number(variableNum)
+        : null,
+    note: String(note || "").trim(),
+  };
+
   try {
+    if (!navigator.onLine) throw new TypeError("offline");
     const res = await apiJson(`/api/experiments/${encodeURIComponent(expId)}/sessions`, {
       method: "POST",
-      body: JSON.stringify({
-        local_date: dateStr,
-        occurred_at: occurredAt,
-        time_label: timeStr,
-        exposure: exposure === "without" ? "without" : "with",
-        outcome_num: num,
-        variable_num:
-          variableNum !== null && variableNum !== "" && !Number.isNaN(Number(variableNum))
-            ? Number(variableNum)
-            : null,
-        note: String(note || "").trim(),
-      }),
+      body: JSON.stringify(sessionPayload),
     });
     const createdId = res?.session?.id || "";
     await actions.loadDashboard();
@@ -492,7 +585,19 @@ export async function logExperimentSession(
         : undefined,
     });
   } catch (err) {
-    showToast(err.message || "Could not log session", { tone: "danger" });
+    if (err instanceof TypeError || !navigator.onLine || (err.status && err.status >= 500)) {
+      await enqueueOfflineAction(
+        "experiment_session",
+        { ...sessionPayload, experiment_id: expId },
+        makeClientId("ses"),
+      );
+      await updateOfflineBadge();
+      actions.renderCurrentView();
+      actions.updateNavBadges();
+      showToast(`Saved ${expLbl} block offline`, { tone: "warm" });
+    } else {
+      showToast(err.message || "Could not log session", { tone: "danger" });
+    }
   }
 }
 

@@ -22,14 +22,27 @@ export async function updateOfflineBadge() {
   state.pendingOfflineActions = pending;
   state.pendingCount = pending.length;
   const pill = $("offline-pill");
-  if (state.pendingCount > 0) {
-    pill.textContent = `${state.pendingCount} Queued`;
-    pill.hidden = false;
-  } else if (state.offlineMode) {
-    pill.textContent = "Offline";
-    pill.hidden = false;
-  } else {
-    pill.hidden = true;
+  if (pill) {
+    if (state.pendingCount > 0) {
+      pill.textContent = `${state.pendingCount} Queued`;
+      pill.hidden = false;
+    } else if (state.offlineMode) {
+      pill.textContent = "Offline";
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+  }
+  const banner = $("offline-banner");
+  if (banner) {
+    banner.hidden = state.pendingCount === 0;
+    const detail = $("offline-banner-detail");
+    if (detail) {
+      detail.textContent =
+        state.pendingCount > 0
+          ? `${state.pendingCount} ${state.pendingCount === 1 ? "entry" : "entries"} waiting to sync.`
+          : "";
+    }
   }
 }
 
@@ -76,6 +89,18 @@ export function buildPendingCheckinMap() {
   for (const act of state.pendingOfflineActions || []) {
     if (act.kind === "experiment_checkin" && act.payload?.experiment_id && act.payload?.local_date) {
       map.set(`${act.payload.experiment_id}:${act.payload.local_date}`, act.payload.status);
+    }
+  }
+  return map;
+}
+
+export function buildPendingSessionCountMap() {
+  /** @type {Map<string, number>} */
+  const map = new Map();
+  for (const act of state.pendingOfflineActions || []) {
+    if (act.kind === "experiment_session" && act.payload?.experiment_id && act.payload?.local_date) {
+      const key = `${act.payload.experiment_id}:${act.payload.local_date}`;
+      map.set(key, (map.get(key) || 0) + 1);
     }
   }
   return map;

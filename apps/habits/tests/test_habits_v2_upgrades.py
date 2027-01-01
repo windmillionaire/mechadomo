@@ -538,3 +538,239 @@ def test_habits_v2_frontend_hygiene_icons_and_contracts() -> None:
     assert "onSelectDate" in charts_js and "renderScatterChart" in charts_js
     assert "isToday && exp?.track_time" in log_js
     assert "replace_day: true" in dialogs_js
+
+
+def test_offline_sync_preserves_checkin_fields_and_replays_sessions(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    app = create_focus_app(cfg, coach_runner=FakeCoachRunner("ok"))
+    client_a = TestClient(app)
+    login_as(client_a, cfg, "admin@example.com")
+
+    daily_exp = client_a.post(
+        "/api/experiments",
+        json={
+            "title": "Evening magnesium",
+            "rule_text": "Log exact dose and time",
+            "cadence": "daily",
+            "variable_config": {"label": "Magnesium", "source": "manual", "type": "number", "unit": "mg"},
+            "track_time": True,
+            "target_metric": "sleep_hours",
+            "start_date": "2026-12-20",
+        },
+    ).json()["experiment"]
+
+    sess_exp = client_a.post(
+        "/api/experiments",
+        json={
+            "title": "Brown noise blocks",
+            "rule_text": "Work blocks with vs without brown noise",
+            "cadence": "session",
+            "target_metric": "focus",
+            "start_date": "2026-12-20",
+        },
+    ).json()["experiment"]
+
+    # Seed a check-in to verify offline clear removes it
+    assert (
+        client_a.put(
+            f"/api/experiments/{daily_exp['id']}/checkin",
+            json={"local_date": "2026-12-21", "status": "done"},
+        ).status_code
+        == 200
+    )
+
+    # User B cannot write to or clear User A's experiments via /api/offline/sync
+    client_b, _ = make_user_client(app, cfg, email="son@example.com", name="Son")
+    b_sync = client_b.post(
+        "/api/offline/sync",
+        json={
+            "items": [
+                {
+                    "kind": "experiment_checkin",
+                    "client_id": "b_chk",
+                    "payload": {"experiment_id": daily_exp["id"], "local_date": "2026-12-21", "status": "clear"},
+                },
+                {
+                    "kind": "experiment_session",
+                    "client_id": "b_ses",
+                    "payload": {
+                        "experiment_id": sess_exp["id"],
+                        "local_date": "2026-12-22",
+                        "exposure": "with",
+                        "outcome_num": 3,
+                    },
+                },
+            ]
+        },
+    )
+    assert b_sync.status_code == 200
+
+    # User A replays queued experiment_checkin (preserving logged_time, variable_num, helpful, note),
+    # experiment_checkin clear, experiment_session logs, and a malformed session item
+    sync_res = client_a.post(
+        "/api/offline/sync",
+        json={
+            "items": [
+                {
+                    "kind": "experiment_checkin",
+                    "client_id": "exp_1",
+                    "payload": {
+                        "experiment_id": daily_exp["id"],
+                        "local_date": "2026-12-22",
+                        "status": "done",
+                        "helpful": "helped",
+                        "logged_time": "20:45",
+                        "variable_num": 350.5,
+                        "note": "Queued offline after dinner",
+                    },
+                },
+                {
+                    "kind": "experiment_checkin",
+                    "client_id": "exp_clear",
+                    "payload": {
+                        "experiment_id": daily_exp["id"],
+                        "local_date": "2026-12-21",
+                        "status": "clear",
+                    },
+                },
+                {
+                    "kind": "experiment_session",
+                    "client_id": "ses_1",
+                    "payload": {
+                        "experiment_id": sess_exp["id"],
+                        "local_date": "2026-12-22",
+                        "occurred_at": "2026-12-22T10:30:00+00:00",
+                        "time_label": "10:30",
+                        "exposure": "with",
+                        "outcome_num": 3,
+                        "variable_num": 25,
+                        "note": "Quiet offline sprint",
+                    },
+                },
+                {
+                    "kind": "experiment_session",
+                    "client_id": "ses_2",
+                    "payload": {
+                        "experiment_id": sess_exp["id"],
+                        "local_date": "2026-12-22",
+                        "time_label": "14:15",
+                        "exposure": "without",
+                        "outcome_num": 1,
+                        "note": "Open office chatter",
+                    },
+                },
+                {
+                    "kind": "experiment_session",
+                    "client_id": "ses_bad",
+                    "payload": {
+                        "experiment_id": sess_exp["id"],
+                        "local_date": "2026-12-22",
+                        "exposure": "with",
+                    },
+                },
+            ]
+        },
+    )
+    assert sync_res.status_code == 200, sync_res.text
+    body = sync_res.json()
+    assert body["synced"] == ["exp_1", "exp_clear", "ses_1", "ses_2"]
+    assert len(body["errors"]) == 1
+    assert body["errors"][0]["client_id"] == "ses_bad"
+
+    exp_data = client_a.get("/api/export?format=json").json()["data"]
+    assert len(exp_data["experiment_checkins"]) == 1
+    ci = exp_data["experiment_checkins"][0]
+    assert ci["local_date"] == "2026-12-22"
+    assert ci["status"] == "done"
+    assert ci["helpful"] == "helped"
+    assert ci["logged_time"] == "20:45"
+    assert ci["variable_num"] == 350.5
+    assert ci["note"] == "Queued offline after dinner"
+
+    sessions = exp_data["experiment_sessions"]
+    assert len(sessions) == 2
+    s_with = next(s for s in sessions if s["exposure"] == "with")
+    assert s_with["outcome_num"] == 3.0
+    assert s_with["variable_num"] == 25.0
+    assert s_with["time_label"] == "10:30"
+    assert s_with["note"] == "Quiet offline sprint"
+    s_without = next(s for s in sessions if s["exposure"] == "without")
+    assert s_without["outcome_num"] == 1.0
+    assert s_without["time_label"] == "14:15"
+    assert s_without["note"] == "Open office chatter"
+
+
+def test_habits_polish_tag_suggestions_offline_icons_and_dead_css_contracts() -> None:
+    import json
+    import re
+
+    repo_root = Path(__file__).resolve().parents[3]
+    manifest = json.loads(
+        (repo_root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    allowed_icons = set(manifest["icons"]["allowed"])
+    forbidden_icons = set(manifest["icons"]["forbidden"])
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    log_js = (static_dir / "js" / "views" / "log_capture.js").read_text(encoding="utf-8")
+    offline_js = (static_dir / "js" / "offline.js").read_text(encoding="utf-8")
+
+    # 1. Every <tb-icon>, tbIcon(), makeUiIcon(), and setBtnLabel icon in apps/habits/app/static/ is valid
+    icon_refs: list[tuple[str, str]] = []
+    for path in [*static_dir.rglob("*.html"), *static_dir.rglob("*.js")]:
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r'<tb-icon\b[^>]*\bname="([^"]+)"', text):
+            icon_refs.append((path.name, m.group(1)))
+        for m in re.finditer(r'\b(?:tbIcon|makeUiIcon)\(\s*["\']([a-z0-9-]+)["\']', text):
+            icon_refs.append((path.name, m.group(1)))
+        for m in re.finditer(r'\bicon\s*:\s*["\']([a-z0-9-]+)["\']', text):
+            icon_refs.append((path.name, m.group(1)))
+    assert icon_refs, "Expected icon usages in Habits static assets"
+    for fname, name in icon_refs:
+        assert name in allowed_icons, f"Invalid icon {name!r} in {fname}"
+        assert name not in forbidden_icons, f"Forbidden icon {name!r} in {fname}"
+
+    # 2. Daily Check-In tag_suggestions strip contract
+    assert 'id="daily-checkin-suggestions-wrap"' in html
+    assert 'id="daily-checkin-suggestions-row"' in html
+    assert 'aria-controls="daily-checkin-tag-picker"' in html
+    assert "visibleTagSuggestions" in log_js
+    assert "addSuggestedTagFromCheckin" in log_js
+    assert "tb-chip checkin-suggestion-chip" in log_js
+    assert "sugWrap.hidden = true" in log_js
+    assert ".checkin-suggestions-wrap" in css
+    assert ".checkin-suggestion-chip" in css
+
+    # 3. Offline session queueing contract
+    assert "buildPendingSessionCountMap" in offline_js
+    assert '"experiment_session"' in log_js
+    assert '"offline-banner"' in offline_js
+
+    # 4. Dead Focus Lab CSS selectors pruned while live classes remain
+    for dead_sel in (
+        ".med-quick-row",
+        ".meds-card",
+        ".wizard-steps",
+        ".doctor-sheet",
+        ".arc-card",
+        ".deal-card",
+        ".crash-fingerprint",
+        ".ba-grid",
+        ".sm-svg",
+        ".facet-editor-row",
+    ):
+        assert dead_sel not in css, f"Dead Focus Lab selector {dead_sel} still present in styles.css"
+    for live_sel in (
+        "@layer app",
+        ".fs-switch-label",
+        ".today-checkin-summary",
+        ".moment-head",
+        ".moment-top",
+        ".moment-note",
+        ".habits-pocket-sheet",
+    ):
+        assert live_sel in css, f"Expected live CSS selector {live_sel} in styles.css"

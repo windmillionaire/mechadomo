@@ -21,7 +21,7 @@ import {
   shiftDate,
   weekdayLetter,
 } from "../format.js";
-import { buildPendingCheckinMap } from "../offline.js";
+import { buildPendingCheckinMap, buildPendingSessionCountMap } from "../offline.js";
 import { actions, experimentById, metricByKey, state, tagLabelFor } from "../state.js";
 
 function nextDotCheckinStatus(curStatus) {
@@ -173,7 +173,9 @@ function buildSessionCaptureControl(exp) {
     options: { 1: "Low", 2: "Okay", 3: "High" },
   };
   const currentExp = state.sessionExposureDraft[exp.id] || "with";
-  const todayCount = (exp.today_sessions || []).length;
+  const todayIso = localDateIso();
+  const queuedTodayCount = buildPendingSessionCountMap().get(`${exp.id}:${todayIso}`) || 0;
+  const todayCount = (exp.today_sessions || []).length + queuedTodayCount;
 
   const wrap = document.createElement("div");
   wrap.className = "session-capture-box";
@@ -213,9 +215,10 @@ function buildSessionCaptureControl(exp) {
 
   const tally = document.createElement("span");
   tally.className = "muted tiny num";
+  const queuedSuffix = queuedTodayCount > 0 ? ` (${queuedTodayCount} queued)` : "";
   tally.textContent =
     todayCount > 0
-      ? `${todayCount} ${todayCount === 1 ? "block" : "blocks"} today`
+      ? `${todayCount} ${todayCount === 1 ? "block" : "blocks"} today${queuedSuffix}`
       : `Tap ${metric.label} to log block`;
   top.append(expSeg, tally);
   wrap.append(top);
@@ -1018,6 +1021,7 @@ export function renderExperimentsView() {
 
   const todayIso = localDateIso();
   const pendingCheckinByKey = buildPendingCheckinMap();
+  const pendingSessionsByKey = buildPendingSessionCountMap();
   const renderedMetricKeys = new Set();
 
   for (const exp of filtered) {
@@ -1030,8 +1034,9 @@ export function renderExperimentsView() {
             ? ""
             : queuedToday
           : exp.today_status;
+      const queuedSessionCount = pendingSessionsByKey.get(`${exp.id}:${todayIso}`) || 0;
       const needsCheckin = isSession
-        ? (exp.today_sessions || []).length === 0
+        ? (exp.today_sessions || []).length + queuedSessionCount === 0
         : !effectiveStatus;
       const needsAction = needsCheckin || Boolean(exp.ready_for_verdict);
 

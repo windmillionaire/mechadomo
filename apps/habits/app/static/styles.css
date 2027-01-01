@@ -14,15 +14,6 @@
   }
 
   /* ── Shared Chassis Domain Extensions ───────────────────────────────────── */
-  .tb-segmented-full {
-    display: flex;
-    inline-size: 100%;
-  }
-
-  .tb-segmented-full > button {
-    flex: 1 1 0;
-  }
-
   .tb-count-warm {
     background: var(--warm);
     border-color: var(--warm);
@@ -120,17 +111,6 @@
   }
 
   /* ── Panel Container & Layout Utilities ─────────────────────────────────── */
-  .tabs-bar {
-    inline-size: 100%;
-    max-inline-size: calc(860px + 2.5rem);
-    margin-inline: auto;
-    padding-inline: 1.25rem;
-  }
-
-  .tabs-bar [role="tab"]:first-child {
-    padding-inline-start: 0;
-  }
-
   .panel-body {
     flex: 1 1 auto;
     min-inline-size: 0;
@@ -143,10 +123,6 @@
     display: flex;
     flex-direction: column;
     gap: 1rem;
-  }
-
-  .log-panel-inner {
-    padding-bottom: 1.75rem;
   }
 
   .card-title-lg {
@@ -175,15 +151,6 @@
     min-inline-size: 0;
   }
 
-  .card-head-flush {
-    margin-bottom: 0;
-  }
-
-  .compact-card-head {
-    align-items: center;
-    margin-bottom: 0;
-  }
-
   .stack-sm {
     display: flex;
     flex-direction: column;
@@ -203,10 +170,6 @@
     gap: 1rem;
   }
 
-  #tod-activity-grid:has(#activity-card[hidden]) {
-    grid-template-columns: 1fr;
-  }
-
   .compact-two-col {
     gap: 0.75rem;
   }
@@ -224,13 +187,6 @@
     font-weight: 400;
   }
 
-  .summary-btns {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-  }
-
   .select-sm {
     width: auto;
     min-height: 36px;
@@ -243,49 +199,11 @@
     }
   }
 
-  .tz-input-row {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
-  }
-
-  .tz-input {
-    flex: 1 1 auto;
-    min-inline-size: 0;
-  }
-
-  .tz-hint-text {
-    display: block;
-    margin-top: 0.2rem;
-  }
-
   /* ── Domain Semantic Badge Aliases ──────────────────────────────────────── */
   .badge-warn {
     background: var(--warm-tint);
     border-color: var(--warm-border);
     color: var(--warm);
-  }
-
-  .badge-med-skip {
-    background: var(--surface-2);
-    border-color: var(--border);
-    color: var(--muted);
-  }
-
-  .badge-pulse-tag {
-    background: var(--surface);
-    border-color: var(--border);
-    color: var(--muted);
-  }
-
-  .med-logged-pill {
-    white-space: nowrap;
-  }
-
-  .moment-activity-badge {
-    max-inline-size: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .inline-link-btn {
@@ -307,12 +225,6 @@
   .inline-link-btn:hover {
     color: var(--accent);
     background: var(--surface-2);
-  }
-
-  .btn-warn-active {
-    background: var(--warm-tint);
-    border-color: var(--warm);
-    color: var(--warm);
   }
 
   .btn-warm {
@@ -346,20 +258,6 @@
   }
 
   /* ── Tap-First Capture Form & Segmented Controls ────────────────────────── */
-  .capture-head-title {
-    display: flex;
-    align-items: baseline;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-  }
-
-  .checkin-form {
-    display: flex;
-    flex-direction: column;
-    gap: 0.72rem;
-  }
-
   .tap-group {
     border: 0;
     margin: 0;
@@ -370,8 +268,7 @@
   }
 
   .tap-label,
-  .tap-group legend,
-  .facet-row-label {
+  .tap-group legend {
     font-size: 0.86rem;
     font-weight: 600;
     padding: 0;
@@ -380,55 +277,14 @@
     display: block;
   }
 
-  .tap-group legend,
-  .facet-row-label {
+  .tap-group legend {
     margin-bottom: 0.38rem;
-  }
-
-  .facet-row {
-    display: flex;
-    flex-direction: column;
-  }
-
-  @container main-pane (inline-size >= 540px) {
-    .facet-row {
-      display: grid;
-      grid-template-columns: minmax(5.75rem, 7.25rem) minmax(0, 1fr);
-      align-items: center;
-      gap: 0.75rem;
-    }
-
-    .facet-row .facet-row-label {
-      margin-bottom: 0;
-      inline-size: auto;
-    }
-  }
-
-  .legend-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  .legend-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-  }
-
-  .compact-group {
-    margin-bottom: 0.25rem;
   }
 
   .seg-row {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.45rem;
-  }
-
-  .seg-row-2 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .seg-row-4 {
@@ -469,136 +325,7 @@
     box-shadow: inset 0 0 0 1px var(--accent);
   }
 
-  .capture-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.55rem 0.75rem;
-    flex-wrap: wrap;
-    padding-top: 0.65rem;
-    margin-top: 0.1rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .capture-footer-links {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-  }
-
-  .capture-footer-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    margin-inline-start: auto;
-  }
-
-  /* ── Standalone 1-Tap Medications Card ──────────────────────────────────── */
-  .meds-card {
-    padding-block: 0.85rem;
-  }
-
-  .meds-card-title-wrap {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .med-quick-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-  }
-
-  .med-quick-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.5rem 0.72rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    min-inline-size: 0;
-  }
-
-  .med-quick-row.is-taken {
-    padding-block: 0.42rem;
-    background: var(--surface);
-  }
-
-  .med-quick-info {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-  }
-
-  .med-quick-name {
-    font-size: 0.88rem;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .med-quick-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    flex-shrink: 0;
-    margin-inline-start: auto;
-  }
-
-  .med-quick-took-btn {
-    border-color: var(--accent-border);
-    background: var(--accent-tint);
-    color: var(--accent);
-  }
-
-  @media (hover: hover) {
-    .med-quick-took-btn:hover:where(:not(:disabled)) {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--accent-fg);
-    }
-
-    .med-quick-drop-btn:hover:where(:not(:disabled)) {
-      color: var(--warm);
-      background: var(--warm-tint);
-    }
-  }
-
-  .med-quick-fallback {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-  }
-
   /* ── Daily Check-In Modal ───────────────────────────────────────────────── */
-  .daily-checkin-textarea {
-    min-block-size: 4lh;
-    max-block-size: 10lh;
-  }
-
-  .daily-checkin-status {
-    margin: 0;
-  }
-
-  .daily-checkin-status.is-ok {
-    color: var(--ok);
-    font-weight: 600;
-  }
-
-  .daily-checkin-status.is-warm {
-    color: var(--warm);
-    font-weight: 600;
-  }
-
-  .daily-checkin-habits-wrap,
   .daily-checkin-habits {
     display: flex;
     flex-direction: column;
@@ -606,13 +333,6 @@
     padding-top: 0.15rem;
   }
 
-  .checkin-habit-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-
-  .daily-checkin-tags-wrap,
   .daily-checkin-tags {
     display: flex;
     flex-direction: column;
@@ -634,6 +354,35 @@
     border: 1px solid var(--border);
     font-size: 0.84rem;
     color: var(--text);
+  }
+
+  .checkin-suggestions-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .checkin-suggestions-label {
+    font-weight: 600;
+  }
+
+  .checkin-suggestions-row {
+    gap: 0.32rem;
+  }
+
+  .checkin-suggestion-chip {
+    border-style: dashed;
+    font-size: 0.78rem;
+    min-block-size: 28px;
+    padding: 0.18rem 0.55rem;
+  }
+
+  @media (pointer: coarse) {
+    .checkin-suggestion-chip {
+      min-block-size: 44px;
+    }
   }
 
   #daily-checkin-dialog .tb-dialog-body {
@@ -664,97 +413,13 @@
     border: 1px solid var(--border);
   }
 
-  .checkin-chip-label {
-    display: inline-flex;
-    align-items: center;
-    padding-block: 0.2rem;
-  }
-
-  .daily-checkin-picker {
-    padding: 0.6rem 0.7rem;
-  }
-
   .daily-checkin-foot {
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 0.5rem;
   }
 
-  .med-rows-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .med-log-row {
-    padding: 0.56rem 0.68rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.42rem;
-    min-inline-size: 0;
-  }
-
-  .med-log-row-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-  }
-
-  .med-log-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-  }
-
-  .med-log-name {
-    font-size: 0.88rem;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .med-seg-row {
-    gap: 0.35rem;
-  }
-
-  .med-seg-btn {
-    min-block-size: 38px;
-    padding: 0.34rem 0.35rem;
-    font-size: 0.82rem;
-    background: var(--surface);
-    white-space: nowrap;
-  }
-
-  @media (pointer: coarse) {
-    .med-seg-btn {
-      min-block-size: 44px;
-      padding: 0.45rem;
-    }
-  }
-
-  .med-seg-btn[data-value="no_med"][aria-pressed="true"] {
-    background: var(--surface-2);
-    border-color: var(--muted);
-    color: var(--text);
-    box-shadow: inset 0 0 0 1px var(--muted);
-  }
-
-  .med-seg-btn[data-value="wearing_off"][aria-pressed="true"],
-  .med-seg-btn[data-value="crash"][aria-pressed="true"] {
-    background: var(--warm-tint);
-    border-color: var(--warm);
-    color: var(--warm);
-    box-shadow: inset 0 0 0 1px var(--warm);
-  }
-
-  /* ── Domain Chips & Tag Management ──────────────────────────────────────── */
+  /* ── Domain Chips & Form Utilities ──────────────────────────────────────── */
   .chip-row {
     display: flex;
     flex-wrap: wrap;
@@ -811,159 +476,11 @@
     font-size: 0.76rem;
   }
 
-  .chip-btn-add {
-    border-style: dashed;
-    color: var(--muted);
-    background: transparent;
-  }
-
-  .chip-btn-add:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: var(--accent-tint);
-  }
-
   @media (pointer: coarse) {
     .chip-btn,
     .chip-btn-xs {
       min-block-size: 44px;
     }
-  }
-
-  .removable-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.14rem 0.25rem 0.14rem 0.55rem;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    color: var(--text);
-    font-size: 0.78rem;
-    font-weight: 600;
-    line-height: 1.2;
-    white-space: nowrap;
-  }
-
-  .chip-x {
-    margin-inline-start: 0.05rem;
-  }
-
-  .chip-rename-btn {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font-family: inherit;
-    font-size: inherit;
-    font-weight: inherit;
-    padding: 0.25rem 0.1rem;
-    cursor: pointer;
-    min-block-size: var(--target-size);
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .chip-rename-btn:hover {
-    color: var(--accent);
-  }
-
-  .suggestion-pill,
-  .preset-pill {
-    display: inline-flex;
-    align-items: stretch;
-    max-inline-size: 100%;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--border);
-    background: var(--surface);
-  }
-
-  .suggestion-pill:hover,
-  .preset-pill:hover {
-    border-color: var(--accent);
-  }
-
-  .suggestion-add-btn,
-  .preset-run-btn {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    font-family: inherit;
-    font-size: 0.82rem;
-    font-weight: 600;
-    min-inline-size: 0;
-    min-block-size: 32px;
-    padding: 0.28rem 0.55rem 0.28rem 0.68rem;
-    border-radius: var(--radius-xs) 0 0 var(--radius-xs);
-    cursor: pointer;
-    text-align: start;
-    overflow-wrap: break-word;
-  }
-
-  .suggestion-add-btn:hover,
-  .preset-run-btn:hover {
-    color: var(--accent);
-  }
-
-  .suggestion-dismiss-btn,
-  .preset-del-btn {
-    border-inline-start: 1px solid var(--border);
-    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
-    align-self: stretch;
-    height: auto;
-    min-block-size: 32px;
-    min-inline-size: 28px;
-    inline-size: 28px;
-    flex-shrink: 0;
-  }
-
-  .quick-presets-bar {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.85rem;
-    padding: 0.45rem 0.6rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-  }
-
-  .presets-label {
-    font-weight: 600;
-    flex-shrink: 0;
-  }
-
-  .verdict-baseline-meta {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-  }
-
-  .verdict-metrics-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    padding-top: 0.25rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .verdict-metric-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .verdict-metric-label {
-    font-weight: 600;
-    min-inline-size: 4.5rem;
-  }
-
-  .verdict-metric-vals {
-    color: var(--muted);
   }
 
   .verdict-dialog-foot {
@@ -979,24 +496,6 @@
     margin-inline-start: auto;
   }
 
-  .exp-baseline-badge {
-    font-weight: 600;
-  }
-
-  /* ── Log Form Extras & Sticky Submit Bar ────────────────────────────────── */
-  .log-extras-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-top: -0.25rem;
-  }
-
-  .log-time-toggle {
-    opacity: 0.8;
-  }
-
   .auto-grow-textarea {
     field-sizing: content;
     inline-size: 100%;
@@ -1007,25 +506,6 @@
     resize: vertical;
   }
 
-  .log-submit-btn {
-    min-inline-size: 108px;
-    min-block-size: 42px;
-    white-space: nowrap;
-  }
-
-  @media (pointer: coarse) {
-    .log-submit-btn {
-      min-block-size: 44px;
-    }
-  }
-
-  .save-badge {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--accent);
-    min-block-size: 1.2em;
-  }
-
   .sub-panel {
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -1034,10 +514,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
-  }
-
-  .pulse-time-fields {
-    padding: 0.65rem 0.75rem;
   }
 
   .field-row {
@@ -1063,53 +539,7 @@
     flex: 1 1 180px;
   }
 
-  .compact-select {
-    inline-size: auto;
-    flex: 0 0 auto;
-  }
-
-  .capture-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 0.5rem;
-    padding-top: 0.15rem;
-  }
-
-  /* ── Active Experiment Strip & Cards ────────────────────────────────────── */
-  .exp-compact-strip {
-    background: var(--surface);
-    border: 1.5px solid var(--accent);
-    border-radius: var(--radius);
-    padding: 0.62rem 0.85rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.55rem 0.75rem;
-    flex-wrap: wrap;
-  }
-
-  .exp-compact-info {
-    display: flex;
-    align-items: baseline;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-    flex: 1 1 180px;
-  }
-
-  .exp-compact-title {
-    font-weight: 700;
-    font-size: 0.92rem;
-  }
-
-  .exp-compact-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    flex-shrink: 0;
-  }
-
+  /* ── Active Experiment & Habit Cards ────────────────────────────────────── */
   .exp-active-card {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -1147,12 +577,15 @@
     min-inline-size: 0;
   }
 
-  .exp-bell-icon-btn {
+  .fs-switch-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.8rem;
+    font-weight: 600;
     color: var(--muted);
-  }
-
-  .exp-bell-icon-btn:hover {
-    color: var(--accent);
+    cursor: pointer;
+    min-block-size: var(--target-size);
   }
 
   /* ── Reusable Reminder Dialog ───────────────────────────────────────────── */
@@ -1292,18 +725,6 @@
     flex-wrap: wrap;
   }
 
-  .exp-empty-banner {
-    background: var(--surface);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius);
-    padding: 0.8rem 1rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-
   .rotate-ready-foot {
     display: flex;
     align-items: center;
@@ -1364,31 +785,6 @@
     color: var(--muted);
   }
 
-  .day-dot {
-    inline-size: 12px;
-    block-size: 12px;
-    border-radius: var(--radius-pill);
-    border: 1.5px solid var(--border);
-    background: transparent;
-    display: block;
-  }
-
-  .day-dot.done {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .day-dot.partial {
-    background: linear-gradient(135deg, var(--accent) 50%, var(--warm-tint) 50%);
-    border-color: var(--accent);
-  }
-
-  .day-dot.skipped {
-    background: var(--surface-2);
-    border-style: dashed;
-    border-color: var(--muted);
-  }
-
   .exp-progress-wrap {
     display: flex;
     flex-direction: column;
@@ -1413,96 +809,7 @@
     background: var(--accent);
   }
 
-  .exp-impact-preview {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem 0.85rem;
-    flex-wrap: wrap;
-    padding: 0.4rem 0.62rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 0.81rem;
-    color: var(--text);
-  }
-
-  .exp-impact-item {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 0.32rem;
-    white-space: nowrap;
-  }
-
-  /* ── Collapsible Today's Entries & Timeline Search/Filter ───────────────── */
-  .timeline-disclosure {
-    padding: 0;
-    overflow: hidden;
-  }
-
-  .timeline-disclosure-summary {
-    list-style: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0.75rem 1.05rem;
-    cursor: pointer;
-    font-weight: 600;
-    font-size: 0.92rem;
-    color: var(--muted);
-    user-select: none;
-  }
-
-  .timeline-disclosure-summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .timeline-disclosure > .timeline-disclosure-summary::before {
-    display: none;
-  }
-
-  .timeline-disclosure-summary:hover {
-    color: var(--text);
-  }
-
-  .timeline-disclosure[open] > .timeline-disclosure-summary {
-    border-bottom: 1px solid var(--border);
-    color: var(--text);
-  }
-
-  .timeline-disclosure-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-  }
-
-  .timeline-disclosure-chevron {
-    transition: transform 160ms ease;
-  }
-
-  .timeline-disclosure[open] .timeline-disclosure-chevron {
-    transform: rotate(180deg);
-  }
-
-  .timeline-disclosure-body {
-    padding: 0.85rem 1rem 1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-  }
-
-  .timeline-context-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    padding: 0.42rem 0.65rem;
-    border-radius: var(--radius-sm);
-    background: var(--accent-tint);
-    border: 1px solid var(--accent-border);
-  }
-
+  /* ── Today's Check-In Summary & Signal Rows ─────────────────────────────── */
   .today-checkin-summary {
     display: flex;
     flex-direction: column;
@@ -1513,327 +820,11 @@
     border: 1px solid var(--accent-border);
   }
 
-  .moments-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .moment-item {
-    display: flex;
-    flex-direction: column;
-    gap: 0.32rem;
-    padding: 0.65rem 0.78rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-  }
-
   .moment-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    min-inline-size: 0;
-  }
-
-  .moment-item.is-offline-queued {
-    border-style: dashed;
-    border-color: var(--warm-border);
-  }
-
-  .moment-item.is-highlighted {
-    border-color: var(--accent);
-    background: var(--accent-tint);
-  }
-
-  /* ── FOCUS-1: Today's Day-Arc & Personal Dose Ribbon ────────────────────── */
-  .arc-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .arc-title-group {
-    display: flex;
-    align-items: baseline;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-  }
-
-  .arc-stage {
-    position: relative;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    padding: 0.45rem 0.4rem 0.25rem;
-    overflow-x: auto;
-  }
-
-  .arc-svg {
-    display: block;
-    inline-size: 100%;
-    min-inline-size: 460px;
-    height: auto;
-  }
-
-  .arc-grid-line {
-    stroke: var(--border);
-    stroke-width: 1;
-    stroke-dasharray: 2 3;
-  }
-
-  .arc-baseline {
-    stroke: var(--border);
-    stroke-width: 1;
-  }
-
-  .arc-axis-text {
-    fill: var(--muted);
-    font-size: 10.5px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .arc-y-text {
-    fill: var(--muted);
-    font-size: 9.5px;
-  }
-
-  .arc-peak-band {
-    fill: color-mix(in oklab, var(--accent) 12%, transparent);
-    pointer-events: none;
-  }
-
-  .arc-drop-band {
-    fill: color-mix(in oklab, var(--warm) 14%, transparent);
-    stroke: color-mix(in oklab, var(--warm) 42%, transparent);
-    stroke-width: 1;
-    stroke-dasharray: 3 2;
-    pointer-events: none;
-  }
-
-  .arc-band-lbl {
-    font-size: 9.5px;
-    font-weight: 600;
-    fill: var(--muted);
-    paint-order: stroke;
-    stroke: var(--surface-2);
-    stroke-width: 3px;
-    stroke-linejoin: round;
-    pointer-events: none;
-  }
-
-  .arc-band-lbl-accent {
-    fill: var(--accent);
-  }
-
-  .arc-band-lbl-warm {
-    fill: var(--warm);
-  }
-
-  .arc-dose-line {
-    stroke: var(--accent);
-    stroke-width: 1.25;
-    stroke-opacity: 0.42;
-    pointer-events: none;
-  }
-
-  .arc-dose-dot {
-    fill: var(--accent);
-    stroke: var(--surface);
-    stroke-width: 1.5;
-    pointer-events: none;
-  }
-
-  .arc-path-focus {
-    fill: none;
-    stroke: var(--focus-line);
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    pointer-events: none;
-  }
-
-  .arc-path-mood {
-    fill: none;
-    stroke: var(--mood-line);
-    stroke-width: 1.75;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-dasharray: 4 2.5;
-    pointer-events: none;
-  }
-
-  .arc-now-line {
-    stroke: var(--accent);
-    stroke-width: 1.5;
-    stroke-dasharray: 3 2;
-    pointer-events: none;
-  }
-
-  .arc-now-pill-bg {
-    fill: var(--accent);
-    pointer-events: none;
-  }
-
-  .arc-now-pill-text {
-    fill: var(--accent-fg);
-    font-size: 9px;
-    font-weight: 700;
-    pointer-events: none;
-  }
-
-  .arc-path-energy {
-    fill: none;
-    stroke: var(--ok);
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-dasharray: 1.5 3;
-    pointer-events: none;
-  }
-
-  .arc-dot-focus {
-    fill: var(--focus-line);
-    stroke: var(--surface);
-    stroke-width: 1.5;
-    pointer-events: none;
-  }
-
-  .arc-dot-mood {
-    fill: var(--mood-line);
-    stroke: var(--surface);
-    stroke-width: 1.5;
-    pointer-events: none;
-  }
-
-  .arc-dot-energy {
-    fill: var(--ok);
-    stroke: var(--surface);
-    stroke-width: 1.5;
-    pointer-events: none;
-  }
-
-  .arc-slot-hit {
-    fill: transparent;
-    cursor: pointer;
-  }
-
-  .arc-slot-hit:hover {
-    fill: color-mix(in oklab, var(--accent) 9%, transparent);
-  }
-
-  .arc-slot-hit.is-selected {
-    fill: color-mix(in oklab, var(--accent) 14%, transparent);
-    stroke: var(--accent);
-    stroke-width: 1;
-    stroke-dasharray: 2 2;
-  }
-
-  .arc-pip-hit {
-    fill: transparent;
-    cursor: pointer;
-  }
-
-  .arc-pip-ring {
-    fill: none;
-    stroke: var(--accent);
-    stroke-width: 1.75;
-    pointer-events: none;
-  }
-
-  .arc-sel-connector {
-    stroke: var(--accent);
-    stroke-width: 1.5;
-    stroke-opacity: 0.6;
-    stroke-dasharray: 2.5 2;
-    pointer-events: none;
-  }
-
-  .arc-inspector {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.48rem 0.7rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 0.82rem;
-  }
-
-  .arc-inspector.is-backfill {
-    background: var(--accent-tint);
-    border-color: var(--accent-border);
-  }
-
-  .arc-inspector-left {
-    display: flex;
-    align-items: center;
-    gap: 0.42rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-  }
-
-  .arc-inspector-action {
-    margin-inline-start: auto;
-    flex-shrink: 0;
-  }
-
-  .arc-legend {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem 0.75rem;
-    flex-wrap: wrap;
-    font-size: 0.75rem;
-    color: var(--muted);
-  }
-
-  .legend-toggle {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    padding: 0.15rem 0.3rem;
-    margin: -0.15rem -0.3rem;
-    border-radius: var(--radius-xs);
-    font-family: inherit;
-    font-size: inherit;
-    color: inherit;
-    cursor: pointer;
-    transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease;
-  }
-
-  .legend-toggle:hover {
-    background: var(--surface-2);
-    color: var(--text);
-  }
-
-  .legend-toggle.is-off {
-    opacity: 0.42;
-    text-decoration: line-through;
-  }
-
-  .arc-legend-attr {
-    margin-inline-start: auto;
-  }
-
-  .swatch-arc-peak {
-    background: color-mix(in oklab, var(--accent) 32%, var(--surface));
-    border: 1px solid var(--accent);
-    border-radius: 2px;
-  }
-
-  .swatch-arc-drop {
-    background: color-mix(in oklab, var(--warm) 30%, var(--surface));
-    border: 1px dashed var(--warm);
-    border-radius: 2px;
-  }
-
-  .moment-main {
-    display: flex;
-    flex-direction: column;
-    gap: 0.28rem;
     min-inline-size: 0;
   }
 
@@ -1845,249 +836,10 @@
     font-size: 0.84rem;
   }
 
-  .moment-time {
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .moment-date-btn {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    font-family: inherit;
-    font-size: inherit;
-    font-weight: 700;
-    color: var(--accent);
-    cursor: pointer;
-  }
-
-  .moment-date-btn:hover {
-    text-decoration: underline;
-  }
-
-  .moment-facets {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 0.18rem 0.78rem;
-    font-size: 0.84rem;
-  }
-
-  .moment-facet-pair {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 0.22rem;
-    white-space: nowrap;
-  }
-
-  .facet-val {
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .facet-val.facet-low {
-    color: var(--warm);
-  }
-
-  .moment-meta {
-    font-size: 0.78rem;
-    color: var(--muted);
-    line-height: 1.4;
-  }
-
   .moment-note {
     margin: 0.08rem 0 0;
     font-size: 0.88rem;
     color: var(--text);
-  }
-
-  .moment-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.2rem;
-    flex-shrink: 0;
-  }
-
-  /* ── Lab Dealer & Catalog ───────────────────────────────────────────────── */
-  .filter-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.8rem;
-  }
-
-  .filter-block {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-  }
-
-  .filter-label {
-    font-size: 0.82rem;
-    font-weight: 600;
-    color: var(--muted);
-  }
-
-  .deal-grid {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 0.8rem;
-  }
-
-  .deal-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 1rem 1.05rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .deal-card h3 {
-    margin: 0;
-    font-size: 1.02rem;
-  }
-
-  .deal-why {
-    margin: 0;
-    font-size: 0.86rem;
-    color: var(--muted);
-  }
-
-  .deal-match-row {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-  }
-
-  .deal-card-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    margin-top: 0.25rem;
-  }
-
-  .deal-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-    flex-wrap: wrap;
-  }
-
-  .catalog-disclosure {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 0.45rem 0.7rem;
-  }
-
-  .catalog-disclosure > summary {
-    cursor: pointer;
-    font-weight: 600;
-    font-size: 0.92rem;
-    color: var(--muted);
-    padding: 0.35rem 0.3rem;
-  }
-
-  .full-catalog-list {
-    margin-top: 0.85rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .catalog-row,
-  .med-list-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.65rem 0.75rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-  }
-
-  .med-list-row.inactive {
-    opacity: 0.6;
-  }
-
-  .med-list-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem;
-    flex-shrink: 0;
-  }
-
-  /* ── Settings: Button Bars Editor ───────────────────────────────────────── */
-  .facet-editor-row {
-    padding: 0.75rem 0.85rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .facet-editor-top {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-  }
-
-  .facet-toggle-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 0.84rem;
-    font-weight: 600;
-    color: var(--muted);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .facet-editor-top input[type="text"] {
-    flex: 1 1 150px;
-    min-block-size: 40px;
-    padding: 0.4rem 0.65rem;
-  }
-
-  .facet-options-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.45rem;
-  }
-
-  .facet-options-grid input[type="text"] {
-    min-block-size: 40px;
-    padding: 0.4rem 0.6rem;
-    text-align: center;
-  }
-
-  .facet-slot-meta {
-    font-size: 0.76rem;
-    color: var(--muted);
-  }
-
-  .subview-back-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  /* ── Habits & Patterns ──────────────────────────────────────────────────── */
-  .patterns-header-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.65rem;
-    flex-wrap: wrap;
   }
 
   .patterns-header-actions {
@@ -2097,82 +849,10 @@
     flex-wrap: wrap;
   }
 
-  .patterns-header-title {
-    font-size: 1.05rem;
-    font-weight: 700;
-    letter-spacing: -0.015em;
-    color: var(--text);
-  }
-
   .patterns-timeframe-wrap {
     display: flex;
     align-items: center;
     gap: 0.45rem;
-  }
-
-  .med-filter-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.48rem 0.75rem;
-    border-radius: var(--radius-sm);
-    background: var(--accent-tint);
-    border: 1px solid var(--accent-border);
-  }
-
-  .med-stat-head-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-shrink: 0;
-  }
-
-  .med-multi-prompt {
-    margin-top: 0.75rem;
-    padding: 0.58rem 0.72rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-  }
-
-  .mood-watch-card {
-    background: var(--warm-tint);
-    border: 1.5px solid var(--warm-border);
-    border-radius: var(--radius);
-    padding: 0.9rem 1.05rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.85rem;
-    flex-wrap: wrap;
-  }
-
-  .mood-watch-body p {
-    margin: 0.25rem 0 0;
-    font-size: 0.9rem;
-  }
-
-  .playbook-item {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.85rem 0.95rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-  }
-
-  .playbook-item-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
   }
 
   .playbook-actions {
@@ -2180,67 +860,6 @@
     gap: 0.4rem;
     flex-wrap: wrap;
     margin-top: 0.2rem;
-  }
-
-  .med-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
-  }
-
-  .stat-box {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.8rem 0.9rem;
-  }
-
-  .stat-box h3 {
-    margin: 0 0 0.5rem;
-    font-size: 0.92rem;
-  }
-
-  .med-stat-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.3rem;
-  }
-
-  .med-stat-head h3 {
-    margin: 0;
-  }
-
-  .med-stat-sub {
-    font-size: 0.77rem;
-    color: var(--muted);
-    margin: 0 0 0.45rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .med-subhead {
-    font-size: 0.82rem;
-    font-weight: 700;
-    color: var(--muted);
-    margin: 0.85rem 0 0.4rem;
-    letter-spacing: 0.01em;
-  }
-
-  .metric-compare {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 0.35rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .metric-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.88rem;
-    padding: 0.18rem 0;
-    font-variant-numeric: tabular-nums;
   }
 
   .signal-row {
@@ -2254,174 +873,6 @@
     font-size: 0.86rem;
   }
 
-  .signal-row-btn {
-    appearance: none;
-    border: 1px solid transparent;
-    inline-size: 100%;
-    text-align: left;
-    font-family: inherit;
-    color: var(--text);
-    cursor: pointer;
-    transition: border-color 120ms ease, background-color 120ms ease;
-  }
-
-  .signal-row-btn:hover {
-    border-color: var(--accent);
-    background: var(--accent-tint);
-  }
-
-  .signal-row-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    flex-shrink: 0;
-  }
-
-  .signal-metrics {
-    white-space: nowrap;
-  }
-
-  .signal-row-arrow {
-    display: inline-flex;
-    align-items: center;
-    color: var(--muted);
-  }
-
-  /* ── Crash Fingerprint & Adherence Strips ───────────────────────────────── */
-  .crash-fingerprint {
-    margin-bottom: 0.75rem;
-    padding: 0.7rem 0.85rem;
-    border-radius: var(--radius-sm);
-    background: var(--warm-tint);
-    border: 1px solid var(--warm-border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .crash-fp-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem 0.65rem;
-    flex-wrap: wrap;
-  }
-
-  .crash-fp-link {
-    flex-shrink: 0;
-  }
-
-  .crash-fp-summary {
-    margin: 0;
-    font-size: 0.86rem;
-    color: var(--text);
-  }
-
-  .crash-fp-tags-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-  }
-
-  .med-insights-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-  }
-
-  .med-insight-row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.35rem 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.48rem 0.65rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 0.82rem;
-  }
-
-  .med-insight-label {
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .adherence-section {
-    margin-top: 0.75rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .adherence-row {
-    display: flex;
-    flex-direction: column;
-    gap: 0.28rem;
-    padding: 0.52rem 0.65rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-  }
-
-  .adherence-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    font-size: 0.82rem;
-  }
-
-  .adherence-strip {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    inline-size: 100%;
-  }
-
-  .adherence-cell {
-    flex: 1 1 0;
-    min-inline-size: 3px;
-    block-size: 13px;
-    display: flex;
-    align-items: center;
-  }
-
-  .adherence-cell::before {
-    content: "";
-    display: block;
-    inline-size: 100%;
-    block-size: 11px;
-    border-radius: 2px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-  }
-
-  .adherence-cell.is-taken::before {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .adherence-cell.is-skipped::before {
-    background: var(--warm-tint);
-    border-color: var(--warm-border);
-  }
-
-  .chart-head-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-    min-inline-size: 0;
-    max-inline-size: 100%;
-  }
-
-  #chart-exp-overlay-select {
-    inline-size: 225px;
-    max-inline-size: 100%;
-    text-overflow: ellipsis;
-  }
-
   .delta-pos {
     color: var(--ok);
     font-weight: 700;
@@ -2430,12 +881,6 @@
   .delta-neg {
     color: var(--warm);
     font-weight: 700;
-  }
-
-  .expand-list-btn {
-    align-self: flex-start;
-    margin-top: 0.2rem;
-    margin-inline-start: -0.45rem;
   }
 
   /* ── Interactive SVG Charts ─────────────────────────────────────────────── */
@@ -2484,20 +929,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .chart-axis-sub {
-    fill: var(--muted);
-    font-size: 10.5px;
-    opacity: 0.85;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .chart-drop-count {
-    fill: var(--danger);
-    font-size: 11px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-
   .chart-line {
     fill: none;
     stroke-width: 2.5;
@@ -2511,13 +942,6 @@
   .dot-focus { fill: var(--focus-line); }
   .dot-mood { fill: var(--mood-line); }
   .dot-energy { fill: var(--ok); }
-  .chart-med-dot { fill: var(--accent); }
-  .chart-crash-marker { fill: var(--danger); }
-  .chart-wearoff-marker { fill: var(--warm); }
-  .chart-exp-band { fill: color-mix(in oklab, var(--ok) 12%, transparent); pointer-events: none; }
-  .chart-exp-band-partial { fill: color-mix(in oklab, var(--warm) 10%, transparent); pointer-events: none; }
-  .chart-exp-tick { fill: var(--ok); }
-  .chart-exp-tick-partial { fill: var(--warm); opacity: 0.85; }
 
   .chart-tooltip-exp {
     color: var(--ok);
@@ -2589,612 +1013,12 @@
   .swatch-focus { background: var(--focus-line); }
   .swatch-mood { background: var(--mood-line); }
   .swatch-energy { background: var(--ok); }
-  .swatch-med { background: var(--accent); }
-  .swatch-wearoff { background: var(--warm); transform: rotate(45deg); border-radius: 2px; }
-  .swatch-crash { background: var(--danger); transform: rotate(45deg); border-radius: 2px; }
   .swatch-exp { background: var(--ok); border-radius: 3px; block-size: 6px; }
-  .swatch-pin { inline-size: 2px; block-size: 11px; border-radius: 1px; background: var(--accent); }
-
-  /* ── FOCUS-2: Titration Milestones, Before/After & Health Dose Diffs ────── */
-  .titration-chips {
-    margin-bottom: 0.6rem;
-  }
-
-  .milestone-line {
-    stroke: var(--accent);
-    stroke-width: 1.5;
-    stroke-dasharray: 4 3;
-    pointer-events: none;
-  }
-
-  .milestone-line.is-secondary {
-    stroke: var(--muted);
-    opacity: 0.6;
-  }
-
-  .milestone-band-before {
-    fill: color-mix(in oklab, var(--muted) 7%, transparent);
-    pointer-events: none;
-  }
-
-  .milestone-band-after {
-    fill: color-mix(in oklab, var(--accent) 9%, transparent);
-    pointer-events: none;
-  }
-
-  .milestone-pill-btn {
-    cursor: pointer;
-  }
-
-  .milestone-pill-bg {
-    fill: var(--surface-2);
-    stroke: var(--border);
-    stroke-width: 1;
-  }
-
-  .milestone-pill-bg.is-selected {
-    fill: var(--accent);
-    stroke: var(--accent);
-  }
-
-  .milestone-pill-text {
-    fill: var(--muted);
-    font-size: 9.5px;
-    font-weight: 700;
-    pointer-events: none;
-  }
-
-  .milestone-pill-text.is-selected {
-    fill: var(--accent-fg);
-  }
-
-  .record-change-panel {
-    margin-top: 0.75rem;
-  }
-
-  .record-change-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .record-change-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-    gap: 0.55rem;
-  }
-
-  .record-change-foot {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    flex-wrap: wrap;
-  }
-
-  .record-change-foot input[type="text"] {
-    flex: 1 1 200px;
-  }
-
-  .titration-compare-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-shrink: 0;
-  }
-
-  .ba-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.55rem;
-  }
-
-  .ba-cell {
-    padding: 0.65rem 0.72rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.28rem;
-    min-inline-size: 0;
-  }
-
-  .ba-label {
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: var(--muted);
-  }
-
-  .ba-vals {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    font-size: 0.96rem;
-    font-weight: 700;
-    flex-wrap: wrap;
-  }
-
-  .ba-prev {
-    font-size: 0.82rem;
-    font-weight: 500;
-    color: var(--muted);
-  }
-
-  .era-section {
-    margin-top: 0.35rem;
-  }
-
-  .era-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-  }
-
-  .era-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.55rem 0.72rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 0.83rem;
-  }
-
-  .era-row.is-current {
-    border-color: var(--accent-border);
-    background: var(--accent-tint);
-  }
-
-  .era-row-main {
-    display: flex;
-    flex-direction: column;
-    gap: 0.18rem;
-    min-inline-size: 0;
-  }
-
-  .era-row-title {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-  }
-
-  .era-row-metrics {
-    font-weight: 600;
-  }
-
-  .med-change-fields {
-    margin-top: 0.25rem;
-    padding-top: 0.6rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .dose-diffs-box {
-    padding: 0.72rem 0.82rem;
-    border-radius: var(--radius-sm);
-    background: var(--accent-tint);
-    border: 1px solid var(--accent-border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .dose-diffs-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .dose-diff-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.5rem 0.65rem;
-    border-radius: var(--radius-xs);
-    background: var(--surface);
-    border: 1px solid var(--border);
-  }
-
-  /* ── FOCUS-3: One-Page Visual Clinical Flowsheet ────────────────────────── */
-  .flowsheet-panel-inner {
-    max-inline-size: calc(880px + 2.5rem);
-  }
-
-  .flowsheet-toolbar-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-
-  .flowsheet-actions-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .fs-switch-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--muted);
-    cursor: pointer;
-    min-block-size: var(--target-size);
-  }
-
-  .doctor-sheet {
-    padding: 1.05rem 1.15rem;
-  }
-
-  .fs-header {
-    align-items: flex-start;
-  }
-
-  .fs-header-main {
-    min-inline-size: 0;
-    flex: 1 1 320px;
-  }
-
-  .fs-title {
-    margin: 0;
-    font-size: 1.08rem;
-    font-weight: 700;
-    letter-spacing: -0.015em;
-  }
-
-  .fs-meta-line {
-    font-size: 0.78rem;
-    color: var(--muted);
-    margin-top: 0.18rem;
-  }
-
-  .fs-regimen-row {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-    margin-top: 0.45rem;
-  }
-
-  .fs-mood-watch {
-    padding: 0.5rem 0.7rem;
-    border-radius: var(--radius-sm);
-    background: var(--warm-tint);
-    border: 1px solid var(--warm-border);
-    font-size: 0.8rem;
-    color: var(--text);
-  }
-
-  .fs-zone {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-  }
-
-  .fs-section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .fs-section-label {
-    font-size: 0.72rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
-    margin: 0;
-  }
-
-  .sm-box {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.6rem 0.72rem 0.5rem;
-    background: var(--surface-2);
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-  }
-
-  .sm-svg-wrap {
-    overflow-x: auto;
-  }
-
-  .sm-svg {
-    display: block;
-    inline-size: 100%;
-    min-inline-size: 520px;
-    height: auto;
-  }
-
-  .sm-grid {
-    stroke: var(--border);
-    stroke-width: 1;
-    stroke-dasharray: 2 3;
-  }
-
-  .sm-lbl {
-    fill: var(--muted);
-    font-size: 10px;
-    font-weight: 600;
-  }
-
-  .sm-axis {
-    fill: var(--muted);
-    font-size: 9.5px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .sm-line-f {
-    fill: none;
-    stroke: var(--focus-line);
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .sm-line-m {
-    fill: none;
-    stroke: var(--mood-line);
-    stroke-width: 1.75;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-dasharray: 3.5 2;
-  }
-
-  .sm-line-e {
-    fill: none;
-    stroke: var(--ok);
-    stroke-width: 1.75;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-dasharray: 2 2.5;
-  }
-
-  .sm-milestone-line {
-    stroke: var(--accent);
-    stroke-width: 1.25;
-    stroke-dasharray: 3 2;
-  }
-
-  .sm-milestone-lbl {
-    fill: var(--accent);
-    font-size: 9.5px;
-    font-weight: 700;
-  }
-
-  .sm-bar-med {
-    fill: var(--accent);
-    stroke: var(--accent);
-    stroke-width: 1;
-  }
-
-  .sm-bar-med-alt {
-    fill: color-mix(in oklab, var(--accent) 55%, var(--surface));
-    stroke: var(--accent);
-    stroke-width: 1;
-  }
-
-  .sm-bar-skip {
-    fill: var(--warm-tint);
-    stroke: var(--warm);
-    stroke-width: 1;
-  }
-
-  .sm-bar-habit {
-    fill: var(--ok);
-    stroke: var(--ok);
-    stroke-width: 1;
-  }
-
-  .sm-bar-habit-partial {
-    fill: var(--warm-tint);
-    stroke: var(--ok);
-    stroke-width: 1;
-  }
-
-  .sm-bar-empty {
-    fill: var(--surface);
-    stroke: var(--border);
-    stroke-width: 1;
-  }
-
-  .sm-hover-col {
-    fill: transparent;
-    cursor: pointer;
-  }
-
-  .sm-hover-col:hover {
-    fill: color-mix(in oklab, var(--accent) 8%, transparent);
-  }
-
-  .sm-readout {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem 0.75rem;
-    flex-wrap: wrap;
-    font-size: 0.76rem;
-    color: var(--muted);
-    padding-top: 0.28rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .fs-sm-key {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.65rem;
-    flex-wrap: wrap;
-  }
-
-  .fs-two-col {
-    gap: 0.8rem;
-  }
-
-  .fs-sub-box {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.7rem 0.78rem;
-    background: var(--surface);
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-    min-inline-size: 0;
-  }
-
-  .mini-pdc-svg {
-    inline-size: 100%;
-    height: auto;
-    display: block;
-  }
-
-  .mini-pdc-drop-zone {
-    fill: var(--warm-tint);
-  }
-
-  .fs-caption {
-    margin: 0;
-    line-height: 1.4;
-  }
-
-  .fs-sub-box > .tb-table-wrapper {
-    border: 0;
-    border-radius: 0;
-  }
-
-  .fs-sub-box > .tb-table-wrapper table.fs-table {
-    font-size: 0.79rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .fs-sub-box > .tb-table-wrapper table.fs-table caption {
-    text-align: start;
-    margin-bottom: 0.35rem;
-  }
-
-  .fs-sub-box > .tb-table-wrapper table.fs-table :is(thead th, tbody th, tbody td) {
-    padding: 0.32rem 0.35rem;
-  }
-
-  .fs-sub-box > .tb-table-wrapper table.fs-table thead th {
-    text-transform: none;
-    letter-spacing: 0;
-    font-size: 0.72rem;
-    font-weight: 600;
-    background: transparent;
-  }
-
-  .fs-sub-box > .tb-table-wrapper table.fs-table thead {
-    background: transparent;
-  }
-
-  /* Keep the compact 4–5 column flowsheet table tabular above 330px container width;
-     let .tb-table-wrapper.stackable stack into cards below 330px (narrow 360px phones). */
-  @container (width >= 330px) {
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table {
-      display: table;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table thead {
-      display: table-header-group;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody {
-      display: table-row-group;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tr {
-      display: table-row;
-      margin: 0;
-      border: 0;
-      border-radius: 0;
-      background: transparent;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table :is(thead th, tbody th, tbody td) {
-      display: table-cell;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody th {
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
-      font-weight: 600;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table tbody tr:last-child :is(th, td) {
-      border-bottom: 0;
-    }
-
-    .fs-sub-box > .tb-table-wrapper.stackable table.fs-table td::before {
-      content: none;
-    }
-  }
-
-  .fs-compact-list {
-    margin: 0;
-    padding-inline-start: 1.1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.28rem;
-    font-size: 0.81rem;
-  }
-
-  .fs-notes-block {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding-top: 0.35rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .fs-sub-label {
-    font-weight: 700;
-  }
-
-  .fs-questions-textarea {
-    --tb-autogrow-min: 4.5lh;
-    --tb-autogrow-max: 12lh;
-    background: var(--surface-2);
-  }
-
-  .fs-questions-print {
-    font-size: 0.8rem;
-  }
 
   /* ── Container Query Reflow When Advisor Pane Is Dragged Wide ───────────── */
   @container main-pane (inline-size < 560px) {
-    .two-col,
-    .med-grid {
+    .two-col {
       grid-template-columns: 1fr;
-    }
-
-    .ba-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .chart-head-controls {
-      inline-size: 100%;
-    }
-
-    #chart-exp-overlay-select {
-      inline-size: auto;
-      flex: 1 1 180px;
-      max-inline-size: 100%;
     }
   }
 
@@ -3203,66 +1027,21 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .med-list-row {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 0.4rem;
-    }
-
-    .med-list-actions {
-      flex-wrap: wrap;
-    }
-
     .signal-row {
       flex-direction: column;
       align-items: stretch;
       gap: 0.22rem;
     }
 
-    .signal-row-right {
-      justify-content: space-between;
-    }
-
     .inline-add-form input[type="text"] {
       flex: 1 1 100%;
-    }
-
-    .inline-add-form .compact-select {
-      flex: 1 1 auto;
-    }
-
-    .moment-item {
-      gap: 0.45rem;
     }
   }
 
   @media (pointer: coarse) {
-    .removable-chip {
-      padding-block: 0;
-    }
-
-    .checkin-chip-label {
-      min-block-size: var(--target-size);
-    }
-
     .inline-link-btn {
       min-block-size: var(--target-size);
       padding-inline: 0.5rem;
-    }
-
-    .preset-pill {
-      min-block-size: var(--target-size);
-    }
-
-    .preset-run-btn {
-      min-block-size: var(--target-size);
-      padding: 0.45rem 0.65rem 0.45rem 0.78rem;
-    }
-
-    .preset-del-btn {
-      min-block-size: var(--target-size);
-      min-inline-size: var(--target-size);
-      inline-size: var(--target-size);
     }
   }
 
@@ -3309,59 +1088,17 @@
   }
 
   @media (max-width: 680px) {
-    .tabs-bar {
-      padding-inline: 0.7rem;
-    }
-
     .panel-inner {
       padding: 0.8rem 0.7rem 2rem;
       gap: 0.75rem;
     }
 
-    .log-panel-inner {
-      padding-bottom: 1.25rem;
-    }
-
-    .capture-footer {
-      gap: 0.5rem;
-    }
-
-    .capture-footer-actions {
-      flex: 1 1 auto;
-      justify-content: flex-end;
-    }
-
-    .log-submit-btn {
-      min-inline-size: 112px;
-    }
-
-    .med-quick-row {
-      padding: 0.55rem 0.65rem;
-    }
-
-    .timeline-disclosure-body {
-      padding: 0.75rem 0.75rem 0.85rem;
-    }
-
-    .two-col,
-    .med-grid {
-      grid-template-columns: 1fr;
-    }
-
-    .ba-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .facet-options-grid {
+    .two-col {
       grid-template-columns: 1fr;
     }
 
     .seg-row-4 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .doctor-sheet {
-      padding: 0.8rem;
     }
   }
 
@@ -3415,17 +1152,11 @@
     }
   }
 
-  /* ── Habits Redesign: Generalized Metrics, Presets, Continuous Charts & Signals ── */
+  /* ── Habits Redesign: Generalized Metrics, Continuous Charts & Signals ──── */
   .stack-md {
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
-  }
-
-  .log-metrics-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.72rem;
   }
 
   .metric-label-wrap {
@@ -3433,12 +1164,6 @@
     align-items: center;
     gap: 0.4rem;
     flex-wrap: wrap;
-  }
-
-  .number-metric-row {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
   }
 
   .number-metric-ctrl {
@@ -3473,54 +1198,6 @@
     color: var(--text);
   }
 
-  .moment-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.32rem;
-    padding: 0.65rem 0.78rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-  }
-
-  .preset-picker-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.55rem;
-    margin-bottom: 0.75rem;
-  }
-
-  .preset-tile {
-    appearance: none;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.18rem;
-    text-align: left;
-    padding: 0.7rem 0.82rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    font-family: inherit;
-    cursor: pointer;
-    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
-  }
-
-  .preset-tile:hover {
-    border-color: var(--accent-border);
-  }
-
-  .preset-tile[aria-pressed="true"] {
-    background: var(--accent-tint);
-    border-color: var(--accent);
-  }
-
-  .preset-tile-title {
-    font-size: 0.9rem;
-    font-weight: 700;
-  }
-
   .exp-signal-strip {
     display: flex;
     flex-direction: column;
@@ -3544,11 +1221,6 @@
   .exp-signal-label {
     font-size: 0.84rem;
     color: var(--text);
-  }
-
-  .exp-timing-note {
-    color: var(--accent);
-    margin-top: 0.1rem;
   }
 
   .time-pill-wrap {
@@ -3579,12 +1251,6 @@
     border-radius: var(--radius-sm);
     background: var(--surface-2);
     border: 1px solid var(--border);
-  }
-
-  .overlay-exp-select {
-    inline-size: 225px;
-    max-inline-size: 100%;
-    text-overflow: ellipsis;
   }
 
   .line-continuous {
@@ -3629,12 +1295,6 @@
   .exp-overlay-tick.exp-overlay-partial {
     fill: var(--warm);
     opacity: 0.85;
-  }
-
-  @media (max-width: 680px) {
-    .preset-picker-grid {
-      grid-template-columns: 1fr;
-    }
   }
 
   /* ── Decisions-Style Topbar Slider, Inline Experiment Cards, Detail & Wizard ── */
@@ -3716,12 +1376,6 @@
     color: var(--text);
   }
 
-  .overlap-chip {
-    background: var(--warm-tint);
-    border-color: var(--warm-border);
-    color: var(--warm);
-  }
-
   .exp-confound-inline {
     color: var(--warm);
     margin-top: 0.12rem;
@@ -3771,78 +1425,6 @@
 
   .empty-starter-card {
     padding: 1.35rem 1.25rem;
-  }
-
-  .wizard-steps {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    list-style: none;
-    margin: 0.25rem 0 0;
-    padding: 0;
-    font-size: 0.76rem;
-    color: var(--muted);
-  }
-
-  .wizard-step[aria-current="step"] {
-    color: var(--accent);
-    font-weight: 700;
-  }
-
-  .wizard-step.is-done {
-    color: var(--text);
-  }
-
-  .wizard-step-pane {
-    display: flex;
-    flex-direction: column;
-    min-block-size: 0;
-    flex: 1 1 auto;
-  }
-
-  .wizard-step-pane[hidden] {
-    display: none;
-  }
-
-  .design-option-card {
-    appearance: none;
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    inline-size: 100%;
-    text-align: left;
-    padding: 0.78rem 0.9rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1.5px solid var(--border);
-    color: var(--text);
-    font-family: inherit;
-    cursor: pointer;
-    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
-  }
-
-  .design-option-card:hover {
-    border-color: var(--accent-border);
-  }
-
-  .design-option-card[aria-pressed="true"] {
-    background: var(--accent-tint);
-    border-color: var(--accent);
-  }
-
-  .design-option-title {
-    font-size: 0.95rem;
-  }
-
-  .design-option-rule {
-    font-size: 0.86rem;
-    color: var(--text);
-  }
-
-  .design-tweak-box {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--surface);
   }
 
   /* ── Variable -> Outcome Model, Expandable Manual Panel, Adaptive Charts & Habit Evidence ── */
@@ -3919,12 +1501,6 @@
     border-radius: var(--radius-sm);
     background: var(--surface-2);
     border: 1px solid var(--border);
-  }
-
-  .comparison-cell {
-    display: flex;
-    flex-direction: column;
-    gap: 0.12rem;
   }
 
   .scatter-dot {

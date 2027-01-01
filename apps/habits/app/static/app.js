@@ -42,6 +42,7 @@ import {
 } from "./js/modals/dialogs.js";
 import {
   buildPendingCheckinMap,
+  buildPendingSessionCountMap,
   flushOfflineQueue,
   offlineQueue,
   updateOfflineBadge,
@@ -198,6 +199,7 @@ function updateNavBadges() {
   const exps = state.dashboard?.analytics?.experiments || [];
   const todayIso = localDateIso();
   const pendingCheckins = buildPendingCheckinMap();
+  const pendingSessions = buildPendingSessionCountMap();
   let expAttentionCount = 0;
   let queuedCount = 0;
   let habitsCount = 0;
@@ -216,7 +218,8 @@ function updateNavBadges() {
     let needsTodayCheckin = false;
     if (e.status === "active") {
       if (e.cadence === "session") {
-        needsTodayCheckin = (e.today_sessions || []).length === 0;
+        const queuedSessions = pendingSessions.get(`${e.id}:${todayIso}`) || 0;
+        needsTodayCheckin = (e.today_sessions || []).length + queuedSessions === 0;
       } else {
         const queued = pendingCheckins.get(`${e.id}:${todayIso}`);
         const effectiveStatus =
@@ -519,8 +522,13 @@ function wireEvents() {
     loadDashboard();
   });
 
-  $("sync-queue-btn")?.addEventListener("click", () => flushOfflineQueue());
-  window.addEventListener("online", () => flushOfflineQueue());
+  const syncAndReload = async () => {
+    if (await flushOfflineQueue()) {
+      await loadDashboard();
+    }
+  };
+  $("sync-queue-btn")?.addEventListener("click", syncAndReload);
+  window.addEventListener("online", syncAndReload);
 
   const onVisibleRollover = () => {
     if (document.hidden || !state.user) return;

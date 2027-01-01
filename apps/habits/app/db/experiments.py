@@ -761,7 +761,7 @@ class ExperimentsMixin(FocusDBBase):
         if since_date:
             clauses.append("local_date >= ?")
             params.append(since_date[:10])
-        params.append(max(1, min(3000, int(limit))))
+        params.append(max(1, min(10000, int(limit))))
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
