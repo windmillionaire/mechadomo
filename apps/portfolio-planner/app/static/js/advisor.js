@@ -32,6 +32,28 @@ export function setAdvisorOpen(open, opts) {
   advisorDrawerCtrl?.setOpen(open, opts);
 }
 
+export function syncAdvisorQuickPrompts() {
+  const btn = $("quick-prompt-whatif");
+  if (!btn) return;
+  if (state.whatifResult) {
+    btn.hidden = false;
+    btn.setAttribute(
+      "data-quick-prompt",
+      "Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?",
+    );
+    return;
+  }
+  if ((state.whatifScenarios || []).length > 0) {
+    btn.hidden = false;
+    btn.setAttribute(
+      "data-quick-prompt",
+      "Review my saved What-If flyer scenarios: compare their sizing, hidden ETF/sector overlap, and whether Roth or Taxable makes more sense.",
+    );
+    return;
+  }
+  btn.hidden = true;
+}
+
 export function openAdvisorWithPrompt(promptText) {
   if (advisorCtrl) {
     void advisorCtrl.openWithPrompt(String(promptText || ""), { autoSend: false, focus: true });
@@ -290,6 +312,7 @@ function renderProposalPayloadPreview(prop) {
     }
   } else if (ptype === "classify_holding") {
     rows.push(["Security", `${p.symbol_key || ""} (${p.asset_kind || "etf"})`]);
+    if (p.expense_ratio_pct != null) rows.push(["Expense Ratio", `${Number(p.expense_ratio_pct).toFixed(2)}%`]);
     if (p.sector) rows.push(["Sector", p.sector]);
     if (Array.isArray(p.splits)) {
       rows.push(["Splits", p.splits.map((s) => `${s.bucket_slug || s.bucket_id} ${s.weight_pct}%`).join(" / ")]);
@@ -377,6 +400,20 @@ function ensureAdvisorCtrl() {
     dismissUrl: "/api/advisor/proposals/dismiss",
     undoProposalUrl: "/api/advisor/proposals/undo",
     getHeaders: () => tzHeaders(),
+    getApplyBody: (p) => ({
+      ...(p?.id ? { proposal_id: p.id, proposal: p } : { proposal: p }),
+      selected_plan_id: state.selectedPlanId || "",
+      pricing_mode: state.pricingMode || "statement",
+    }),
+    getBatchApplyBody: (pendingProps) => {
+      const ids = pendingProps.map((p) => p.id).filter(Boolean);
+      return {
+        proposal_ids: ids,
+        proposals: ids.length ? [] : pendingProps,
+        selected_plan_id: state.selectedPlanId || "",
+        pricing_mode: state.pricingMode || "statement",
+      };
+    },
     getCreateThreadBody: () => {
       state.chatAttachments = [];
       renderAdvisorAttachments();

@@ -688,12 +688,14 @@ def compute_timeline_markers(
                 }
             )
     for iv in interventions:
+        if not str(iv.get("regimen_id") or "").strip():
+            continue
         if iv.get("start_date") and iv["start_date"] >= start_date and iv["status"] in {"testing", "playbook"}:
             markers.append(
                 {
                     "date": iv["start_date"],
                     "kind": "intervention",
-                    "label": f"Started: {iv['title']}",
+                    "label": f"Trial started: {iv['title']}",
                 }
             )
         grad = str(iv.get("graduated_at") or "")[:10]
@@ -702,7 +704,7 @@ def compute_timeline_markers(
                 {
                     "date": grad,
                     "kind": "playbook",
-                    "label": f"Graduated: {iv['title']}",
+                    "label": f"Trial proven: {iv['title']}",
                 }
             )
     markers.sort(key=lambda x: x["date"])
@@ -715,10 +717,10 @@ def compute_timeline_spans(
     start_date: str,
     end_date: str,
 ) -> list[dict[str, Any]]:
-    """Powsner–Tufte aligned horizontal duration bands overlapping [start_date, end_date].
+    """Powsner–Tufte aligned horizontal regimen duration bands overlapping [start_date, end_date].
 
-    Includes pre-window active regimens/habits (`started_before_window=True`) and splits
-    medication bands into dose-step sub-segments whenever `med_dose_history` exists.
+    Includes pre-window active regimens (`started_before_window=True`) and splits
+    medication/supplement bands into dose-step sub-segments whenever `med_dose_history` exists.
     """
     if not start_date or not end_date or start_date > end_date:
         return []
@@ -851,77 +853,11 @@ def compute_timeline_spans(
             }
         )
 
-    for iv in interventions:
-        st = str(iv.get("status") or "")
-        if st not in {"testing", "playbook", "archived"}:
-            continue
-        iv_start = str(iv.get("start_date") or "")[:10]
-        if not iv_start:
-            continue
-        if st == "archived":
-            iv_end_raw = str(iv.get("archived_at") or iv.get("planned_end_date") or "")[:10]
-            if not iv_end_raw or iv_end_raw < start_date:
-                continue
-            iv_end = iv_end_raw
-        else:
-            iv_end = end_date
-        if iv_start > end_date or iv_end < start_date:
-            continue
-
-        clipped_start = max(iv_start, start_date)
-        clipped_end = min(iv_end, end_date)
-        started_before = iv_start < start_date
-        span_kind = "habit" if st == "playbook" else "exp"
-        grad_date = str(iv.get("graduated_at") or "")[:10]
-        label_parts: list[str] = []
-        if st == "playbook":
-            label_parts.append("Proven habit")
-        elif st == "archived":
-            label_parts.append("Archived trial")
-        else:
-            label_parts.append("Active trial")
-        adh30_d = iv.get("adherence_30d_done")
-        adh30_t = iv.get("adherence_30d_total")
-        if adh30_t:
-            pct = round((int(adh30_d or 0) / int(adh30_t)) * 100)
-            label_parts.append(f"{pct}% adherence")
-
-        spans.append(
-            {
-                "id": f"iv:{iv['id']}",
-                "source_id": iv["id"],
-                "name": iv["title"],
-                "kind": span_kind,
-                "sub_kind": st,
-                "dose": "",
-                "active": st in {"testing", "playbook"},
-                "started_on": iv_start,
-                "ended_on": iv_end if st == "archived" else "",
-                "graduated_on": grad_date if st == "playbook" else "",
-                "started_before_window": started_before,
-                "is_trial": st == "testing",
-                "regimen_id": str(iv.get("regimen_id") or ""),
-                "segments": [
-                    {
-                        "start_date": clipped_start,
-                        "end_date": clipped_end,
-                        "dose": "",
-                        "label": " · ".join(label_parts),
-                        "is_step_change": False,
-                        "started_before_window": started_before,
-                        "change_reason": str(iv.get("proven_effect_summary") or iv.get("rule_text") or ""),
-                    }
-                ],
-                "highlight_start": clipped_start,
-                "highlight_end": clipped_end,
-            }
-        )
-
-    # Order: meds with dose steps / active trials first, then other active meds, then trials, then habits
+    # Order: meds with dose steps first, then active linked trials, then alphabetical
     def _sort_key(sp: dict[str, Any]) -> tuple[int, int, str]:
         has_step = 0 if any(seg.get("is_step_change") for seg in sp.get("segments") or []) else 1
-        kind_rank = {"med": 0, "exp": 1, "habit": 2}.get(sp["kind"], 3)
-        return (kind_rank, has_step, str(sp["name"]).lower())
+        trial_rank = 0 if sp.get("is_trial") else 1
+        return (has_step, trial_rank, str(sp["name"]).lower())
 
     spans.sort(key=_sort_key)
     return spans

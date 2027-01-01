@@ -5,7 +5,6 @@ import {
   initSettingsModal,
   initShortcutsDialog,
   initToolboxTimezone,
-  scrollIntoViewSafe,
   swapPanel,
 } from "toolbox-ui";
 import {
@@ -19,6 +18,7 @@ import { apiJson, refreshAllData } from "./js/api.js";
 import { onSignedIn, showAuthGate, signOut, wireAuthEvents } from "./js/auth.js";
 import { $ } from "./js/dom.js";
 import {
+  clearEnrichCache,
   initAddItemDialog,
   initCsvDialog,
   initEditItemDialog,
@@ -43,8 +43,8 @@ import {
   wireLibraryEvents,
 } from "./js/views/library.js";
 import {
+  openSyncDialog,
   renderSyncBadges,
-  renderTasteTab,
   startSyncPolling,
   wireSettingsEvents,
 } from "./js/views/settings.js";
@@ -99,7 +99,6 @@ function applyHashState({ resetDefaults = true, force = false } = {}) {
     state.shelfGenres = null;
     state.stackItems = [];
     state.unpinnedWantPool = [];
-    state.drawGenre = "All";
     state.drawItemIds = [];
     state.finishingItemId = "";
     state.finishingRating = "";
@@ -107,7 +106,7 @@ function applyHashState({ resetDefaults = true, force = false } = {}) {
     applyMediumUi();
     renderAdvisorPrompts();
   }
-  setActiveTab(["explore", "shelf", "taste"].includes(tab) ? tab : "explore", { updateHash: false });
+  setActiveTab(["explore", "shelf"].includes(tab) ? tab : "explore", { updateHash: false });
   const trailId = params.get("trail");
   if (trailId && state.tab === "explore") {
     openTrail(trailId, params.get("step") || "", { updateHash: false });
@@ -135,7 +134,6 @@ function applyMediumUi() {
   $("seed-input").placeholder = "Genre, mood, or title...";
   $("shelf-heading").textContent = "Library";
   $("pill-consumed-label").textContent = isBook ? "Read" : "Watched";
-  $("taste-heading").textContent = "Taste";
   $("include-shelf-label").textContent = isBook
     ? "Include my unread books"
     : "Include my unwatched movies";
@@ -172,7 +170,6 @@ function setActiveTab(tab, { updateHash = true } = {}) {
     () => {
       $("panel-explore").hidden = tab !== "explore";
       $("panel-shelf").hidden = tab !== "shelf";
-      $("panel-taste").hidden = tab !== "taste";
     },
     { revealSelector: ".tab-panel" },
   );
@@ -182,7 +179,6 @@ function setActiveTab(tab, { updateHash = true } = {}) {
   }
   if (updateHash) syncHash({ push: true });
   if (tab === "shelf") loadShelf();
-  if (tab === "taste") renderTasteTab();
 }
 
 async function setMedium(medium) {
@@ -196,7 +192,6 @@ async function setMedium(medium) {
   state.shelfGenres = null;
   state.stackItems = [];
   state.unpinnedWantPool = [];
-  state.drawGenre = "All";
   state.drawItemIds = [];
   state.finishingItemId = "";
   state.finishingRating = "";
@@ -223,12 +218,13 @@ Object.assign(appHooks, {
   renderShelfList,
   loadShelf,
   renderSyncBadges,
-  renderTasteTab,
   startSyncPolling,
   openItemDialog,
   openItemDetailDialog,
+  clearEnrichCache,
   isAdvisorOpen,
   ensureAdvisorLoaded,
+  renderAdvisorPrompts,
 });
 
 // ── Shell Events & Bootstrap ─────────────────────────────────────────────────
@@ -243,7 +239,7 @@ function wireEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { description: "Toggle AI Curator", keys: ["Ctrl/Cmd", ".", "or", "a"] },
-      { description: "Suggestions / Library / Taste", keys: ["1", "2", "3"] },
+      { description: "Suggestions / Library", keys: ["1", "2"] },
       { description: "Switch Books / Movies", keys: ["b", "m"] },
       { description: "Add Book or Movie", keys: ["n"] },
       { description: "Open Settings", keys: [","] },
@@ -269,14 +265,10 @@ function wireEvents() {
         return;
       }
       if (detail.action === "external_sync") {
-        setActiveTab("taste");
-        const syncDetails = $("sync-details");
-        if (syncDetails) syncDetails.open = true;
-        const syncCard = $("sync-card");
-        if (syncCard) scrollIntoViewSafe(syncCard, { block: "nearest" });
+        openSyncDialog();
         return;
       }
-      if (detail.tab && ["explore", "shelf", "taste"].includes(detail.tab)) {
+      if (detail.tab && ["explore", "shelf"].includes(detail.tab)) {
         setActiveTab(detail.tab);
       }
     },
@@ -313,7 +305,6 @@ function wireEvents() {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "1") setActiveTab("explore");
     else if (e.key === "2") setActiveTab("shelf");
-    else if (e.key === "3") setActiveTab("taste");
     else if (e.key === "b") setMedium("book");
     else if (e.key === "m") setMedium("movie");
     else if (e.key === "n") {

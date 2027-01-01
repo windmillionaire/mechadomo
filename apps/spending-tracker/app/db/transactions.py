@@ -941,6 +941,27 @@ class TransactionsMixin(BaseDatabase):
             )
         return self.get_transaction(user_id, tx_id)
 
+    def get_split_transaction_ids(self, user_id: str, tx_ids: list[str]) -> set[str]:
+        """Return the subset of ``tx_ids`` that are split parent transactions for ``user_id``."""
+        clean_ids = list(dict.fromkeys(str(tid).strip() for tid in tx_ids if str(tid).strip()))
+        if not clean_ids:
+            return set()
+        found: set[str] = set()
+        with self._conn() as conn:
+            for idx in range(0, len(clean_ids), 400):
+                chunk = clean_ids[idx : idx + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT DISTINCT parent_tx_id
+                    FROM transaction_splits
+                    WHERE user_id = ? AND parent_tx_id IN ({placeholders})
+                    """,
+                    [user_id, *chunk],
+                ).fetchall()
+                found.update(str(r["parent_tx_id"]) for r in rows)
+        return found
+
     def bulk_update_transactions(
         self,
         user_id: str,
@@ -992,7 +1013,16 @@ class TransactionsMixin(BaseDatabase):
             cols = ", ".join(f"{k} = ?" for k in filtered)
             placeholders = ",".join("?" for _ in tx_ids)
             cur = conn.execute(
-                f"UPDATE transactions SET {cols} WHERE user_id = ? AND id IN ({placeholders})",
+                f"""
+                UPDATE transactions
+                SET {cols}
+                WHERE user_id = ?
+                  AND id IN ({placeholders})
+                  AND NOT EXISTS (
+                      SELECT 1 FROM transaction_splits sp
+                      WHERE sp.user_id = transactions.user_id AND sp.parent_tx_id = transactions.id
+                  )
+                """,
                 [*filtered.values(), user_id, *tx_ids],
             )
             return cur.rowcount

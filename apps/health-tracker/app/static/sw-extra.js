@@ -12,8 +12,6 @@
     "/api/vitals",
     "/api/meds",
     "/api/labs",
-    "/api/interventions",
-    "/api/protocols",
   ];
   sw.__TOOLBOX_SW__.extraKeepCaches = [SHARE_CACHE];
   sw.__TOOLBOX_SW__.offlineHeader = "X-Health-Offline-Cache";

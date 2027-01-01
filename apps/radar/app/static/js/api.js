@@ -2,11 +2,14 @@
 
 import { createQueryEpoch, getTimezoneHeaders } from "toolbox-ui";
 import { localTodayIso } from "./dates.js";
-import { appHooks, state } from "./state.js";
+import { ARCHIVE_EVENT_STATUSES, appHooks, state } from "./state.js";
 
 const _placesEpoch = createQueryEpoch();
+const _allPlacesEpoch = createQueryEpoch();
 const _gazetteerEpoch = createQueryEpoch();
 const _eventsEpoch = createQueryEpoch();
+/** @type {Promise<any[]> | null} */
+let _allPlacesInFlight = null;
 
 export async function apiJson(path, options = {}) {
   /** @type {RequestInit} */
@@ -70,6 +73,49 @@ export async function loadNowData() {
   appHooks.renderNowTab();
 }
 
+function _isUnfilteredPlaceFacets(f) {
+  return (
+    !f.city &&
+    !f.area &&
+    !f.neighborhood &&
+    !f.category &&
+    !f.rating &&
+    !f.tag &&
+    !f.recommended_by &&
+    !String(f.q || "").trim()
+  );
+}
+
+export async function ensureAllPlacesLoaded({ force = false } = {}) {
+  if (!force && Array.isArray(state.allPlaces)) {
+    return state.allPlaces;
+  }
+  if (!force && _allPlacesInFlight) {
+    return _allPlacesInFlight;
+  }
+  const token = _allPlacesEpoch.next();
+  const req = (async () => {
+    try {
+      const data = await apiJson("/api/places?status=all", { signal: token.signal });
+      if (token.isCurrent() && Array.isArray(data?.places)) {
+        state.allPlaces = data.places;
+        return state.allPlaces;
+      }
+    } catch {
+      // Offline / transient fallback: preserve best cached places
+    } finally {
+      if (_allPlacesInFlight === req) _allPlacesInFlight = null;
+    }
+    const byId = new Map();
+    for (const p of [...(state.allPlaces || []), ...(state.gazetteerPlaces || []), ...(state.places || [])]) {
+      if (p?.id && !byId.has(p.id)) byId.set(p.id, p);
+    }
+    return Array.from(byId.values());
+  })();
+  _allPlacesInFlight = req;
+  return req;
+}
+
 export async function loadGazetteerPlaces() {
   const f = state.placeFilters;
   const params = new URLSearchParams({ status: "all" });
@@ -77,6 +123,7 @@ export async function loadGazetteerPlaces() {
   if (f.area) params.set("area", f.area);
   if (f.neighborhood) params.set("neighborhood", f.neighborhood);
   if (f.category) params.set("category", f.category);
+  if (f.rating) params.set("rating", f.rating);
   if (f.tag) params.set("tag", f.tag);
   if (f.recommended_by) params.set("recommended_by", f.recommended_by);
   if (f.q.trim()) params.set("q", f.q.trim());
@@ -89,6 +136,9 @@ export async function loadGazetteerPlaces() {
     const data = await apiJson(`/api/places?${params.toString()}`, { signal: token.signal });
     if (!token.isCurrent()) return;
     state.gazetteerPlaces = data.places || [];
+    if (_isUnfilteredPlaceFacets(f)) {
+      state.allPlaces = state.gazetteerPlaces;
+    }
   } catch {
     if (!token.isCurrent()) return;
     // Offline fallback: retain existing gazetteerPlaces or synthesize from cached state
@@ -120,6 +170,11 @@ export async function loadPlaces() {
   state.places = data.places || [];
   if (f.status === "all") {
     state.gazetteerPlaces = state.places;
+    if (_isUnfilteredPlaceFacets(f)) {
+      state.allPlaces = state.places;
+    }
+  } else {
+    state.gazetteerPlaces = null;
   }
   appHooks.renderPlacesList();
   if (state.tab === "saved" && state.mode === "place") {
@@ -151,8 +206,9 @@ function _isDefaultActiveEventFilter(f) {
 export async function loadEvents() {
   const f = state.eventFilters;
   const curWindow = f.window || "active";
+  const isArchiveStatus = ARCHIVE_EVENT_STATUSES.has(f.status);
   const expandWindowForAttr =
-    Boolean(f.rating || f.recommended_by) && curWindow !== "archive";
+    Boolean(f.rating || f.recommended_by || isArchiveStatus) && curWindow !== "archive";
   const effWindow = f.month ? "all" : expandWindowForAttr ? "all" : curWindow;
   const params = new URLSearchParams({
     today: localTodayIso(),
@@ -187,6 +243,9 @@ export async function loadEvents() {
 }
 
 export async function refreshAllData() {
+  state.allPlaces = null;
+  _allPlacesInFlight = null;
+  _allPlacesEpoch.abort();
   const tasks = [loadFacets(), loadNowData(), loadPlaces(), loadEvents(), loadTasteSummary()];
   if (state.placesView === "neighborhoods" && state.placeFilters.status !== "all") {
     tasks.push(loadGazetteerPlaces());

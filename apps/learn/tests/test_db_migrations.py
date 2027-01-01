@@ -205,7 +205,7 @@ def test_learn_rmw_methods_atomic_inside_transaction(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="abort"):
         with db.transaction():
-            db.update_preferences(uid, fast_mode=True, pinned_domains=["physics"])
+            db.update_preferences(uid, pinned_domains=["physics"])
             db.append_deep_sections(
                 uid,
                 lesson["id"],
@@ -214,7 +214,7 @@ def test_learn_rmw_methods_atomic_inside_transaction(tmp_path: Path) -> None:
             )
             raise RuntimeError("abort")
 
-    assert db.get_preferences(uid)["fast_mode"] is False
+    assert db.get_preferences(uid)["pinned_domains"] == []
     refreshed = db.get_lesson_bundle(uid, lesson["id"])
     assert refreshed is not None
     assert refreshed["depth_mode"] == "standard"

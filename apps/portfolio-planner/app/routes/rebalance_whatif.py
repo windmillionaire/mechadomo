@@ -112,6 +112,7 @@ class WhatIfPromoteRequest(BaseModel):
     rationale: str = ""
     tax_note: str = ""
     est_funding_tax_usd: float = 0.0
+    pricing_mode: str = Field(default="statement", pattern="^(statement|live)$")
 
 
 # ── Execution Checklist Plans & Deterministic Rebalance Preview ───────────────
@@ -447,7 +448,7 @@ def promote_whatif_to_plan(
             mode="full_tax_aware",
             new_cash_usd=body.trade_usd if body.funding_source == "new_cash" else 0.0,
             min_trade_usd=250.0,
-            pricing_mode="statement",
+            pricing_mode=body.pricing_mode,
             summary={"notes": ["Created from What-If Lab."]},
             actions=[],
         )
@@ -461,7 +462,7 @@ def promote_whatif_to_plan(
             db,
             market,
             user["id"],
-            pricing_mode="statement",
+            pricing_mode=body.pricing_mode,
             today=today_in_tz(request_tz(request, user)),
             suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
             user_email=str(user.get("email") or ""),

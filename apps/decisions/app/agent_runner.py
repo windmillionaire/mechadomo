@@ -44,7 +44,6 @@ class DecisionsAgentRunner(ToolboxAgentRunner):
             capabilities={
                 "gemini_configured": bool(settings.gemini_api_key),
                 "guided_mode": True,
-                "extract_supported": True,
             },
         )
 

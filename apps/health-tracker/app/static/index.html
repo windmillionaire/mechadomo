@@ -25,7 +25,7 @@
         <span>Health Tracker</span>
       </div>
       <p class="muted">
-        Log meals, vitals, medications, and labs. Track trends, correlations, and habit experiments.
+        Log meals, vitals, medications, and labs. Track trends, correlations, and regimen trials.
       </p>
       <div id="google-signin-slot" class="auth-btn-slot"></div>
       <div id="dev-login-wrap" hidden>
@@ -71,7 +71,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Health Advisor</span>
             </span>
-            <div class="muted tiny">Python analysis · Logs &amp; habits</div>
+            <div class="muted tiny">Python analysis · Logs, meds &amp; labs</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm"><span>+ New</span></button>
@@ -91,7 +91,7 @@
 
         <div id="advisor-prompts" class="advisor-prompts tb-chip-bar h-scroll-fade">
           <button type="button" id="advisor-checkin-btn" class="tb-chip"><span>Evening check-in</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="What helps or hurts my sleep most, and what 14-day experiment should I try?"><span>Improve sleep</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="What helps or hurts my sleep most across my logs, caffeine, alcohol, activity, and bedtime supplements?"><span>Improve sleep</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Review my weight, meals, and activity. What practical changes could improve my trend?"><span>Lose weight faster</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Compare my AM/PM blood pressure against sodium, activity, alcohol, sleep, and meds. What stands out?"><span>BP drivers</span></button>
         </div>
@@ -115,7 +115,7 @@
 
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
           <label for="advisor-input" class="visually-hidden">Ask the AI Health Advisor</label>
-          <textarea id="advisor-input" class="chat-input" name="message" rows="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask about trends, labs, or experiments..."></textarea>
+          <textarea id="advisor-input" class="chat-input" name="message" rows="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask about trends, meds, or labs..."></textarea>
           <div class="row-between">
             <span id="advisor-status" class="muted tiny" role="status" aria-live="polite">Ready</span>
             <div class="row-inline">
@@ -161,7 +161,7 @@
         <div id="sample-banner" class="sample-banner no-print" hidden>
           <div class="row-inline">
             <strong>Sample Data Active</strong>
-            <span class="muted">35 days of sample logs, labs, and habits are loaded.</span>
+            <span class="muted">35 days of sample logs, meds, and labs are loaded.</span>
           </div>
           <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm"><span>Clear Sample Data</span></button>
         </div>
@@ -427,8 +427,8 @@
             <div class="trends-legend-items">
               <span class="legend-item"><span class="legend-swatch-goal" aria-hidden="true"></span>Goal / Target</span>
               <span class="legend-item"><span class="legend-swatch-marker swatch-med" aria-hidden="true"></span>Medication / Supplement Change</span>
-              <span class="legend-item"><span class="legend-swatch-marker swatch-exp" aria-hidden="true"></span>Experiment Started</span>
-              <span class="legend-item"><span class="legend-swatch-marker swatch-habit" aria-hidden="true"></span>Proven Habit Graduated</span>
+              <span class="legend-item"><span class="legend-swatch-marker swatch-exp" aria-hidden="true"></span>Linked Trial Started</span>
+              <span class="legend-item"><span class="legend-swatch-marker swatch-habit" aria-hidden="true"></span>Linked Trial Proven</span>
             </div>
             <span class="muted trends-legend-tip">Select any day to inspect values.</span>
           </div>
@@ -439,7 +439,7 @@
             <div class="row-between">
               <div>
                 <h3>Weekly Health Review</h3>
-                <p class="muted sub-caption">7-day summary of trends, habits, and active experiments.</p>
+                <p class="muted sub-caption">7-day summary of vitals, trends, meds, and linked trials.</p>
               </div>
               <button type="button" id="generate-weekly-review-btn" class="btn btn-ai btn-sm">
                 <tb-icon name="robot"></tb-icon>
@@ -571,25 +571,15 @@
                   <span class="label-short">Copy Brief</span>
                 </button>
                 <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm doctor-desktop-action"><span>Print / PDF</span></button>
-                <button type="button" id="doctor-export-json-btn" class="btn btn-ghost btn-sm doctor-desktop-action"><span>JSON</span></button>
-                <button type="button" id="doctor-export-csv-btn" class="btn btn-ghost btn-sm doctor-desktop-action"><span>CSV</span></button>
                 <details id="doctor-export-menu" class="doctor-export-menu">
-                  <summary class="btn btn-secondary btn-sm doctor-export-trigger" aria-label="Export and lab display options">
-                    <span>Export</span>
+                  <summary class="btn btn-secondary btn-sm doctor-export-trigger" aria-label="Print and lab display options">
+                    <span>Options</span>
                     <tb-icon name="chevron-down" size="sm"></tb-icon>
                   </summary>
                   <div class="doctor-export-popover">
                     <button type="button" class="btn btn-ghost btn-sm doctor-export-item" data-doctor-export="print">
                       <tb-icon name="external" size="sm"></tb-icon>
                       <span>Print / Export PDF</span>
-                    </button>
-                    <button type="button" class="btn btn-ghost btn-sm doctor-export-item" data-doctor-export="json">
-                      <tb-icon name="download" size="sm"></tb-icon>
-                      <span>Download JSON</span>
-                    </button>
-                    <button type="button" class="btn btn-ghost btn-sm doctor-export-item" data-doctor-export="csv">
-                      <tb-icon name="download" size="sm"></tb-icon>
-                      <span>Download CSV</span>
                     </button>
                     <div class="doctor-export-divider"></div>
                     <label class="doctor-export-labs-field" for="doctor-labs-mobile-select">
@@ -824,11 +814,11 @@
     </form>
   </dialog>
 
-  <!-- MODAL: New / Edit Intervention / Experiment -->
+  <!-- MODAL: Edit Linked Trial -->
   <dialog id="intervention-dialog" class="tb-dialog" closedby="any" aria-labelledby="int-dialog-title">
     <form id="intervention-form" class="tb-dialog-shell" autocomplete="off">
       <div class="tb-dialog-head">
-        <h2 id="int-dialog-title" class="tb-dialog-title">New Intervention</h2>
+        <h2 id="int-dialog-title" class="tb-dialog-title">Edit Linked Trial</h2>
         <button type="button" class="btn-icon" commandfor="intervention-dialog" command="close" aria-label="Close">
           <tb-icon name="close"></tb-icon>
         </button>
@@ -837,155 +827,89 @@
         <input type="hidden" id="if-id">
         <input type="hidden" id="if-regimen-id" name="regimen_id">
         <input type="hidden" id="if-target-biomarker" name="target_biomarker">
-        <div class="tb-segmented tb-segmented-full entry-mode-toggle" id="if-mode-toggle" role="group" aria-label="Entry mode">
-          <button type="button" data-autofill-mode="autofill" data-ai aria-pressed="true">
-            <tb-icon name="robot"></tb-icon>
-            <span>Autofill</span>
-          </button>
-          <button type="button" data-autofill-mode="manual" aria-pressed="false">
-            <span>Manual</span>
-          </button>
-        </div>
-        <p id="if-autofill-status" class="autofill-status" data-autofill-status="true" role="status" aria-live="polite" hidden></p>
-
-        <div id="if-autofill-pane" class="tb-modal-pane" data-pane="autofill">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="if-title">Title</label>
+            <input id="if-title" name="title" type="text" required placeholder="e.g. Magnesium 400 mg" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div id="if-linked-meta" class="field field-full" hidden>
+            <span id="if-linked-meta-pill" class="pill pill-accent"></span>
+          </div>
+          <div class="field field-full">
+            <label for="if-rule">Trial Rule</label>
+            <input id="if-rule" name="rule_text" type="text" required placeholder="e.g. Take 400 mg at bedtime" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
           <div class="field">
-            <label for="if-autofill-text">Describe your habit/experiment, paste doctor advice, or paste a link</label>
-            <textarea
-              id="if-autofill-text"
-              rows="3"
-              data-autofill-text="true"
-              placeholder="Describe a habit, paste doctor notes, or a URL..."
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
+            <label for="if-status">Stage</label>
+            <select id="if-status" name="status" autocomplete="off" data-1p-ignore="true">
+              <option value="testing">Testing</option>
+              <option value="playbook">Proven</option>
+              <option value="paused">Paused</option>
+              <option value="archived">Archived</option>
+            </select>
           </div>
-          <div id="if-dropzone" class="autofill-dropzone">
-            <input type="file" id="if-file-input" data-autofill-file="true" accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf" hidden>
-            <div class="autofill-dropzone-row">
-              <button type="button" id="if-pick-file-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
-                <tb-icon name="upload" size="sm"></tb-icon>
-                <span>Upload Photo / PDF</span>
-              </button>
-              <span class="muted tiny">or drop / paste (Ctrl/⌘+V) an image or PDF</span>
-            </div>
-            <div id="if-file-preview" data-autofill-chip-slot="true" hidden></div>
+          <div class="field">
+            <label for="if-metric">Target Metric</label>
+            <select id="if-metric" name="target_metric" autocomplete="off" data-1p-ignore="true">
+              <option value="sleep_hours">Sleep Duration (hrs)</option>
+              <option value="sleep_quality">Sleep Quality (/5)</option>
+              <option value="awakenings">Night Awakenings (/night)</option>
+              <option value="hrv_ms">Overnight HRV (ms)</option>
+              <option value="resting_hr">Resting HR (bpm)</option>
+              <option value="bp_systolic">Systolic BP (mmHg)</option>
+              <option value="bp_diastolic">Diastolic BP (mmHg)</option>
+              <option value="weight_lb">Weight</option>
+              <option value="active_min">Active Minutes</option>
+              <option value="symptom_count">Daily Symptoms (/day)</option>
+            </select>
           </div>
-        </div>
-
-        <div id="if-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
-          <div class="form-grid">
-            <div class="field field-full">
-              <label for="if-title">Title</label>
-              <input id="if-title" name="title" type="text" required placeholder="e.g. No caffeine after 1:00 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div id="if-linked-meta" class="field field-full" hidden>
-              <span id="if-linked-meta-pill" class="pill pill-accent"></span>
-            </div>
-            <div class="field field-full">
-              <label for="if-rule">Concrete Daily Rule</label>
-              <input id="if-rule" name="rule_text" type="text" required placeholder="e.g. No coffee/tea after 1 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div class="field">
-              <label for="if-status">Stage</label>
-              <select id="if-status" name="status" autocomplete="off" data-1p-ignore="true">
-                <option value="testing">Active Experiment (Testing)</option>
-                <option value="playbook">Proven Habit (Playbook)</option>
-                <option value="idea">Idea / Backlog (Save for later)</option>
-                <option value="paused">Paused</option>
-                <option value="archived">Archived</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="if-metric">Target Metric</label>
-              <select id="if-metric" name="target_metric" autocomplete="off" data-1p-ignore="true">
-                <option value="sleep_hours">Sleep Duration (hrs)</option>
-                <option value="sleep_quality">Sleep Quality (/5)</option>
-                <option value="awakenings">Night Awakenings (/night)</option>
-                <option value="hrv_ms">Overnight HRV (ms)</option>
-                <option value="resting_hr">Resting HR (bpm)</option>
-                <option value="bp_systolic">Systolic BP (mmHg)</option>
-                <option value="bp_diastolic">Diastolic BP (mmHg)</option>
-                <option value="weight_lb">Weight</option>
-                <option value="active_min">Active Minutes</option>
-                <option value="symptom_count">Daily Symptoms (/day)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="if-dir">Goal Direction</label>
-              <select id="if-dir" name="target_direction" autocomplete="off" data-1p-ignore="true">
-                <option value="higher">Higher is better</option>
-                <option value="lower">Lower is better</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="if-auto">Auto-Detect From Logs (optional)</label>
-              <select id="if-auto" name="auto_detect_rule" autocomplete="off" data-1p-ignore="true">
-                <option value="">Manual 1-tap check-off</option>
-                <option value="no_caffeine_after_13">No caffeine after 1:00 PM</option>
-                <option value="no_caffeine_after_14">No caffeine after 2:00 PM</option>
-                <option value="no_alcohol">Alcohol-free day</option>
-                <option value="walk_30m">25+ min walk logged</option>
-                <option value="activity_30m">25+ min any activity</option>
-                <option value="dinner_before_1930">Dinner before 7:30 PM</option>
-                <option value="protein_100g">100g+ protein logged</option>
-                <option value="sodium_under_2300">Sodium under 2,300 mg</option>
-                <option value="sleep_7h">7+ hours sleep</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="if-lag">Outcome Timing</label>
-              <select id="if-lag" name="outcome_lag_days" autocomplete="off" data-1p-ignore="true">
-                <option value="0">Same-day (0d)</option>
-                <option value="1">Next-morning / overnight (+1d lag)</option>
-              </select>
-            </div>
-            <div class="field" id="if-days-wrap">
-              <label for="if-days">Trial Length (days)</label>
-              <input id="if-days" name="duration_days" type="number" min="3" max="180" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div class="field">
-              <label for="if-start-date">Start Date</label>
-              <input id="if-start-date" name="start_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div class="field">
-              <label for="if-baseline-days">Baseline Window</label>
-              <select id="if-baseline-days" name="baseline_days" autocomplete="off" data-1p-ignore="true">
-                <option value="7">7 days pre-start</option>
-                <option value="14" selected>14 days pre-start</option>
-                <option value="30">30 days pre-start</option>
-              </select>
-            </div>
-            <div class="field field-full">
-              <label for="if-hyp">Hypothesis / Notes</label>
-              <textarea id="if-hyp" name="hypothesis" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Why do you expect this to help?"></textarea>
-            </div>
-            <div id="if-edit-extras" class="field-full form-grid" hidden>
-              <div class="field field-full">
-                <label for="if-proven">Proven Effect Summary</label>
-                <input id="if-proven" name="proven_effect_summary" type="text" maxlength="300" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="e.g. +0.6h avg sleep vs. baseline">
-              </div>
-              <div class="field field-full">
-                <label for="if-outcome">Outcome Notes</label>
-                <textarea id="if-outcome" name="outcome_notes" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Lessons learned or trial outcome..."></textarea>
-              </div>
-            </div>
+          <div class="field">
+            <label for="if-dir">Goal Direction</label>
+            <select id="if-dir" name="target_direction" autocomplete="off" data-1p-ignore="true">
+              <option value="higher">Higher is better</option>
+              <option value="lower">Lower is better</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="if-lag">Outcome Timing</label>
+            <select id="if-lag" name="outcome_lag_days" autocomplete="off" data-1p-ignore="true">
+              <option value="0">Same-day (0d)</option>
+              <option value="1">Next-morning / overnight (+1d lag)</option>
+            </select>
+          </div>
+          <div class="field" id="if-days-wrap">
+            <label for="if-days">Trial Length (days)</label>
+            <input id="if-days" name="duration_days" type="number" min="3" max="180" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="if-start-date">Start Date</label>
+            <input id="if-start-date" name="start_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="if-baseline-days">Baseline Window</label>
+            <select id="if-baseline-days" name="baseline_days" autocomplete="off" data-1p-ignore="true">
+              <option value="7">7 days pre-start</option>
+              <option value="14" selected>14 days pre-start</option>
+              <option value="30">30 days pre-start</option>
+            </select>
+          </div>
+          <div class="field field-full">
+            <label for="if-hyp">Hypothesis / Notes</label>
+            <textarea id="if-hyp" name="hypothesis" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Why do you expect this to help?"></textarea>
+          </div>
+          <div class="field field-full">
+            <label for="if-proven">Proven Effect Summary</label>
+            <input id="if-proven" name="proven_effect_summary" type="text" maxlength="300" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="e.g. -1.1 wakeups vs. baseline">
+          </div>
+          <div class="field field-full">
+            <label for="if-outcome">Outcome Notes</label>
+            <textarea id="if-outcome" name="outcome_notes" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Trial outcome or clinician notes..."></textarea>
           </div>
         </div>
       </div>
       <div class="tb-dialog-foot">
         <button type="button" class="btn btn-ghost" commandfor="intervention-dialog" command="close"><span>Cancel</span></button>
-        <button type="button" id="if-autofill-run-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
-          <span class="btn-content">
-            <tb-icon name="robot"></tb-icon>
-            <span>Autofill Fields</span>
-          </span>
-          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
-        </button>
-        <button type="submit" id="if-submit-btn" class="btn btn-primary" data-pane-action="manual" hidden><span>Save Intervention</span></button>
+        <button type="submit" id="if-submit-btn" class="btn btn-primary"><span>Save Changes</span></button>
       </div>
     </form>
   </dialog>

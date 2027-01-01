@@ -69,7 +69,10 @@
 
       <div id="mode-switch" class="tb-segmented mode-switch topbar-switch" role="group" aria-label="Places or Events">
         <button type="button" class="mode-btn" data-mode="place" aria-pressed="true"><span>Places</span></button>
-        <button type="button" class="mode-btn" data-mode="event" aria-pressed="false"><span>Events</span></button>
+        <button type="button" class="mode-btn" data-mode="event" aria-pressed="false">
+          <span>Events</span>
+          <span id="mode-events-wrapup" class="tb-count tb-count-accent mode-wrapup-badge" hidden aria-label="Events needing wrap-up"><span>0</span></span>
+        </button>
       </div>
 
       <div class="topbar-right">
@@ -421,8 +424,6 @@
                   </div>
                 </div>
 
-                <div id="nb-sources-strip" class="nb-sources-strip tb-no-print" hidden></div>
-
                 <div id="neighborhoods-index-pane" class="neighborhoods-index-pane"></div>
 
                 <div id="neighborhoods-pocket-pane" class="neighborhoods-pocket-pane" hidden>
@@ -662,8 +663,6 @@
                     <div id="discover-sources-filter-bar" class="tb-chip-bar" role="group" aria-label="Filter sources">
                       <button type="button" class="tb-chip" data-source-filter="all" aria-pressed="true"><span>All</span></button>
                       <button type="button" class="tb-chip" data-source-filter="rated" aria-pressed="false"><span>Rated</span></button>
-                      <button type="button" class="tb-chip" data-source-filter="place" aria-pressed="false"><span>Places</span></button>
-                      <button type="button" class="tb-chip" data-source-filter="event" aria-pressed="false"><span>Events</span></button>
                     </div>
                     <div class="sources-mobile-sort">
                       <select id="discover-sources-sort-select" class="tb-select" aria-label="Sort sources">
@@ -1534,10 +1533,11 @@
 
         <div class="detail-section">
           <span class="field-label-inline">Status &amp; Rating</span>
-          <div id="event-detail-status-row" class="tb-segmented tb-segmented-full" role="group" aria-label="Change event status">
+          <div id="event-detail-status-row" class="tb-segmented tb-segmented-full event-detail-status-row" role="group" aria-label="Change event status">
             <button type="button" data-event-detail-status="want" aria-pressed="false"><span>Interested</span></button>
             <button type="button" data-event-detail-status="ticketed" aria-pressed="false"><span>Going</span></button>
             <button type="button" data-event-detail-status="attended" aria-pressed="false"><span>Attended</span></button>
+            <button type="button" data-event-detail-status="missed" aria-pressed="false"><span>Missed</span></button>
             <button type="button" data-event-detail-status="passed" aria-pressed="false"><span>Passed</span></button>
           </div>
           <div id="event-detail-rating-row" class="rating-strip" role="group" aria-label="Rate this event"></div>

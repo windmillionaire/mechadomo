@@ -142,6 +142,5 @@ class DiscoverRequest(BaseModel):
     month: str = ""
     surprise: bool = False
     include_saved: bool = False
-    live_web: bool = True
     exclude_names: list[str] = Field(default_factory=list)
     today: str = ""

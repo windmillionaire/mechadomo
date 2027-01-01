@@ -108,13 +108,12 @@ export async function bootstrapApp() {
       state.googleClientId = pub.google_oauth_client_id || "";
       state.devBypassEnabled = Boolean(pub.dev_bypass_enabled);
       state.artifactOrigin = pub.artifact_origin || "";
-      state.youtubeEnabled = Boolean(pub.youtube_enabled);
     }
   } catch {
     // proceed to bootstrap probe
   }
 
-  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me", "/api/auth/me"] });
+  const boot = await fetchBootstrap();
   if (boot.status === 0 && boot.error) {
     showAuthGate("Could not reach server.");
     return;
@@ -130,7 +129,6 @@ export async function bootstrapApp() {
   state.googleClientId = raw.google_oauth_client_id || state.googleClientId;
   state.devBypassEnabled = Boolean(raw.dev_bypass_enabled ?? state.devBypassEnabled);
   state.artifactOrigin = raw.artifact_origin || state.artifactOrigin;
-  state.youtubeEnabled = Boolean(raw.youtube_enabled ?? state.youtubeEnabled);
   state.user = boot.user;
   offlineReviewQueue.setUserScope(state.user?.id);
   const isSample = Boolean(state.user?.is_sample_workspace);
@@ -144,6 +142,8 @@ export async function bootstrapApp() {
   state.continueLesson = raw.continue_lesson || null;
   state.dueCount = raw.due_count || 0;
   state.totalCards = raw.total_cards || 0;
+  state.filteredDueCount = state.dueCount;
+  state.filteredTotalCards = state.totalCards;
 
   els.authView.hidden = true;
   els.appShell.hidden = false;

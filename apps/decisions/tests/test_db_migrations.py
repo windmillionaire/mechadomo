@@ -17,9 +17,13 @@ def _table_cols(db: DecisionsDB, table: str) -> set[str]:
 
 
 def test_decisions_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
+    from toolbox_core.shares import ShareStoreMixin
+
     db_path = tmp_path / "decisions.db"
     db = DecisionsDB(db_path)
     assert isinstance(db, SQLiteDatabase)
+    assert not isinstance(db, ShareStoreMixin)
+    assert not hasattr(db, "share_owner_col")
 
     with db._connect() as conn:
         assert str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower() == "wal"
@@ -27,6 +31,12 @@ def test_decisions_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> N
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
         assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        fresh_tables = {
+            str(r["name"])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+    assert "public_shares" not in fresh_tables
+    assert {"push_preferences", "push_subscriptions", "revisit_push_log"} <= fresh_tables
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -161,8 +171,8 @@ def test_decisions_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Pa
     assert bundle is not None and bundle["title"] == "Legacy Decision" and bundle["mode"] == "manual"
 
 
-def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_share_tables(tmp_path: Path) -> None:
-    """Pre-existing v1 DB upgrades cleanly to v2 adding push, share, and revisit log tables."""
+def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_tables(tmp_path: Path) -> None:
+    """Pre-existing v1 DB upgrades cleanly to v3 adding push and revisit log tables without unused public_shares."""
     from app.db.schema import SCHEMA_SQL
 
     db_path = tmp_path / "v1_decisions.db"
@@ -192,7 +202,8 @@ def test_decisions_v1_to_v2_migration_preserves_data_and_adds_push_share_tables(
             str(r["name"])
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         }
-    assert {"push_preferences", "push_subscriptions", "public_shares", "revisit_push_log"} <= tables
+    assert {"push_preferences", "push_subscriptions", "revisit_push_log"} <= tables
+    assert "public_shares" not in tables
 
     bundle = db.get_decision_bundle("u1", "dec_v1")
     assert bundle is not None
@@ -249,6 +260,35 @@ def test_decisions_v2_to_v3_migration_merges_quick_and_deep_to_manual(tmp_path: 
     assert q_done and q_done["mode"] == "manual" and q_done["current_step"] == 5
     assert deep_d and deep_d["mode"] == "manual" and deep_d["current_step"] == 4
     assert guided_d and guided_d["mode"] == "guided" and guided_d["current_step"] == 3
+
+
+def test_decisions_existing_v2_db_with_legacy_public_shares_upgrades_safely(tmp_path: Path) -> None:
+    """Pre-existing v2 DB containing a legacy public_shares table upgrades cleanly to v3 without touching it."""
+    from app.db.schema import SCHEMA_SQL
+
+    db_path = tmp_path / "v2_with_legacy_shares.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.executescript(
+            """
+            CREATE TABLE public_shares (
+                id TEXT PRIMARY KEY,
+                user_email TEXT NOT NULL
+            );
+            INSERT INTO public_shares VALUES ('shr_legacy', 'a@example.com');
+            PRAGMA user_version = 2;
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = DecisionsDB(db_path)
+    with db._connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        row = conn.execute("SELECT id, user_email FROM public_shares WHERE id = 'shr_legacy'").fetchone()
+    assert row is not None and row["user_email"] == "a@example.com"
 
 
 def test_decisions_advisor_store_contract(tmp_path: Path) -> None:

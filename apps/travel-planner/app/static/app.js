@@ -31,7 +31,6 @@ import {
   editTripBtn,
   emptyNewTripBtn,
   fileInput,
-  modelSelect,
   newTripBtn,
   promptInput,
   resetBoardScroll,
@@ -48,7 +47,6 @@ import {
   setMobilePanel,
 } from "./js/layout.js";
 import {
-  MODEL_STORAGE_KEY,
   STAGE_ORDER,
   initSentry,
   isTypingInField,
@@ -86,6 +84,15 @@ initSettingsModal({
         openTripDialog(state.tripDetail.trip);
       } else {
         showToast("Select a trip first.");
+      }
+    } else if (detail.action === "open-pocket-plan") {
+      const tripId = state.activeTripId || state.tripDetail?.trip?.id || "";
+      if (tripId) {
+        window.location.assign(`/plan/${encodeURIComponent(tripId)}`);
+      } else if (typeof detail.url === "string" && detail.url.startsWith("/plan")) {
+        window.location.assign(detail.url);
+      } else {
+        window.location.assign("/plan");
       }
     }
   },
@@ -225,15 +232,6 @@ stopBtn.addEventListener("click", async () => {
     await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/cancel`, { method: "POST" });
   } catch (err) {
     showToast(err.message);
-  }
-});
-
-modelSelect.addEventListener("change", () => {
-  state.selectedModel = modelSelect.value;
-  try {
-    localStorage.setItem(MODEL_STORAGE_KEY, state.selectedModel);
-  } catch {
-    // ignore
   }
 });
 

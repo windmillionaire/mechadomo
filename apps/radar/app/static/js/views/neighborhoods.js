@@ -4,7 +4,6 @@ import { printSection, tbIcon } from "toolbox-ui";
 import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo, localTodayIso } from "../dates.js";
 import { $, formatShortCost } from "../dom.js";
 import { appHooks, state } from "../state.js";
-import { renderGazetteerSourceStrip } from "./sources.js";
 
 function _normKey(val) {
   return String(val || "")
@@ -32,26 +31,42 @@ function _getSourcePlaces() {
   return Array.from(byId.values());
 }
 
-function _getSourceEvents() {
-  const raw = state.activeEvents?.length ? state.activeEvents : state.events || [];
-  const f = state.placeFilters;
+/**
+ * Filter active events overlaid on the Neighborhoods Gazetteer against active Place filters.
+ * Hides unrelated events when place-only facets (category, tag, rating) are active and respects recommended_by.
+ * Pure helper exported for unit testing.
+ */
+export function filterNeighborhoodEvents(events, placeFilters = {}) {
+  const f = placeFilters || {};
+  if (_normKey(f.category) || _normKey(f.tag) || _normKey(f.rating)) {
+    return [];
+  }
   const fCity = _normKey(f.city);
   const fArea = _normKey(f.area);
   const fNb = _normKey(f.neighborhood);
+  const fRec = _normKey(f.recommended_by);
   const fQ = _normKey(f.q);
 
-  return raw.filter((ev) => {
+  return (events || []).filter((ev) => {
     if (!ev || ev.is_past) return false;
     if (ev.status !== "want" && ev.status !== "ticketed") return false;
-    if (fCity && ev.city && _normKey(ev.city) !== fCity) return false;
-    if (fArea && ev.area && _normKey(ev.area) !== fArea) return false;
-    if (fNb && ev.neighborhood && _normKey(ev.neighborhood) !== fNb) return false;
+    if (fCity && _normKey(ev.city) !== fCity) return false;
+    if (fArea && _normKey(ev.area) !== fArea) return false;
+    if (fNb && _normKey(ev.neighborhood) !== fNb) return false;
+    if (fRec && _normKey(ev.recommended_by) !== fRec) return false;
     if (fQ) {
-      const hay = _normKey([ev.title, ev.category, ev.venue_name, ev.neighborhood, ev.area, ev.city, ev.notes].join(" "));
+      const hay = _normKey(
+        [ev.title, ev.category, ev.venue_name, ev.neighborhood, ev.area, ev.city, ev.recommended_by, ev.notes].join(" "),
+      );
       if (!hay.includes(fQ)) return false;
     }
     return true;
   });
+}
+
+function _getSourceEvents() {
+  const raw = state.activeEvents?.length ? state.activeEvents : state.events || [];
+  return filterNeighborhoodEvents(raw, state.placeFilters);
 }
 
 function _placeRankForLedger(p) {
@@ -405,7 +420,6 @@ export function renderNeighborhoodsView() {
 
   indexPane.hidden = state.gazetteer.sheetOpen;
   pocketPane.hidden = !state.gazetteer.sheetOpen;
-  renderGazetteerSourceStrip();
 
   indexPane.replaceChildren();
   if (!areaGroups.length) {

@@ -27,7 +27,7 @@ def test_proposals_apply_card_and_shelf(tmp_path: Path) -> None:
     lsn = client.post("/api/lessons", json={"topic": "Noether's Theorem", "domain_key": "science"}).json()["lesson"]
 
     res1 = client.post(
-        "/api/proposals/apply",
+        "/api/advisor/proposals/apply",
         json={
             "action": "add_card",
             "lesson_id": lsn["id"],
@@ -38,7 +38,7 @@ def test_proposals_apply_card_and_shelf(tmp_path: Path) -> None:
     assert res1.json()["card"]["lesson_id"] == lsn["id"]
 
     res2 = client.post(
-        "/api/proposals/apply",
+        "/api/advisor/proposals/apply",
         json={
             "action": "save_shelf_item",
             "lesson_id": lsn["id"],
@@ -136,7 +136,7 @@ def test_illustration_nano_banana_3_replace_delete_and_guide_proposals(
     monkeypatch.setattr(learn_ai_mod, "generate_static_illustration", _stub_generate)
 
     client, settings = authed_client(tmp_path)
-    user_id = client.get("/api/auth/me").json()["user"]["id"]
+    user_id = client.get("/api/bootstrap").json()["user"]["id"]
     lsn = client.post("/api/lessons", json={"topic": "Forensic Toxicology", "domain_key": "science"}).json()["lesson"]
     first_sec = lsn["sections"][0]
 
@@ -176,7 +176,7 @@ def test_illustration_nano_banana_3_replace_delete_and_guide_proposals(
 
     # 3. Guide proposal: replace illustration in place
     prop_rep = client.post(
-        "/api/proposals/apply",
+        "/api/advisor/proposals/apply",
         json={
             "action": "generate_illustration",
             "lesson_id": lsn["id"],
@@ -196,7 +196,7 @@ def test_illustration_nano_banana_3_replace_delete_and_guide_proposals(
 
     # 4. Guide proposal: remove illustration
     prop_rem = client.post(
-        "/api/proposals/apply",
+        "/api/advisor/proposals/apply",
         json={
             "action": "remove_illustration",
             "lesson_id": lsn["id"],

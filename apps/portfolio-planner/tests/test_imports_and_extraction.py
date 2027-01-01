@@ -415,3 +415,97 @@ def test_old_sample_account_with_new_real_snapshot_keeps_only_real_snapshot(tmp_
     assert client.post("/api/portfolio/clear", json={"scope": "sample"}).status_code == 200
     assert [s["id"] for s in db.list_snapshots(uid)] == [real["id"]]
     assert [a["id"] for a in db.list_accounts(uid)] == [account_id]
+
+
+def test_unified_screenshot_upload_fast_extract_and_fallback_when_no_key(tmp_path: Path, monkeypatch) -> None:
+    """PORTFOLIO-2: /api/imports/upload runs in-memory Gemini extraction with zero raw-file persistence when keyed, and falls back to pending_ai only when GEMINI_API_KEY is unset."""
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+    # 1. With GEMINI_API_KEY set: fast in-memory extraction, zero raw file saved on disk, staged directly as ready
+    cfg_keyed = replace(make_settings(tmp_path / "keyed"), gemini_api_key="test-gemini-key")
+    app_keyed = create_portfolio_app(cfg_keyed)
+    alice = TestClient(app_keyed)
+    uid = login(alice, "alice@example.com")["id"]
+
+    calls: list[dict] = []
+
+    def fake_extract(*, raw_bytes, mime_type, mode="table"):
+        calls.append({"size": len(raw_bytes), "mime_type": mime_type, "mode": mode})
+        return {
+            "extracted": {
+                "account_name": "Schwab Brokerage",
+                "institution": "Charles Schwab",
+                "account_mask": "****9012",
+                "as_of_date": "2026-12-28",
+                "notes": "Parsed cleanly in memory.",
+                "holdings": [
+                    {
+                        "ticker": "VTI",
+                        "name": "Vanguard Total Stock Market ETF",
+                        "shares": 100.0,
+                        "price_usd": 300.0,
+                        "market_value_usd": 30000.0,
+                        "cost_basis_usd": 20000.0,
+                        "is_cash": False,
+                        "has_short_term_lots": False,
+                    }
+                ],
+            },
+            "model": "gemini-helium",
+            "usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
+        }
+
+    monkeypatch.setattr(app_keyed.state.extractor, "extract", fake_extract)
+
+    up_ok = alice.post(
+        "/api/imports/upload",
+        files={"file": ("positions.png", fake_png, "image/png")},
+        data={"delete_raw_on_commit": "true"},
+    )
+    assert up_ok.status_code == 200
+    body = up_ok.json()
+    imp = body["import"]
+    assert imp["status"] == "ready"
+    assert imp["source_type"] == "screenshot"
+    assert imp["raw_file_path"] == ""
+    assert imp["has_raw_file"] is False
+    assert imp["parsed_payload"]["parser_mode"] == "gemini_helium_screenshot"
+    assert len(imp["parsed_payload"]["accounts"][0]["holdings"]) == 1
+    assert len(calls) == 1
+    # Zero raw-file disk persistence under user statements dir
+    stmt_dir = cfg_keyed.user_statements_dir(uid)
+    assert list(stmt_dir.iterdir()) == []
+
+    # With explicit existing_account_id (e.g., from Quick Paste Ctrl/Cmd+V paste)
+    acc = alice.post("/api/accounts", json={"name": "Schwab Roth", "institution": "Charles Schwab", "tax_bucket": "tax_free"}).json()["account"]
+    up_paste = alice.post(
+        "/api/imports/upload",
+        files={"file": ("clipboard.png", fake_png, "image/png")},
+        data={"existing_account_id": acc["id"]},
+    )
+    assert up_paste.status_code == 200
+    assert up_paste.json()["import"]["parsed_payload"]["accounts"][0]["existing_account_id"] == acc["id"]
+    assert list(stmt_dir.iterdir()) == []
+
+    # Commit staged screenshot import cleanly
+    commit = alice.post(f"/api/imports/{up_paste.json()['import']['id']}/commit", json={})
+    assert commit.status_code == 200
+    assert commit.json()["snapshots"][0]["computed_total_usd"] == 30000.0
+
+    # 2. With GEMINI_API_KEY unset: falls back to pending_ai sandbox path
+    cfg_nokey = replace(make_settings(tmp_path / "nokey"), gemini_api_key="")
+    app_nokey = create_portfolio_app(cfg_nokey)
+    bob = TestClient(app_nokey)
+    login(bob, "bob@example.com")
+
+    up_fb = bob.post(
+        "/api/imports/upload",
+        files={"file": ("scan.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 32, "image/jpeg")},
+    )
+    assert up_fb.status_code == 200
+    fb_imp = up_fb.json()["import"]
+    assert fb_imp["status"] == "pending_ai"
+    assert fb_imp["source_type"] == "screenshot"
+    assert fb_imp["parsed_payload"]["parser_mode"] == "image_vision"
+    assert fb_imp["parsed_payload"]["is_scanned"] is True
+    assert Path(fb_imp["raw_file_path"]).is_file()

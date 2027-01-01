@@ -11,7 +11,7 @@ import {
 import { apiJson, loadAllData, scheduleUndoableDelete } from "./api.js";
 import { $, setText, tzHeaders } from "./dom.js";
 import { formatMedScheduleLabel, formatWeight } from "./format.js";
-import { AUTO_RULE_LABELS, METRIC_LABELS, appHooks, pendingDeletes, state } from "./state.js";
+import { METRIC_LABELS, appHooks, pendingDeletes, state } from "./state.js";
 
 /** @type {import("toolbox-ui").AdvisorController | null} */
 let advisorCtrl = null;
@@ -19,7 +19,7 @@ let checkinComposerOpen = false;
 let lastRenderedThreadId = "";
 
 const REVIEW_DAY_PROMPT =
-  "Review my day against my 14-day rhythm, goals, and active habits. Keep it brief and practical, and only include an Apply card if something should be logged, updated, or tried.";
+  "Review my day against my 14-day rhythm, clinical goals, medications, and active linked trials. Keep it brief and practical, and only include an Apply card if something should be logged or updated.";
 
 export function setAdvisorOpen(open, opts) {
   state.advisorOpen = Boolean(open);
@@ -59,7 +59,7 @@ export function formatToolStepLabel(step) {
   }
   if (raw.includes("read") || raw.includes("view") || raw.includes("cat")) {
     if (detail.includes("meds") || detail.includes("lab")) return "Checking medications & labs...";
-    if (detail.includes("intervention")) return "Reviewing habits & experiments...";
+    if (detail.includes("intervention")) return "Reviewing linked trials...";
     return "Reading health logs...";
   }
   if (raw.includes("list") || raw.includes("find") || raw.includes("grep") || raw.includes("search")) {
@@ -131,7 +131,11 @@ export function buildProposalPreview(pr) {
   /** @type {Array<[string, string]>} */
   const rows = [];
   if (pr.action === "start_experiment" || pr.action === "save_experiment_idea") {
-    if (pr.action === "save_experiment_idea") rows.push(["Destination", "Ideas / Up Next backlog"]);
+    if (pr.action === "save_experiment_idea") rows.push(["Destination", "Archived idea (legacy)"]);
+    if (p.regimen_id) {
+      const linkedMed = (state.meds || []).find((m) => m.id === p.regimen_id);
+      rows.push(["Regimen", linkedMed ? `${linkedMed.name}${linkedMed.dose ? ` (${linkedMed.dose})` : ""}` : p.regimen_id]);
+    }
     if (p.rule_text) rows.push(["Rule", p.rule_text]);
     if (p.target_metric) {
       const metricName = METRIC_LABELS[p.target_metric] || p.target_metric.replaceAll("_", " ");
@@ -139,28 +143,28 @@ export function buildProposalPreview(pr) {
     }
     if (p.duration_days) rows.push(["Trial", `${p.duration_days} days`]);
     if (p.auto_detect_rule) {
-      rows.push(["Auto-detect", AUTO_RULE_LABELS[p.auto_detect_rule] || p.auto_detect_rule.replaceAll("_", " ")]);
+      rows.push(["Auto-detect", String(p.auto_detect_rule).replaceAll("_", " ")]);
     }
     if (Number(p.outcome_lag_days || 0) >= 1) {
       rows.push(["Timing", `Next-morning / overnight (+${p.outcome_lag_days}d lag)`]);
     }
     if (p.hypothesis) rows.push(["Hypothesis", p.hypothesis]);
   } else if (pr.action === "save_protocol") {
-    rows.push(["Destination", "Protocols & Guides"]);
+    rows.push(["Destination", "Archived protocol (legacy)"]);
     if (p.when_to_use) rows.push(["When to use", p.when_to_use]);
     if (Array.isArray(p.tags) && p.tags.length) rows.push(["Tags", p.tags.join(", ")]);
     const bodyTxt = String(p.body_md || p.body || "").trim();
     if (bodyTxt) rows.push(["Guide", bodyTxt.length > 180 ? `${bodyTxt.slice(0, 177).trimEnd()}…` : bodyTxt]);
   } else if (pr.action === "graduate_intervention") {
     const targetIv = (state.dashboard?.interventions || []).find((i) => i.id === p.intervention_id);
-    if (targetIv) rows.push(["Habit", targetIv.title]);
+    if (targetIv) rows.push(["Linked trial", targetIv.title]);
     if (p.proven_effect_summary) rows.push(["Effect", p.proven_effect_summary]);
     if (p.outcome_notes) rows.push(["Notes", p.outcome_notes]);
   } else if (pr.action === "update_intervention") {
     const targetIv = (state.dashboard?.interventions || []).find((i) => i.id === p.intervention_id);
     /** @type {Array<{ label: string, oldVal: string, newVal: string }>} */
     const diffRows = [];
-    const fmtAuto = (r) => (r ? AUTO_RULE_LABELS[r] || String(r).replaceAll("_", " ") : "Manual");
+    const fmtAuto = (r) => (r ? String(r).replaceAll("_", " ") : "Manual");
     const fmtMetric = (m) => (m ? METRIC_LABELS[m] || String(m).replaceAll("_", " ") : "");
     const fmtLag = (v) => (Number(v || 0) >= 1 ? `Next-day (+${Number(v)}d lag)` : "Same-day (0d)");
     const addDiff = (label, oldRaw, newRaw) => {
@@ -170,7 +174,7 @@ export function buildProposalPreview(pr) {
     };
 
     if (targetIv && p.title === undefined) {
-      diffRows.push({ label: "Experiment", oldVal: "", newVal: targetIv.title });
+      diffRows.push({ label: "Linked trial", oldVal: "", newVal: targetIv.title });
     }
     if (p.title !== undefined && p.title !== null) addDiff("Title", targetIv?.title, p.title);
     if (p.rule_text !== undefined && p.rule_text !== null) addDiff("Rule", targetIv?.rule_text, p.rule_text);
@@ -329,11 +333,11 @@ export function buildProposalPreview(pr) {
     }
     if (Array.isArray(p.intervention_checkins) && p.intervention_checkins.length) {
       rows.push([
-        "Habits",
+        "Check-ins",
         p.intervention_checkins
           .map((ic) => {
             const iv = (state.dashboard?.interventions || []).find((i) => i.id === ic?.intervention_id);
-            const label = iv?.title || ic?.title || ic?.intervention_id || "Habit";
+            const label = iv?.title || ic?.title || ic?.intervention_id || "Item";
             return `${label} (${ic?.status || "done"})`;
           })
           .join(", "),
@@ -498,22 +502,15 @@ function ensureAdvisorCtrl() {
     useThreads: true,
     defaultThreadTitle: "Health Advisor",
     hideThreadBarWhenSingle: false,
-    streamUrl: ({ threadId, extraCtx }) => {
-      if (extraCtx?.dailyCheckin) return "/api/advisor/daily-checkin";
-      return threadId
-        ? `/api/advisor/threads/${encodeURIComponent(threadId)}/chat`
-        : "/api/advisor/stream";
-    },
+    streamUrl: ({ extraCtx }) =>
+      extraCtx?.dailyCheckin ? "/api/advisor/daily-checkin" : "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",
     threadsUrl: "/api/advisor/threads",
     getThreadMessagesUrl: (tid) => `/api/advisor/threads/${encodeURIComponent(tid)}`,
-    applyProposalUrl: (p) =>
-      p?.id ? `/api/advisor/proposals/${encodeURIComponent(p.id)}/apply` : "/api/advisor/proposals/apply",
+    applyProposalUrl: "/api/advisor/proposals/apply",
     batchApplyUrl: "/api/advisor/proposals/batch-apply",
-    dismissUrl: (p) =>
-      p?.id ? `/api/advisor/proposals/${encodeURIComponent(p.id)}/dismiss` : "/api/advisor/proposals/dismiss",
-    undoProposalUrl: (p) =>
-      p?.id ? `/api/advisor/proposals/${encodeURIComponent(p.id)}/undo` : "/api/advisor/proposals/undo",
+    dismissUrl: "/api/advisor/proposals/dismiss",
+    undoProposalUrl: "/api/advisor/proposals/undo",
     getCreateThreadBody: () => ({ title: "New Health Thread" }),
     getHeaders: () => tzHeaders(),
     getRequestBody: ({ message, threadId, extraCtx }) => {
@@ -553,7 +550,7 @@ function ensureAdvisorCtrl() {
       p.className = "muted";
       p.style.fontSize = "0.86rem";
       p.textContent =
-        "Ask about sleep, weight, blood pressure, labs, or habits. Runs Python over your logs and can propose experiments.";
+        "Ask about sleep, weight, blood pressure, medications, or labs. Runs Python over your logs and can propose updates.";
       return p;
     },
     quickPromptSelector: "[data-quick-prompt]",

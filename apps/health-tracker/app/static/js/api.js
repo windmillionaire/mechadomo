@@ -1,7 +1,7 @@
 /* Health Tracker — API Client, Undoable Deletes, Data Loading, Export & Hash State */
 
 import { ariaNotify, createQueryEpoch, flushPendingUndoCommits, showToast, showUndoToast } from "toolbox-ui";
-import { $, beginAppBusy, endAppBusy, localIsoDate, setOmniStatus, setText, tzHeaders } from "./dom.js";
+import { $, beginAppBusy, endAppBusy, setOmniStatus, setText, tzHeaders } from "./dom.js";
 import { appHooks, pendingDeletes, state } from "./state.js";
 
 const doctorSummaryEpoch = createQueryEpoch();
@@ -207,40 +207,6 @@ export async function loadMedResponse(medId, { preferredStepDate = "", force = f
     });
     appHooks.renderMedsView?.();
     return null;
-  }
-}
-
-export async function downloadExport(format) {
-  try {
-    const resp = await fetch(`/api/export?format=${encodeURIComponent(format)}`, {
-      credentials: "same-origin",
-      headers: tzHeaders(),
-    });
-    if (resp.status === 401) {
-      appHooks.showAuthGate();
-      $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
-      appHooks.initGoogleSignIn();
-      return;
-    }
-    if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      throw new Error(body.detail || `Export failed (${resp.status})`);
-    }
-    const blob = await resp.blob();
-    const disp = resp.headers.get("Content-Disposition") || "";
-    const match = disp.match(/filename="([^"]+)"/);
-    const filename = match ? match[1] : `health-export-${localIsoDate()}.${format}`;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`Downloaded ${filename}`, { tone: "ok" });
-  } catch (err) {
-    showToast(`Export failed: ${err.message}`, { tone: "danger" });
   }
 }
 

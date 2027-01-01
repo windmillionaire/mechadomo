@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi import FastAPI, Request
 
 from app.analytics import compute_overview, expand_split_transactions
 from app.db import new_id
@@ -62,6 +62,8 @@ def write_sanitized_advisor_workspace(
             "category_name",
             "is_one_off",
             "is_opaque",
+            "is_split_child",
+            "parent_tx_id",
             "memo",
             "raw_description",
         ]
@@ -82,6 +84,8 @@ def write_sanitized_advisor_workspace(
                 t.get("category_name") or "",
                 "1" if t.get("is_one_off") else "0",
                 "1" if t.get("is_opaque") else "0",
+                "1" if t.get("is_split_child") else "0",
+                t.get("parent_tx_id") or "",
                 scrub_text(t.get("memo") or ""),
                 scrub_text(t.get("raw_description") or ""),
             ]
@@ -97,6 +101,7 @@ def write_sanitized_advisor_workspace(
                 "institution": a["institution"],
                 "account_type": a["account_type"],
                 "entity_scope": a["entity_scope"],
+                "archived": bool(a.get("archived")),
                 "tx_count": a.get("tx_count", 0),
             }
             for a in accounts
@@ -204,42 +209,8 @@ class _SpendingRunnerProxy(ToolboxAgentRunner):
                 yield ev
 
 
-def build_advisor_router(deps: AppDeps) -> APIRouter:
-    """Thin legacy `/api/chat/{thread,reset}` and thread-delete compatibility endpoints."""
-    router = APIRouter()
-    db = deps.db
-    user_dep = Depends(deps.get_current_user)
-
-    @router.get("/api/chat/thread")
-    def get_chat_thread(
-        thread_id: str = Query(default=""),
-        user: dict[str, Any] = user_dep,
-    ) -> dict[str, Any]:
-        thread = db.get_or_create_active_thread(user["id"], thread_id=thread_id)
-        messages = db.list_chat_messages(user["id"], thread["id"])
-        threads = db.list_chat_threads(user["id"])
-        return {"thread": thread, "messages": messages, "threads": threads}
-
-    @router.post("/api/chat/reset")
-    def reset_chat_thread(user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        thread = db.create_chat_thread(user["id"], title="Finance Advisor")
-        return {"thread": thread, "messages": [], "threads": db.list_chat_threads(user["id"])}
-
-    @router.delete("/api/chat/threads/{thread_id}")
-    def delete_chat_thread(thread_id: str, user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        db.delete_chat_thread(user["id"], thread_id)
-        active = db.get_or_create_active_thread(user["id"])
-        return {
-            "thread": active,
-            "messages": db.list_chat_messages(user["id"], active["id"]),
-            "threads": db.list_chat_threads(user["id"]),
-        }
-
-    return router
-
-
 def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
-    """Register Spending Tracker's canonical + `/api/chat` advisor routes via toolbox_core."""
+    """Register Spending Tracker's canonical `/api/advisor/*` routes via toolbox_core."""
     cfg = deps.settings
     db = deps.db
     dup_review_manager = deps.duplicate_review_manager
@@ -263,6 +234,8 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         timeframe_in = str(extra.get("timeframe") or "12m")
         year_in = extra.get("year")
         month_in = str(extra.get("month") or "")
+        date_from_in = str(extra.get("date_from") or "")
+        date_to_in = str(extra.get("date_to") or "")
         raw_context = extra.get("context")
         client_context: dict[str, Any] = dict(raw_context) if isinstance(raw_context, dict) else {}
         active_tab = str(body.active_tab or client_context.get("active_tab") or "").strip()
@@ -271,7 +244,9 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         prior_msgs = all_msgs[:-1] if all_msgs else []
 
         all_txs = db.list_transactions(uid, limit=25000)
-        accounts = db.list_accounts(uid)
+        all_accounts = db.list_accounts(uid, include_archived=True)
+        active_accounts = [a for a in all_accounts if not a.get("archived")]
+        archived_count = len(all_accounts) - len(active_accounts)
         categories = db.list_categories(uid)
         rules = db.list_rules(uid)
         user_settings = db.get_settings(uid)
@@ -280,21 +255,24 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
 
         overview = compute_overview(
             all_transactions=all_txs,
-            accounts=accounts,
+            accounts=active_accounts,
             categories=categories,
             user_settings=user_settings,
             scope=scope_in if scope_in in {"combined", "personal", "llc"} else "combined",
             timeframe=timeframe_in or "12m",
             year=int(year_in) if isinstance(year_in, int) else None,
             month=month_in,
+            date_from=date_from_in,
+            date_to=date_to_in,
             duplicate_reviews=dup_reviews,
             require_ai_review=dup_review_manager.enabled,
             today=ref_today,
+            archived_accounts_count=archived_count,
         )
         overview.pop("unreviewed_duplicate_candidates", None)
         all_time_ov = compute_overview(
             all_transactions=all_txs,
-            accounts=accounts,
+            accounts=active_accounts,
             categories=categories,
             user_settings=user_settings,
             scope="combined",
@@ -302,6 +280,7 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
             duplicate_reviews=dup_reviews,
             require_ai_review=dup_review_manager.enabled,
             today=ref_today,
+            archived_accounts_count=archived_count,
         )
         all_time_ov.pop("unreviewed_duplicate_candidates", None)
         portfolio_ctx = fetch_portfolio_context(cfg, user["email"])
@@ -311,7 +290,7 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
             ws_dir,
             all_transactions=all_txs,
             overview=overview,
-            accounts=accounts,
+            accounts=all_accounts,
             categories=categories,
             rules=rules,
             user_settings=user_settings,
@@ -322,7 +301,7 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
             user_message=body.message.strip(),
             overview=overview,
             all_time_overview=all_time_ov,
-            accounts=accounts,
+            accounts=all_accounts,
             categories=categories,
             user_settings=user_settings,
             portfolio_context=portfolio_ctx,
@@ -379,7 +358,6 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         store=db,
         proposal_registry=proposal_registry,
         prefix="/api/advisor",
-        legacy_prefixes=("/api/chat",),
         owner_key_fn=lambda user: str(user["id"]),
         scope_id_builder=lambda user, _tid: f"advisor:{user['id']}",
         proposal_context_builder=lambda user, _req, _body: SpendingProposalContext(
@@ -392,6 +370,5 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         record_usage=_record_usage,
         proposal_error_status=_proposal_error_status,
         default_thread_title="Finance Advisor",
-        include_thread_chat_aliases=True,
         suite_prefs_db=deps.suite_prefs_db,
     )

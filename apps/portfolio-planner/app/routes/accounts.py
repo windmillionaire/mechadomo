@@ -45,7 +45,6 @@ class AccountUpdateRequest(BaseModel):
     tax_bucket: str | None = None
     is_auto_rebalancing: bool | None = None
     notes: str | None = Field(default=None, max_length=500)
-    archived: bool | None = None
 
 
 class HoldingUpdateRequest(BaseModel):
@@ -238,43 +237,39 @@ def delete_holding(
     return {"ok": True}
 
 
-@router.post("/api/holdings/extract-screenshot")
-async def extract_holding_screenshot(
+async def extract_and_optionally_stage_holdings(
     request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any],
+    *,
+    raw_bytes: bytes | None,
+    raw_filename: str = "screenshot.png",
+    raw_content_type: str = "",
+    clean_text: str = "",
+    mode: str = "table",
+    stage: bool = False,
+    existing_account_id: str = "",
+    allow_auto_match: bool = False,
 ) -> dict[str, Any]:
-    """Extract holding row(s) from pasted text and/or a brokerage screenshot/PDF via Gemini Helium."""
+    """Run in-memory GeminiHoldingExtractor (zero raw-file disk persistence) and optionally stage ready import."""
     cfg = request.app.state.settings
     db = request.app.state.db
     await asyncio.to_thread(check_usage_limits, cfg, db, user, auth_mode="api_key")
-
-    fields, uploaded_file = await parse_upload_request(
-        request,
-        allow_json=True,
-        max_file_bytes=MAX_EXTRACT_BYTES,
-    )
-    clean_text = (fields.get("text") or "").strip()
-    stage = parse_bool_flag(fields.get("stage"), default=False)
-    mode = (fields.get("mode") or "table").strip().lower()
-    existing_account_id = (fields.get("existing_account_id") or "").strip()
 
     img_bytes: bytes | None = None
     mime_type = ""
     orig_name = "pasted_text"
 
-    if uploaded_file is not None:
-        raw_bytes, raw_filename, raw_content_type = uploaded_file
-        if raw_bytes or not clean_text:
-            orig_name = safe_filename(raw_filename or "screenshot.png")
-            try:
-                img_bytes, mime_type = await asyncio.to_thread(
-                    normalize_screenshot_bytes,
-                    raw_bytes,
-                    filename=orig_name,
-                    content_type=raw_content_type,
-                )
-            except ExtractionError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    if raw_bytes is not None and (raw_bytes or not clean_text):
+        orig_name = safe_filename(raw_filename or "screenshot.png")
+        try:
+            img_bytes, mime_type = await asyncio.to_thread(
+                normalize_screenshot_bytes,
+                raw_bytes,
+                filename=orig_name,
+                content_type=raw_content_type,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     if not img_bytes and not clean_text:
         raise HTTPException(
@@ -362,7 +357,6 @@ async def extract_holding_screenshot(
             )
             inferred_type, inferred_tb = infer_account_classification(acc_name, institution)
             acc_entry: dict[str, Any] = {
-                "existing_account_id": existing_acc["id"] if existing_acc else "__new__",
                 "account_name": acc_name,
                 "institution": institution,
                 "account_mask": account_mask,
@@ -374,6 +368,11 @@ async def extract_holding_screenshot(
                 "holdings": holdings,
                 "include_in_import": True,
             }
+            if existing_acc:
+                acc_entry["existing_account_id"] = existing_acc["id"]
+            elif not allow_auto_match or clean_acc_id == "__new__":
+                acc_entry["existing_account_id"] = "__new__"
+
             staged = db.create_staged_import(
                 user["id"],
                 filename=f"Screenshot: {orig_name}",
@@ -385,7 +384,7 @@ async def extract_holding_screenshot(
                 parsed_payload={
                     "parser_mode": "gemini_helium_screenshot",
                     "reconciliation_notes": extracted.get("notes")
-                    or f"Extracted {len(holdings)} holding(s) from screenshot via {model_used}. Verify numbers before committing.",
+                    or f"Extracted {len(holdings)} holding(s) in memory via AI (no raw image saved). Verify numbers before committing.",
                     "accounts": [acc_entry],
                 },
                 delete_raw_on_commit=True,
@@ -395,3 +394,39 @@ async def extract_holding_screenshot(
         return out
 
     return await asyncio.to_thread(_finalize_extraction)
+
+
+@router.post("/api/holdings/extract-screenshot")
+async def extract_holding_screenshot(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Extract holding row(s) from pasted text and/or a brokerage screenshot/PDF via Gemini Helium."""
+    fields, uploaded_file = await parse_upload_request(
+        request,
+        allow_json=True,
+        max_file_bytes=MAX_EXTRACT_BYTES,
+    )
+    clean_text = (fields.get("text") or "").strip()
+    stage = parse_bool_flag(fields.get("stage"), default=False)
+    mode = (fields.get("mode") or "table").strip().lower()
+    existing_account_id = (fields.get("existing_account_id") or "").strip()
+
+    raw_bytes: bytes | None = None
+    raw_filename = "screenshot.png"
+    raw_content_type = ""
+    if uploaded_file is not None:
+        raw_bytes, raw_filename, raw_content_type = uploaded_file
+
+    return await extract_and_optionally_stage_holdings(
+        request,
+        user,
+        raw_bytes=raw_bytes,
+        raw_filename=raw_filename,
+        raw_content_type=raw_content_type,
+        clean_text=clean_text,
+        mode=mode,
+        stage=stage,
+        existing_account_id=existing_account_id,
+        allow_auto_match=False,
+    )

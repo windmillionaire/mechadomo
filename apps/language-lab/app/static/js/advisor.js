@@ -26,7 +26,7 @@ async function refreshAfterProposalMutation(action) {
   ].filter(Boolean);
   if (action === "update_profile") {
     jobs.push(
-      fetchBootstrap({ urls: ["/api/bootstrap", "/api/me", "/api/auth/me"] })
+      fetchBootstrap()
         .then((boot) => {
           if (boot.authenticated && boot.raw?.profile) {
             state.profile = boot.raw.profile;

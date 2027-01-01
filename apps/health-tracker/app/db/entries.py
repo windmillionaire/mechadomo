@@ -243,60 +243,6 @@ class EntriesMixin(BaseDatabase):
             ).fetchone()
             return _row_to_vital(row) if row else None
 
-    def get_daily_checkin(self, user_id: str, local_date: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM vitals WHERE user_id = ? AND vital_type = 'checkin' AND local_date = ? "
-                "ORDER BY created_at DESC LIMIT 1",
-                (user_id, local_date[:10]),
-            ).fetchone()
-            return _row_to_vital(row) if row else None
-
-    def upsert_daily_checkin(
-        self,
-        user_id: str,
-        *,
-        local_date: str,
-        recorded_at: str,
-        energy: int | None = None,
-        mood: int | None = None,
-        stress: int | None = None,
-        notes: str = "",
-    ) -> dict[str, Any]:
-        """Create or update today's single subjective check-in row without overwriting unset ratings."""
-        now = utc_now()
-        ld = local_date[:10]
-        with self.connect() as conn:
-            existing = conn.execute(
-                "SELECT * FROM vitals WHERE user_id = ? AND vital_type = 'checkin' AND local_date = ? "
-                "ORDER BY created_at DESC LIMIT 1",
-                (user_id, ld),
-            ).fetchone()
-            if existing:
-                new_e = energy if energy is not None else existing["energy"]
-                new_m = mood if mood is not None else existing["mood"]
-                new_s = stress if stress is not None else existing["stress"]
-                new_notes = notes if notes else existing["notes"]
-                conn.execute(
-                    "UPDATE vitals SET recorded_at = ?, energy = ?, mood = ?, stress = ?, notes = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (recorded_at, new_e, new_m, new_s, new_notes[:1000], now, existing["id"]),
-                )
-                row = conn.execute("SELECT * FROM vitals WHERE id = ?", (existing["id"],)).fetchone()
-                return _row_to_vital(row)
-        return self.create_vital(
-            user_id,
-            {
-                "vital_type": "checkin",
-                "local_date": ld,
-                "recorded_at": recorded_at,
-                "energy": energy,
-                "mood": mood,
-                "stress": stress,
-                "notes": notes,
-            },
-        )
-
     def update_vital(self, user_id: str, vital_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         allowed = {
             "local_date",
@@ -314,9 +260,6 @@ class EntriesMixin(BaseDatabase):
             "awakenings",
             "hrv_ms",
             "resting_hr",
-            "energy",
-            "mood",
-            "stress",
             "needs_review",
             "notes",
         }

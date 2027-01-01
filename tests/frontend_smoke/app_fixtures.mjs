@@ -133,7 +133,7 @@ export function makePushSettings(appKey) {
             default_time: "09:00",
             supports_skip_if_done: false,
             title: "Radar Events & Deadlines",
-            url: "/#tab=now",
+            url: "/#tab=now&m=event",
           },
         ]
       : [
@@ -229,13 +229,13 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
     }
 
     // Shared public config
-    if (pathname === "/api/public-config" || pathname === "/api/config") {
+    if (pathname === "/api/public-config") {
       return jsonResponse(makePublicConfig(entryKey, appName));
     }
 
     // Unauthenticated responses for auth bootstrap endpoints
     if (!authenticated) {
-      if (pathname === "/api/bootstrap" || pathname === "/api/me" || pathname === "/api/auth/me") {
+      if (pathname === "/api/bootstrap" || pathname === "/api/me") {
         return jsonResponse({ detail: "Not authenticated" }, 401);
       }
       if (pathname === "/api/plan/index") {
@@ -245,7 +245,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
     }
 
     // Authenticated bootstrap / me endpoints
-    if (pathname === "/api/bootstrap" || pathname === "/api/me" || pathname === "/api/auth/me") {
+    if (pathname === "/api/bootstrap" || pathname === "/api/me") {
       if (entryKey.startsWith("portal-")) {
         return jsonResponse({
           user: {
@@ -293,6 +293,9 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
       if (entryKey === "health") {
         extra.push_enabled = false;
         extra.vapid_public_key = "";
+      }
+      if (entryKey === "language") {
+        extra.capabilities = { advisor: true, youtube_search_configured: false };
       }
       return jsonResponse(makeBootstrapPayload(entryKey, appName, extra));
     }
@@ -368,9 +371,13 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
     // App-specific endpoints
     switch (entryKey) {
       case "decisions": {
-        if (pathname === "/api/templates") return jsonResponse({ templates: [] });
-        if (pathname === "/api/decisions") return jsonResponse({ decisions: [], stats: { total: 0, decided: 0, reviewing: 0 } });
-        if (pathname === "/api/profile") return jsonResponse({ profile: { display_name: "Tester", timezone: "UTC" } });
+        if (pathname === "/api/decisions") {
+          return jsonResponse({
+            decisions: [],
+            calibration: { total_decided: 0, total_reviewed: 0, due_count: 0, avg_worry_accuracy: null, items: [] },
+            stats: { total: 0, decided: 0, reviewing: 0 },
+          });
+        }
         return null;
       }
 
@@ -403,13 +410,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
             },
           });
         }
-        if (pathname === "/api/metrics") return jsonResponse({ goal_preset: "focus", goal_statement: "", metrics: [] });
-        if (pathname === "/api/facets") return jsonResponse({ facets: [] });
-        if (pathname === "/api/profile") return jsonResponse({ profile: { timezone: "UTC" } });
-        if (pathname === "/api/tags") return jsonResponse({ tags: [] });
         if (pathname === "/api/experiments") return jsonResponse({ experiments: [] });
-        if (pathname === "/api/catalog/all") return jsonResponse({ items: [] });
-        if (pathname === "/api/catalog/deal") return jsonResponse({ items: [], wrapped: false });
         if (pathname === "/api/push/settings" || pathname === "/api/push/preferences") {
           return jsonResponse(makePushSettings("habits"));
         }
@@ -523,11 +524,19 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
           is_active: true,
         };
         if (pathname === "/api/profiles") return jsonResponse({ profiles: [profile], active_profile_id: profile.id });
-        if (pathname === "/api/review/queue") return jsonResponse({ cards: [], due_count: 0, stats: { due: 0, reviewed_today: 0, streak_days: 0 } });
+        if (pathname === "/api/review/queue") {
+          return jsonResponse({
+            cards: [],
+            due_count: 0,
+            due_total: 0,
+            profile_due_total: 0,
+            queue_due_total: 0,
+            stats: { due: 0, reviewed_today: 0, streak_days: 0 },
+          });
+        }
         if (pathname === "/api/cards") return jsonResponse({ cards: [], total: 0 });
         if (pathname === "/api/speak/drills") return jsonResponse({ drills: [], trouble_spots: [] });
-        if (pathname === "/api/videos") return jsonResponse({ videos: [] });
-        if (pathname === "/api/preferences") return jsonResponse({ preferences: {} });
+        if (pathname === "/api/videos") return jsonResponse({ videos: [], youtube_search_configured: false });
         return null;
       }
 
@@ -537,12 +546,15 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
             domains: [{ id: "dom-1", slug: "physics", name: "Physics", lesson_count: 1 }],
           });
         }
-        if (pathname === "/api/lessons") {
+        if (pathname === "/api/review/queue") {
           return jsonResponse({
-            lessons: [{ id: "les-1", title: "Wave Mechanics", domain_id: "dom-1", status: "ready", summary: "Intro" }],
+            cards: [],
+            due_count: 0,
+            global_due_count: 0,
+            global_total_cards: 0,
+            stats: { due: 0, reviewed_today: 0 },
           });
         }
-        if (pathname === "/api/review/queue") return jsonResponse({ cards: [], due_count: 0, stats: { due: 0, reviewed_today: 0 } });
         if (pathname === "/api/review/insights") {
           return jsonResponse({
             tz: "UTC",
@@ -566,7 +578,6 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         }
         if (pathname === "/api/cards") return jsonResponse({ cards: [] });
         if (pathname === "/api/atlas") return jsonResponse({ concepts: [], edges: [], domains: [] });
-        if (pathname === "/api/shelf") return jsonResponse({ items: [] });
         if (pathname === "/api/recommendations") return jsonResponse({ recommendations: [] });
         if (pathname === "/api/shares/inbox") return jsonResponse({ shares: [], unread_count: 0 });
         if (pathname === "/api/preferences") return jsonResponse({ preferences: {} });
@@ -701,8 +712,6 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
             },
           });
         }
-        if (pathname === "/api/presets") return jsonResponse({ presets: [] });
-        if (pathname === "/api/profile") return jsonResponse({ profile: { default_capacity_minutes: 240 } });
         return null;
       }
 
@@ -752,9 +761,6 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
             artifact_token: "tok-smoke",
           });
         }
-        if (pathname === "/api/usage/summary") {
-          return jsonResponse({ usage: { input_tokens: 100, output_tokens: 50, estimated_cost_usd: 0.01 }, members: [] });
-        }
         return null;
       }
 
@@ -792,9 +798,6 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         }
         if (pathname === "/api/trips/trip-1/schedule") {
           return jsonResponse({ days: [], items: [], legs: [], bookings: [] });
-        }
-        if (pathname === "/api/usage/summary") {
-          return jsonResponse({ usage: { input_tokens: 100, output_tokens: 50, estimated_cost_usd: 0.01 }, members: [] });
         }
         return null;
       }

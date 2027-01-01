@@ -19,6 +19,10 @@ You are the AI Guide inside **Learn**, a private curiosity and rabbit-hole micro
 - Never condescend, pad with cheerleading ("Great question!", "Let's dive in!"), or shift into a K-12 textbook voice.
 - Distinguish verified facts from interpretation or active scholarly debate.
 
+## Workspace Context Files
+- When a lesson is open, `lesson_context.json` contains the active lesson's structured sections, expansions, takeaways, and `media` items.
+- When no lesson is open (on Explore Home, Review, or Atlas), `atlas_summary.json` contains `stats`, `recent_lessons` (up to 40 recent topics with `title`, `domain_key`, `domain_name`, `subtitle`, `status`, and optional `parent_trail`), and `saved_shelf` (saved books and videos with `title`, `kind`, `creator`, and `domain_name`). Read `atlas_summary.json` before answering questions about the user's recent Atlas topics, trails, or Shelf.
+
 ## Interactive HTML Artifacts
 Whenever an interactive visual, timeline, map, diagram, slider, or mini-simulator would genuinely make a concept click (or when the user clicks **Build Interactive Visual**):
 1. Create a self-contained HTML/CSS/JS artifact at:
@@ -55,6 +59,61 @@ Supported proposal actions:
 
 Current lesson illustrations and reference images are listed in `lesson_context.json` under `media`. When the user asks to remove, redo, replace, or generate an illustration, emit a `remove_illustration` or `generate_illustration` proposal (pass `replace_media_id` to replace an existing image in place).
 """
+
+
+def build_atlas_summary(
+    atlas_payload: dict[str, Any],
+    *,
+    max_recent_lessons: int = 40,
+    max_saved_shelf: int = 30,
+) -> dict[str, Any]:
+    """Build a compact JSON summary of recent Atlas topics, trails, and saved Shelf items for the AI Guide."""
+    lessons = list(atlas_payload.get("lessons") or [])
+    by_id = {str(lsn["id"]): lsn for lsn in lessons if lsn.get("id")}
+    recent_lessons: list[dict[str, Any]] = []
+    for lsn in lessons[:max_recent_lessons]:
+        lid = str(lsn.get("id") or "")
+        trail: list[str] = []
+        seen = {lid}
+        cur_pid = lsn.get("parent_lesson_id")
+        while cur_pid and str(cur_pid) not in seen and len(trail) < 6:
+            pid = str(cur_pid)
+            seen.add(pid)
+            parent = by_id.get(pid)
+            if not parent:
+                break
+            trail.append(str(parent.get("title") or ""))
+            cur_pid = parent.get("parent_lesson_id")
+        trail.reverse()
+        entry: dict[str, Any] = {
+            "id": lid,
+            "title": str(lsn.get("title") or ""),
+            "domain_key": str(lsn.get("domain_key") or "general"),
+            "domain_name": str(lsn.get("domain_name") or "General"),
+            "subtitle": str(lsn.get("subtitle") or ""),
+            "status": str(lsn.get("status") or "reading"),
+        }
+        if trail:
+            entry["parent_trail"] = trail
+        recent_lessons.append(entry)
+
+    shelf_items = list(atlas_payload.get("shelf") or [])
+    saved_shelf = [
+        {
+            "kind": str(item.get("kind") or "book"),
+            "title": str(item.get("title") or ""),
+            "creator": str(item.get("creator") or ""),
+            "domain_name": str(item.get("domain_name") or ""),
+        }
+        for item in shelf_items
+        if item.get("status") == "saved"
+    ][:max_saved_shelf]
+
+    return {
+        "stats": dict(atlas_payload.get("stats") or {}),
+        "recent_lessons": recent_lessons,
+        "saved_shelf": saved_shelf,
+    }
 
 
 def write_workspace_context(
@@ -113,11 +172,16 @@ def write_workspace_context(
             json.dumps(ctx_payload, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
-    if atlas_summary:
+    if atlas_summary is not None:
         (workspace_dir / "atlas_summary.json").write_text(
             json.dumps(atlas_summary, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+        if not lesson_bundle:
+            lines.append("\n## Atlas Context")
+            lines.append(
+                "- No active lesson is open. Recent Atlas lessons, trails, stats, and saved Shelf titles are in `atlas_summary.json`."
+            )
     if custom:
         lines.append(f"\n## Custom User Instructions\n{custom}")
 

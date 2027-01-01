@@ -11,6 +11,7 @@ import {
   initAdvisorControllers,
   sendAdvisorMessage,
   setAdvisorOpen,
+  syncAdvisorContext,
   wireAdvisorEvents,
 } from "./js/advisor.js";
 import { bootstrapApp, showAuthGate, wireAuthEvents } from "./js/auth.js";
@@ -20,13 +21,7 @@ import { openArtifactDialog, wireMediaArtifactEvents } from "./js/modals/media_a
 import { openDomainsDialog, openShareDialog, wireShareDomainsEvents } from "./js/modals/share_domains.js";
 import { applyHashState, switchTab, wireScrollJumpControls } from "./js/nav.js";
 import { appHooks, state } from "./js/state.js";
-import {
-  closeAtlasTopicDetail,
-  loadAtlasData,
-  openAtlasTopicDetail,
-  renderAtlasTopicDetail,
-  wireAtlasEvents,
-} from "./js/views/atlas.js";
+import { loadAtlasData, renderAtlasTopicsList, wireAtlasEvents } from "./js/views/atlas.js";
 import {
   loadDomains,
   loadSharedInbox,
@@ -66,13 +61,12 @@ Object.assign(appHooks, {
   loadReviewData,
   syncPendingOfflineReviews,
   loadAtlasData,
-  openAtlasTopicDetail,
-  closeAtlasTopicDetail,
-  renderAtlasTopicDetail,
+  renderAtlasTopicsList,
   openShareDialog,
   openArtifactDialog,
   setAdvisorOpen,
   sendAdvisorMessage,
+  syncAdvisorContext,
 });
 
 // ── Event Wiring & Boot ─────────────────────────────────────────────────────
@@ -111,14 +105,6 @@ function wireEvents() {
       state.suitePrefs = suitePrefs || null;
       initToolboxTimezone(state.suitePrefs);
     },
-    onAppSaved: (resp) => {
-      if (resp?.values && "fast_mode" in resp.values) {
-        state.preferences = {
-          ...state.preferences,
-          fast_mode: Boolean(resp.values.fast_mode),
-        };
-      }
-    },
     onDeepLink: ({ action }) => {
       if (action === "open-domains") {
         openDomainsDialog();
@@ -142,10 +128,6 @@ function wireEvents() {
     btn.addEventListener("click", () => {
       const targetTab = btn.dataset.tab;
       if (!targetTab) return;
-      if (targetTab === "atlas" && state.activeTab === "atlas" && state.atlasDetailLesson) {
-        closeAtlasTopicDetail({ pushHistory: false });
-        return;
-      }
       switchTab(targetTab);
     });
   }

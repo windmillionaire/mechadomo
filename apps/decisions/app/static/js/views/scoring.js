@@ -7,7 +7,6 @@ import {
   makeDisclosureSummary,
   makeGeneratingCard,
   makeInput,
-  makeTextarea,
   setLabelWithRobotIcon,
 } from "../dom.js";
 import { appHooks, runtime, state } from "../state.js";
@@ -18,8 +17,6 @@ import {
   seriesIndexForCriterion,
   weightsSignature,
 } from "./sensitivity.js";
-
-let _saveStressTimer = null;
 
 // ── Shared Standings Widget (Stacked Breakdown + Live What-If Sensitivity) ───
 
@@ -459,7 +456,7 @@ export function renderStandingsCard(container, dec, analysis) {
 
 // ── Shared One-Criterion-at-a-Time / Grid Scorer ─────────────────────────────
 
-export function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraft = false } = {}) {
+export function renderOneCriterionScorer(container, dec) {
   const activeOpts = (dec.options || []).filter((o) => o.status === "active");
   const criteria = dec.criteria || [];
   if (activeOpts.length === 0 || criteria.length === 0) return;
@@ -470,27 +467,16 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   }
 
   const totalPairs = activeOpts.length * criteria.length;
-  const missingKeys = [];
+  let missingCount = 0;
   for (const o of activeOpts) {
     for (const c of criteria) {
       if (!scoreLookup.has(`${o.id}:${c.id}`)) {
-        missingKeys.push(`${o.id}:${c.id}`);
+        missingCount += 1;
       }
     }
   }
-  const scoredCount = totalPairs - missingKeys.length;
-  const missingSig = missingKeys.length > 0 ? `${dec.id}:${missingKeys.join(",")}` : "";
+  const scoredCount = totalPairs - missingCount;
   const isGeneratingScores = state.generatingScoresFor === dec.id;
-
-  if (autoDraft && missingSig && !isGeneratingScores && !state.autoGenScoresTried.has(missingSig)) {
-    window.queueMicrotask(() =>
-      generateScoresForDecision(dec, {
-        onlyMissing: scoredCount > 0,
-        missingSig,
-        silent: true,
-      }),
-    );
-  }
 
   const card = document.createElement("div");
   card.className = "card scorer-card";
@@ -503,12 +489,12 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   headLeft.className = "scorer-head-left";
   const h3 = document.createElement("h3");
   h3.className = state.scoreViewMode === "focus" ? "scorer-desktop-title" : "";
-  h3.textContent = quickScale ? "Rate One Factor at a Time" : "Score One Priority at a Time";
+  h3.textContent = "Score One Priority at a Time";
   headLeft.append(h3);
   if (state.scoreViewMode === "focus") {
     const mobileEyebrow = document.createElement("span");
     mobileEyebrow.className = "eyebrow scorer-mobile-eyebrow";
-    mobileEyebrow.textContent = `${quickScale ? "Factor" : "Priority"} ${idx + 1} of ${criteria.length}`;
+    mobileEyebrow.textContent = `Priority ${idx + 1} of ${criteria.length}`;
     headLeft.append(mobileEyebrow);
   }
 
@@ -518,7 +504,7 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
   draftScoresBtn.type = "button";
   draftScoresBtn.className = "btn btn-ai btn-sm";
   draftScoresBtn.disabled = isGeneratingScores;
-  const hasMissing = missingKeys.length > 0;
+  const hasMissing = missingCount > 0;
   setLabelWithRobotIcon(
     draftScoresBtn,
     isGeneratingScores
@@ -610,21 +596,14 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
         const existing = scoreLookup.get(`${o.id}:${c.id}`);
         const sel = document.createElement("select");
         sel.setAttribute("aria-label", `${o.title} on ${c.name}`);
-        const optsList = quickScale
-          ? [
-              ["", "—"],
-              ["1", "Weak"],
-              ["3", "Okay"],
-              ["5", "Strong"],
-            ]
-          : [
-              ["", "—"],
-              ["1", "1 · Poor"],
-              ["2", "2 · Weak"],
-              ["3", "3 · Okay"],
-              ["4", "4 · Good"],
-              ["5", "5 · Great"],
-            ];
+        const optsList = [
+          ["", "—"],
+          ["1", "1 · Poor"],
+          ["2", "2 · Weak"],
+          ["3", "3 · Okay"],
+          ["4", "4 · Good"],
+          ["5", "5 · Great"],
+        ];
         for (const [val, lbl] of optsList) {
           const optEl = document.createElement("option");
           optEl.value = val;
@@ -750,37 +729,23 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
     const controls = document.createElement("div");
     controls.className = "score-controls";
 
-    const scale = quickScale
-      ? [
-          { score: 1, label: "Weak", tone: "warm" },
-          { score: 3, label: "Okay", tone: "" },
-          { score: 5, label: "Strong", tone: "ok" },
-        ]
-      : [
-          { score: 1, label: "1", tone: "warm" },
-          { score: 2, label: "2", tone: "" },
-          { score: 3, label: "3", tone: "" },
-          { score: 4, label: "4", tone: "" },
-          { score: 5, label: "5", tone: "ok" },
-        ];
+    const scale = [
+      { score: 1, label: "1", tone: "warm" },
+      { score: 2, label: "2", tone: "" },
+      { score: 3, label: "3", tone: "" },
+      { score: 4, label: "4", tone: "" },
+      { score: 5, label: "5", tone: "ok" },
+    ];
 
     const seg = document.createElement("div");
-    seg.className = `tb-segmented score-seg score-seg-${scale.length}`;
+    seg.className = "tb-segmented score-seg score-seg-5";
     seg.setAttribute("role", "group");
     seg.setAttribute("aria-label", `Score ${opt.title} on ${crit.name}`);
-    const snappedExisting = existing
-      ? quickScale
-        ? Number(existing.score) <= 2
-          ? 1
-          : Number(existing.score) >= 4
-            ? 5
-            : 3
-        : Number(existing.score)
-      : null;
+    const existingScore = existing ? Number(existing.score) : null;
     for (const item of scale) {
       const b = document.createElement("button");
       b.type = "button";
-      const isSelected = snappedExisting === item.score;
+      const isSelected = existingScore === item.score;
       b.setAttribute("aria-pressed", String(Boolean(isSelected)));
       if (item.tone) b.dataset.tone = item.tone;
       const sp = document.createElement("span");
@@ -799,7 +764,7 @@ export function renderOneCriterionScorer(container, dec, { quickScale = false, a
       foot.className = "score-row-dealbreaker-foot";
       const scaleHint = document.createElement("span");
       scaleHint.className = "score-scale-hint tiny muted";
-      scaleHint.textContent = quickScale ? "Weak · Strong" : "1 Poor · 5 Great";
+      scaleHint.textContent = "1 Poor · 5 Great";
       const failBtn = document.createElement("button");
       failBtn.type = "button";
       const failed = Boolean(existing?.dealbreaker_failed);
@@ -998,7 +963,7 @@ export function renderGutCheckCard(container, dec) {
   container.append(card);
 }
 
-// ── Deep Step 4: Score One Criterion at a Time & Stress-Test ─────────────────
+// ── Manual Step 4: Score One Priority at a Time & Gut Check ──────────────────
 
 export function renderDeepScoreStep(container, dec, analysis) {
   if ((dec.options || []).filter((o) => o.status === "active").length < 2 || (dec.criteria || []).length === 0) {
@@ -1009,114 +974,8 @@ export function renderDeepScoreStep(container, dec, analysis) {
     warn.append(p);
     container.append(warn);
   } else {
-    renderOneCriterionScorer(container, dec, { quickScale: false, autoDraft: false });
+    renderOneCriterionScorer(container, dec);
     renderStandingsCard(container, dec, analysis);
     renderGutCheckCard(container, dec);
   }
-
-  // Optional Stress-Test Card (collapsible disclosures)
-  const stressCard = document.createElement("div");
-  stressCard.className = "card";
-  const sh3 = document.createElement("h3");
-  sh3.textContent = "Stress-Tests";
-  const ssub = document.createElement("p");
-  ssub.className = "muted tiny";
-  ssub.textContent = "Optional checks before committing.";
-  stressCard.append(sh3, ssub);
-
-  const st = { ...dec.stress_test };
-  const saveStress = () => {
-    if (_saveStressTimer) clearTimeout(_saveStressTimer);
-    _saveStressTimer = window.setTimeout(async () => {
-      try {
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
-          method: "PATCH",
-          body: { stress_test: st },
-        });
-        setCurrentBundle(data.decision, data.analysis);
-      } catch {
-        // silent
-      }
-    }, 450);
-  };
-
-  // Premortem
-  const pmDet = document.createElement("details");
-  pmDet.className = "tb-disclosure";
-  pmDet.open = Boolean(st.premortem || st.mitigation);
-  const pmSum = makeDisclosureSummary("Premortem", "What could go wrong in 6 months?");
-  const pmBody = document.createElement("div");
-  pmBody.className = "disclosure-body";
-  const pmTa = makeTextarea("Most likely way the top option could fail...", 2, "tb-autogrow commit-reason-input");
-  pmTa.value = st.premortem || "";
-  pmTa.addEventListener("input", () => {
-    st.premortem = pmTa.value;
-    saveStress();
-  });
-  const mitIn = makeTextarea("Safeguard or exit plan...", 1, "tb-autogrow commit-line-input");
-  mitIn.value = st.mitigation || "";
-  mitIn.addEventListener("input", () => {
-    st.mitigation = mitIn.value;
-    saveStress();
-  });
-  pmBody.append(pmTa, mitIn);
-  pmDet.append(pmSum, pmBody);
-
-  // 10/10/10
-  const tenDet = document.createElement("details");
-  tenDet.className = "tb-disclosure";
-  tenDet.open = Boolean(st.ten_days || st.ten_months || st.ten_years);
-  const tenSum = makeDisclosureSummary("10 / 10 / 10 Perspective Check");
-  const tenBody = document.createElement("div");
-  tenBody.className = "disclosure-body";
-  for (const [fieldKey, lbl] of [
-    ["ten_days", "In 10 days"],
-    ["ten_months", "In 10 months"],
-    ["ten_years", "In 10 years"],
-  ]) {
-    const f = document.createElement("div");
-    f.className = "field";
-    const l = document.createElement("label");
-    l.textContent = lbl;
-    const inp = makeTextarea(`Expected impact ${lbl.toLowerCase()}`, 1, "tb-autogrow commit-line-input");
-    inp.value = st[fieldKey] || "";
-    inp.addEventListener("input", () => {
-      st[fieldKey] = inp.value;
-      saveStress();
-    });
-    f.append(l, inp);
-    tenBody.append(f);
-  }
-  tenDet.append(tenSum, tenBody);
-
-  // Bounded 15-min Info Check
-  const infoDet = document.createElement("details");
-  infoDet.className = "tb-disclosure";
-  infoDet.open = Boolean(st.info_check);
-  const infoSum = makeDisclosureSummary("15-Minute Info Check");
-  const infoBody = document.createElement("div");
-  infoBody.className = "disclosure-body";
-  const infoIn = makeTextarea("One fact to verify in 15 min...", 1, "tb-autogrow commit-line-input");
-  infoIn.value = st.info_check || "";
-  infoIn.addEventListener("input", () => {
-    st.info_check = infoIn.value;
-    saveStress();
-  });
-  const doneLbl = document.createElement("label");
-  doneLbl.className = "checkbox-row";
-  const doneChk = makeInput("checkbox");
-  doneChk.setAttribute("role", "switch");
-  doneChk.checked = Boolean(st.info_check_done);
-  doneChk.addEventListener("change", () => {
-    st.info_check_done = doneChk.checked;
-    saveStress();
-  });
-  const doneTxt = document.createElement("span");
-  doneTxt.textContent = "Info check complete";
-  doneLbl.append(doneChk, doneTxt);
-  infoBody.append(infoIn, doneLbl);
-  infoDet.append(infoSum, infoBody);
-
-  stressCard.append(pmDet, tenDet, infoDet);
-  container.append(stressCard);
 }

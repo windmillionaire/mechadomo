@@ -2158,7 +2158,7 @@ def test_portal_pwa_manifest_service_worker_and_feedback_share_target(tmp_path: 
     # 5. Client code registers /sw.js, purges only share/data caches on sign-out, and never auto-submits shares
     common_js = (static_dir / "portal_common.js").read_text(encoding="utf-8")
     fb_js = (static_dir / "feedback.js").read_text(encoding="utf-8")
-    assert 'registerToolboxServiceWorker("/sw.js"' in common_js
+    assert 'navigator.serviceWorker.register("/sw.js"' in common_js
     assert 'dataCachePrefix: "wake-hub-share-"' in common_js
     drain_src = fb_js[fb_js.index("async function drainPendingShares") :].split("function makeBadge")[0]
     assert "openAddIssueDialog" in drain_src

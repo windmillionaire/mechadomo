@@ -98,6 +98,10 @@ def test_schedule_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     plan_res = client.get("/api/plan/active").json()
     assert plan_res["session"] is not None
     assert plan_res["session"]["status"] == "draft"
+    day_hints = plan_res["session"]["state"].get("day_hints") or []
+    assert len(day_hints) == 2
+    assert all(isinstance(h.get("anchor"), str) and h["anchor"].strip() for h in day_hints)
+    assert all("note" not in h for h in day_hints)
 
     # Verify pre-seeded AI Advisor thread with live pending proposal -> Apply works!
     threads = client.get("/api/advisor/threads").json()["threads"]
@@ -107,7 +111,7 @@ def test_schedule_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
 
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
     assert applied.json()["proposal"]["status"] == "applied"
     after_board = client.get("/api/board?days=4").json()

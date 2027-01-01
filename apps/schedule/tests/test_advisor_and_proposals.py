@@ -73,8 +73,8 @@ def test_advisor_streaming_and_all_five_proposals(tmp_path: Path) -> None:
 
     th = client.post("/api/advisor/threads", json={"title": "Plan"}).json()["thread"]
     stream_resp = client.post(
-        f"/api/advisor/threads/{th['id']}/messages",
-        json={"message": "Help me lighten today", "active_tab": "today"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Help me lighten today", "active_tab": "today"},
     )
     assert stream_resp.status_code == 200
     events = [
@@ -88,7 +88,7 @@ def test_advisor_streaming_and_all_five_proposals(tmp_path: Path) -> None:
 
     # Apply both proposals
     for p in done_ev["proposals"]:
-        res = client.post(f"/api/advisor/proposals/{p['id']}/apply")
+        res = client.post("/api/advisor/proposals/apply", json={"proposal_id": p["id"]})
         assert res.status_code == 200
         assert res.json()["proposal"]["status"] == "applied"
 
@@ -137,8 +137,8 @@ def test_advisor_streaming_and_all_five_proposals(tmp_path: Path) -> None:
 """
     runner.responses.append(reply_2)
     stream_2 = client.post(
-        f"/api/advisor/threads/{th['id']}/messages",
-        json={"message": "Split the paper and move things around"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Split the paper and move things around"},
     )
     done_2 = next(
         json.loads(line[6:])
@@ -147,7 +147,7 @@ def test_advisor_streaming_and_all_five_proposals(tmp_path: Path) -> None:
     )
     assert len(done_2["proposals"]) == 3
     for p in done_2["proposals"]:
-        res = client.post(f"/api/advisor/proposals/{p['id']}/apply")
+        res = client.post("/api/advisor/proposals/apply", json={"proposal_id": p["id"]})
         assert res.status_code == 200
 
     export = client.get("/api/export?format=json")
@@ -226,7 +226,7 @@ def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -
     ).json()["task"]
 
     th = client.post("/api/advisor/threads", json={"title": "Undo Test"}).json()["thread"]
-    s1 = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Add & lighten"})
+    s1 = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Add & lighten"})
     done1 = next(
         json.loads(line[6:])
         for line in s1.text.splitlines()
@@ -235,22 +235,22 @@ def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -
     p_add, p_cap = done1["proposals"]
 
     # Apply + Undo add_tasks
-    app_add = client.post(f"/api/advisor/proposals/{p_add['id']}/apply")
+    app_add = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_add["id"]})
     assert app_add.status_code == 200
     assert app_add.json()["undoable"] is True
     assert any(t["title"] == "Physics review" for t in client.get("/api/board").json()["today_day"]["tasks"])
 
-    undo_add = client.post(f"/api/advisor/proposals/{p_add['id']}/undo")
+    undo_add = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_add["id"]})
     assert undo_add.status_code == 200
     assert undo_add.json()["proposal"]["status"] == "undone"
     assert not any(t["title"] == "Physics review" for t in client.get("/api/board").json()["today_day"]["tasks"])
 
     # Apply + Undo update_day_capacity
-    app_cap = client.post(f"/api/advisor/proposals/{p_cap['id']}/apply")
+    app_cap = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_cap["id"]})
     assert app_cap.status_code == 200
     assert client.get("/api/board").json()["today_day"]["capacity"]["raw_mins"] == 120
 
-    undo_cap = client.post(f"/api/advisor/proposals/{p_cap['id']}/undo")
+    undo_cap = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_cap["id"]})
     assert undo_cap.status_code == 200
     assert client.get("/api/board").json()["today_day"]["capacity"]["raw_mins"] == 240
 
@@ -307,7 +307,7 @@ def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -
 ```
 """
     runner.responses.append(reply_2)
-    s2 = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Batch test"})
+    s2 = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Batch test"})
     done2 = next(
         json.loads(line[6:])
         for line in s2.text.splitlines()
@@ -326,7 +326,7 @@ def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -
 
     # Undo all 3 and verify full restoration
     for pid in (p_split["id"], p_move["id"], p_park["id"]):
-        ur = client.post(f"/api/advisor/proposals/{pid}/undo")
+        ur = client.post("/api/advisor/proposals/undo", json={"proposal_id": pid})
         assert ur.status_code == 200
         assert ur.json()["proposal"]["status"] == "undone"
 
@@ -345,16 +345,16 @@ def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -
     short_runner = FakeCoachRunner([reply_1])
     short_client = authed_client(tmp_path / "short", runner=short_runner, proposal_undo_window_seconds=0.05)
     th_s = short_client.post("/api/advisor/threads", json={"title": "Short"}).json()["thread"]
-    ss = short_client.post(f"/api/advisor/threads/{th_s['id']}/messages", json={"message": "Expire"})
+    ss = short_client.post("/api/advisor/stream", json={"thread_id": th_s["id"], "message": "Expire"})
     done_s = next(
         json.loads(line[6:])
         for line in ss.text.splitlines()
         if line.startswith("data: ") and '"type": "done"' in line
     )
     ps_id = done_s["proposals"][0]["id"]
-    assert short_client.post(f"/api/advisor/proposals/{ps_id}/apply").status_code == 200
+    assert short_client.post("/api/advisor/proposals/apply", json={"proposal_id": ps_id}).status_code == 200
     time.sleep(0.08)
-    expired = short_client.post(f"/api/advisor/proposals/{ps_id}/undo")
+    expired = short_client.post("/api/advisor/proposals/undo", json={"proposal_id": ps_id})
     assert expired.status_code == 409
 
 
@@ -368,7 +368,7 @@ def test_phase6_custom_prompt_guided_quotas_and_admin_usage(tmp_path: Path) -> N
     assert client.post("/api/auth/dev").status_code == 200
 
     th = client.post("/api/advisor/threads", json={"title": "Custom prompt"}).json()["thread"]
-    resp = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Plan my day"})
+    resp = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Plan my day"})
     assert resp.status_code == 200
     assert len(runner.calls) == 1
     assert "Always schedule violin practice before 5pm." in runner.calls[0]["prompt"]
@@ -443,43 +443,45 @@ def test_unified_settings_unorphaned_daily_mins_tz_and_ai_prefs(tmp_path: Path, 
     runner = FakeCoachRunner(["Planned with your preferences."])
     client = authed_client(tmp_path / "settings", runner=runner)
 
-    # 1. GET /api/suite/settings exposes buffer_pct, un-orphaned default_daily_mins, ai_notes, deep_links, export
+    # 1. GET /api/suite/settings exposes no shadowed buffer_pct/default_daily_mins;
+    #    Routine Presets deep link + Advisor notes remain the single source of truth
     res = client.get("/api/suite/settings")
     assert res.status_code == 200
     data = res.json()
     schema_keys = [f["key"] for f in data["app"]["schema"]]
-    assert schema_keys == ["buffer_pct", "default_daily_mins"]
-    assert data["app"]["values"] == {"buffer_pct": 20, "default_daily_mins": 240}
+    assert schema_keys == []
+    assert data["app"]["values"] == {}
     assert data["app"]["ai_notes"]["supported"] is True
     assert data["app"]["deep_links"][0]["tab"] == "routine"
     assert data["data_actions"]["exports"] == [{"label": "Export JSON", "url": "/api/export?format=json"}]
     assert data["admin"] is not None
     assert data["admin"]["custom_prompt"]["editable"] is True
 
-    # 2. PATCH /api/suite/app-settings updates buffer_pct, default_daily_mins, and user_profiles.notes
-    bad_buf = client.patch("/api/suite/app-settings", json={"values": {"buffer_pct": 75}})
+    # 2. PATCH /api/suite/app-settings rejects retired shadowed keys and updates user_profiles.notes
+    bad_buf = client.patch("/api/suite/app-settings", json={"values": {"buffer_pct": 25}})
     assert bad_buf.status_code == 400
-    bad_mins = client.patch("/api/suite/app-settings", json={"values": {"default_daily_mins": 15}})
+    bad_mins = client.patch("/api/suite/app-settings", json={"values": {"default_daily_mins": 300}})
     assert bad_mins.status_code == 400
 
     upd = client.patch(
         "/api/suite/app-settings",
         json={
-            "values": {"buffer_pct": 25, "default_daily_mins": 300},
+            "values": {},
             "ai_notes": "Focus best between 9am and noon.",
         },
     )
     assert upd.status_code == 200
-    assert upd.json()["values"] == {"buffer_pct": 25, "default_daily_mins": 300}
+    assert upd.json()["values"] == {}
     assert upd.json()["ai_notes"] == "Focus best between 9am and noon."
 
-    # Verify reflected in backward-compatible /api/profile
-    prof = client.get("/api/profile").json()["profile"]
-    assert prof["buffer_pct"] == 25
-    assert prof["default_daily_mins"] == 300
+    # Retired uncalled GET /api/profile & GET /api/presets endpoints return 405; /api/board serves profile
+    assert client.get("/api/profile").status_code == 405
+    assert client.get("/api/presets").status_code == 405
+
+    prof = client.get("/api/board").json()["profile"]
     assert prof["notes"] == "Focus best between 9am and noon."
 
-    # Legacy PATCH /api/profile remains backward-compatible
+    # PATCH /api/profile remains active for Tag Palette updates
     leg_upd = client.patch("/api/profile", json={"tags": ["Work", "Deep", "Fun"]})
     assert leg_upd.status_code == 200
     assert leg_upd.json()["profile"]["tags"] == ["Work", "Deep", "Fun"]
@@ -510,7 +512,7 @@ def test_unified_settings_unorphaned_daily_mins_tz_and_ai_prefs(tmp_path: Path, 
 
     # 4. Advisor stream uses ai_tier="fast" -> gemini-helium-low and forwards suite_ai_notes
     th = client.post("/api/advisor/threads", json={"title": "Tier test"}).json()["thread"]
-    stream = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Plan my morning"})
+    stream = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Plan my morning"})
     assert stream.status_code == 200
     assert len(runner.calls) == 1
     assert runner.calls[0]["model"] == "gemini-helium-low"
@@ -525,3 +527,109 @@ def test_unified_settings_unorphaned_daily_mins_tz_and_ai_prefs(tmp_path: Path, 
     member_client = authed_client(tmp_path / "settings_mem", dev_email="teen@example.com")
     assert member_client.get("/api/suite/settings").json()["admin"] is None
     assert member_client.put("/api/suite/admin/custom-prompt", json={"content": "nope"}).status_code == 403
+
+
+def test_preset_buffer_syncs_profile_capacity_and_advisor_prompt(tmp_path: Path) -> None:
+    """SCHEDULE-1: Routine preset buffer_pct is single source of truth across profile, board, and Advisor."""
+    runner = FakeCoachRunner(["Buffer checked."])
+    client = authed_client(tmp_path / "buf_sync", runner=runner)
+
+    board = client.get("/api/board").json()
+    active_preset = board["active_preset"]
+    other_preset = next(p for p in board["presets"] if p["id"] != active_preset["id"])
+
+    # Updating active preset buffer syncs user_profiles.buffer_pct and board capacity
+    patch_res = client.patch(f"/api/presets/{active_preset['id']}", json={"buffer_pct": 35})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["preset"]["buffer_pct"] == 35
+    assert patch_res.json()["profile"]["buffer_pct"] == 35
+
+    # Updating non-active preset buffer must NOT overwrite user_profiles.buffer_pct
+    other_res = client.patch(f"/api/presets/{other_preset['id']}", json={"buffer_pct": 10})
+    assert other_res.status_code == 200
+    assert other_res.json()["profile"]["buffer_pct"] == 35
+
+    b2 = client.get("/api/board").json()
+    assert b2["profile"]["buffer_pct"] == 35
+    assert b2["active_preset"]["buffer_pct"] == 35
+    assert b2["today_day"]["capacity"]["buffer_pct"] == 35
+    assert b2["today_day"]["capacity"]["usable_mins"] == 156  # round(240 * 0.65)
+
+    # Advisor prompt reads active_preset['buffer_pct']
+    th = client.post("/api/advisor/threads", json={"title": "Buffer Check"}).json()["thread"]
+    stream = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Check my buffer"})
+    assert stream.status_code == 200
+    assert "(buffer: 35%)" in runner.calls[0]["prompt"]
+
+    # Deleting active preset syncs user_profiles.buffer_pct to the fallback preset
+    del_res = client.delete(f"/api/presets/{active_preset['id']}")
+    assert del_res.status_code == 200
+    assert del_res.json()["profile"]["active_preset_id"] == other_preset["id"]
+    assert del_res.json()["profile"]["buffer_pct"] == 10
+
+
+def test_break_down_task_default_preserves_parent_and_prompt_includes_rollup(tmp_path: Path) -> None:
+    """SCHEDULE-3: break_down_task defaults to replace_original=False and Advisor prompt includes rollup context."""
+    from app.proposals import BreakDownTaskPayload
+
+    assert BreakDownTaskPayload().replace_original is False
+
+    today = date.today().isoformat()
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+
+    split_reply = f"""Here is a 2-step breakdown.
+
+```schedule-proposal
+{{
+  "title": "Split Research Paper",
+  "action": "break_down_task",
+  "summary": "Keeps the parent in Backlog and schedules 2 linked chunks.",
+  "payload": {{
+    "task_title": "Research Paper",
+    "chunks": [
+      {{"title": "Research Paper: Sources", "est_minutes": 25, "scheduled_date": "{today}"}},
+      {{"title": "Research Paper: Draft", "est_minutes": 45, "scheduled_date": "{tomorrow}"}}
+    ]
+  }}
+}}
+```
+"""
+    runner = FakeCoachRunner([split_reply, "Noted the progress."])
+    client = authed_client(tmp_path / "split_rollup", runner=runner)
+
+    paper = client.post(
+        "/api/tasks",
+        json={"title": "Research Paper", "tier": "must", "est_minutes": 90, "scheduled_date": today},
+    ).json()["task"]
+
+    th = client.post("/api/advisor/threads", json={"title": "Split Rollup"}).json()["thread"]
+    s1 = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Split my paper"})
+    assert s1.status_code == 200
+    # Prompt teaches replace_original: false by default
+    assert '"replace_original": false' in runner.calls[0]["prompt"]
+
+    done1 = next(
+        json.loads(line[6:])
+        for line in s1.text.splitlines()
+        if line.startswith("data: ") and '"type": "done"' in line
+    )
+    prop_id = done1["proposals"][0]["id"]
+    app_res = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop_id})
+    assert app_res.status_code == 200
+
+    # Parent stays parked in Backlog (not dropped!) with linked chunks and progress rollup
+    board = client.get("/api/board").json()
+    bl_parent = next((t for t in board["backlog"] if t["id"] == paper["id"]), None)
+    assert bl_parent is not None
+    assert bl_parent["status"] == "todo"
+    assert bl_parent["chunk_progress"]["done"] == 0
+    assert bl_parent["chunk_progress"]["total"] == 2
+    today_chunk = next(t for t in board["today_day"]["tasks"] if t["title"] == "Research Paper: Sources")
+    assert today_chunk["parent_id"] == paper["id"]
+
+    # Follow-up advisor turn includes compact parent & chunk rollup context in snapshot
+    s2 = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "How is my paper looking?"})
+    assert s2.status_code == 200
+    followup_prompt = runner.calls[1]["prompt"]
+    assert "parent: 0/2 chunks done" in followup_prompt
+    assert f"part of [{paper['id']}] Research Paper (0/2 done)" in followup_prompt

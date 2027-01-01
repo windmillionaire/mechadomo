@@ -66,6 +66,8 @@ def test_picks_client_url_sanitization_in_node() -> None:
 
     explore_uri = (APP_DIR / "app" / "static" / "js" / "views" / "explore.js").as_uri()
     library_uri = (APP_DIR / "app" / "static" / "js" / "views" / "library.js").as_uri()
+    settings_uri = (APP_DIR / "app" / "static" / "js" / "views" / "settings.js").as_uri()
+    items_uri = (APP_DIR / "app" / "static" / "js" / "modals" / "items.js").as_uri()
     dom_uri = (APP_DIR / "app" / "static" / "js" / "dom.js").as_uri()
     state_uri = (APP_DIR / "app" / "static" / "js" / "state.js").as_uri()
     ui_entry_uri = (
@@ -100,7 +102,11 @@ function makeEl(tag = "div", id = "") {{
     rel: "",
     hidden: false,
     disabled: false,
+    open: false,
     dataset: {{}},
+    showModal() {{ el.open = true; }},
+    close() {{ el.open = false; }},
+    hasAttribute(k) {{ return attrs.has(k); }},
     children: [],
     get childElementCount() {{ return el.children.length; }},
     querySelector() {{ return null; }},
@@ -164,12 +170,16 @@ for (const id of [
   "nightstand-hint",
   "draw-section",
   "draw-grid",
-  "draw-genre-chips",
   "draw-short-label",
   "backlog-header",
   "backlog-heading",
   "backlog-count",
   "panel-explore",
+  "explore-home",
+  "trail-view",
+  "explore-loading",
+  "explore-loading-title",
+  "explore-loading-sub",
   "picks-grid",
   "trail-title",
   "trail-meta",
@@ -177,6 +187,23 @@ for (const id of [
   "trail-refiners",
   "trail-branch-rail",
   "pivot-chips",
+  "genres-grid",
+  "recent-trails-section",
+  "recent-trails-list",
+  "sync-dialog",
+  "sync-dialog-title",
+  "sync-dialog-body",
+  "sync-status-badge",
+  "sync-meta-rows",
+  "sync-pending-list",
+  "sync-pull-btn",
+  "sync-full-pull-btn",
+  "sync-flush-btn",
+  "sync-feedback-msg",
+  "item-detail-dialog",
+  "item-detail-kicker",
+  "item-detail-content",
+  "item-detail-foot",
 ]) {{
   byId.set(id, makeEl("div", id));
 }}
@@ -205,13 +232,16 @@ globalThis.window = {{
 }};
 globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
 globalThis.CSS = {{ supports: () => false }};
+globalThis.HTMLDialogElement = class HTMLDialogElement {{}};
 
-const {{ buildPickCard, computeTrailBranchGroups, renderProgramNotesContent }} = await import({json.dumps(explore_uri)});
+const {{ buildPickCard, computeTrailBranchGroups, refineExploration, renderProgramNotesContent, startExploration }} = await import({json.dumps(explore_uri)});
 const {{ renderShelfList, sortLibraryItems }} = await import({json.dumps(library_uri)});
+const {{ renderSyncBadges }} = await import({json.dumps(settings_uri)});
+const {{ clearEnrichCache, itemNeedsEnrich, openItemDetailDialog }} = await import({json.dumps(items_uri)});
 const {{ parseLengthValue }} = await import({json.dumps(dom_uri)});
-const {{ state }} = await import({json.dumps(state_uri)});
+const {{ appHooks, state }} = await import({json.dumps(state_uri)});
 
-// 1. explore.js blocks unsafe cover_url and trailer_url
+// 1. explore.js blocks unsafe cover_url and trailer_url (falling back to safe ephemeral search links)
 const badCard = buildPickCard({{
   medium: "movie",
   title: "Injected Film",
@@ -223,8 +253,10 @@ const badCard = buildPickCard({{
 assert.equal(badCard.findAllByTag("img").length, 0, "Unsafe cover_url must fall back to placeholder");
 assert.equal(badCard.findByClass("pick-cover-placeholder").length, 1);
 const badLinks = badCard.findAllByTag("a");
-assert.equal(badLinks.length, 1, "Unsafe trailer_url must not render anchor (only safe Google link)");
-assert.ok(badLinks[0].href.startsWith("https://www.google.com/search?q="));
+assert.equal(badLinks.length, 2, "Movie card renders safe ephemeral Search Trailer + Google links");
+assert.ok(badLinks[0].href.startsWith("https://www.youtube.com/results?search_query="));
+assert.ok(badLinks[0].findAllByTag("span")[0].textContent === "Search Trailer");
+assert.ok(badLinks[1].href.startsWith("https://www.google.com/search?q="));
 
 const protoRelCard = buildPickCard({{
   medium: "movie",
@@ -234,10 +266,21 @@ const protoRelCard = buildPickCard({{
 }});
 assert.equal(protoRelCard.findAllByTag("img").length, 0);
 const protoRelLinks = protoRelCard.findAllByTag("a");
-assert.equal(protoRelLinks.length, 1);
-assert.ok(protoRelLinks[0].href.startsWith("https://www.google.com/search?q="));
+assert.equal(protoRelLinks.length, 2);
+assert.ok(protoRelLinks[0].href.startsWith("https://www.youtube.com/results?search_query="));
+assert.ok(protoRelLinks[1].href.startsWith("https://www.google.com/search?q="));
 
-// 2. explore.js preserves valid https cover_url and trailer_url alongside Google search link
+// Book card with unsafe cover renders only Google link (never a trailer link)
+const badBookCard = buildPickCard({{
+  medium: "book",
+  title: "Injected Book",
+  cover_url: "javascript:alert(1)",
+}});
+assert.equal(badBookCard.findAllByTag("img").length, 0);
+assert.equal(badBookCard.findAllByTag("a").length, 1);
+assert.ok(badBookCard.findAllByTag("a")[0].href.startsWith("https://www.google.com/search?q="));
+
+// 2. explore.js preserves valid https cover_url and real watch?v= trailer_url alongside Google search link
 const goodCard = buildPickCard({{
   medium: "movie",
   title: "Past Lives",
@@ -251,6 +294,7 @@ assert.equal(imgs[0].src, "https://image.tmdb.org/t/p/w342/poster.jpg");
 const links = goodCard.findAllByTag("a");
 assert.equal(links.length, 2);
 assert.equal(links[0].href, "https://www.youtube.com/watch?v=kA244xewjcI");
+assert.equal(links[0].findAllByTag("span")[0].textContent, "Trailer");
 assert.ok(links[1].href.startsWith("https://www.google.com/search?q="));
 
 // 3. library.js validates external_url before rendering Synced anchor
@@ -396,6 +440,125 @@ assert.equal(forked.length, 1);
 assert.equal(forked[0].parentLabel, "Crime");
 assert.deepEqual(forked[0].branches.map((b) => b.id), ["s2", "s3"]);
 assert.equal(forked[0].activeBranchId, "s2");
+
+// 6. PICKS-2: Active Library search or genre filter hides Nightstand Stack & Draw 3 with zero duplicate pinned cards
+state.medium = "book";
+state.shelfStatus = "want";
+state.finishingItemId = "";
+state.shelfSearch = "";
+state.shelfGenre = "";
+renderShelfList();
+assert.equal(byId.get("nightstand-section").hidden, false);
+assert.equal(byId.get("draw-section").hidden, false);
+
+state.shelfSearch = "Evil";
+renderShelfList();
+assert.equal(byId.get("nightstand-section").hidden, true, "Search hides Nightstand Stack");
+assert.equal(byId.get("draw-section").hidden, true, "Search hides Draw 3");
+assert.equal(byId.get("backlog-heading").textContent, "Matching Next Items");
+
+state.shelfSearch = "";
+state.shelfGenre = "Crime";
+renderShelfList();
+assert.equal(byId.get("nightstand-section").hidden, true, "Genre filter hides Nightstand Stack");
+assert.equal(byId.get("draw-section").hidden, true, "Genre filter hides Draw 3");
+state.shelfGenre = "";
+
+// 7. PICKS-3 & PICKS-4: refineExploration omits Explore Home refiners; startExploration honors explicit medium
+const recordedFetches = [];
+globalThis.fetch = async (url, opts = {{}}) => {{
+  const body = opts.body ? JSON.parse(opts.body) : null;
+  recordedFetches.push({{ url: String(url), method: opts.method || "GET", body }});
+  if (String(url) === "/api/explore/refine") {{
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{
+        trail: {{ id: "trl_1", medium: "book", title: "Saved Classic", refiners: {{ era: "Classic (pre-1990)" }}, steps: [{{ id: "stp_2", parent_step_id: "stp_1", label: "Reroll", picks: [], pivot_chips: [] }}] }},
+        active_step: {{ id: "stp_2" }},
+      }}),
+    }};
+  }}
+  if (String(url) === "/api/explore/start") {{
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{
+        trail: {{ id: "trl_movie", medium: body.medium, title: "70s Thrillers", refiners: {{}}, steps: [{{ id: "stp_m1", parent_step_id: "", label: "70s Thrillers", picks: [], pivot_chips: [] }}] }},
+        active_step: {{ id: "stp_m1" }},
+      }}),
+    }};
+  }}
+  if (String(url).startsWith("/api/taste")) {{
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{ taste: {{ counts: {{ want: 0, consumed: 0, passed: 0 }}, genres: [] }}, trails: [], sync: null }}),
+    }};
+  }}
+  if (String(url).startsWith("/api/trails")) {{
+    return {{ ok: true, status: 200, text: async () => JSON.stringify({{ trails: [] }}) }};
+  }}
+  if (String(url).includes("/enrich")) {{
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{
+        enriched: false,
+        item: {{ id: "itm_unenrich", medium: "book", title: "Obscure Zine", status: "want" }},
+      }}),
+    }};
+  }}
+  return {{ ok: true, status: 200, text: async () => "{{}}" }};
+}};
+
+state.medium = "book";
+state.refiners.era = "Recent (2015+)";
+state.activeTrail = {{ id: "trl_1", medium: "book", title: "Saved Classic", refiners: {{ era: "Classic (pre-1990)" }}, steps: [{{ id: "stp_1", parent_step_id: "", label: "Start", picks: [], pivot_chips: [] }}] }};
+state.activeStepId = "stp_1";
+await refineExploration({{ reroll: true }});
+const refineCall = recordedFetches.find((f) => f.url === "/api/explore/refine");
+assert.ok(refineCall, "Expected refine POST call");
+assert.equal("refiners" in refineCall.body, false, "refineExploration must not send Explore Home state.refiners");
+
+let mediumUiApplied = 0;
+let promptsRendered = 0;
+appHooks.applyMediumUi = () => {{ mediumUiApplied += 1; }};
+appHooks.renderAdvisorPrompts = () => {{ promptsRendered += 1; }};
+await startExploration({{ medium: "movie", query: "70s paranoid thrillers" }});
+assert.equal(state.medium, "movie", "startExploration auto-switches medium when proposal medium differs");
+assert.equal(mediumUiApplied, 1);
+assert.equal(promptsRendered, 1);
+const startCall = recordedFetches.find((f) => f.url === "/api/explore/start");
+assert.equal(startCall.body.medium, "movie");
+
+// 8. PICKS-6: In-session enrich cache avoids repeated /enrich fetches on un-enrichable items
+clearEnrichCache();
+const unenrichItem = {{ id: "itm_unenrich", medium: "book", title: "Obscure Zine", status: "want" }};
+assert.equal(itemNeedsEnrich(unenrichItem), true);
+openItemDetailDialog(unenrichItem);
+await new Promise((resolve) => setTimeout(resolve, 20));
+const enrichCalls1 = recordedFetches.filter((f) => f.url.includes("/enrich")).length;
+assert.equal(enrichCalls1, 1);
+assert.equal(itemNeedsEnrich(unenrichItem), false, "Attempted item is cached in-session");
+openItemDetailDialog(unenrichItem);
+await new Promise((resolve) => setTimeout(resolve, 20));
+const enrichCalls2 = recordedFetches.filter((f) => f.url.includes("/enrich")).length;
+assert.equal(enrichCalls2, 1, "Second open does not re-trigger /enrich");
+
+// 9. PICKS-1: External Sync dialog badge rendering (unconfigured + configured)
+state.sync = {{ configured: false }};
+renderSyncBadges();
+assert.equal(byId.get("sync-status-badge").textContent, "Not configured");
+assert.equal(byId.get("sync-pull-btn").hidden, true);
+
+state.sync = {{ configured: true, ready: true, name: "Sync Bridge", pending_count: 1, error_count: 0, pending_items: [{{ title: "Thief", rating: "Great", status: "pending" }}] }};
+renderSyncBadges();
+assert.equal(byId.get("sync-dialog-title").textContent, "Sync Bridge");
+assert.equal(byId.get("sync-status-badge").textContent, "1 pending");
+assert.equal(byId.get("sync-pull-btn").hidden, false);
+assert.equal(byId.get("sync-flush-btn").hidden, false);
+assert.equal(byId.get("sync-pending-list").hidden, false);
 """
 
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)

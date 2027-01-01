@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from toolbox_core.gemini_extract import (
@@ -91,8 +92,23 @@ _DRILL_EXTRACT_SCHEMA: dict[str, Any] = {
             "type": "STRING",
             "description": "Natural target-language model phrase or short 1-2 sentence response the learner can practice.",
         },
+        "focus_sounds": {
+            "type": "ARRAY",
+            "items": {"type": "STRING"},
+            "description": (
+                "1-4 short snake_case pronunciation or sound focus tags "
+                "(e.g. 'single_tap_r', 'rolled_rr', 'pure_vowels', 'word_stress', 'phrase_rhythm')."
+            ),
+        },
     },
-    "required": ["title", "category", "cefr_level", "instructions", "reference_phrase"],
+    "required": [
+        "title",
+        "category",
+        "cefr_level",
+        "instructions",
+        "reference_phrase",
+        "focus_sounds",
+    ],
 }
 
 
@@ -269,7 +285,10 @@ def extract_drill(
         "out loud and any specific detail from the photo/prompt to include.\n"
         "6. `reference_phrase`: one natural target-language phrase or 1-2 sentence model response in the "
         "learner's spoken dialect so they can play native TTS and compare.\n"
-        "7. Output strict JSON matching the schema."
+        "7. `focus_sounds`: 1-4 concise snake_case sound tags (e.g. `single_tap_r`, `rolled_rr`, "
+        "`pure_vowels`, `word_stress`, `phrase_rhythm`) matching the pronunciation targets trained by "
+        "this drill so Accent Trouble Log filtering matches it.\n"
+        "8. Output strict JSON matching the schema."
     )
 
     raw = extract_structured_json(
@@ -299,6 +318,17 @@ def extract_drill(
     category = raw_cat if raw_cat in VALID_DRILL_CATEGORIES else "scenario"
     cefr_level = _normalize_cefr(raw.get("cefr_level") or raw.get("difficulty"), default_cefr)
     reference_phrase = str(raw.get("reference_phrase") or raw.get("target_phrase") or "").strip()[:500]
+    raw_sounds = raw.get("focus_sounds")
+    focus_sounds: list[str] = []
+    seen_sounds: set[str] = set()
+    if isinstance(raw_sounds, list):
+        for item in raw_sounds:
+            tag = re.sub(r"[^a-z0-9_]+", "_", str(item or "").strip().lower()).strip("_")[:60]
+            if tag and tag not in seen_sounds:
+                seen_sounds.add(tag)
+                focus_sounds.append(tag)
+            if len(focus_sounds) >= 8:
+                break
 
     return {
         "title": title,
@@ -309,4 +339,5 @@ def extract_drill(
         "prompt": instructions,
         "reference_phrase": reference_phrase,
         "target_phrase": reference_phrase,
+        "focus_sounds": focus_sounds,
     }

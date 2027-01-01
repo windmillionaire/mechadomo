@@ -324,6 +324,6 @@ def signed_in_client(
         runner=FakeRunner(),  # type: ignore[arg-type]
     )
     client = TestClient(app)
-    resp = client.post("/api/auth/dev-login")
+    resp = client.post("/api/auth/dev")
     assert resp.status_code == 200
     return client, coach, tts

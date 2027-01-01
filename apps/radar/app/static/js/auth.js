@@ -87,11 +87,6 @@ export async function onSignedIn(payload) {
     );
   }
 
-  if (!state.homeCityAppliedOnce && state.preferences?.home_city) {
-    state.placeFilters.city = state.preferences.home_city;
-    state.homeCityAppliedOnce = true;
-  }
-
   appHooks.initDiscoverLocation();
   appHooks.applyModeUi({ clearDiscover: false });
   appHooks.applyHashState?.({ resetDefaults: false });

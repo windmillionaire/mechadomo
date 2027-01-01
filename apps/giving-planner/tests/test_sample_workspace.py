@@ -41,7 +41,7 @@ def test_giving_sample_workspace_launch_scenarios_role_switch_and_isolation(tmp_
     client = TestClient(app, base_url="http://127.0.0.1:8150", follow_redirects=False)
 
     # Create a real organization in alice's own workspace first
-    assert client.post("/api/auth/dev-login", json={"email": "alice@example.com"}).status_code == 200
+    assert client.post("/api/auth/dev", json={"email": "alice@example.com"}).status_code == 200
     real_org = client.post(
         "/api/orgs",
         json={"name": "Real Personal Charity", "ein": "123456789"},
@@ -90,7 +90,7 @@ def test_giving_sample_workspace_launch_scenarios_role_switch_and_isolation(tmp_
     ]
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
 
     # Role switch member -> admin -> member works cleanly

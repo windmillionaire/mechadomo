@@ -1,6 +1,6 @@
 /* Shared pure travel utilities used by both the main workspace and offline /plan PWA:
  * - Clipboard copy with focus-safe fallback
- * - Google Maps / Apple Maps search, direct directions & multi-stop route URLs
+ * - Google Maps search, direct directions & multi-stop route URLs
  * - Haversine leg distance formatting & per-day map palette
  * - Zero-AI starter packing & prep checklist presets
  * - Plain-text / Markdown itinerary digest generator
@@ -163,16 +163,6 @@ export function googleMapsDirectionsUrl({ name = "", address = "", lat = null, l
   const dest = [name, address].filter(Boolean).join(", ");
   if (!dest) return "";
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}`;
-}
-
-export function appleMapsDirectionsUrl({ name = "", address = "", lat = null, lng = null } = {}) {
-  if (hasCoords(lat, lng)) {
-    const base = `https://maps.apple.com/?daddr=${encodeURIComponent(`${lat},${lng}`)}`;
-    return name ? `${base}&q=${encodeURIComponent(name)}` : base;
-  }
-  const dest = [name, address].filter(Boolean).join(", ");
-  if (!dest) return "";
-  return `https://maps.apple.com/?daddr=${encodeURIComponent(dest)}`;
 }
 
 function stopToRouteEndpoint(stop) {

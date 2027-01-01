@@ -371,7 +371,12 @@ class DecisionsMixin(BaseDecisionsDB):
 
         title = _str_field("title", 160) or existing["title"]
         brain_dump = _str_field("brain_dump", 6000)
-        core_question = _str_field("core_question", 400)
+        if "core_question" in updates:
+            core_question = _str_field("core_question", 400)
+        elif "title" in updates and title != existing["title"]:
+            core_question = ""
+        else:
+            core_question = str(existing.get("core_question") or "")
         deadline = _str_field("deadline", 80)
         good_enough_bar = _str_field("good_enough_bar", 400)
         out_of_scope = _str_field("out_of_scope", 1000)

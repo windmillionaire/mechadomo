@@ -137,7 +137,6 @@ def register_giving_advisor_routes(
         timeframe = str(extra.get("timeframe") or "12m")
         raw_year = extra.get("year")
         year = int(raw_year) if raw_year not in (None, "") else None
-        channel = str(extra.get("channel") or "all")
         custom_from = str(extra.get("custom_from") or "")
         custom_to = str(extra.get("custom_to") or "")
         client_context = extra.get("client_context")
@@ -152,7 +151,6 @@ def register_giving_advisor_routes(
             user,
             timeframe=timeframe,
             year=year,
-            channel=channel,
             custom_from=custom_from,
             custom_to=custom_to,
             reference_date=ref_today,

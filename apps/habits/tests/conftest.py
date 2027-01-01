@@ -100,7 +100,7 @@ def make_settings(tmp_path: Path, allowlist_file: Path | None = None) -> Setting
 
 
 def login_as(client: TestClient, settings: Settings, email: str) -> None:
-    resp = client.post("/api/auth/dev-login")
+    resp = client.post("/api/auth/dev")
     assert resp.status_code == 200
 
 

@@ -1,5 +1,5 @@
-"""Tests for STUDY-1 (Mistake Notebook & Cross-Test Drill), STUDY-2 (Cornell Study Sheet),
-STUDY-3 (Socratic Coach Mode & Verification Provenance), and practice-test draft timer/flag persistence.
+"""Tests for Error Log & Cross-Test Drill, Cornell Study Sheet,
+Socratic Coach Mode & Verification Provenance, workspace snapshots, and practice-test draft persistence.
 """
 
 from __future__ import annotations
@@ -230,11 +230,15 @@ def test_study1_mistake_notebook_crud_drill_autoclear_and_isolation(tmp_path: Pa
     assert studio_client.get(f"/api/topics/{topic_id}/mistakes").status_code == 401
     assert studio_client.get(f"/api/topics/{topic_id}/mistakes", cookies=daughter_cookies).status_code == 404
 
-    # 2. Topic detail includes live mistakes_summary
+    # 2. Topic detail includes live mistakes_summary with open_tag_counts
     detail = studio_client.get(f"/api/topics/{topic_id}", cookies=son_cookies).json()
     assert detail["mistakes_summary"]["total"] == 2
     assert detail["mistakes_summary"]["open_count"] == 2
     assert detail["mistakes_summary"]["cleared_count"] == 0
+    assert detail["mistakes_summary"]["open_tag_counts"] == {
+        "Integration by Parts": 1,
+        "Trig Substitution": 1,
+    }
 
     # 3. GET /mistakes aggregates across both tests newest-first
     res = studio_client.get(f"/api/topics/{topic_id}/mistakes", cookies=son_cookies)
@@ -270,6 +274,8 @@ def test_study1_mistake_notebook_crud_drill_autoclear_and_isolation(tmp_path: Pa
     assert p2.json()["mistake"]["cause"] == "slip"
     assert p2.json()["mistake"]["prevention_note"] == "Circle sign before moving looped integral."
     assert p2.json()["summary"]["open_cause_counts"]["slip"] == 1
+    assert len(p2.json()["summary"]["open_rules"]) == 1
+    assert p2.json()["summary"]["open_rules"][0]["prevention_note"] == "Circle sign before moving looped integral."
 
     # Validation, CSRF & isolation guards on PATCH
     assert (
@@ -404,6 +410,8 @@ def test_study1_mistake_notebook_crud_drill_autoclear_and_isolation(tmp_path: Pa
     assert after_drill["summary"]["total"] == 2  # no duplicate entry from practice-test-3/q2!
     assert after_drill["summary"]["open_count"] == 1
     assert after_drill["summary"]["cleared_count"] == 1
+    assert after_drill["summary"]["open_tag_counts"] == {"Trig Substitution": 1}
+    assert after_drill["summary"]["open_rules"] == []
 
     by_key = {(m["test_slug"], m["question_id"]): m for m in after_drill["mistakes"]}
     cleared_item = by_key[("practice-test-1", "q2")]
@@ -423,9 +431,9 @@ def test_study1_mistake_notebook_crud_drill_autoclear_and_isolation(tmp_path: Pa
     assert reopened["status"] == "open"
     assert reopened["cleared_by_slug"] == ""
 
-    # Deleting practice-test-1 removes its mistake notes cleanly
+    # Deleting practice-test-1 via unified /artifacts/{slug} removes its mistake notes cleanly
     del_resp = studio_client.delete(
-        f"/api/topics/{topic_id}/practice-tests/practice-test-1",
+        f"/api/topics/{topic_id}/artifacts/practice-test-1",
         cookies=son_cookies,
         headers=CSRF_HEADERS,
     )
@@ -498,7 +506,7 @@ def test_study3_coach_mode_persistence_prompts_and_sse(tmp_path: Path) -> None:
     son = db.upsert_user(email="son@example.com", name="Son", role="member")
     cookies = auth_cookie(settings, son)
 
-    # Default topic mode is explain
+    # Default topic mode is explain — Socratic withholding guidance MUST NOT appear in AGENTS.md
     t_default = client.post(
         "/api/topics",
         json={"title": "Quadratics", "level": "high_school"},
@@ -506,6 +514,13 @@ def test_study3_coach_mode_persistence_prompts_and_sse(tmp_path: Path) -> None:
         headers=CSRF_HEADERS,
     ).json()["topic"]
     assert t_default["tutor_mode"] == "explain"
+    explain_agents_md = (
+        settings.users_dir / son["id"] / "topics" / t_default["id"] / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert "Tutor mode: Explain (Direct)" in explain_agents_md
+    assert "Coaching & Pacing (Coach Mode)" not in explain_agents_md
+    assert "ask **one** focused question at a time" not in explain_agents_md
+    assert "flashcards" not in explain_agents_md.lower()
 
     # Turn 1 in explain mode
     r1 = client.post(
@@ -519,7 +534,7 @@ def test_study3_coach_mode_persistence_prompts_and_sse(tmp_path: Path) -> None:
     assert '"level": "high_school"' in r1.text
     assert "Tutor mode switched" not in runner.calls[-1]["prompt"]
 
-    # Switch topic to coach mode -> persists in DB and AGENTS.md
+    # Switch topic to coach mode -> persists in DB and AGENTS.md includes Socratic Coach guidance
     patched = client.patch(
         f"/api/topics/{t_default['id']}",
         json={"tutor_mode": "coach"},
@@ -530,6 +545,8 @@ def test_study3_coach_mode_persistence_prompts_and_sse(tmp_path: Path) -> None:
     assert patched.json()["topic"]["tutor_mode"] == "coach"
     agents_md = (settings.users_dir / son["id"] / "topics" / t_default["id"] / "AGENTS.md").read_text(encoding="utf-8")
     assert "Tutor mode: Coach (Socratic)" in agents_md
+    assert "Coaching & Pacing (Coach Mode)" in agents_md
+    assert "ask **one** focused question at a time" in agents_md
 
     # Turn 2 after switch emits Coach switch directive and persists tutor_mode='coach' on turn
     r2 = client.post(
@@ -914,6 +931,20 @@ def test_study2_and_study3_frontend_helpers_and_print_contract(tmp_path: Path) -
     assert "createQueryEpoch" in mistakes_js
     assert "token.isCurrent()" in mistakes_js
     assert "disableAutofill" in mistakes_js
+    assert "printErrorLog" in mistakes_js
+    assert "Mistake Notebook" not in mistakes_js
+    assert "Mistake Notebook" not in idx.text
+
+    artifacts_js = (static_dir / "js" / "artifacts.js").read_text(encoding="utf-8")
+    assert "open_tag_counts" in artifacts_js
+    assert "Mistake Notebook" not in artifacts_js
+    assert "/practice-tests/" not in artifacts_js
+
+    events_js = (static_dir / "js" / "events.js").read_text(encoding="utf-8")
+    assert "flashcards" not in events_js
+    assert "syncEffortVisibility" not in events_js
+    assert "topicTuneDialog" not in events_js
+    assert "pinnedTurnsPopover" not in events_js
 
     # 2. Run Node runtime checks on extractTurnProvenance + state.js saveTestDraft/loadSavedTestDraft
     state_js_path = (static_dir / "js" / "state.js").resolve()
@@ -1004,3 +1035,198 @@ console.log("OK");
     )
     assert proc.returncode == 0, f"Node helper test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert proc.stdout.strip() == "OK"
+
+
+def test_study2_untagged_open_tag_counts_fallback_and_clear(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+
+    topic_id = client.post(
+        "/api/topics",
+        json={"title": "Linear Algebra"},
+        cookies=cookies,
+        headers=CSRF_HEADERS,
+    ).json()["topic"]["id"]
+    topic_dir = settings.users_dir / son["id"] / "topics" / topic_id
+
+    # Seed an untagged graded test with focus_areas=["Eigenvalues"]
+    test_dir = topic_dir / "artifacts" / "practice-test-1"
+    test_dir.mkdir(parents=True, exist_ok=True)
+    (test_dir / "test.json").write_text(
+        json.dumps({
+            "title": "Practice Test 1: Matrices",
+            "questions": [
+                {"id": "q1", "type": "short_answer", "points": 10, "prompt": "Find det(A)"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    finalize_generated_test(topic_dir, "practice-test-1", 1)
+    (test_dir / "results.json").write_text(
+        json.dumps({
+            "summary": "Review eigenvalues.",
+            "focus_areas": ["Eigenvalues"],
+            "questions": [
+                {"id": "q1", "earned_points": 0, "max_points": 10, "status": "incorrect", "feedback": "Check trace"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    finalize_graded_test(topic_dir, "practice-test-1")
+
+    # While q1 is open, open_tag_counts falls back to focus_areas
+    before = client.get(f"/api/topics/{topic_id}/mistakes", cookies=cookies).json()
+    assert before["summary"]["open_tag_counts"] == {"Eigenvalues": 1}
+
+    # Once q1 is cleared, open_tag_counts clears to {}
+    cleared = client.patch(
+        f"/api/topics/{topic_id}/mistakes/practice-test-1/q1",
+        json={"status": "cleared"},
+        cookies=cookies,
+        headers=CSRF_HEADERS,
+    ).json()
+    assert cleared["summary"]["open_count"] == 0
+    assert cleared["summary"]["open_tag_counts"] == {}
+
+
+def test_study3_workspace_state_snapshot_on_turns_and_test_generation(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    runner = FakeAgentRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+
+    topic_id = client.post(
+        "/api/topics",
+        json={"title": "AP Calc BC", "level": "high_school"},
+        cookies=cookies,
+        headers=CSRF_HEADERS,
+    ).json()["topic"]["id"]
+    topic_dir = settings.users_dir / son["id"] / "topics" / topic_id
+
+    # Create and pin Turn 1
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": "Derive integration by parts formula"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    t1_id = client.get(f"/api/topics/{topic_id}", cookies=cookies).json()["turns"][0]["id"]
+    assert (
+        client.patch(
+            f"/api/topics/{topic_id}/turns/{t1_id}",
+            json={"is_pinned": True},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    # Seed graded test with 2 misses: mark q1 open with rule, q2 cleared
+    _seed_graded_test(
+        topic_dir,
+        "practice-test-1",
+        1,
+        title="Practice Test 1: Integration",
+        questions=[
+            {"id": "q1", "type": "free_response", "points": 15, "topic_tag": "Parts", "prompt": "Integrate x e^x"},
+            {"id": "q2", "type": "short_answer", "points": 10, "topic_tag": "U-Sub", "prompt": "Integrate 2x cos(x^2)"},
+        ],
+        results_questions=[
+            {"id": "q1", "earned_points": 5, "max_points": 15, "status": "partial", "feedback": "Sign error"},
+            {"id": "q2", "earned_points": 0, "max_points": 10, "status": "incorrect", "feedback": "Forgot du"},
+        ],
+    )
+    assert (
+        client.patch(
+            f"/api/topics/{topic_id}/mistakes/practice-test-1/q1",
+            json={"cause": "slip", "prevention_note": "Double-check minus sign in uv - integral v du."},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/topics/{topic_id}/mistakes/practice-test-1/q2",
+            json={"status": "cleared"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    # Run a tutor turn -> writes _study_state.json and updates AGENTS.md with open mistake + pinned turn
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": "Review my Error Log rules"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    state_file = topic_dir / "_study_state.json"
+    assert state_file.is_file()
+    snapshot = json.loads(state_file.read_text(encoding="utf-8"))
+    assert snapshot["summary"]["open_count"] == 1
+    assert snapshot["summary"]["cleared_count"] == 1
+    assert snapshot["open_mistakes"][0]["question_id"] == "q1"
+    assert snapshot["open_mistakes"][0]["cause"] == "slip"
+    assert "Double-check minus sign" in snapshot["open_mistakes"][0]["prevention_note"]
+    assert len(snapshot["pinned_turns"]) == 1
+    assert snapshot["pinned_turns"][0]["turn_id"] == t1_id
+    assert "Derive integration by parts formula" in snapshot["pinned_turns"][0]["title"]
+
+    agents_text = (topic_dir / "AGENTS.md").read_text(encoding="utf-8")
+    assert "## Current Study State" in agents_text
+    assert "Double-check minus sign in uv - integral v du." in agents_text
+    assert "Derive integration by parts formula" in agents_text
+    assert "Cleared Error Log items: 1" in agents_text
+
+    # Practice test generation honors open vs. cleared mistakes & pinned material
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/tests/generate",
+            json={"question_count": 4, "difficulty": "exam"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    gen_prompt = runner.calls[-1]["prompt"]
+    assert "_study_state.json" in gen_prompt
+    assert "practice-test-1/q1" in gen_prompt
+    assert "Double-check minus sign" in gen_prompt
+    assert "Derive integration by parts formula" in gen_prompt
+    assert "already CLEARED" in gen_prompt
+
+    # Clearing q1 too switches generation guidance to fresh synthesis instead of re-drilling
+    assert (
+        client.patch(
+            f"/api/topics/{topic_id}/mistakes/practice-test-1/q1",
+            json={"status": "cleared"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/tests/generate",
+            json={"question_count": 4, "difficulty": "exam"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    gen_prompt_cleared = runner.calls[-1]["prompt"]
+    assert "all 2 prior mistake(s) are CLEARED" in gen_prompt_cleared
+    assert "practice-test-1/q1" not in gen_prompt_cleared

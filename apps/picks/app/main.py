@@ -41,6 +41,14 @@ PICKS_APP_SETTINGS_SCHEMA: tuple[dict[str, Any], ...] = (
         "max_length": 4000,
         "placeholder": "Pacing, genres, tone, or dealbreakers",
     },
+    {
+        "key": "movie_taste_notes",
+        "label": "Movies taste notes",
+        "type": "textarea",
+        "rows": 3,
+        "max_length": 4000,
+        "placeholder": "Pacing, eras, tone, or dealbreakers",
+    },
 )
 
 
@@ -131,7 +139,6 @@ def create_app(
         capabilities=_capabilities_for_user,
         extra_builder=lambda user: {"sync": sync_mgr.get_status(user["email"])},
         suite_builder=lambda user: cfg.suite_payload(user["email"], user["role"]),
-        also_auth_me=True,
         include_dev_login=True,
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_picks_sample_provider(db, cfg),
@@ -140,17 +147,22 @@ def create_app(
     def _get_picks_app_settings(user: dict[str, Any]) -> dict[str, Any]:
         return {
             "book_taste_notes": db.get_taste_notes(user["email"], "book"),
+            "movie_taste_notes": db.get_taste_notes(user["email"], "movie"),
         }
 
     def _patch_picks_app_settings(
         user: dict[str, Any],
         values: Mapping[str, Any],
     ) -> dict[str, Any]:
-        if "book_taste_notes" in values:
-            raw_notes = str(values["book_taste_notes"] or "").strip()
-            if len(raw_notes) > 4000:
-                raise ValueError("Books taste notes must be at most 4000 characters.")
-            db.set_taste_notes(user["email"], "book", raw_notes)
+        for field_key, medium, label in (
+            ("book_taste_notes", "book", "Books taste notes"),
+            ("movie_taste_notes", "movie", "Movies taste notes"),
+        ):
+            if field_key in values:
+                raw_notes = str(values[field_key] or "").strip()
+                if len(raw_notes) > 4000:
+                    raise ValueError(f"{label} must be at most 4000 characters.")
+                db.set_taste_notes(user["email"], medium, raw_notes)
         return _get_picks_app_settings(user)
 
     def _build_picks_usage(
@@ -215,19 +227,8 @@ def create_app(
         app_schema=PICKS_APP_SETTINGS_SCHEMA,
         get_app_settings=_get_picks_app_settings,
         patch_app_settings=_patch_picks_app_settings,
-        ai_notes_config={
-            "label": "Movies taste notes",
-            "placeholder": "Pacing, eras, tone, or dealbreakers",
-            "max_length": 4000,
-            "get": lambda user: db.get_taste_notes(user["email"], "movie"),
-            "set": lambda user, notes: db.set_taste_notes(user["email"], "movie", notes),
-        },
+        ai_notes_config={"supported": False},
         deep_links=[
-            {
-                "label": "Taste Analytics",
-                "description": "Rating distribution, genres, and top creators",
-                "tab": "taste",
-            },
             {
                 "label": "Import CSV",
                 "description": "Import Goodreads, Letterboxd, or library CSVs",
@@ -236,7 +237,6 @@ def create_app(
             {
                 "label": "External Sync",
                 "description": "Pull updates or push pending ratings",
-                "tab": "taste",
                 "action": "external_sync",
             },
         ],

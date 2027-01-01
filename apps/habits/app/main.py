@@ -105,8 +105,6 @@ def build_focus_push_rules(
         tid = str(rem.get("target_id") or "").strip().lower()
         if ttype in {"habit", "experiment"} and tid:
             done_slot = tid
-        elif ttype == "medication":
-            done_slot = "morning"
         elif ttype == "checkin":
             done_slot = "evening"
         else:
@@ -206,10 +204,6 @@ def create_focus_app(
         ],
         sw_cacheable_api_paths=[
             "/api/dashboard",
-            "/api/pulses",
-            "/api/stamps",
-            "/api/catalog/deal",
-            "/api/catalog/all",
             "/api/experiments",
         ],
         sw_offline_header="X-Habits-Offline-Cache",
@@ -310,10 +304,8 @@ def create_focus_app(
         extra_builder=lambda _u, request: {"ok": True, "config": _public_config(request)},
         suite_builder=_suite_for_user,
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda request: _public_config(request),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_focus_sample_provider(db, cfg),
     )

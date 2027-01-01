@@ -12,7 +12,7 @@ import {
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, setCountBadge } from "../dom.js";
-import { actions, getDeckProfile, state } from "../state.js";
+import { actions, getActiveProfile, state } from "../state.js";
 
 // ── DECK CARDS MANAGEMENT, LEITNER FILTER & PRINTABLE STUDY SHEET ────────────
 
@@ -209,7 +209,7 @@ function renderLeitnerStrip() {
 
 export async function loadAllCards({ profileId = "" } = {}) {
   const token = cardsEpoch.next();
-  const pid = profileId || getDeckProfile()?.id || "";
+  const pid = profileId || getActiveProfile()?.id || "";
   const params = new URLSearchParams();
   if (pid) params.set("profile_id", pid);
   const s = $("cards-search-input").value.trim();
@@ -221,7 +221,7 @@ export async function loadAllCards({ profileId = "" } = {}) {
   try {
     const data = await apiJson(`/api/cards?${params.toString()}`, { signal: token.signal });
     if (!token.isCurrent()) return;
-    if (pid && getDeckProfile()?.id !== pid) return;
+    if (pid && getActiveProfile()?.id !== pid) return;
     state.allCards = data.cards || [];
     state.allCardsProfileId = String(data.profile_id || pid || "");
     state.allCardDecks = data.decks || [];
@@ -256,7 +256,7 @@ export function renderCardsTable() {
     deckSel.replaceChildren();
     const allOpt = document.createElement("option");
     allOpt.value = "";
-    allOpt.textContent = "All sub-decks";
+    allOpt.textContent = "All decks";
     deckSel.append(allOpt);
     for (const name of [...knownDecks].filter(Boolean).sort()) {
       const opt = document.createElement("option");
@@ -449,7 +449,7 @@ export function scheduleDeleteCard(card) {
 
 function buildPrintSheetFragment(cards, { interactive = false } = {}) {
   const frag = document.createDocumentFragment();
-  const prof = getDeckProfile() || state.profile;
+  const prof = getActiveProfile();
   const profName = prof?.name || "Language Lab";
   const format = state.printFormat === "pocket" ? "pocket" : "fold";
   const showNotes = Boolean(state.printIncludeNotes);
@@ -668,7 +668,7 @@ function populatePrintSheetRoot() {
 }
 
 export async function openPrintSheetDialog() {
-  const pid = getDeckProfile()?.id || state.profile?.id || "";
+  const pid = getActiveProfile()?.id || "";
   if (!state.allCards.length || (pid && state.allCardsProfileId !== pid)) {
     await loadAllCards({ profileId: pid });
   }
@@ -684,7 +684,7 @@ export function triggerPrintSheet() {
     showToast("No cards match the active filter to print.", { tone: "warm" });
     return;
   }
-  const prof = getDeckProfile() || state.profile;
+  const prof = getActiveProfile();
   const suffix = state.printFormat === "pocket" ? "Pocket Phrasebook" : "Fold-Over Quiz";
   const docTitle = `${prof?.name || "Language Lab"} — ${suffix}`;
   closeDialog($("print-sheet-dialog"));

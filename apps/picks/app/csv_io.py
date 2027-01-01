@@ -7,6 +7,7 @@ import io
 from typing import Any
 
 from app.db import VALID_MEDIA, VALID_STATUSES, PicksDB, sanitize_http_url
+from app.media_verify import persisted_trailer_url
 
 _RATING_NUMERIC_MAP = {
     "5": "Great",
@@ -92,7 +93,9 @@ def import_csv_text(
         description = _pick_col(row, ("description", "summary", "synopsis"))
         notes = _pick_col(row, ("notes",))
         trailer = (
-            sanitize_http_url(_pick_col(row, ("trailer", "trailer_url", "trailer url")))
+            persisted_trailer_url(
+                sanitize_http_url(_pick_col(row, ("trailer", "trailer_url", "trailer url")))
+            )
             if medium == "movie"
             else ""
         )

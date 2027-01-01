@@ -118,21 +118,21 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
     assert [a["key"] for a in member_suite["suite_apps"]] == ["study", "health"]
     assert member_suite["is_admin"] is False
 
-    # HTTP /api/auth/me & /api/bootstrap: unauthenticated MUST return strict 401; authenticated MUST expose authorized suite
+    # HTTP /api/bootstrap & /api/me: unauthenticated MUST return strict 401; authenticated MUST expose authorized suite
     app = create_health_app(make_settings(tmp_path, allowlist_path=allow_dir / "health.json"), runner=FakeRunner())
     anon_client = TestClient(app)
-    for auth_path in ("/api/auth/me", "/api/bootstrap", "/api/me"):
+    for auth_path in ("/api/bootstrap", "/api/me"):
         assert anon_client.get(auth_path).status_code == 401
 
     member_client = TestClient(app)
     _login(member_client, "member@example.com")
-    mem_me = member_client.get("/api/auth/me").json()
+    mem_me = member_client.get("/api/bootstrap").json()
     assert mem_me["authenticated"] is True
     assert [a["key"] for a in mem_me["suite"]["suite_apps"]] == ["study", "health"]
     assert mem_me["suite"]["is_admin"] is False
     assert mem_me["suite"]["wake_origin"] == "https://wake.example.com"
 
-    # Domain + wake_mode="none" via /api/auth/me: empty wake_origin, valid domain URLs
+    # Domain + wake_mode="none" via /api/bootstrap: empty wake_origin, valid domain URLs
     cfg_no_wake = replace(
         make_settings(tmp_path / "nowake", allowlist_path=allow_dir / "health.json"),
         wake_origin="",
@@ -141,7 +141,7 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
     app_no_wake = create_health_app(cfg_no_wake, runner=FakeRunner())
     nw_client = TestClient(app_no_wake)
     _login(nw_client, "member@example.com")
-    nw_me = nw_client.get("/api/auth/me").json()
+    nw_me = nw_client.get("/api/bootstrap").json()
     assert nw_me["suite"]["wake_origin"] == ""
     assert [a["url"] for a in nw_me["suite"]["suite_apps"]] == [
         "https://study.example.org",
@@ -221,7 +221,7 @@ def test_timezone_header_auto_and_pin_semantics(tmp_path: Path, monkeypatch) -> 
     _login(client)
 
     # New profile defaults to Auto ("") — not Chicago
-    prof = client.get("/api/profile", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    prof = client.get("/api/dashboard?days=30", headers={"X-Timezone": "America/Los_Angeles"}).json()["profile"]
     assert prof["timezone"] == ""
     assert prof["effective_timezone"] == "America/Los_Angeles"
 
@@ -411,7 +411,7 @@ def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path
         assert pub["dev_bypass_active"] is False
 
         resp = client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             json={"email": "admin@example.com"},
             headers={"Origin": "http://127.0.0.1:8120", **proxy_headers},
         )

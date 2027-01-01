@@ -220,6 +220,17 @@ export function renderTaxBucketSection(ov) {
   if (!leaves.length) {
     matrixHost.append(el("p", { className: "muted", textContent: "No target buckets configured yet." }));
   } else {
+    const hasLegacyCarveout =
+      Number(ov.legacy_value_usd || 0) > 0 && ov.legacy_handling_mode === "carve_out";
+    if (hasLegacyCarveout) {
+      matrixHost.append(
+        el("p", {
+          className: "muted num asset-location-basis-caption",
+          style: { fontSize: "0.78rem", marginBottom: "0.45rem" },
+          textContent: `Manageable Core basis (${fmtUsd(ov.core_value_usd)}) — excludes ${fmtUsd(ov.legacy_value_usd)} carved-out Legacy holdings included in Summary.`,
+        }),
+      );
+    }
     matrixHost.append(
       el(
         "div",

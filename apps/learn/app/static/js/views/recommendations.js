@@ -6,6 +6,20 @@ import { els, makeCheckSvg, safeExternalUrl } from "../dom.js";
 import { scheduleScrollJumpSync } from "../nav.js";
 import { appHooks, state } from "../state.js";
 
+export function formatRecommendationMetaBits(item, kind) {
+  const bits = [item?.creator, item?.year, item?.duration].filter(Boolean);
+  if (kind === "video") {
+    if (item?.verified === false) {
+      if (!bits.some((b) => /youtube\s+search/i.test(String(b)))) {
+        bits.push("YouTube search");
+      }
+    } else if (!bits.some((b) => /youtube/i.test(String(b)))) {
+      bits.push("YouTube");
+    }
+  }
+  return bits;
+}
+
 export function syncLessonActionTilesExpanded() {
   const quizDet = els.lessonQuizPanel.querySelector(":scope > .quiz-results-details");
   const recsDet = els.lessonRecsPanel.querySelector(":scope > .recs-details");
@@ -162,10 +176,7 @@ export function renderRecommendationsInto(
       }
       copy.append(titleEl);
 
-      const bits = [item.creator, item.year, item.duration].filter(Boolean);
-      if (kind === "video" && !bits.some((b) => /youtube/i.test(b))) {
-        bits.push("YouTube");
-      }
+      const bits = formatRecommendationMetaBits(item, kind);
       if (bits.length) {
         const byline = document.createElement("div");
         byline.className = "rec-row-meta";
@@ -318,9 +329,6 @@ export async function generateRecommendationsFor(
     if (scopeType === "lesson") {
       if (state.activeLesson && state.activeLesson.id === scopeKey) {
         state.activeLesson.recommendations = res.recommendations;
-      }
-      if (state.atlasDetailLesson && state.atlasDetailLesson.id === scopeKey) {
-        state.atlasDetailLesson.recommendations = res.recommendations;
       }
     }
     renderRecommendationsInto(targetContainer, res.recommendations, {

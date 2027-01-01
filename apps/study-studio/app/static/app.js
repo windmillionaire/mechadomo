@@ -8,6 +8,7 @@ import {
 } from "./js/auth.js";
 import {
   configureChatHandlers,
+  renderPinnedTrigger,
   scrollToAndHighlightTurn,
   sendPrompt,
   stopRunningTopicPoll,
@@ -22,8 +23,8 @@ import { initEvents } from "./js/events.js";
 import { hideSelectionPopover, initSelectionPopover } from "./js/markdown.js";
 import { configureMistakesHandlers } from "./js/mistakes.js";
 import { openPracticeTestDialog } from "./js/practice_tests.js";
-import { initSentry, state } from "./js/state.js";
-import { configureStudySheetHandlers } from "./js/study_sheet.js";
+import { ERROR_LOG_PATH, initSentry, state, STUDY_SHEET_PATH } from "./js/state.js";
+import { configureStudySheetHandlers, renderStudySheetView } from "./js/study_sheet.js";
 import {
   bumpSelectTopicSeq,
   initTopicDialog,
@@ -37,7 +38,6 @@ import { clearStagedFiles, configureUploadsHandlers } from "./js/uploads.js";
 
 initSentry();
 wireStudioSplitPane("study", 50);
-wireAnchoredPopover(els.pinnedTurnsBtn, els.pinnedTurnsPopover, "pinned-pop", { alignEnd: true, maxWidth: 360 });
 wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
 wireAnchoredPopover(els.topicActionsBtn, els.topicActionsMenu, "topic-actions-pop", { alignEnd: true, maxWidth: 230 });
 wireAnchoredPopover(els.artifactMoreBtn, els.artifactMorePopover, "artifact-more-pop", { alignEnd: true, maxWidth: 240 });
@@ -108,6 +108,10 @@ configureMistakesHandlers({
   },
   onSummaryChanged: () => {
     renderArtifacts();
+    renderPinnedTrigger();
+    if (state.activePreviewPath === STUDY_SHEET_PATH) {
+      renderStudySheetView();
+    }
   },
   onDrillCreated: async (res) => {
     state.artifacts = Array.isArray(res.artifacts) ? res.artifacts : state.artifacts;
@@ -129,6 +133,10 @@ configureMistakesHandlers({
 configureStudySheetHandlers({
   onJumpToTurn: (turnId) => {
     scrollToAndHighlightTurn(turnId);
+  },
+  onOpenErrorLog: async () => {
+    const opened = await openPreview(ERROR_LOG_PATH, "Error Log");
+    if (opened) setMobileView("artifact");
   },
 });
 

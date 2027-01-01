@@ -2,7 +2,7 @@
 
 import { createAdvisorController, initAdvisorDrawer, initPaneResizer } from "toolbox-ui";
 import { els, renderMarkdown } from "./dom.js";
-import { getContextLesson, scheduleScrollJumpSync, updateDueBadges, updateHash } from "./nav.js";
+import { getContextLesson, scheduleScrollJumpSync, switchTab, updateDueBadges, updateHash } from "./nav.js";
 import { appHooks, PROPOSAL_FENCE_TAG, STORAGE_KEYS, state } from "./state.js";
 
 /** @type {ReturnType<typeof initAdvisorDrawer> | null} */
@@ -23,18 +23,35 @@ function applyLearnProposalSideEffects(res) {
   if (action === "add_card") {
     state.dueCount += 1;
     state.totalCards += 1;
-    if (res.card && state.activeLesson && res.card.lesson_id === state.activeLesson.id) {
+    const card = res.card;
+    const matchesFilter =
+      !state.reviewDomainFilter || (card && card.domain_key === state.reviewDomainFilter);
+    if (matchesFilter) {
+      state.filteredDueCount += 1;
+      state.filteredTotalCards += 1;
+    }
+    if (card && state.cardsLoaded && !state.allCards.some((c) => c.id === card.id)) {
+      state.allCards = [card, ...state.allCards];
+    }
+    if (card && state.activeLesson && card.lesson_id === state.activeLesson.id) {
       state.activeLesson.cards = state.activeLesson.cards || [];
-      if (!state.activeLesson.cards.some((c) => c.id === res.card.id)) {
-        state.activeLesson.cards.push(res.card);
+      if (!state.activeLesson.cards.some((c) => c.id === card.id)) {
+        state.activeLesson.cards.push(card);
       }
       appHooks.refreshActiveLessonCues();
     }
     updateDueBadges();
   } else if (action === "branch_lesson" && res.lesson) {
     state.activeLesson = res.lesson;
+    state.lessonReturnTab = "";
+    if (res.lesson.status === "reading") {
+      state.continueLesson = res.lesson;
+    }
+    if (state.activeTab !== "explore") {
+      switchTab("explore", { skipHash: true, pushHistory: false });
+    }
     appHooks.renderActiveLesson();
-    updateHash();
+    updateHash({ push: true });
   } else if (
     (action === "generate_illustration" || action === "remove_illustration") &&
     state.activeLesson
@@ -65,6 +82,18 @@ function applyLearnProposalUndoEffects(prop, res) {
   if (action === "add_card" && data.deleted) {
     state.dueCount = Math.max(0, state.dueCount - 1);
     state.totalCards = Math.max(0, state.totalCards - 1);
+    const removedCard = state.allCards.find((c) => c.id === data.card_id);
+    if (
+      !state.reviewDomainFilter ||
+      !removedCard ||
+      removedCard.domain_key === state.reviewDomainFilter
+    ) {
+      state.filteredDueCount = Math.max(0, state.filteredDueCount - 1);
+      state.filteredTotalCards = Math.max(0, state.filteredTotalCards - 1);
+    }
+    if (data.card_id && state.cardsLoaded) {
+      state.allCards = state.allCards.filter((c) => c.id !== data.card_id);
+    }
     if (data.card_id && state.activeLesson && Array.isArray(state.activeLesson.cards)) {
       state.activeLesson.cards = state.activeLesson.cards.filter((c) => c.id !== data.card_id);
       appHooks.refreshActiveLessonCues();
@@ -138,6 +167,19 @@ export async function loadActiveAdvisorThread() {
 
 export function renderAdvisorQuickPrompts() {
   _advisorCtrl?.refreshPrompts();
+}
+
+export function syncAdvisorContext() {
+  const ctxLesson = getContextLesson();
+  if (els.advisorContextSubtitle) {
+    els.advisorContextSubtitle.textContent = ctxLesson
+      ? `Context: ${ctxLesson.title}`
+      : "Ask follow-ups or explore a topic";
+  }
+  renderAdvisorQuickPrompts();
+  if (state.advisorOpen && !state.advisorStreaming) {
+    ensureAdvisorThreadsLoaded();
+  }
 }
 
 export async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = null } = {}) {
@@ -316,16 +358,19 @@ export function initAdvisorControllers() {
           if (ev.artifact_origin) state.activeLesson.artifact_origin = ev.artifact_origin;
           appHooks.renderLessonArtifacts(state.activeLesson);
         }
-        if (state.atlasDetailLesson?.id === ctxLesson.id) {
-          state.atlasDetailLesson.artifacts = ev.artifacts;
-          if (ev.artifact_token) state.atlasDetailLesson.artifact_token = ev.artifact_token;
-          if (ev.artifact_origin) state.atlasDetailLesson.artifact_origin = ev.artifact_origin;
-          appHooks.renderAtlasTopicDetail();
+        const atlasMatch = (state.atlas?.lessons || []).find((item) => item.id === ctxLesson.id);
+        if (atlasMatch) {
+          atlasMatch.artifacts = ev.artifacts;
+          atlasMatch.artifact_count = ev.artifacts.length;
+          if (ev.artifact_token) atlasMatch.artifact_token = ev.artifact_token;
+          if (ev.artifact_origin) atlasMatch.artifact_origin = ev.artifact_origin;
+          if (state.activeTab === "atlas") {
+            appHooks.renderAtlasTopicsList();
+          }
         }
         if (buildArtifact && ev.artifacts.length > 0) {
           const target =
             (state.activeLesson?.id === ctxLesson.id && state.activeLesson) ||
-            (state.atlasDetailLesson?.id === ctxLesson.id && state.atlasDetailLesson) ||
             ctxLesson;
           appHooks.openArtifactDialog(target, ev.artifacts[0]);
         }

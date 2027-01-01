@@ -15,6 +15,7 @@ import {
   wireAdvisorEvents,
 } from "./js/advisor.js";
 import {
+  ensureAllPlacesLoaded,
   loadEvents,
   loadGazetteerPlaces,
   loadNowData,
@@ -54,6 +55,7 @@ import {
   renderNowTab,
   requestNowNearbyPlaces,
   tryAutoLocateNearbyPlaces,
+  updateWrapupBadges,
   wireNowViewEvents,
 } from "./js/views/now.js";
 import {
@@ -95,6 +97,7 @@ function applyModeUi({ clearDiscover = true } = {}) {
   $("saved-events-view").hidden = !isEvent;
 
   updateSavedCountBadge();
+  updateWrapupBadges();
 
   if (clearDiscover) {
     state.discoverResult = null;
@@ -219,9 +222,11 @@ Object.assign(appHooks, {
   setMode,
   setActiveTab,
   updateSavedCountBadge,
+  updateWrapupBadges,
   refreshAllData,
   loadNowData,
   loadPlaces,
+  ensureAllPlacesLoaded,
   loadGazetteerPlaces,
   loadEvents,
   renderNowTab,

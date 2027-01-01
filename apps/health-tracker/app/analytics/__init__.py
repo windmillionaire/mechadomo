@@ -10,7 +10,7 @@ from app.analytics.interventions import (
     evaluate_interventions,
 )
 from app.analytics.med_response import compute_med_response
-from app.analytics.nudges import build_evening_push_rundown, compute_routine_and_nudges
+from app.analytics.nudges import build_evening_push_rundown, compute_routine_and_nudges, format_due_med_names
 from app.analytics.series import (
     ABSENCE_AUTO_RULES,
     METRIC_META,
@@ -36,4 +36,5 @@ __all__ = [
     "compute_timeline_spans",
     "evaluate_interventions",
     "find_urgent_bp_alert",
+    "format_due_med_names",
 ]

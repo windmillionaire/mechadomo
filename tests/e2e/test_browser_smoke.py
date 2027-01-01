@@ -261,11 +261,7 @@ def test_health_boot_csp_sse_sw_and_navigation(open_page: Any, health_server: An
         page.locator("#advisor-input").wait_for(state="visible")
         page.locator("#advisor-input").fill("How is my sleep trend?")
         with page.expect_response(
-            lambda r: r.request.method == "POST"
-            and (
-                r.url.endswith("/api/advisor/stream")
-                or ("/api/advisor/threads/" in r.url and r.url.endswith("/chat"))
-            )
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/advisor/stream")
         ) as sse_info:
             page.locator("#chat-send-btn").click()
         _assert_sse_response_uncompressed(sse_info.value, target="health")

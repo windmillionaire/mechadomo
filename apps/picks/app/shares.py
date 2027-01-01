@@ -14,7 +14,7 @@ from toolbox_core.shares import (
 )
 
 from app.db import PicksDB
-from app.media_verify import google_search_url
+from app.media_verify import google_search_url, persisted_trailer_url
 
 
 def _format_picks_subtitle(item: Mapping[str, Any]) -> str:
@@ -78,7 +78,7 @@ def build_picks_share_handlers(
             genres = [str(g).strip() for g in (item.get("genres") or []) if str(g).strip()]
             description = str(item.get("description") or "").strip()
             cover_url = str(item.get("cover_url") or "").strip()
-            trailer_url = str(item.get("trailer_url") or "").strip() if not is_book else ""
+            trailer_url = persisted_trailer_url(item.get("trailer_url")) if not is_book else ""
             rating = str(item.get("rating") or "").strip() if options.include_rating else ""
 
             pills: list[str] = [*genres[:4]]

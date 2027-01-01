@@ -55,6 +55,6 @@ def make_settings(
 
 
 def login(client: TestClient, email: str = "alice@example.com") -> dict[str, Any]:
-    resp = client.post("/api/auth/dev-login", json={"email": email})
+    resp = client.post("/api/auth/dev", json={"email": email})
     assert resp.status_code == 200
     return resp.json()["user"]

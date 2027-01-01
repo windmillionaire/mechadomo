@@ -36,7 +36,7 @@ def _make_settings(tmp_path: Path, allowlist_file: Path | None = None) -> Settin
 
 
 def _login(client: TestClient, email: str) -> dict:
-    r = client.post("/api/auth/dev-login", json={"email": email})
+    r = client.post("/api/auth/dev", json={"email": email})
     assert r.status_code == 200
     return r.json()["user"]
 
@@ -276,10 +276,10 @@ def test_demo_seed_proposals_and_advisor_prompt_with_portfolio_bridge(tmp_path: 
     thr = db.get_or_create_active_thread(user_id)
     msg = db.add_chat_message(user_id, thr["id"], role="assistant", content=clean_md)
     saved = db.create_chat_proposal(user_id, thr["id"], msg["id"], **props[0])
-    r_ap = client.post(f"/api/chat/proposals/{saved['id']}/apply")
+    r_ap = client.post("/api/advisor/proposals/apply", json={"proposal_id": saved["id"]})
     assert r_ap.status_code == 200
     assert r_ap.json()["proposal"]["status"] == "applied"
-    assert "evaluate LLC hobby budget after 2030" in client.get("/api/settings").json()["settings"]["life_notes"]
+    assert "evaluate LLC hobby budget after 2030" in client.get("/api/suite/settings").json()["app"]["ai_notes"]["value"]
 
     # Verify server-side sorting (largest outflows first, largest inflows first, merchant A-Z) & total_count
     by_outflow = client.get(
@@ -298,17 +298,19 @@ def test_demo_seed_proposals_and_advisor_prompt_with_portfolio_bridge(tmp_path: 
     in_amts = [t["amount_usd"] for t in by_inflow["transactions"]]
     assert in_amts == sorted(in_amts, reverse=True)
 
-    # Verify custom LLC display label persists via settings and flows into advisor prompt
-    r_set = client.patch("/api/settings", json={"llc_label": "StudioCo"})
+    # Verify custom LLC display label persists via unified app-settings and flows into advisor prompt
+    r_set = client.patch("/api/suite/app-settings", json={"values": {"llc_label": "StudioCo"}})
     assert r_set.status_code == 200
-    assert r_set.json()["settings"]["llc_label"] == "StudioCo"
+    assert r_set.json()["values"]["llc_label"] == "StudioCo"
+    custom_settings = client.get("/api/overview").json()["settings"]
+    assert custom_settings["llc_label"] == "StudioCo"
     custom_prompt = build_advisor_prompt(
         user_message="How much did StudioCo spend?",
         overview=ov,
         all_time_overview=ov,
         accounts=ov["accounts"],
         categories=ov["categories_master"],
-        user_settings=r_set.json()["settings"],
+        user_settings=custom_settings,
         portfolio_context=fake_portfolio,
         client_context={"active_tab": "overview"},
     )
@@ -368,11 +370,11 @@ def test_demo_seed_proposals_and_advisor_prompt_with_portfolio_bridge(tmp_path: 
     p_create = db.create_chat_proposal(user_id, thr["id"], msg["id"], **cat_props[0])
     p_rename = db.create_chat_proposal(user_id, thr["id"], msg["id"], **cat_props[1])
     # Out-of-order rename before create returns 404 instead of silently succeeding
-    assert client.post(f"/api/chat/proposals/{p_rename['id']}/apply").status_code == 404
-    r_cc = client.post(f"/api/chat/proposals/{p_create['id']}/apply")
+    assert client.post("/api/advisor/proposals/apply", json={"proposal_id": p_rename["id"]}).status_code == 404
+    r_cc = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_create["id"]})
     assert r_cc.status_code == 200
     assert "moved 1 transaction" in r_cc.json()["detail"]
-    r_rc = client.post(f"/api/chat/proposals/{p_rename['id']}/apply")
+    r_rc = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_rename["id"]})
     assert r_rc.status_code == 200
     all_cats_after = {c["slug"]: c["name"] for c in client.get("/api/categories").json()["categories"]}
     assert all_cats_after["gifts_support"] == "Gifts & Personal Support"
@@ -996,7 +998,7 @@ def test_spending_usd_quota_enforced_across_all_ai_endpoints(tmp_path: Path) -> 
     assert bob.post("/api/triage/screen-duplicates").status_code == 429
     assert bob.post("/api/transactions/extract-receipt", data={"text": "Coffee $5"}).status_code == 429
     assert bob.post("/api/categorize/swarm").status_code == 429
-    assert bob.post("/api/chat/stream", json={"message": "How much did I spend?"}).status_code == 429
+    assert bob.post("/api/advisor/stream", json={"message": "How much did I spend?"}).status_code == 429
 
     # Exceed app_monthly_usd_limit ($0.10) -> even admin direct API endpoints (duplicate review & receipt extract) get 429
     db.record_usage(
@@ -1163,7 +1165,7 @@ def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> Non
         assert client.get("/api/config", headers=proxy_headers).status_code == 404
 
         resp = client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             json={"email": "alice@example.com"},
             headers={"Origin": "http://testserver", **proxy_headers},
         )
@@ -1203,7 +1205,7 @@ def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> Non
     assert https_pub["dev_bypass_email"] == ""
     assert (
         https_client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             json={"email": "devonly@example.com"},
             headers={"Origin": "https://spending.example.com"},
         ).status_code

@@ -242,13 +242,13 @@ export function initGoogleSignIn({
 
 /**
  * Fetch authenticated bootstrap payload from canonical /api/bootstrap with graceful
- * fallback to legacy /api/me and /api/auth/me endpoints.
+ * fallback to /api/me.
  *
  * @param {FetchBootstrapOptions} [options]
  * @returns {Promise<BootstrapResult>}
  */
 export async function fetchBootstrap({
-  urls = ["/api/bootstrap", "/api/me", "/api/auth/me"],
+  urls = ["/api/bootstrap", "/api/me"],
   credentials = "same-origin",
   headers = {},
 } = {}) {

@@ -58,7 +58,7 @@ def create_schedule_app(
         static_dir=STATIC_DIR,
         include_advisor=True,
         extra_precache=["/", "/manifest.json", "/static/icon.svg"],
-        sw_cacheable_api_paths=["/api/board", "/api/profile", "/api/presets", "/api/rhythm"],
+        sw_cacheable_api_paths=["/api/board", "/api/rhythm"],
         auto_precache_static=True,
     )
 
@@ -102,52 +102,20 @@ def create_schedule_app(
         extra_builder=lambda user, req: extra_bootstrap_for_user(cfg, db, user, request=req),
         suite_builder=lambda user: suite_for_user(cfg, user),
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         root_dir=cfg.root_dir,
         public_config_extra=lambda req: public_config_payload(cfg, request=req),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_schedule_sample_provider(db, cfg),
     )
 
-    def _get_schedule_app_settings(user: dict[str, Any]) -> dict[str, Any]:
-        prof = db.get_profile(user["id"])
-        return {
-            "buffer_pct": int(prof["buffer_pct"]),
-            "default_daily_mins": int(prof["default_daily_mins"]),
-        }
+    def _get_schedule_app_settings(_user: dict[str, Any]) -> dict[str, Any]:
+        return {}
 
-    def _patch_schedule_app_settings(user: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
-        unknown = set(values.keys()) - {"buffer_pct", "default_daily_mins"}
-        if unknown:
-            raise ValueError(f"Unknown app setting(s): {', '.join(sorted(unknown))}")
-        updates: dict[str, Any] = {}
-        if "buffer_pct" in values and values["buffer_pct"] is not None:
-            raw_buf = values["buffer_pct"]
-            if isinstance(raw_buf, bool):
-                raise ValueError("buffer_pct must be a number between 0 and 50.")
-            try:
-                num_buf = float(raw_buf)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("buffer_pct must be a number between 0 and 50.") from exc
-            if num_buf < 0 or num_buf > 50:
-                raise ValueError("buffer_pct must be between 0 and 50.")
-            updates["buffer_pct"] = int(round(num_buf))
-        if "default_daily_mins" in values and values["default_daily_mins"] is not None:
-            raw_mins = values["default_daily_mins"]
-            if isinstance(raw_mins, bool):
-                raise ValueError("default_daily_mins must be a number between 30 and 720.")
-            try:
-                num_mins = float(raw_mins)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("default_daily_mins must be a number between 30 and 720.") from exc
-            if num_mins < 30 or num_mins > 720:
-                raise ValueError("default_daily_mins must be between 30 and 720.")
-            updates["default_daily_mins"] = int(round(num_mins))
-        if updates:
-            db.update_profile(user["id"], updates)
-        return _get_schedule_app_settings(user)
+    def _patch_schedule_app_settings(_user: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+        if values:
+            raise ValueError(f"Unknown app setting(s): {', '.join(sorted(values.keys()))}")
+        return {}
 
     def _schedule_usage_builder(
         user: dict[str, Any],
@@ -184,28 +152,7 @@ def create_schedule_app(
         settings=cfg,
         get_current_user=_current_user,
         suite_prefs_db=suite_prefs_db,
-        app_schema=(
-            {
-                "key": "buffer_pct",
-                "type": "number",
-                "label": "Default realism buffer (%)",
-                "help": "Unscheduled slack reserved inside each day's capacity.",
-                "min": 0,
-                "max": 50,
-                "step": 5,
-                "default": 20,
-            },
-            {
-                "key": "default_daily_mins",
-                "type": "number",
-                "label": "Default daily capacity (minutes)",
-                "help": "Fallback open minutes when a routine preset omits a weekday.",
-                "min": 30,
-                "max": 720,
-                "step": 15,
-                "default": 240,
-            },
-        ),
+        app_schema=(),
         get_app_settings=_get_schedule_app_settings,
         patch_app_settings=_patch_schedule_app_settings,
         ai_notes_config={
@@ -218,7 +165,7 @@ def create_schedule_app(
         deep_links=(
             {
                 "label": "Routine Presets & Tags",
-                "description": "Manage weekly templates, recurring anchors, and tags.",
+                "description": "Manage weekly templates, realism buffer, recurring anchors, and tags.",
                 "tab": "routine",
                 "hash": "#tab=routine",
             },

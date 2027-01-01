@@ -112,10 +112,10 @@ export function getContextLesson() {
   if (state.activeArtifactLesson && els.artifactDialog?.open) {
     return state.activeArtifactLesson;
   }
-  if (state.activeTab === "atlas" && state.atlasDetailLesson) {
-    return state.atlasDetailLesson;
+  if (state.activeTab === "explore" && state.activeLesson) {
+    return state.activeLesson;
   }
-  return state.activeLesson || null;
+  return null;
 }
 
 export function syncTopbarShareVisibility() {
@@ -147,8 +147,6 @@ export function updateHash({ push = false } = {}) {
   if (state.activeTab === "atlas") {
     if (state.atlasView !== "trails") {
       params.set("atlas", state.atlasView);
-    } else if (state.atlasDetailLesson?.id) {
-      params.set("topic", state.atlasDetailLesson.id);
     } else {
       if (state.atlasLayout !== "trails") params.set("layout", state.atlasLayout);
       if (state.atlasDomainFilter) params.set("domain", state.atlasDomainFilter);
@@ -199,12 +197,13 @@ export async function switchTab(tab, { skipHash = false, pushHistory = true } = 
 
   if (!skipHash) updateHash({ push: pushHistory && changed });
   syncTopbarShareVisibility();
+  appHooks.syncAdvisorContext();
   els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
 
   if (tab === "review") {
     await appHooks.loadReviewData();
   } else if (tab === "atlas") {
-    await appHooks.loadAtlasData({ refreshDetail: changed && Boolean(state.atlasDetailLesson) });
+    await appHooks.loadAtlasData();
   } else if (tab === "explore" && !state.activeLesson) {
     appHooks.renderHomeQuickBanners();
     appHooks.loadSharedInbox();
@@ -261,8 +260,10 @@ export async function applyHashState({ resetDefaults = false } = {}) {
     }
 
     const resolvedTab = ["explore", "review", "atlas"].includes(tab) ? tab : "explore";
-    if (resolvedTab === "atlas" && !atlasTopicId && resetDefaults && state.atlasDetailLesson) {
-      state.atlasDetailLesson = null;
+
+    if (atlasTopicId) {
+      await appHooks.openLesson(atlasTopicId, { skipHash: true, fromTab: "atlas" });
+      return;
     }
 
     await switchTab(resolvedTab, { skipHash: true });
@@ -270,13 +271,6 @@ export async function applyHashState({ resetDefaults = false } = {}) {
       await appHooks.openLesson(lessonId, { skipHash: true });
     } else if (!lessonId && resetDefaults && state.activeTab === "explore") {
       appHooks.showExploreHome({ skipHash: true });
-    }
-    if (state.activeTab === "atlas") {
-      if (atlasTopicId) {
-        await appHooks.openAtlasTopicDetail(atlasTopicId, { skipHash: true });
-      } else if (resetDefaults && state.atlasDetailLesson) {
-        appHooks.closeAtlasTopicDetail({ skipHash: true });
-      }
     }
   } finally {
     _applyingHistory = false;

@@ -303,14 +303,6 @@ class LessonsMixin(BaseDatabase):
             ).fetchone()
         return self._serialize_media(row) if row else None
 
-    def get_media_by_id(self, user_id: str, media_id: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM lesson_media WHERE id = ? AND user_id = ?",
-                (media_id, user_id),
-            ).fetchone()
-        return self._serialize_media(row) if row else None
-
     def touch_lesson_opened(self, user_id: str, lesson_id: str) -> None:
         with self.connect() as conn:
             conn.execute(

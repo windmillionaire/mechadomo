@@ -13,7 +13,7 @@ import {
 import { openDayDialog, openMoveDialog, openTaskDialog, refreshTaskTagSuggestions } from "./js/modals/dialogs.js";
 import { openWrapUpDialog } from "./js/modals/wrapup.js";
 import { appHooks } from "./js/state.js";
-import { renderDaysView } from "./js/views/days.js";
+import { renderUpcomingView } from "./js/views/matrix.js";
 import { initOrResumePlan } from "./js/views/plan.js";
 import { loadRhythm, openPresetDialog } from "./js/views/routine.js";
 
@@ -34,7 +34,7 @@ Object.assign(appHooks, {
   loadRhythm,
   openAdvisorWithPrompt,
   ensureAdvisorThreadsLoaded,
-  renderDaysView,
+  renderUpcomingView,
   refreshTaskTagSuggestions,
 });
 

@@ -109,10 +109,10 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
     ):
         assert mod_path in sw.text, f"Expected /sw.js to precache {mod_path}"
 
-    # Strict 401 unauthenticated on /api/bootstrap, /api/me, and /api/auth/me
+    # Strict 401 unauthenticated on /api/bootstrap and /api/me
     assert client.get("/api/bootstrap").status_code == 401
     assert client.get("/api/me").status_code == 401
-    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/me").status_code == 404
 
     # Public config served solely at /api/public-config (no /api/config alias)
     all_route_paths: list[str] = []
@@ -268,7 +268,7 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
         summary="Set absolute drift threshold to 2.0%.",
         payload={"drift_abs_threshold_pct": 2.0, "ips_notes": "Tight band test"},
     )
-    apply_res = client.post(f"/api/chat/proposals/{p_policy['id']}/apply")
+    apply_res = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_policy["id"]})
     assert apply_res.status_code == 200
     apply_data = apply_res.json()
     assert apply_data["ok"] is True
@@ -277,7 +277,7 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
     assert apply_data["proposal"]["meta"].get("undo_expires_at")
     assert db.get_policy(user["id"])["drift_abs_threshold_pct"] == 2.0
 
-    undo_res = client.post(f"/api/chat/proposals/{p_policy['id']}/undo")
+    undo_res = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_policy["id"]})
     assert undo_res.status_code == 200
     assert undo_res.json()["proposal"]["status"] == "undone"
     assert db.get_policy(user["id"])["drift_abs_threshold_pct"] == original_policy["drift_abs_threshold_pct"]
@@ -303,7 +303,7 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
         payload={"name": "NVDA 1.5%", "ticker": "NVDA", "sizing_value": 1.5},
     )
     batch = client.post(
-        "/api/chat/proposals/batch-apply",
+        "/api/advisor/proposals/batch-apply",
         json={"proposal_ids": [p_trade["id"], p_wif["id"]]},
     )
     assert batch.status_code == 200
@@ -312,9 +312,9 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
     assert len(db.list_whatif_scenarios(user["id"])) == 1
 
     # Undo both batch-applied items cleanly
-    assert client.post(f"/api/chat/proposals/{p_trade['id']}/undo").status_code == 200
+    assert client.post("/api/advisor/proposals/undo", json={"proposal_id": p_trade["id"]}).status_code == 200
     assert db.list_rebalance_plans(user["id"]) == []
-    assert client.post(f"/api/chat/proposals/{p_wif['id']}/undo").status_code == 200
+    assert client.post("/api/advisor/proposals/undo", json={"proposal_id": p_wif["id"]}).status_code == 200
     assert db.list_whatif_scenarios(user["id"]) == []
 
     # 3. Expired undo window returns 409
@@ -327,11 +327,11 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
         summary="Set IPS notes.",
         payload={"ips_notes": "Locked in"},
     )
-    applied_exp = client.post(f"/api/chat/proposals/{p_exp['id']}/apply").json()["proposal"]
+    applied_exp = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_exp["id"]}).json()["proposal"]
     applied_exp["applied_at"] = "2020-01-01T00:00:00Z"
     applied_exp["meta"]["undo_expires_at"] = "2020-01-01T00:00:10Z"
     db.update_chat_proposal_envelope(user["id"], p_exp["id"], applied_exp)
-    expired_res = client.post(f"/api/chat/proposals/{p_exp['id']}/undo")
+    expired_res = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_exp["id"]})
     assert expired_res.status_code == 409
 
     # 4. Batch dismiss
@@ -344,7 +344,7 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
         summary="Skip.",
         payload={"ips_notes": "Skip"},
     )
-    dis_res = client.post("/api/chat/proposals/dismiss", json={"proposal_ids": [p_dis["id"]]})
+    dis_res = client.post("/api/advisor/proposals/dismiss", json={"proposal_ids": [p_dis["id"]]})
     assert dis_res.status_code == 200
     assert dis_res.json()["count"] == 1
     assert db.get_chat_proposal(user["id"], p_dis["id"])["status"] == "dismissed"
@@ -834,3 +834,51 @@ assert.deepEqual(desc.map((r) => r.ticker), ["VTI", "QQQ", "VXUS"]);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"Polish Wave 1 runtime test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_wave1_consolidation_ui_contracts() -> None:
+    """PORTFOLIO-1..5: Verify Wave 1 UI consolidations, single screenshot path, valuation-bar on What-If, and duplicate button removal."""
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (APP_DIR / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    auth_js = (APP_DIR / "app" / "static" / "js" / "auth.js").read_text(encoding="utf-8")
+    advisor_js = (APP_DIR / "app" / "static" / "js" / "advisor.js").read_text(encoding="utf-8")
+    imports_js = (APP_DIR / "app" / "static" / "js" / "views" / "imports.js").read_text(encoding="utf-8")
+    targets_js = (APP_DIR / "app" / "static" / "js" / "views" / "targets.js").read_text(encoding="utf-8")
+    whatif_js = (APP_DIR / "app" / "static" / "js" / "views" / "whatif.js").read_text(encoding="utf-8")
+    overview_js = (APP_DIR / "app" / "static" / "js" / "views" / "overview.js").read_text(encoding="utf-8")
+    tax_income_js = (APP_DIR / "app" / "static" / "js" / "views" / "tax_income.js").read_text(encoding="utf-8")
+
+    # PORTFOLIO-1: #pol-whatif-basis removed from UI; whatif.js derives basis from legacy_handling_mode & filters trim holdings
+    assert "pol-whatif-basis" not in html
+    assert "pol-whatif-basis" not in targets_js
+    assert "whatif_basis" not in whatif_js
+    assert "legacy_handling_mode" in whatif_js
+    assert 'rebalance_policy !== "attrition_only"' in whatif_js
+
+    # PORTFOLIO-2: Single screenshot pipeline inside #holdings-import-card; redundant picker removed; Ctrl/Cmd+V preserved
+    assert "quick-paste-shot-btn" not in html
+    assert "quick-paste-shot-input" not in html
+    assert "quick-paste-shot-btn" not in imports_js
+    assert "/api/holdings/extract-screenshot" not in imports_js
+    assert "extractClipboardImage" in imports_js and "/api/imports/upload" in imports_js
+    assert "no raw image saved" in html.lower()
+
+    # PORTFOLIO-3: Quick prompt What-If gated/adapted and selected_plan_id passed into proposal apply bodies
+    assert 'id="quick-prompt-whatif"' in html
+    assert "syncAdvisorQuickPrompts" in advisor_js and "syncAdvisorQuickPrompts" in app_js
+    assert "getApplyBody" in advisor_js and "selected_plan_id" in advisor_js
+
+    # PORTFOLIO-4: #valuation-bar hidden only on Targets; renderAllFromOverview invalidates/re-runs What-If; promote sends pricing_mode; live-delta & Core-basis caption
+    assert 'valBar.hidden = valid === "targets"' in auth_js
+    assert "state.whatifResult = null;" in app_js and "runWhatIfAnalysis(false)" in app_js
+    assert "pricing_mode: state.pricingMode" in whatif_js
+    assert "Estimated Live Net Worth" in overview_js and "liveDeltaSub" in overview_js
+    assert "asset-location-basis-caption" in tax_income_js and "Manageable Core basis" in tax_income_js
+
+    # PORTFOLIO-5: Duplicate Export/Print/Reset/Mark-Reviewed buttons removed from cards; Open Checkup Sheet preserved
+    assert 'href="/api/export?format=csv"' not in html
+    assert 'href="/api/export?format=json"' not in html
+    assert "print-overview-btn" not in html and "print-overview-btn" not in auth_js
+    assert "reset-all-data-btn" not in html and "reset-all-data-btn" not in auth_js and "reset-all-data-btn" not in app_js
+    assert "mark-reviewed-btn" not in html and "mark-reviewed-btn" not in targets_js
+    assert 'id="open-checkup-from-targets-btn"' in html

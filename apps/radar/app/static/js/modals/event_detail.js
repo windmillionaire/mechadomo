@@ -20,7 +20,7 @@ import {
   renderRatingPicker,
   safeExternalEventUrl,
 } from "../dom.js";
-import { appHooks, state } from "../state.js";
+import { ARCHIVE_EVENT_STATUSES, appHooks, state } from "../state.js";
 
 const WALKABLE_MAX_FETCH_MILES = 0.65;
 const _walkableEpoch = createQueryEpoch();
@@ -429,9 +429,14 @@ export function initEventDetailDialog() {
     btn.addEventListener("click", async () => {
       if (!state.activeDetailEventId) return;
       const nextStatus = btn.dataset.eventDetailStatus;
+      /** @type {Record<string, any>} */
+      const patch = { status: nextStatus };
+      if (ARCHIVE_EVENT_STATUSES.has(nextStatus)) {
+        patch.wrapup_dismissed = true;
+      }
       const res = await apiJson(`/api/events/${encodeURIComponent(state.activeDetailEventId)}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify(patch),
       });
       renderEventDetail(res.event);
       await appHooks.refreshAllData();

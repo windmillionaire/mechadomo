@@ -198,22 +198,30 @@ def compute_overview(
     )
     active_months = _months_between(date_from, date_to)
 
-    # Filter grants by window & channel
-    valid_grants = [
-        g
-        for g in all_grants
-        if g.get("status") != "cancelled"
-        and date_from <= g["grant_date"] <= date_to
-        and (channel == "all" or g.get("channel") == channel)
-    ]
     all_active_grants = [g for g in all_grants if g.get("status") != "cancelled"]
+    all_valid_contribs = [
+        c for c in all_contributions if "cancel" not in str(c.get("status") or "").lower()
+    ]
+    has_daf_activity = (
+        bool(all_valid_contribs)
+        or bool(checkpoints)
+        or any(g.get("channel") == "daf" for g in all_active_grants)
+    )
+
+    # All-channel window grants (used for holistic DAF & Direct KPIs so channel filters never corrupt Overview)
+    win_all_channel_grants = [
+        g for g in all_active_grants if date_from <= g["grant_date"] <= date_to
+    ]
+    # Filter grants by window & optional channel
+    valid_grants = (
+        win_all_channel_grants
+        if channel == "all"
+        else [g for g in win_all_channel_grants if g.get("channel") == channel]
+    )
 
     # Filter contributions by window
     win_contribs = [
-        c
-        for c in all_contributions
-        if "cancel" not in str(c.get("status") or "").lower()
-        and date_from <= c["contrib_date"] <= date_to
+        c for c in all_valid_contribs if date_from <= c["contrib_date"] <= date_to
     ]
 
     # Per-org grant stats (windowed + all-time)
@@ -325,11 +333,25 @@ def compute_overview(
 
     # Grant KPIs (strictly distinguish DAF, Direct, and Employer Match for IRS deductibility)
     total_granted = round(sum(float(g["amount_usd"]) for g in valid_grants), 2)
-    daf_granted = round(sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "daf"), 2)
-    direct_granted = round(sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "direct"), 2)
+    # DAF & Direct Overview KPIs are computed strictly from all-channel window grants so a channel filter never corrupts them
+    daf_granted = round(
+        sum(float(g["amount_usd"]) for g in win_all_channel_grants if g.get("channel") == "daf"), 2
+    )
+    win_direct_grants = [g for g in win_all_channel_grants if g.get("channel") == "direct"]
+    direct_deductible_usd = round(sum(float(g["amount_usd"]) for g in win_direct_grants), 2)
+    direct_granted = round(
+        sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "direct"), 2
+    )
     employer_match_granted = round(
         sum(float(g["amount_usd"]) for g in valid_grants if g.get("channel") == "employer_match"), 2
     )
+    direct_cwa_required_grants = [
+        g for g in win_direct_grants if float(g.get("amount_usd") or 0.0) >= 250.0
+    ]
+    direct_cwa_required_count = len(direct_cwa_required_grants)
+    direct_cwa_confirmed_count = sum(1 for g in direct_cwa_required_grants if g.get("cwa_received"))
+    direct_cwa_missing_count = direct_cwa_required_count - direct_cwa_confirmed_count
+
     recurring_monthly_daf = 0.0
     for org in enriched_orgs:
         daf_all = [g for g in org_all_grants.get(org["id"], []) if g.get("channel") == "daf"]
@@ -342,6 +364,15 @@ def compute_overview(
         )
         if daf_cadence["cadence"] == "monthly":
             recurring_monthly_daf += float(daf_cadence.get("typical_amount_usd") or 0.0)
+        elif daf_cadence["cadence"] not in {"quarterly", "annual"}:
+            # Include recent DAF grants explicitly flagged is_recurring before >=3 monthly cycles exist
+            recurring_t12 = [g for g in daf_t12 if g.get("is_recurring")]
+            if recurring_t12:
+                latest_rec = max(
+                    recurring_t12,
+                    key=lambda g: (str(g.get("grant_date") or ""), str(g.get("created_at") or "")),
+                )
+                recurring_monthly_daf += float(latest_rec.get("amount_usd") or 0.0)
     recurring_monthly_daf = round(recurring_monthly_daf, 2)
     unique_orgs_granted = len({g["org_id"] for g in valid_grants})
     annualized_granted = round((total_granted / active_months) * 12.0, 2) if total_granted > 0 else 0.0
@@ -372,6 +403,7 @@ def compute_overview(
     est_deduction_savings = round(total_contrib_fmv * marg_rate, 2)
     est_ltcg_avoided_tax = round(avoided_gain_usd * ltcg_rate, 2)
     est_total_tax_leverage = round(est_deduction_savings + est_ltcg_avoided_tax, 2)
+    direct_est_deduction_savings = round(direct_deductible_usd * marg_rate, 2)
 
     # DAF Balance & Payout Pacing
     latest_ckpt = checkpoints[0] if checkpoints else None
@@ -430,7 +462,12 @@ def compute_overview(
                 ],
             }
         )
-    if daf_balance_usd is not None and daf_balance_usd >= 10000 and (payout_ratio_pct is not None and payout_ratio_pct < 75.0):
+    if (
+        has_daf_activity
+        and daf_balance_usd is not None
+        and daf_balance_usd >= 10000
+        and (payout_ratio_pct is not None and payout_ratio_pct < 75.0)
+    ):
         attention_items.append(
             {
                 "kind": "daf_pacing",
@@ -575,12 +612,19 @@ def compute_overview(
         "date_to": date_to,
         "active_months": active_months,
         "channel": channel,
+        "has_daf_activity": has_daf_activity,
         "available_years": avail_years,
         "is_sample_data": bool(settings.get("is_sample_data")),
         "kpis": {
+            "has_daf_activity": has_daf_activity,
             "total_granted_usd": total_granted,
             "daf_granted_usd": daf_granted,
             "direct_granted_usd": direct_granted,
+            "direct_deductible_usd": direct_deductible_usd,
+            "direct_est_deduction_savings_usd": direct_est_deduction_savings,
+            "direct_cwa_required_count": direct_cwa_required_count,
+            "direct_cwa_confirmed_count": direct_cwa_confirmed_count,
+            "direct_cwa_missing_count": direct_cwa_missing_count,
             "employer_match_granted_usd": employer_match_granted,
             "recurring_monthly_daf_usd": recurring_monthly_daf,
             "annualized_granted_usd": annualized_granted,

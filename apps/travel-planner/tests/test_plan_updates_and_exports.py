@@ -480,7 +480,7 @@ def test_unified_settings_suite_prefs_export_acl_and_model_labels(
     assert initial_settings.status_code == 200
     s_data = initial_settings.json()
     assert s_data["app"]["deep_links"] == []
-    assert s_data["data_actions"]["print"] is True
+    assert s_data["data_actions"]["print"] is False
     assert s_data["data_actions"]["exports"] == [{"label": "Export JSON", "url": "/api/export?format=json"}]
     assert s_data["admin"] is not None
     assert s_data["admin"]["custom_prompt"]["editable"] is True
@@ -528,9 +528,19 @@ def test_unified_settings_suite_prefs_export_acl_and_model_labels(
         json={"title": "Admin Solo Kyoto", "member_emails": []},
     ).json()["trip"]
 
-    # Now admin gets deep link to Trip Settings & Access; member still does not
-    assert admin.get("/api/suite/settings").json()["app"]["deep_links"][0]["action"] == "open-trip-settings"
-    assert alice.get("/api/suite/settings").json()["app"]["deep_links"] == []
+    # Now admin gets Trip Settings & Access + Print / Pocket Itinerary;
+    # member Alice gets Print / Pocket Itinerary for her shared trip (no admin settings);
+    # member Bob (no accessible trips) gets no deep links.
+    admin_links = admin.get("/api/suite/settings").json()["app"]["deep_links"]
+    assert [lk["action"] for lk in admin_links] == ["open-trip-settings", "open-pocket-plan"]
+    assert admin_links[1]["label"] == "Print / Pocket Itinerary"
+    assert admin_links[1]["url"].startswith("/plan/")
+
+    alice_links = alice.get("/api/suite/settings").json()["app"]["deep_links"]
+    assert [lk["action"] for lk in alice_links] == ["open-pocket-plan"]
+    assert alice_links[0]["url"] == f"/plan/{tid_a}"
+
+    assert bob.get("/api/suite/settings").json()["app"]["deep_links"] == []
 
     # Full JSON export enforces per-trip ACL
     assert admin.get("/api/export?format=csv").status_code == 400

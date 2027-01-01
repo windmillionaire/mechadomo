@@ -47,6 +47,7 @@ export function parsePlainDate(iso) {
 export function formatPlainDate(iso, { includeYear = false, includeWeekday = true } = {}) {
   const pd = parsePlainDate(iso);
   if (!pd) return "";
+  /** @type {Intl.DateTimeFormatOptions} */
   const opts = {
     ...(includeWeekday ? { weekday: "short" } : {}),
     month: "short",

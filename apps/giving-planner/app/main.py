@@ -146,10 +146,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         extra_builder=lambda user: user_bootstrap_extra(cfg, db, user, suite_prefs_db=suite_prefs_db),
         suite_builder=lambda user: suite_for_user(cfg, user),
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda request: public_boot_config(cfg, request=request),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_giving_sample_provider(db, cfg),
     )
@@ -158,8 +156,6 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         st = db.get_user_settings(user["id"])
         return {
             "daf_provider": str(st.get("daf_provider") or ""),
-            "annual_giving_target_usd": float(st.get("annual_giving_target_usd") or 0.0),
-            "target_pct_of_portfolio": float(st.get("target_pct_of_portfolio") or 0.0),
             "review_cadence_months": int(st.get("review_cadence_months") or 12),
             "sync_suite_tax_rates": get_sync_suite_tax_rates(suite_prefs_db, str(user["email"])),
         }
@@ -171,22 +167,6 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             if len(prov) > 80:
                 raise ValueError("daf_provider must be at most 80 characters.")
             patch["daf_provider"] = prov
-        if "annual_giving_target_usd" in values and values["annual_giving_target_usd"] is not None:
-            raw_amt = values["annual_giving_target_usd"]
-            if isinstance(raw_amt, bool):
-                raise ValueError("annual_giving_target_usd must be a number.")
-            amt = float(raw_amt)
-            if amt < 0 or amt > 100_000_000:
-                raise ValueError("annual_giving_target_usd must be between 0 and 100000000.")
-            patch["annual_giving_target_usd"] = amt
-        if "target_pct_of_portfolio" in values and values["target_pct_of_portfolio"] is not None:
-            raw_pct = values["target_pct_of_portfolio"]
-            if isinstance(raw_pct, bool):
-                raise ValueError("target_pct_of_portfolio must be a number.")
-            pct = float(raw_pct)
-            if pct < 0 or pct > 100:
-                raise ValueError("target_pct_of_portfolio must be between 0 and 100.")
-            patch["target_pct_of_portfolio"] = pct
         if "review_cadence_months" in values and values["review_cadence_months"] is not None:
             raw_cad = values["review_cadence_months"]
             if isinstance(raw_cad, bool):
@@ -367,22 +347,6 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 "placeholder": "e.g. Schwab Charitable",
             },
             {
-                "key": "annual_giving_target_usd",
-                "type": "number",
-                "label": "Annual Giving Target ($)",
-                "min": 0,
-                "step": 100,
-            },
-            {
-                "key": "target_pct_of_portfolio",
-                "type": "number",
-                "label": "Target % of Portfolio",
-                "min": 0,
-                "max": 100,
-                "step": 0.1,
-                "help": "Annual giving goal as a percentage of total portfolio value.",
-            },
-            {
                 "key": "review_cadence_months",
                 "type": "number",
                 "label": "Org Re-Audit Cadence (Months)",
@@ -409,7 +373,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         deep_links=[
             {
                 "label": "Thesis",
-                "description": "Giving thesis, tax rates, and cause bucket weights",
+                "description": "Giving thesis, annual targets, tax rates, and cause bucket weights",
                 "tab": "thesis",
                 "hash": "#tab=thesis",
             }

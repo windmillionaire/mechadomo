@@ -183,37 +183,114 @@ function renderScedFrontLayer(
 ) {
   if (!sced || !sced.hasSplit) return;
   const splitX = (xFor(sced.splitIdx - 1) + xFor(sced.splitIdx)) / 2;
+  const leftBound = padL;
+  const rightBound = width - padR;
+  const aWidth = Math.max(0, splitX - leftBound);
+  const bWidth = Math.max(0, rightBound - splitX);
+  const lblY = isCompact ? padT - 8 : padT - 10;
+
+  // Start divider cleanly below the phase label row so short edge labels never strike through it
   svg.append(
     el("line", {
       x1: splitX.toFixed(1),
-      y1: padT - 10,
+      y1: (padT - 4).toFixed(1),
       x2: splitX.toFixed(1),
       y2: height - padB,
       class: "sced-phase-divider",
     }),
   );
 
-  // Full labels (desktop/tablet) + compact labels on mobile viewBox
-  const lblY = padT - 8;
+  // Adaptive Phase A / Phase B labels strictly clamped inside [padL, width - padR]
+  const charPx = isCompact ? 5.8 : 6.6;
+  const estTextW = (s) => Math.ceil(s.length * charPx);
+
+  let aLabel = "";
   if (isCompact) {
-    svg.append(el("text", { x: padL + 2, y: lblY, class: "sced-phase-tag" }, "Phase A"));
+    if (aWidth >= 56) aLabel = "Phase A";
+    else if (aWidth >= 14) aLabel = "A";
+  } else if (aWidth >= 122) {
+    aLabel = "Phase A · Baseline";
+  } else if (aWidth >= 58) {
+    aLabel = "Phase A";
+  } else if (aWidth >= 16) {
+    aLabel = "A";
+  }
+
+  let aEndX = leftBound;
+  if (aLabel) {
+    const aX = leftBound + (isCompact ? 2 : 4);
+    aEndX = aX + estTextW(aLabel);
     svg.append(
       el(
         "text",
         {
-          x: Math.min(width - padR - 58, splitX + 6).toFixed(1),
+          x: aX.toFixed(1),
           y: lblY,
-          class: "sced-phase-tag sced-phase-b",
+          "text-anchor": "start",
+          class: "sced-phase-tag",
         },
-        "Phase B · Trial",
+        aLabel,
       ),
     );
-  } else {
-    svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-full" }, "Phase A · Baseline"));
-    svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-short" }, "A · Base"));
-    const bLabelX = Math.min(width - padR - 86, splitX + 8);
-    svg.append(el("text", { x: bLabelX.toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-full" }, "Phase B · Trial"));
-    svg.append(el("text", { x: Math.min(width - padR - 46, splitX + 8).toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-short" }, "B · Trial"));
+  }
+
+  const bCandidates = isCompact
+    ? ["Phase B · Trial", "Phase B", "B"]
+    : ["Phase B · Trial", "Phase B", "B"];
+  const minGap = 8;
+  let bPlaced = false;
+  for (const cand of bCandidates) {
+    const w = estTextW(cand);
+    const startX = Math.max(splitX + (isCompact ? 5 : 8), aEndX + minGap);
+    if (startX + w <= rightBound) {
+      svg.append(
+        el(
+          "text",
+          {
+            x: startX.toFixed(1),
+            y: lblY,
+            "text-anchor": "start",
+            class: "sced-phase-tag sced-phase-b",
+          },
+          cand,
+        ),
+      );
+      bPlaced = true;
+      break;
+    }
+    // Right-align strictly at rightBound when Phase B is narrow (e.g. Days 1-5 of a 30d window)
+    if (cand !== "Phase B · Trial" && rightBound - w >= aEndX + minGap) {
+      if (cand === "B" || bWidth >= w + 4) {
+        svg.append(
+          el(
+            "text",
+            {
+              x: rightBound.toFixed(1),
+              y: lblY,
+              "text-anchor": "end",
+              class: "sced-phase-tag sced-phase-b",
+            },
+            cand,
+          ),
+        );
+        bPlaced = true;
+        break;
+      }
+    }
+  }
+  if (!bPlaced && rightBound - estTextW("B") >= leftBound) {
+    svg.append(
+      el(
+        "text",
+        {
+          x: rightBound.toFixed(1),
+          y: lblY,
+          "text-anchor": "end",
+          class: "sced-phase-tag sced-phase-b",
+        },
+        "B",
+      ),
+    );
   }
 
   if (sced.aLvl != null) {
@@ -245,11 +322,32 @@ function renderScedFrontLayer(
     const yA = yFor(sced.aLvl);
     const yB = yFor(sced.bLvl);
     if (Math.abs(yA - yB) > 8) {
+      const stepText = fmtStepDelta(sced.delta, unit, isScale);
+      const estStepW = Math.max(30, Math.ceil(stepText.length * (isCompact ? 6.6 : 7.4)));
+      const fitsRight = splitX + 10 + estStepW <= rightBound;
+      let bracketX;
+      let labelX;
+      let labelAnchor;
+      if (fitsRight) {
+        bracketX = splitX + 5;
+        labelX = splitX + 10;
+        labelAnchor = "start";
+      } else {
+        bracketX = Math.max(leftBound + 4, splitX - 5);
+        const leftAnchorX = Math.max(leftBound + 4, splitX - 10);
+        if (leftAnchorX - estStepW >= leftBound) {
+          labelX = leftAnchorX;
+          labelAnchor = "end";
+        } else {
+          labelX = leftBound + 2;
+          labelAnchor = "start";
+        }
+      }
       svg.append(
         el("line", {
-          x1: (splitX + 5).toFixed(1),
+          x1: bracketX.toFixed(1),
           y1: yA.toFixed(1),
-          x2: (splitX + 5).toFixed(1),
+          x2: bracketX.toFixed(1),
           y2: yB.toFixed(1),
           class: sced.isWarn ? "sced-step-bracket is-warn" : "sced-step-bracket",
         }),
@@ -258,11 +356,12 @@ function renderScedFrontLayer(
         el(
           "text",
           {
-            x: (splitX + 10).toFixed(1),
+            x: labelX.toFixed(1),
             y: ((yA + yB) / 2 + 4).toFixed(1),
+            "text-anchor": labelAnchor,
             class: sced.isWarn ? "sced-step-label is-warn num" : "sced-step-label num",
           },
-          fmtStepDelta(sced.delta, unit, isScale),
+          stepText,
         ),
       );
     }
@@ -1808,11 +1907,15 @@ export function renderSessionCompareChart(
       );
     });
 
-    const step = Math.max(1, Math.ceil(sessions.length / 6));
+    const step = Math.max(1, Math.ceil(sessions.length / (isCompact ? 3 : 6)));
     sessions.forEach((s, idx) => {
-      if (idx === 0 || idx === sessions.length - 1 || idx % step === 0) {
+      const isEdge = idx === 0 || idx === sessions.length - 1;
+      const isTick = idx % step === 0 && sessions.length - 1 - idx >= Math.ceil(step / 2);
+      if (isEdge || isTick) {
+        const anchor =
+          isCompact && idx === 0 ? "start" : isCompact && idx === sessions.length - 1 ? "end" : "middle";
         svg.append(
-          el("text", { x: xForIdx(idx), y: height - 10, "text-anchor": "middle", class: "chart-axis-label" }, shortDate(s.date)),
+          el("text", { x: xForIdx(idx), y: height - 10, "text-anchor": anchor, class: "chart-axis-label" }, shortDate(s.date)),
         );
       }
     });

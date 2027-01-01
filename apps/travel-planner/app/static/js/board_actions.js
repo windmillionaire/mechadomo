@@ -20,7 +20,6 @@ import {
   boardPaneLabel,
   boardPaneScroll,
   confirmAction,
-  modelSelect,
   promptInput,
   resetBoardScroll,
   showToast,
@@ -398,10 +397,46 @@ export const boardCallbacks = {
     }
   },
   async applyProposal(artifactId, dayId, replaceUnbooked) {
+    if (!state.activeTripId) return;
+    if (replaceUnbooked) {
+      const art = (state.tripDetail?.artifacts || []).find((a) => a.id === artifactId);
+      const targetDays = (art?.data?.days || []).filter((d) => !dayId || d.id === dayId);
+      const targetDates = new Set(targetDays.map((d) => String(d.day_date || "").trim()).filter(Boolean));
+      const targetIndices = new Set(
+        targetDays
+          .filter((d) => !String(d.day_date || "").trim() && d.day_index !== null && d.day_index !== undefined)
+          .map((d) => Number(d.day_index)),
+      );
+      const isAdmin = state.me?.user?.role === "admin";
+      const myEmail = String(state.me?.user?.email || "").toLowerCase();
+      const existingUnbooked = (state.tripDetail?.schedule_items || []).filter((it) => {
+        if (it.booking_status === "booked") return false;
+        if (!isAdmin && String(it.created_by_email || "").toLowerCase() !== myEmail) return false;
+        const dDate = String(it.day_date || "").trim();
+        if (dDate && targetDates.has(dDate)) return true;
+        if (!dDate && it.day_index !== null && it.day_index !== undefined && targetIndices.has(Number(it.day_index))) {
+          return true;
+        }
+        return false;
+      });
+      if (existingUnbooked.length > 0) {
+        const ok = await confirmAction({
+          title: "Replace unbooked schedule items?",
+          body: `Applying this plan will replace ${existingUnbooked.length} unbooked item${existingUnbooked.length === 1 ? "" : "s"} on these days. Booked reservations will be kept.`,
+          confirmLabel: "Replace unbooked & apply",
+          cancelLabel: "Cancel",
+        });
+        if (!ok) return;
+      }
+    }
     try {
       const bundle = await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/schedule/apply-proposal`, {
         method: "POST",
-        body: JSON.stringify({ artifact_id: artifactId, day_id: dayId, replace_unbooked: replaceUnbooked }),
+        body: JSON.stringify({
+          artifact_id: artifactId,
+          day_id: dayId,
+          replace_unbooked: Boolean(replaceUnbooked),
+        }),
       });
       applyScheduleBundle(bundle);
       state.activeStage = "schedule";
@@ -409,7 +444,17 @@ export const boardCallbacks = {
       renderStageBar();
       renderBoardPane();
       syncUrlHash({ replace: false });
-      showToast(`Added ${bundle.added_count} item(s) to schedule.`);
+      const added = Number(bundle.added_count || 0);
+      const updated = Number(bundle.updated_count || 0);
+      if (added > 0 && updated > 0) {
+        showToast(`Added ${added} and updated ${updated} schedule item(s).`);
+      } else if (added > 0) {
+        showToast(`Added ${added} item(s) to schedule.`);
+      } else if (updated > 0) {
+        showToast(`Updated ${updated} schedule item(s).`);
+      } else {
+        showToast("Schedule is already up to date with this plan.");
+      }
     } catch (err) {
       showToast(err.message);
     }
@@ -605,7 +650,6 @@ export const boardCallbacks = {
         attachments: [],
         stage_context: state.activeStage,
         viewing_context: viewCtx,
-        model: modelSelect.value || null,
       });
     } catch (err) {
       showToast(err.message);

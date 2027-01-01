@@ -49,8 +49,8 @@ def test_giving_full_19_point_toolbox_contract() -> None:
 def test_giving_ui_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
-    # Strict 401 on canonical /api/bootstrap and aliases when unauthenticated
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    # Strict 401 on canonical /api/bootstrap and /api/me when unauthenticated
+    for path in ("/api/bootstrap", "/api/me"):
         resp = client.get(path)
         assert resp.status_code == 401, f"{path} returned {resp.status_code}"
 
@@ -81,7 +81,7 @@ def test_giving_ui_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     assert "/api/orgs/" in sw.text
 
     # Authenticated /api/bootstrap returns canonical envelope + app extras
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     boot = client.get("/api/bootstrap")
     assert boot.status_code == 200
     payload = boot.json()
@@ -94,7 +94,7 @@ def test_giving_ui_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
 
 def test_giving_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     thr = client.post("/api/advisor/threads", json={"title": "Undo Check"}).json()
     assert thr["id"] == thr["thread"]["id"]
     db = client.app.state.db
@@ -120,7 +120,7 @@ def test_giving_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -
     )
     pid = saved_msg["proposals"][0]["id"]
 
-    ap = client.post(f"/api/advisor/proposals/{pid}/apply")
+    ap = client.post("/api/advisor/proposals/apply", json={"proposal_id": pid})
     assert ap.status_code == 200
     ap_data = ap.json()
     assert ap_data["ok"] is True
@@ -128,7 +128,7 @@ def test_giving_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -
     assert ap_data["proposal"]["meta"]["undo_expires_at"]
     assert any(o["name"] == "Clean Water Action Fund" for o in client.get("/api/orgs").json())
 
-    undone = client.post(f"/api/advisor/proposals/{pid}/undo")
+    undone = client.post("/api/advisor/proposals/undo", json={"proposal_id": pid})
     assert undone.status_code == 200
     assert undone.json()["ok"] is True
     assert undone.json()["proposal"]["status"] == "undone"
@@ -153,11 +153,11 @@ def test_giving_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -
         ],
     )
     pid2 = saved_msg2["proposals"][0]["id"]
-    ap2 = client.post(f"/api/advisor/proposals/{pid2}/apply")
+    ap2 = client.post("/api/advisor/proposals/apply", json={"proposal_id": pid2})
     assert ap2.status_code == 200
     assert client.get("/api/overview").json()["settings"]["annual_giving_target_usd"] == 25000.0
 
-    undo2 = client.post(f"/api/advisor/proposals/{pid2}/undo")
+    undo2 = client.post("/api/advisor/proposals/undo", json={"proposal_id": pid2})
     assert undo2.status_code == 200
     restored = client.get("/api/overview").json()["settings"]
     assert restored["annual_giving_target_usd"] == orig_settings["annual_giving_target_usd"]
@@ -208,7 +208,7 @@ def test_giving_advisor_sse_stream_non_phantom_404_and_usage(tmp_path: Path) -> 
     from typing import Any
 
     client = _make_client(tmp_path)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     db = client.app.state.db
     user = db.get_user_by_email("alice@example.com")
     assert user is not None
@@ -258,8 +258,8 @@ def test_giving_advisor_sse_stream_non_phantom_404_and_usage(tmp_path: Path) -> 
 
     with client.stream(
         "POST",
-        f"/api/advisor/threads/{thr['id']}/messages",
-        json={"message": "Audit my grants", "timeframe": "12m", "client_context": {"active_tab": "overview"}},
+        "/api/advisor/stream",
+        json={"thread_id": thr["id"], "message": "Audit my grants", "timeframe": "12m", "client_context": {"active_tab": "overview"}},
     ) as resp:
         assert resp.status_code == 200
         body = "".join(resp.iter_text())
@@ -277,12 +277,12 @@ def test_giving_advisor_sse_stream_non_phantom_404_and_usage(tmp_path: Path) -> 
     assert asst["proposals"][0]["action"] == "add_candidate_org"
     assert db.get_monthly_usage(user["id"])["total_tokens"] == 300
 
-    applied = client.post("/api/advisor/proposals/prop_give_sse_1/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": "prop_give_sse_1"})
     assert applied.status_code == 200
     assert applied.json()["ok"] is True
     assert any(o["name"] == "GiveDirectly" for o in client.get("/api/orgs").json())
 
-    undone = client.post("/api/advisor/proposals/prop_give_sse_1/undo")
+    undone = client.post("/api/advisor/proposals/undo", json={"proposal_id": "prop_give_sse_1"})
     assert undone.status_code == 200
     assert undone.json()["ok"] is True
     assert all(o["name"] != "GiveDirectly" for o in client.get("/api/orgs").json())
@@ -291,23 +291,19 @@ def test_giving_advisor_sse_stream_non_phantom_404_and_usage(tmp_path: Path) -> 
 def test_giving_unified_settings_and_finance_defaults(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     assert client.get("/api/config").status_code == 404
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     res = client.get("/api/suite/settings")
     assert res.status_code == 200
     data = res.json()
     schema_keys = [f["key"] for f in data["app"]["schema"]]
-    assert "daf_provider" in schema_keys
-    assert "annual_giving_target_usd" in schema_keys
-    assert "target_pct_of_portfolio" in schema_keys
-    assert "review_cadence_months" in schema_keys
-    assert "sync_suite_tax_rates" in schema_keys
+    assert schema_keys == ["daf_provider", "review_cadence_months", "sync_suite_tax_rates"]
     assert data["app"]["deep_links"][0]["label"] == "Thesis"
     assert any(b["name"] == "portfolio_context" for b in data["bridges"]["consumes"])
     assert any(b["name"] == "giving_context" for b in data["bridges"]["provides"])
     assert any(h["filename"] == "custom_parsers.py" for h in data["admin"]["custom_hooks"])
 
-    # Update Suite Finance Defaults and app settings (un-orphaning target_pct_of_portfolio) + Thesis Notes
+    # Update Suite Finance Defaults, workspace app settings, Thesis targets, and Thesis Notes
     patched_suite = client.patch(
         "/api/suite/settings",
         json={
@@ -323,15 +319,22 @@ def test_giving_unified_settings_and_finance_defaults(tmp_path: Path) -> None:
         json={
             "values": {
                 "daf_provider": "Fidelity Charitable",
-                "target_pct_of_portfolio": 2.5,
+                "review_cadence_months": 6,
             },
             "ai_notes": "Prioritize cost-effective global health grants.",
         },
     )
     assert patched_app.status_code == 200
+    patched_thesis = client.patch(
+        "/api/settings",
+        json={"target_pct_of_portfolio": 2.5, "annual_giving_target_usd": 30000.0},
+    )
+    assert patched_thesis.status_code == 200
     ov = client.get("/api/overview").json()
     assert ov["settings"]["daf_provider"] == "Fidelity Charitable"
+    assert ov["settings"]["review_cadence_months"] == 6
     assert ov["settings"]["target_pct_of_portfolio"] == 2.5
+    assert ov["settings"]["annual_giving_target_usd"] == 30000.0
     assert ov["settings"]["thesis_notes"] == "Prioritize cost-effective global health grants."
     assert ov["settings"]["marginal_fed_state_rate_pct"] == 45.2
     assert ov["settings"]["ltcg_rate_pct"] == 28.5

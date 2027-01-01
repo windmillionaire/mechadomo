@@ -1102,23 +1102,23 @@ PLACEMENT_ITEMS: dict[str, list[dict[str, Any]]] = {
     "es": [
         {
             "id": "p1",
-            "kind": "speak",
+            "kind": "write",
             "level": "A1-A2",
-            "prompt": "Say out loud in Spanish: 'Hi, a table for two please — and an iced coffee to go.'",
+            "prompt": "Write how you would say in Spanish: 'Hi, a table for two please — and an iced coffee to go.'",
             "target": "Hola, una mesa para dos por favor, y un café con hielo para llevar.",
         },
         {
             "id": "p2",
-            "kind": "speak",
+            "kind": "write",
             "level": "A2",
-            "prompt": "Say out loud in Spanish: 'Yesterday we walked around the neighborhood and had really good food.'",
+            "prompt": "Write how you would say in Spanish: 'Yesterday we walked around the neighborhood and had really good food.'",
             "target": "Ayer caminamos por el barrio y comimos riquísimo.",
         },
         {
             "id": "p3",
-            "kind": "speak",
+            "kind": "write",
             "level": "B1",
-            "prompt": "Say out loud in Spanish: 'Sorry, could you repeat that a little slower? We're looking for the metro exit.'",
+            "prompt": "Write how you would say in Spanish: 'Sorry, could you repeat that a little slower? We're looking for the metro exit.'",
             "target": "Disculpa, ¿me lo podrías repetir un poco más despacio? Estamos buscando la salida del metro.",
         },
         {
@@ -1195,6 +1195,10 @@ def get_starter_drills(preset_key: str) -> list[dict[str, Any]]:
     ]
 
 
+_PLACEMENT_PUBLIC_KEYS: tuple[str, ...] = ("id", "kind", "level", "prompt")
+
+
 def get_placement_items(target_lang: str) -> list[dict[str, Any]]:
     code = (target_lang or "es").strip().lower()[:2]
-    return [dict(x) for x in PLACEMENT_ITEMS.get(code, PLACEMENT_ITEMS["default"])]
+    raw = PLACEMENT_ITEMS.get(code, PLACEMENT_ITEMS["default"])
+    return [{k: item[k] for k in _PLACEMENT_PUBLIC_KEYS if k in item} for item in raw]

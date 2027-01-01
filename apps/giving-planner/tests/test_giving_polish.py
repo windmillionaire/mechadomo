@@ -35,7 +35,7 @@ def _make_client(tmp_path: Path, *, internal_token: str = "polish-bridge-token")
         allowlist_file=al_dir / "giving.json",
     )
     client = TestClient(create_giving_app(settings))
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     return client
 
 
@@ -333,6 +333,14 @@ class FakeEl {
         cls.forEach((c) => cur.delete(c));
         this.className = [...cur].join(" ");
       },
+      toggle: (cls, force) => {
+        const cur = new Set(this.className.split(/\s+/).filter(Boolean));
+        const shouldAdd = force === undefined ? !cur.has(cls) : Boolean(force);
+        if (shouldAdd) cur.add(cls);
+        else cur.delete(cls);
+        this.className = [...cur].join(" ");
+        return shouldAdd;
+      },
     };
     this.textContent = "";
     this.value = "";
@@ -401,12 +409,15 @@ const ensureEl = (id, tag = "div") => (domById[id] ||= new FakeEl(tag));
 for (const id of [
   "empty-state-card", "kpi-grid", "pacing-runway-strip", "overview-proforma-toggle",
   "overview-proforma-label", "cause-proforma-summary", "cause-alloc-sub",
-  "cause-bars-host", "cause-donut-host", "daf-holdings-section", "daf-holdings-list",
-  "monthly-flow-host", "attention-list", "import-history-disclosure", "import-history-count",
+  "cause-bars-host", "overview-cards-grid", "overview-cause-card", "overview-monthly-card",
+  "overview-radar-card", "daf-holdings-section", "daf-holdings-sub", "daf-holdings-list",
+  "monthly-flow-title", "monthly-flow-host", "attention-list", "csv-import-modal",
+  "open-csv-import-btn", "scan-receipt-btn", "ledger-channel-segmented",
+  "import-history-disclosure", "import-history-count",
   "import-history-latest", "import-history-tbody", "import-preview-host", "csv-file-input",
-  "set-daf-provider", "set-annual-target", "set-target-pct-portfolio", "set-review-cadence",
+  "set-annual-target", "set-target-pct-portfolio", "set-sync-suite-rates",
   "set-marginal-rate", "set-ltcg-rate", "set-thesis-notes", "thesis-suite-rates-bar",
-  "thesis-suite-rates-note", "apply-suite-rates-btn", "cause-target-sum-note",
+  "thesis-suite-rates-note", "cause-target-sum-note",
   "causes-editor-list", "settings-form", "add-cause-btn", "cause-modal", "cause-form",
   "cs-name", "cs-target-pct", "cs-color", "cs-description",
   "grants-tbody", "contributions-tbody", "checkpoints-tbody",
@@ -473,7 +484,6 @@ const ctx = {
   fmtCompactUsd: (v) => `$${(Number(v || 0) / 1e6).toFixed(1)}M`,
   fmtExactUsd: (v) => `$${Number(v || 0).toFixed(2)}`,
   renderCauseAllocationBars: () => {},
-  renderCauseDonut: () => {},
   renderMonthlyFlowChart: () => {},
   createOrgLink: (_id, name) => { const a = new FakeEl("a"); a.textContent = name; return a; },
   switchLedgerSubview: () => {},

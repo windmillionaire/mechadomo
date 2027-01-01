@@ -71,12 +71,10 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         uid,
         title="Pick a summer robotics or coding program",
         mode="guided",
-        template_key="quick_choice",
         brain_dump=(
-            "We want a 2-week July program that builds real hands-on skills without burning out "
-            "the whole family on cross-town commuting."
+            "We want a 2-week July STEM program within a 25-minute commute that builds real hands-on skills "
+            "without burning out the whole family on cross-town commuting."
         ),
-        core_question="Which July STEM program gives the best hands-on experience within a 25-minute commute?",
         reversibility="two_way",
         deadline=(today + timedelta(days=10)).isoformat(),
         good_enough_bar="Engaging hands-on project, manageable drop-off logistics, and total cost under $950.",
@@ -210,13 +208,15 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         },
     )
 
-    # 2. Active Manual Decision (Step 4 — Compare with stress test notes)
+    # 2. Active Manual Decision (Step 4 — Compare with pre-commit safeguard notes)
     manual_dec = db.create_decision(
         uid,
         title="Replace the 2016 sedan or keep it two more years",
         mode="manual",
-        template_key="big_purchase",
-        core_question="Should we buy a certified used hybrid now or put $1,800 into maintenance and revisit in 2 years?",
+        brain_dump=(
+            "Weighing whether to buy a certified used hybrid now or put $1,800 into 90k maintenance "
+            "and revisit in two years."
+        ),
         reversibility="costly",
         deadline=(today + timedelta(days=25)).isoformat(),
         good_enough_bar="Reliable family transport with predictable total cost and zero payment stress.",
@@ -260,9 +260,6 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
             "stress_test": {
                 "premortem": "If we regret keeping the sedan, it will be because an unexpected transmission repair hits before a summer road trip.",
                 "mitigation": "Get an independent pre-road-trip inspection before committing to the 90k service.",
-                "ten_days": "Keeping it feels calm and avoids dealership fatigue.",
-                "ten_months": "An extra $5,500 sitting in the car replacement fund feels great.",
-                "ten_years": "Completely indifferent—both paths are minor blips.",
                 "info_check": "Ask our independent mechanic for a 15-minute undercarriage & battery health check.",
                 "info_check_done": False,
             },
@@ -274,8 +271,7 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         uid,
         title="Keep, shrink, or drop Thursday evening league",
         mode="manual",
-        template_key="keep_or_drop",
-        core_question="Is Thursday evening league still energizing or just adding mid-week rush?",
+        brain_dump="Unsure if Thursday evening league is still energizing or just adding mid-week rush.",
         reversibility="two_way",
         options=[
             {"title": "Keep full season", "summary": "Play every Thursday through spring."},
@@ -292,9 +288,9 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
     # 4. Decided — Revisit Due (populates Calibration due-for-review badge!)
     revisit_dec = db.create_decision(
         uid,
-        title="Switch home fiber internet tier",
+        title="Drop home fiber from 1 Gbps to 300 Mbps?",
         mode="manual",
-        core_question="Drop from 1 Gbps to 300 Mbps to save $35/month?",
+        brain_dump="Downgrading saves $35/month ($420/year) and can be reversed online anytime.",
         reversibility="two_way",
         options=[
             {"title": "Downgrade to 300 Mbps", "summary": "Saves $420/year; upgradeable anytime online."},
@@ -416,12 +412,12 @@ def _seed_rich_workbench(db: DecisionsDB, uid: str, today: date) -> dict[str, in
         asst_msg["id"],
         [
             {
-                "action": "add_parked_thoughts",
+                "action": "manage_parked",
                 "title": "Park 2 pickup-logistics checks",
                 "summary": "Add carpool and extended-care questions to the Worries Jar for Maker Lab.",
                 "payload": {
                     "decision_id": g_id,
-                    "items": [
+                    "add": [
                         {
                             "kind": "unknown",
                             "text": "Check whether Maker Lab waitlist for 4:30 PM pickup usually clears before June.",

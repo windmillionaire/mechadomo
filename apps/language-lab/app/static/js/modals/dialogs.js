@@ -9,7 +9,7 @@ import {
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, setBtnLoading, setSelectValueWithFallback } from "../dom.js";
-import { actions, getDeckProfile, refs, state } from "../state.js";
+import { actions, getActiveProfile, refs, state } from "../state.js";
 import { renderPlacementReport } from "../views/profile.js";
 
 // ── Shared attachAutofillPane Modals (Cards + Drills) ────────────────────────
@@ -24,7 +24,7 @@ function defaultDeckName() {
 }
 
 function populateCardFormFields(item) {
-  const defaultVoice = getDeckProfile()?.spoken_dialect || "es-MX";
+  const defaultVoice = getActiveProfile()?.spoken_dialect || "es-MX";
   const filled = [];
   const setVal = (id, val) => {
     const el = $(id);
@@ -125,7 +125,7 @@ function renderCardBatchPreview() {
     importBtn.disabled = true;
     impSpan.textContent = "Importing...";
     try {
-      const deckProf = getDeckProfile();
+      const activeProf = getActiveProfile();
       const payloadCards = refs.extractedBatchCards.map((c) => ({
         deck: c.deck,
         card_type: c.card_type,
@@ -133,12 +133,12 @@ function renderCardBatchPreview() {
         back: c.back,
         example: c.example || "",
         notes: c.notes || "",
-        voice_dialect: c.tts_dialect || c.voice_dialect || deckProf?.spoken_dialect || "es-MX",
+        voice_dialect: c.tts_dialect || c.voice_dialect || activeProf?.spoken_dialect || "es-MX",
       }));
       const res = await apiJson("/api/cards/import", {
         method: "POST",
         body: JSON.stringify({
-          profile_id: deckProf?.id || "",
+          profile_id: activeProf?.id || "",
           cards: payloadCards,
         }),
       });
@@ -164,6 +164,74 @@ function renderCardBatchPreview() {
   host.append(head, list, batchActions);
 }
 
+export function parseFocusSoundsInput(raw) {
+  const parts = String(raw || "")
+    .split(/[,;\n]+/)
+    .map((s) =>
+      s
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 60),
+    )
+    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const tag of parts) {
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function renderDrillTroubleTagChips() {
+  const wrap = $("drill-trouble-tags-wrap");
+  const host = $("drill-trouble-tags");
+  const input = $("drill-focus-sounds-input");
+  if (!wrap || !host || !input) return;
+
+  const spots = Array.isArray(state.troubleSpots) ? state.troubleSpots : [];
+  const tags = [];
+  const seen = new Set();
+  for (const ts of spots) {
+    const clean = parseFocusSoundsInput(ts?.tag || "")[0];
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    tags.push({ tag: clean, label: String(ts?.label || clean.replace(/_/g, " ")).trim() });
+  }
+  if (!tags.length) {
+    wrap.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+
+  wrap.hidden = false;
+  const activeSet = new Set(parseFocusSoundsInput(input.value));
+  host.replaceChildren();
+  for (const item of tags) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tb-chip";
+    const pressed = activeSet.has(item.tag);
+    btn.setAttribute("aria-pressed", String(pressed));
+    const span = document.createElement("span");
+    span.textContent = item.label;
+    btn.append(span);
+    btn.addEventListener("click", () => {
+      const current = parseFocusSoundsInput(input.value);
+      const next = current.includes(item.tag)
+        ? current.filter((t) => t !== item.tag)
+        : [...current, item.tag];
+      input.value = next.join(", ");
+      renderDrillTroubleTagChips();
+    });
+    host.append(btn);
+  }
+}
+
 export function initAutofillDialogs() {
   const cardDlg = $("card-dialog");
   refs.cardAutofillCtrl = attachAutofillPane(cardDlg, {
@@ -171,9 +239,9 @@ export function initAutofillDialogs() {
     mode: "autofill",
     buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
-      const deckProf = getDeckProfile();
+      const activeProf = getActiveProfile();
       if (text) fd.append("text", text);
-      if (deckProf?.id) fd.append("profile_id", deckProf.id);
+      if (activeProf?.id) fd.append("profile_id", activeProf.id);
       if (file) fd.append("file", file, file.name || "capture.png");
       return {
         method: "POST",
@@ -218,9 +286,9 @@ export function initAutofillDialogs() {
     mode: "autofill",
     buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
-      const deckProf = getDeckProfile();
+      const activeProf = getActiveProfile();
       if (text) fd.append("text", text);
-      if (deckProf?.id) fd.append("profile_id", deckProf.id);
+      if (activeProf?.id) fd.append("profile_id", activeProf.id);
       if (file) fd.append("file", file, file.name || "capture.png");
       return {
         method: "POST",
@@ -240,9 +308,14 @@ export function initAutofillDialogs() {
       setVal("drill-title-input", res.title || "");
       const validCats = new Set(["scenario", "minimal_pairs", "shadowing"]);
       $("drill-category-input").value = validCats.has(res.category) ? res.category : "scenario";
-      setVal("drill-diff-input", res.cefr_level || res.difficulty || state.profile?.cefr_level || "A2");
+      setVal("drill-diff-input", res.cefr_level || res.difficulty || getActiveProfile()?.cefr_level || "A2");
       setVal("drill-prompt-input", res.instructions || res.prompt || "");
       setVal("drill-target-input", res.reference_phrase || res.target_phrase || "");
+      const extractedSounds = Array.isArray(res.focus_sounds)
+        ? parseFocusSoundsInput(res.focus_sounds.join(", "))
+        : [];
+      setVal("drill-focus-sounds-input", extractedSounds.join(", "));
+      renderDrillTroubleTagChips();
       setStatus("Autofilled — review & save.", { tone: "ok" });
       return filled;
     },
@@ -263,7 +336,7 @@ export function initAutofillDialogs() {
 
 export function openCardDialog(card = null) {
   const isEdit = Boolean(card);
-  const deckProf = getDeckProfile();
+  const activeProf = getActiveProfile();
   refs.extractedBatchCards = [];
   renderCardBatchPreview();
   refs.cardAutofillCtrl.reset();
@@ -274,7 +347,7 @@ export function openCardDialog(card = null) {
   $("card-front-input").value = card ? card.front : "";
   $("card-back-input").value = card ? card.back : "";
   $("card-example-input").value = card ? card.example : "";
-  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : deckProf?.spoken_dialect || "es-MX");
+  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : activeProf?.spoken_dialect || "es-MX");
   $("card-notes-input").value = card ? card.notes : "";
   $("card-mode-toggle").hidden = isEdit;
   setBtnLoading($("card-save-btn"), false);
@@ -286,7 +359,9 @@ export function openCardDialog(card = null) {
 
 export function openDrillDialog() {
   $("drill-form").reset();
-  $("drill-diff-input").value = state.profile?.cefr_level || "A2";
+  $("drill-diff-input").value = getActiveProfile()?.cefr_level || "A2";
+  $("drill-focus-sounds-input").value = "";
+  renderDrillTroubleTagChips();
   refs.drillAutofillCtrl.reset();
   setBtnLoading($("drill-save-btn"), false);
   refs.drillAutofillCtrl.open({ mode: "autofill" });
@@ -432,6 +507,10 @@ export function closeDialogById(id) {
 }
 
 export function wireModalEvents() {
+  $("drill-focus-sounds-input")?.addEventListener("input", () => {
+    renderDrillTroubleTagChips();
+  });
+
   $("drill-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!$("drill-autofill-pane").hidden) {
@@ -443,12 +522,13 @@ export function wireModalEvents() {
       await apiJson("/api/speak/drills", {
         method: "POST",
         body: JSON.stringify({
-          profile_id: state.profile?.id || "",
+          profile_id: getActiveProfile()?.id || "",
           title: $("drill-title-input").value.trim(),
           category: $("drill-category-input").value,
           difficulty: $("drill-diff-input").value.trim(),
           prompt: $("drill-prompt-input").value.trim(),
           target_phrase: $("drill-target-input").value.trim(),
+          focus_sounds: parseFocusSoundsInput($("drill-focus-sounds-input").value),
         }),
       });
       $("drill-form").reset();
@@ -469,9 +549,9 @@ export function wireModalEvents() {
       return;
     }
     const editId = $("card-edit-id").value;
-    const deckProf = getDeckProfile();
+    const activeProf = getActiveProfile();
     const payload = {
-      profile_id: deckProf?.id || "",
+      profile_id: activeProf?.id || "",
       deck: $("card-deck-input").value.trim(),
       card_type: $("card-type-input").value,
       front: $("card-front-input").value.trim(),
@@ -544,13 +624,10 @@ export function wireModalEvents() {
       if (res.profiles) state.profiles = res.profiles;
       if (res.active_profile) state.profile = res.active_profile;
       else if (res.profile && res.profile.id === state.profile?.id) state.profile = res.profile;
-      if (!state.viewedProfileId && state.profile?.id) {
-        state.viewedProfileId = state.profile.id;
-      }
       closeDialog($("profile-dialog"));
       actions.syncProfileChrome?.();
       actions.renderProfilesTab?.();
-      if (mode === "edit" && editId === getDeckProfile()?.id) {
+      if (mode === "edit" && editId === getActiveProfile()?.id) {
         await actions.loadReviewQueue?.();
       }
       showToast(

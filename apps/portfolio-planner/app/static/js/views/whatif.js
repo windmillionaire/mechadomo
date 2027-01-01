@@ -1,16 +1,28 @@
 /* What-If / Flyer Sizing Lab controls, impact analytics, stress tests, and saved scenario matrix. */
 
-import { focusIfFinePointer } from "toolbox-ui";
+import { createQueryEpoch, focusIfFinePointer } from "toolbox-ui";
 import { fmtPct, fmtUsd, renderStressTornado } from "../../charts.js";
 import { api } from "../api.js";
 import { $, el, guardrailStatusLabel, makeUiIcon, promptAction, showToast, taxBucketLabel } from "../dom.js";
 import { actions, state } from "../state.js";
 
+const _whatifEpoch = createQueryEpoch();
 let whatifTimer = null;
+
+function isWhatIfCoreBasis() {
+  const legacyMode =
+    state.overview?.legacy_handling_mode ||
+    state.overview?.policy?.legacy_handling_mode ||
+    "carve_out";
+  return legacyMode === "carve_out";
+}
 
 export function populateWhatIfSelectors() {
   const accounts = state.overview?.accounts || [];
-  const holdings = (state.overview?.holdings || []).filter((h) => !h.is_cash);
+  const coreBasis = isWhatIfCoreBasis();
+  const holdings = (state.overview?.holdings || []).filter(
+    (h) => !h.is_cash && (!coreBasis || h.rebalance_policy !== "attrition_only"),
+  );
 
   const accSel = $("wif-account");
   const prevAcc = accSel.value;
@@ -40,13 +52,14 @@ export function populateWhatIfSelectors() {
     );
   }
   if (prevTrim && holdings.some((h) => h.id === prevTrim)) trimSel.value = prevTrim;
+  updateWhatIfSliderBounds();
 }
 
 function updateWhatIfSliderBounds() {
   const mode = $("wif-sizing-mode").value;
   const slider = $("wif-slider");
   const numIn = $("wif-size-input");
-  const useCore = (state.overview?.policy?.whatif_basis || "core") === "core" && (state.overview?.core_value_usd || 0) > 0;
+  const useCore = isWhatIfCoreBasis() && (state.overview?.core_value_usd || 0) > 0;
   const total = (useCore ? state.overview?.core_value_usd : state.overview?.total_value_usd) || 100000;
   if (mode === "usd") {
     const maxUsd = Math.max(5000, Math.round((total * 0.1) / 500) * 500);
@@ -81,7 +94,7 @@ function updateWhatIfReadout() {
   const mode = $("wif-sizing-mode").value;
   const v = parseFloat($("wif-size-input").value) || 0;
   const hasLeg = (state.overview?.legacy_value_usd || 0) > 0;
-  const basisLabel = (state.overview?.policy?.whatif_basis || "core") === "core" && hasLeg ? "Core" : "Portfolio";
+  const basisLabel = isWhatIfCoreBasis() && hasLeg ? "Core" : "Portfolio";
   $("wif-slider-readout").textContent =
     mode === "usd" ? fmtUsd(v) : mode === "pct_flyer_sleeve" ? `${v}% of Flyer Cap` : `${v}% of ${basisLabel}`;
 }
@@ -184,6 +197,7 @@ export function wireWhatIfControls() {
           rationale: `What-If Lab: ${r.trade_pct_portfolio}% flyer in ${r.ticker} (${r.funding_note})`,
           tax_note: r.funding_note,
           est_funding_tax_usd: r.est_funding_tax_usd,
+          pricing_mode: state.pricingMode,
         },
       });
       state.selectedPlanId = data.plan.id;
@@ -238,6 +252,7 @@ function summarizeGuardrailsStatus(guardrails) {
 export async function runWhatIfAnalysis(refreshMarket = true) {
   const ticker = $("wif-ticker").value.trim().toUpperCase();
   if (!ticker) return;
+  const token = _whatifEpoch.next();
   const btn = $("wif-analyze-btn");
   const btnLabel = btn?.querySelector("span");
   if (refreshMarket) {
@@ -248,6 +263,7 @@ export async function runWhatIfAnalysis(refreshMarket = true) {
   try {
     const data = await api("/api/whatif/analyze", {
       method: "POST",
+      signal: token.signal,
       body: {
         ticker,
         funding_source: $("wif-funding").value,
@@ -259,14 +275,19 @@ export async function runWhatIfAnalysis(refreshMarket = true) {
         refresh_market: refreshMarket,
       },
     });
+    if (!token.isCurrent()) return;
     state.whatifResult = data.result;
+    actions.syncAdvisorQuickPrompts();
     renderWhatIfResults();
   } catch (err) {
+    if (!token.isCurrent() || err?.name === "AbortError") return;
     showToast(err.message, true);
   } finally {
-    btn.disabled = false;
-    if (btnLabel) btnLabel.textContent = "Analyze Ticker";
-    else btn.textContent = "Analyze Ticker";
+    if (token.isCurrent()) {
+      btn.disabled = false;
+      if (btnLabel) btnLabel.textContent = "Analyze Ticker";
+      else btn.textContent = "Analyze Ticker";
+    }
   }
 }
 
@@ -546,6 +567,7 @@ export function renderWhatIfResults() {
 export async function refreshWhatIfScenarios() {
   const data = await api("/api/whatif/scenarios");
   state.whatifScenarios = data.scenarios || [];
+  actions.syncAdvisorQuickPrompts();
   const card = $("whatif-saved-card");
   const list = $("whatif-saved-list");
   const compareBtn = $("whatif-compare-advisor-btn");

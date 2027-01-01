@@ -189,6 +189,7 @@ def api_patch_card(
         back=body.back,
         hint=body.hint,
         suspended=body.suspended,
+        clear_visual=bool(body.clear_visual),
     )
     if not card:
         raise HTTPException(status_code=404, detail="Card not found.")

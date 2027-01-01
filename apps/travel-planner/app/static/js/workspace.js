@@ -30,7 +30,6 @@ import {
   flushPendingToastCommit,
   liveSyncPill,
   mobileStageBar,
-  modelSelect,
   offlinePlanLink,
   pendingUpdatesHost,
   resetBoardScroll,
@@ -38,7 +37,6 @@ import {
   sidebarActiveGroup,
   sidebarArtifactList,
   sidebarParticipants,
-  sidebarTripCost,
   sidebarTripMeta,
   sidebarTripName,
   stageBar,
@@ -448,12 +446,6 @@ export function renderActiveTrip() {
   const planUrl = `/plan/${encodeURIComponent(detail.trip.id)}`;
   offlinePlanLink.href = planUrl;
 
-  if (state.selectedModel !== null) {
-    modelSelect.value = state.selectedModel;
-  } else {
-    modelSelect.value = detail.trip.model || "";
-  }
-
   renderTripHeaderAndSidebar();
   renderStageBar();
   renderTurns();
@@ -637,31 +629,22 @@ export function renderPendingUpdates() {
 }
 
 export function renderTripCostSummary() {
+  if (!boardCostChip) return;
   const rollup = state.tripDetail?.cost_rollup || {};
   const entries = Object.entries(rollup).filter(([, totals]) => Number(totals?.total || 0) > 0);
-  if (sidebarTripCost) {
-    sidebarTripCost.replaceChildren();
-    for (const [cur, totals] of entries) {
-      const chip = document.createElement("span");
-      chip.className = "mini-chip num";
-      chip.textContent = `Est. ${formatMoney(totals.total, cur)}`;
-      chip.title = `Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`;
-      sidebarTripCost.append(chip);
-    }
-    sidebarTripCost.hidden = entries.length === 0;
+  // On Stage 4 desktop, the schedule header renders the full category breakdown;
+  // hide #board-cost-chip there so trip cost appears once per screen.
+  if (!entries.length || state.activeStage === "schedule") {
+    boardCostChip.hidden = true;
+    boardCostChip.textContent = "";
+    boardCostChip.title = "";
+    return;
   }
-  if (boardCostChip) {
-    if (!entries.length) {
-      boardCostChip.hidden = true;
-      boardCostChip.textContent = "";
-    } else {
-      boardCostChip.textContent = `Est. ${entries.map(([cur, totals]) => formatMoney(totals.total, cur)).join(" + ")}`;
-      boardCostChip.title = entries
-        .map(([cur, totals]) => `${cur}: Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`)
-        .join(" | ");
-      boardCostChip.hidden = false;
-    }
-  }
+  boardCostChip.textContent = `Est. ${entries.map(([cur, totals]) => formatMoney(totals.total, cur)).join(" + ")}`;
+  boardCostChip.title = entries
+    .map(([cur, totals]) => `${cur}: Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`)
+    .join(" | ");
+  boardCostChip.hidden = false;
 }
 
 export function renderTripHeaderAndSidebar() {
@@ -718,6 +701,7 @@ export function renderStageBar() {
       statusEl.replaceChildren(...(isDecided ? [tbIcon("check", "sm")] : []));
     }
   }
+  renderTripCostSummary();
 }
 
 export function renderSidebarArtifacts() {

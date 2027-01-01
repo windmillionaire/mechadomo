@@ -11,7 +11,7 @@ from conftest import make_settings
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.media_verify import verify_book_open_library, verify_movie_tmdb
+from app.media_verify import verify_book_open_library, verify_candidate, verify_movie_tmdb
 
 
 def test_explore_trail_dedupe_and_shelf_toggle(tmp_path: Path) -> None:
@@ -466,3 +466,160 @@ def test_deep_look_program_notes_branch_forks_and_deep_cuts_refiner(tmp_path: Pa
     fetched = client.get(f"/api/trails/{trail_id}").json()["trail"]
     siblings = [s for s in fetched["steps"] if s["parent_step_id"] == root_step_id]
     assert [s["label"] for s in siblings] == ["Dialogue-only 70s crime", "Bleaker winter noir"]
+
+
+def test_explore_refine_inherits_saved_trail_refiners_and_merges_overrides(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    fake_deal = {
+        "trail_title": "Classic Deep Cuts",
+        "picks": [
+            {
+                "title": f"Classic Cut {i}",
+                "creator": f"Author {i}",
+                "translator": "",
+                "release_year": 1974 + i,
+                "genres": ["Crime"],
+                "subgenre": "Regional noir",
+                "description": "Premise.",
+                "why_it_fits": "Fits.",
+                "vibe_tags": ["Spare"],
+                "runtime_or_pages": "~210 pp.",
+            }
+            for i in range(4)
+        ],
+        "pivot_chips": ["Bleaker", "Shorter", "Witty"],
+    }
+    seen_prompts: list[str] = []
+
+    def _capture_prompt(*_args: Any, **kwargs: Any) -> tuple[dict[str, Any], str]:
+        seen_prompts.append(str(kwargs.get("user_prompt") or ""))
+        return fake_deal, "gemini-helium-medium"
+
+    with patch("app.picks_ai.call_agy_json", side_effect=_capture_prompt):
+        started = client.post(
+            "/api/explore/start",
+            json={
+                "medium": "book",
+                "genre": "Crime",
+                "refiners": {
+                    "era": "Classic (pre-1990)",
+                    "familiarity": "Overlooked deep cuts & cult gems",
+                },
+                "verify_external": False,
+            },
+        )
+        assert started.status_code == 200
+        trail_id = started.json()["trail"]["id"]
+        step_id = started.json()["active_step"]["id"]
+
+        # Reroll without refiners inherits both saved trail refiners
+        reroll = client.post(
+            "/api/explore/refine",
+            json={
+                "trail_id": trail_id,
+                "parent_step_id": step_id,
+                "reroll": True,
+                "verify_external": False,
+            },
+        )
+        assert reroll.status_code == 200
+        assert "Era: Classic (pre-1990)" in seen_prompts[-1]
+        assert "Discovery tier: Overlooked deep cuts & cult gems" in seen_prompts[-1]
+
+        # Explicit partial override adds mood without clobbering era or familiarity
+        override = client.post(
+            "/api/explore/refine",
+            json={
+                "trail_id": trail_id,
+                "parent_step_id": step_id,
+                "steer_prompt": "Drier humor",
+                "refiners": {"mood": "Witty & dryly funny"},
+                "verify_external": False,
+            },
+        )
+        assert override.status_code == 200
+        assert "Era: Classic (pre-1990)" in seen_prompts[-1]
+        assert "Discovery tier: Overlooked deep cuts & cult gems" in seen_prompts[-1]
+        assert "Mood: Witty & dryly funny" in seen_prompts[-1]
+
+
+def test_verify_candidate_tmdb_fallback_and_no_synthetic_trailer_url(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, tmdb_api_key="tmdb-key", youtube_api_key="yt-key")
+
+    # 1. verify_external=False never injects synthetic YouTube search URL
+    no_ext = verify_candidate(cfg, "movie", {"title": "Thief", "release_year": 1981}, verify_external=False)
+    assert no_ext["trailer_url"] == ""
+
+    # 2. TMDB misses -> falls back to Wikipedia (poster + overview) + YouTube Data API (watch?v=)
+    tmdb_miss = MagicMock(status_code=200)
+    tmdb_miss.json.return_value = {"results": []}
+    wiki_hit = MagicMock(status_code=200)
+    wiki_hit.json.return_value = {
+        "query": {
+            "pages": {
+                "1": {
+                    "index": 1,
+                    "fullurl": "https://en.wikipedia.org/wiki/Obscure_Film",
+                    "thumbnail": {"source": "https://upload.wikimedia.org/thumb.jpg"},
+                    "extract": "An atmospheric 1978 thriller.",
+                }
+            }
+        }
+    }
+    yt_hit = MagicMock(status_code=200)
+    yt_hit.json.return_value = {"items": [{"id": {"videoId": "ytFallback123"}}]}
+
+    with patch("app.media_verify.requests.get", side_effect=[tmdb_miss, tmdb_miss, wiki_hit, yt_hit]):
+        res = verify_candidate(
+            cfg,
+            "movie",
+            {"title": "Obscure Film", "release_year": 1978},
+            verify_external=True,
+            include_overview=True,
+        )
+    assert res["verified"] is True
+    assert res["cover_url"] == "https://upload.wikimedia.org/thumb.jpg"
+    assert res["description"] == "An atmospheric 1978 thriller."
+    assert res["trailer_url"] == "https://www.youtube.com/watch?v=ytFallback123"
+
+    # 3. TMDB hits with poster/overview but NO YouTube video -> falls back to YouTube Data API
+    tmdb_search = MagicMock(status_code=200)
+    tmdb_search.json.return_value = {"results": [{"id": 55, "title": "Cure", "release_date": "1997-12-27"}]}
+    tmdb_detail_no_vid = MagicMock(status_code=200)
+    tmdb_detail_no_vid.json.return_value = {
+        "id": 55,
+        "title": "Cure",
+        "release_date": "1997-12-27",
+        "runtime": 111,
+        "poster_path": "/cure.jpg",
+        "overview": "A Tokyo detective investigates a string of strange murders.",
+        "credits": {"crew": [{"job": "Director", "name": "Kiyoshi Kurosawa"}]},
+        "videos": {"results": []},
+    }
+    yt_hit2 = MagicMock(status_code=200)
+    yt_hit2.json.return_value = {"items": [{"id": {"videoId": "cureTrailer97"}}]}
+    with patch("app.media_verify.requests.get", side_effect=[tmdb_search, tmdb_detail_no_vid, yt_hit2]):
+        res2 = verify_candidate(
+            cfg,
+            "movie",
+            {"title": "Cure", "release_year": 1997},
+            verify_external=True,
+            include_overview=True,
+        )
+    assert res2["verified"] is True
+    assert res2["cover_url"].endswith("/cure.jpg")
+    assert res2["trailer_url"] == "https://www.youtube.com/watch?v=cureTrailer97"
+
+    # 4. Neither TMDB nor YouTube has a trailer -> trailer_url stays "" (never synthetic search URL)
+    cfg_no_yt = make_settings(tmp_path / "noyt", tmdb_api_key="tmdb-key", youtube_api_key="")
+    with patch("app.media_verify.requests.get", side_effect=[tmdb_search, tmdb_detail_no_vid]):
+        res3 = verify_candidate(
+            cfg_no_yt,
+            "movie",
+            {"title": "Cure", "release_year": 1997},
+            verify_external=True,
+        )
+    assert res3["verified"] is True
+    assert res3["trailer_url"] == ""

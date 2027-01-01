@@ -40,6 +40,12 @@ def test_ux_and_autofill_hygiene() -> None:
         assert banned not in combined
     for glyph in ("←", "→", "↑", "↓", "↗", "‹", "›", "&larr;", "&rarr;", "&darr;", "&rsaquo;", "\\u2197", "\\u203a"):
         assert glyph not in html.lower() and glyph not in js.lower(), f"Found unaligned Unicode arrow {glyph!r}"
+    # PICKS-1 & PICKS-2 structural checks: 2-tab app, External Sync dialog, no duplicate Draw 3 genre bar
+    assert 'id="panel-taste"' not in html
+    assert 'data-tab="taste"' not in html
+    assert 'id="draw-genre-chips"' not in html
+    assert 'id="sync-dialog"' in html
+    assert 'class="modal-dialog tb-dialog"' in html
 
 
 def test_healthz_public_config_and_me_auth_boundary(tmp_path: Path) -> None:
@@ -73,7 +79,7 @@ def test_healthz_public_config_and_me_auth_boundary(tmp_path: Path) -> None:
     # Oversized multipart upload returns 413 cleanly without buffering entire payload
     authed = TestClient(create_app(settings=make_settings(tmp_path / "cap", dev_bypass_email="admin@example.com")))
     oversized = authed.post(
-        "/api/library/research-preview",
+        "/api/library/quick-add",
         headers={
             "Content-Type": "multipart/form-data; boundary=----tbcap",
             "Content-Length": str(100 * 1024 * 1024),
@@ -160,7 +166,7 @@ def test_sw_wake_portal_530_resilience(tmp_path: Path) -> None:
 
 def test_bootstrap_strict_401_and_authenticated_payload(tmp_path: Path) -> None:
     anon_client = TestClient(create_app(settings=make_settings(tmp_path / "anon")))
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for path in ("/api/bootstrap", "/api/me"):
         resp = anon_client.get(path)
         assert resp.status_code == 401
         assert "suite" not in resp.text
@@ -168,7 +174,7 @@ def test_bootstrap_strict_401_and_authenticated_payload(tmp_path: Path) -> None:
     authed_client = TestClient(
         create_app(settings=make_settings(tmp_path / "auth", dev_bypass_email="admin@example.com"))
     )
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for path in ("/api/bootstrap", "/api/me"):
         resp = authed_client.get(path)
         assert resp.status_code == 200
         assert resp.headers.get("cache-control") == "no-store"

@@ -198,58 +198,21 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                 },
             )
 
-        # Interventions showcasing ALL 3 lifecycle states!
-        # 1. Graduated Playbook habit (recently slipping -> triggers Regression Watch!)
-        i_play = self.create_intervention(
-            user_id,
-            {
-                "title": "No caffeine after 1:00 PM",
-                "rule_text": "Keep all coffee/tea/espresso before 1:00 PM",
-                "hypothesis": "Afternoon caffeine delays deep sleep and causes 3 AM awakenings.",
-                "status": "playbook",
-                "target_metric": "sleep_hours",
-                "target_direction": "higher",
-                "auto_detect_rule": "no_caffeine_after_13",
-                "start_date": (ref - timedelta(days=34)).isoformat(),
-                "planned_end_date": (ref - timedelta(days=20)).isoformat(),
-                "graduated_at": (ref - timedelta(days=20)).isoformat() + "T12:00:00Z",
-                "proven_effect_summary": "+0.7h avg sleep & fewer awakenings vs. baseline",
-                "outcome_notes": "Clear win during 14-day trial. Graduated to permanent Playbook.",
-                "is_sample": True,
-            },
-        )
-        # 2. Currently Testing N-of-1 Experiment
-        i_test = self.create_intervention(
-            user_id,
-            {
-                "title": "30-min brisk walk after dinner",
-                "rule_text": "Walk at least 30 minutes most evenings after dinner",
-                "hypothesis": "Post-dinner walks lower next-morning systolic BP and help weight trend.",
-                "status": "testing",
-                "target_metric": "bp_systolic",
-                "target_direction": "lower",
-                "auto_detect_rule": "walk_30m",
-                "start_date": (ref - timedelta(days=10)).isoformat(),
-                "planned_end_date": (ref + timedelta(days=4)).isoformat(),
-                "baseline_days": 14,
-                "is_sample": True,
-            },
-        )
-        # 3. Tried & Archived (didn't help — AI won't re-suggest)
+        # Regimen-linked trial exercising Meds -> Linked Trials (Magnesium Glycinate 400 mg)
         self.create_intervention(
             user_id,
             {
-                "title": "Tart cherry juice before bed",
-                "rule_text": "Drink 4 oz unsweetened tart cherry juice 60 min before bed",
-                "hypothesis": "Natural melatonin might improve sleep duration.",
-                "status": "archived",
-                "target_metric": "sleep_hours",
-                "target_direction": "higher",
-                "start_date": (ref - timedelta(days=60)).isoformat(),
-                "planned_end_date": (ref - timedelta(days=46)).isoformat(),
-                "archived_at": (ref - timedelta(days=45)).isoformat() + "T12:00:00Z",
-                "proven_effect_summary": "No measurable change (+0.05h sleep) and added sugar",
-                "outcome_notes": "Did not improve sleep continuity; added unnecessary evening carbs.",
+                "title": "Magnesium Glycinate 400 mg",
+                "rule_text": "Take Magnesium Glycinate 400 mg (Bedtime)",
+                "hypothesis": "Higher bedtime magnesium reduces 3 AM awakenings and improves sleep continuity.",
+                "status": "testing",
+                "target_metric": "awakenings",
+                "target_direction": "lower",
+                "outcome_lag_days": 1,
+                "start_date": (ref - timedelta(days=18)).isoformat(),
+                "planned_end_date": (ref + timedelta(days=3)).isoformat(),
+                "baseline_days": 14,
+                "regimen_id": m3["id"],
                 "is_sample": True,
             },
         )
@@ -258,7 +221,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
         # - Late caffeine (>13:00) reduces sleep by ~0.75h & sleep quality by 1
         # - Days with 30m walk lower next-morning systolic BP by ~5 mmHg
         # - High-sodium dinners raise next-morning systolic BP by ~4 mmHg
-        # - Playbook adherence on "No caffeine after 1 PM" was strong in weeks 2-4, slipped in last 5 days!
+        # - Bedtime Magnesium Glycinate 400 mg (days 16+) lowers night awakenings cleanly!
         entries_count = 0
         vitals_count = 0
         for offset in range(34, -1, -1):
@@ -464,6 +427,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                     ),
                 ),
             )
+            prev_mag = prev_idx >= 16
             self.create_vital(
                 user_id,
                 {
@@ -474,7 +438,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                     "sleep_quality": sleep_q,
                     "bedtime": "22:45" if not prev_had_alcohol else "23:30",
                     "wake_time": "06:30",
-                    "awakenings": 2 if prev_late_caffeine else 0,
+                    "awakenings": (1 if prev_late_caffeine else 0) if prev_mag else (2 if prev_late_caffeine else 1),
                     "hrv_ms": round(52.0 - (9.0 if prev_had_alcohol else 0.0) + (6.0 if did_walk else 0.0), 1),
                     "resting_hr": 58 + (4 if prev_had_alcohol else 0),
                     "source": "sample",
@@ -523,26 +487,6 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
                     },
                 )
 
-            # Intervention check-ins for playbook & active experiment
-            if day_idx >= 0:
-                self.upsert_intervention_checkin(
-                    user_id,
-                    i_play["id"],
-                    local_date=ds,
-                    status="missed" if late_caffeine else "done",
-                    source="auto",
-                    is_sample=True,
-                )
-            if day_idx >= 24:
-                self.upsert_intervention_checkin(
-                    user_id,
-                    i_test["id"],
-                    local_date=ds,
-                    status="done" if did_walk else "missed",
-                    source="auto",
-                    is_sample=True,
-                )
-
         return {"entries": entries_count, "vitals": vitals_count}
 
 
@@ -550,7 +494,7 @@ HEALTH_SAMPLE_SCENARIOS: tuple[SampleScenario, ...] = (
     SampleScenario(
         key="rich",
         label="35-day health & labs",
-        description="35 days of meals, vitals, sleep, medications, labs, habits, and a pending AI Health Advisor proposal",
+        description="35 days of meals, vitals, sleep, medications, linked trials, labs, and a pending AI Health Advisor proposal",
         default_role="member",
     ),
     SampleScenario(

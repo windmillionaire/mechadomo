@@ -76,9 +76,9 @@ function markerColorFor(kind) {
 }
 
 function markerKindLabel(kind) {
-  if (kind === "playbook") return "Proven habit";
+  if (kind === "playbook") return "Linked trial proven";
   if (kind === "med") return "Med change";
-  return "Experiment";
+  return "Linked trial";
 }
 
 function renderEmpty(container, msg) {

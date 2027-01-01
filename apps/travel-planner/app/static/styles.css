@@ -636,38 +636,6 @@
     flex-shrink: 0;
   }
 
-  .chat-controls {
-    display: flex;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-
-  .inline-control {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    font-size: 0.8rem;
-    color: var(--muted);
-  }
-
-  .inline-control select {
-    font-family: inherit;
-    line-height: inherit;
-    min-block-size: max(28px, var(--target-size));
-    padding: 0.22rem 0.45rem;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    color: var(--text);
-  }
-
-  @media (pointer: fine) {
-    .inline-control select {
-      font-size: 0.8rem;
-    }
-  }
-
   .sync-dot {
     font-size: 0.75rem;
     font-weight: 600;

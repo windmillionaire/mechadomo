@@ -6,8 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from app.prompts import list_lesson_artifacts
 from app.recommendations import generate_recommendations
-from app.routes.deps import check_usage_caps, get_db, get_settings, require_user
+from app.routes.deps import check_usage_caps, get_db, get_settings, get_signer, require_user
 from app.routes.schemas import RecommendationsRequest, ShelfCreateRequest, ShelfPatchRequest
 
 router = APIRouter()
@@ -15,8 +16,21 @@ router = APIRouter()
 
 @router.get("/api/atlas")
 def api_atlas(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    cfg = get_settings(request)
     db = get_db(request)
-    return db.get_atlas_payload(user["id"])
+    signer = get_signer(request)
+    payload = db.get_atlas_payload(user["id"])
+    user_lessons_root = cfg.users_dir / user["id"] / "lessons"
+    for lsn in payload.get("lessons") or []:
+        lid = str(lsn.get("id") or "")
+        lesson_dir = user_lessons_root / lid
+        arts = list_lesson_artifacts(lesson_dir) if (lesson_dir / "artifacts").is_dir() else []
+        lsn["artifacts"] = arts
+        lsn["artifact_count"] = len(arts)
+        if arts:
+            lsn["artifact_token"] = signer.sign_artifact_scope(user["id"], lid)
+            lsn["artifact_origin"] = cfg.artifact_origin
+    return payload
 
 
 @router.post("/api/recommendations")
@@ -30,7 +44,7 @@ def api_generate_recommendations(
     check_usage_caps(cfg, db, user)
     scope_type = body.scope_type
     scope_key = body.scope_key.strip()
-    scope_label = "Recent Explorations"
+    scope_label = ""
     domain_key = "general"
     domain_name = "General"
     ctx_lines: list[str] = []
@@ -72,16 +86,7 @@ def api_generate_recommendations(
                 f"- {'  ' * item['depth_level']}{item['title']} ({item['domain_name']}): {item['subtitle']}"
             )
     else:
-        scope_key = "recent"
-        recent = db.list_lessons(user["id"], limit=12)
-        scope_label = "Recent Explorations"
-        domain_key = "multi"
-        domain_name = "Cross-Domain"
-        ctx_lines.append("Most recent curiosity explorations across domains:")
-        for item in recent:
-            ctx_lines.append(
-                f"- {item['title']} ({item['domain_name']}): {item['subtitle'] or item['hook'][:120]}"
-            )
+        raise HTTPException(status_code=400, detail="Unsupported recommendation scope.")
 
     recs, usage, model_used = generate_recommendations(
         cfg,
@@ -103,17 +108,6 @@ def api_generate_recommendations(
         model_used=model_used,
     )
     return {"recommendations": batch}
-
-
-@router.get("/api/shelf")
-def api_list_shelf(
-    request: Request,
-    kind: str = "",
-    status: str = "",
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    return {"items": db.list_shelf_items(user["id"], kind=kind, status=status)}
 
 
 @router.post("/api/shelf")

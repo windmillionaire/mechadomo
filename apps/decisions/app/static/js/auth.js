@@ -74,7 +74,6 @@ export function showAuthGate() {
   state.addingNoteFor = null;
   state.criterionClarify.clear();
   state.worriesJarOpen = false;
-  state.worriesJarFilter = "open";
   state.worriesJarKind = "worry";
   const jarDlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
   if (jarDlg?.open) closeDialog(jarDlg);
@@ -96,6 +95,11 @@ export function showAuthGate() {
   runtime.gutCheckEpoch += 1;
   for (const entry of runtime.frameNoteTimers.values()) clearTimeout(entry.timer);
   runtime.frameNoteTimers.clear();
+  if (runtime.safeguardsSaveTimer) {
+    clearTimeout(runtime.safeguardsSaveTimer);
+    runtime.safeguardsSaveTimer = null;
+  }
+  runtime.pendingSafeguardsFlush = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   syncSampleBanner(null);

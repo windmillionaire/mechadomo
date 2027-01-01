@@ -27,7 +27,6 @@ from app.routes import (
     topics_router,
     turns_router,
     uploads_router,
-    usage_router,
 )
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, default_model_for
 from app.routes.usage import build_study_usage
@@ -181,7 +180,6 @@ def create_studio_app(
         suite_builder=_study_suite_builder,
         extra_builder=_study_bootstrap_extra,
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=False,
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_study_sample_provider(db, cfg),
@@ -231,7 +229,6 @@ def create_studio_app(
         usage_builder=lambda user, month, is_admin=False: build_study_usage(
             db, cfg, user, month, is_admin=is_admin
         ),
-        usage_aliases=("/api/usage/summary", "/api/admin/usage"),
         data_actions={
             "exports": [
                 {
@@ -253,7 +250,6 @@ def create_studio_app(
         uploads_router,
         turns_router,
         practice_tests_router,
-        usage_router,
     ):
         app.include_router(router)
 

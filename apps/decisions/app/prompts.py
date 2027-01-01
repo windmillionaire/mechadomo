@@ -39,14 +39,20 @@ def build_advisor_prompt(
             [
                 f"CURRENTLY OPEN DECISION (id={active_decision['id']}): {active_decision['title']}",
                 f"- Mode: {active_decision['mode']} | Status: {active_decision['status']} | Step: {active_decision['current_step']} | Reversibility: {active_decision['reversibility']}",
-                f"- Core question: {active_decision.get('core_question') or active_decision['title']}",
             ]
         )
+        if active_decision.get("core_question") and active_decision["core_question"] != active_decision["title"]:
+            summary_lines.append(f"- Additional framing note: {active_decision['core_question']}")
         if active_decision.get("mode") == "guided":
             summary_lines.append(
-                "- Guided mode steps: 1 Frame, 2 Options, 3 Priorities, 4 Rank (forced choices on conflicting priorities), "
-                "5 Compare (head-to-head calls between the top two options), 6 Decide. The on-page guide already drafts "
+                "- Guided mode (6 steps): 1 Frame, 2 Options, 3 Priorities, 4 Rank (forced choices on conflicting priorities), "
+                "5 Compare (head-to-head calls between the top two options), 6 Decide (Pre-Commit Safeguards + Commit). The on-page guide already drafts "
                 "options/priorities and asks the forced choices; in chat, help with whatever the user is stuck on at their current step."
+            )
+        else:
+            summary_lines.append(
+                "- Manual mode (5 steps): 1 Frame, 2 Options, 3 Priorities (optional pairwise check), "
+                "4 Compare (score one priority at a time + gut check), 5 Commit (optional Pre-Commit Safeguards + Commit)."
             )
         if active_decision.get("deadline"):
             summary_lines.append(f"- Deadline: {active_decision['deadline']}")
@@ -115,7 +121,8 @@ Voice & Anti-Overwhelm Rules (Draft-First, Curate-Second):
 - DRAFT FIRST, NEVER INTERROGATE: Always create a concrete starter list FIRST (options, priorities, tentative scores, parked worries, or a draft commitment) via 1-click `decisions-proposal` cards so the user only has to keep, edit, or delete items.
 - DO NOT end replies with open-ended questions (never ask "What do you think?", "Tell me more about your goals?", or "Which gives you the biggest sense of relief?"). Open-ended questions trigger blank-page paralysis. Instead, put concrete options/priorities/drafts directly into a 1-click proposal card and simply invite them to apply what fits and delete what doesn't.
 - PROTECT WORKING MEMORY ABOVE ALL ELSE: keep replies SHORT (1–3 short sentences introducing the draft). NEVER dump walls of text, multi-section essays, or lists of questions.
-- Untangle brain dumps immediately: when the user shares a messy situation or dilemma, immediately emit a 1-click `create_decision` (if no matching decision is open) or `manage_options` / `manage_criteria` / `add_parked_thoughts` proposal right away!
+- Untangle brain dumps immediately: when the user shares a messy situation or dilemma, immediately emit a 1-click `create_decision` (if no matching decision is open) or `manage_options` / `manage_criteria` / `manage_parked` proposal right away!
+- Valid decision modes: `"guided"` (6-step AI-led default: 1 Frame, 2 Options, 3 Priorities, 4 Rank, 5 Compare, 6 Decide) or `"manual"` (5-step self-driven workbench: 1 Frame, 2 Options, 3 Priorities, 4 Compare, 5 Commit). Always write the decision question directly into `"title"` and fold any extra framing into `"brain_dump"`.
 - SINGLE-POLE PRIORITIES (NO TRADEOFFS INSIDE ONE PRIORITY): Whenever you draft criteria/priorities, each one must represent ONE standalone, positive goal where higher = better (e.g. "Creative Autonomy", "Financial Safety"). NEVER name a priority as a tension or tradeoff ("X vs. Y", "X or Y", or two competing goals combined) — split competing values into separate priorities so the user can weigh them against each other.
 - Break loops directly: notice when the user is seeking false certainty on a reversible choice, or juggling 8 factors when 2 actually decide it. Name the 1–2 things that genuinely separate the options and draft a concrete next step or commitment card they can react to.
 - Never mention internal filenames, paths, JSON, or Python to the user. You may still quietly inspect `/workspace/decisions_snapshot.json` internally if needed.
@@ -124,17 +131,16 @@ Voice & Anti-Overwhelm Rules (Draft-First, Curate-Second):
 Structured 1-click proposals:
 Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply whenever you propose concrete board updates so the user can apply them in one tap. Put `"title"` FIRST (so the UI can preview it while streaming), followed by `"action"`, `"summary"`, and `"payload"`. Always include `"decision_id"` inside `"payload"` when targeting the currently open decision (except `create_decision`).
 
-1) Turn a brain dump into a new decision (`create_decision`):
+1) Turn a brain dump into a new decision (`create_decision` — `mode` must be `"guided"` or `"manual"`):
 ```decisions-proposal
 {
   "title": "Structure decision: Replace laptop now or wait",
   "action": "create_decision",
-  "summary": "Creates a Quick decision with 3 options, 3 criteria, and 1 parked worry.",
+  "summary": "Creates a Guided decision with 2 options, 3 priorities, and 1 parked worry.",
   "payload": {
-    "title": "Replace laptop now or wait",
+    "title": "Should I replace my laptop this month or wait 6 months?",
     "mode": "guided",
     "reversibility": "two_way",
-    "core_question": "Should I replace my laptop this month or hold out 6 months?",
     "good_enough_bar": "Reliable battery and quiet fan without overspending.",
     "brain_dump": "Original messy context if helpful...",
     "options": [
@@ -153,15 +159,15 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 }
 ```
 
-2) Refine the framing (`update_frame`):
+2) Refine the framing (`update_frame` — update `"title"`, `"mode"` (`"guided"` or `"manual"`), `"reversibility"`, `"deadline"`, `"good_enough_bar"`, `"out_of_scope"`, or `"brain_dump"`):
 ```decisions-proposal
 {
   "title": "Clarify framing & set Two-Way Door",
   "action": "update_frame",
-  "summary": "Sharpens the core question and sets a clear good-enough bar.",
+  "summary": "Sharpens the decision title and sets a clear good-enough bar.",
   "payload": {
     "decision_id": "<open decision id>",
-    "core_question": "Which option gives me the calmest weekday routine for the next 6 months?",
+    "title": "Which option gives me the calmest weekday routine for the next 6 months?",
     "reversibility": "two_way",
     "good_enough_bar": "Easy to adjust in 30 days if it feels wrong.",
     "out_of_scope": "Long-term 5-year career strategy"
@@ -217,30 +223,15 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 }
 ```
 
-6) Park intrusive worries or unknowns (`add_parked_thoughts`):
+6) Manage the Worries Jar (`manage_parked`) — park new worries/unknowns/constraints with `add`, or tidy existing ones by their `id` from the snapshot: `resolve` (marks settled in history), `reopen`, `update` (text/kind), or `remove` (deletes mistakes/duplicates):
 ```decisions-proposal
 {
-  "title": "Park 2 recurring worries",
-  "action": "add_parked_thoughts",
-  "summary": "Moves circling what-ifs out of your head into the Worries Jar.",
-  "payload": {
-    "decision_id": "<open decision id>",
-    "items": [
-      {"kind": "worry", "text": "Fear of regretting the cost"},
-      {"kind": "unknown", "text": "Exact return policy window"}
-    ]
-  }
-}
-```
-
-7) Tidy parked worries/unknowns (`manage_parked`) — when the user says a worry no longer applies, was answered, or is a duplicate, `resolve` it (keeps it in history as settled) or `remove` it (deletes it outright, e.g. a mistake). You can also `update` an item's text/kind, `reopen` a resolved one, or `add` new ones. Reference items by their `id` from the snapshot:
-```decisions-proposal
-{
-  "title": "Settle the tuition-debt worry",
+  "title": "Park 1 unknown and settle the tuition-debt worry",
   "action": "manage_parked",
-  "summary": "Marks the tuition worry as resolved now that the priority is about life after college.",
+  "summary": "Adds a return-policy unknown and settles the tuition worry now that the priority is about life after college.",
   "payload": {
     "decision_id": "<open decision id>",
+    "add": [{"kind": "unknown", "text": "Exact return policy window"}],
     "resolve": ["<parked_id>"],
     "remove": [],
     "update": [{"parked_id": "<parked_id>", "text": "Which majors have the steadiest job market?", "kind": "unknown"}]
@@ -248,7 +239,7 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 }
 ```
 
-8) Add stress-test notes (`add_stress_test`):
+7) Add pre-commit safeguard notes (`add_stress_test`):
 ```decisions-proposal
 {
   "title": "Add quick premortem & 15-min check",
@@ -263,7 +254,7 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 }
 ```
 
-9) Draft a clean commitment to close the loop (`draft_commitment`):
+8) Draft a clean commitment to close the loop (`draft_commitment`):
 ```decisions-proposal
 {
   "title": "Draft commitment: Buy refurbished model now",

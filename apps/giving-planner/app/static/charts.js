@@ -251,128 +251,27 @@ export function renderCauseAllocationBars(container, causes, onSelectCause, opts
 }
 
 /**
- * Interactive SVG Donut Chart for Cause Mix
- */
-export function renderCauseDonut(container, causes) {
-  container.replaceChildren();
-  const active = (causes || []).filter((c) => Number(c.actual_usd || 0) > 0);
-  const total = active.reduce((s, c) => s + Number(c.actual_usd || 0), 0);
-  if (!active.length || total <= 0) {
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = "No granted dollars in this timeframe.";
-    container.append(p);
-    return;
-  }
-
-  const wrap = document.createElement("div");
-  wrap.className = "donut-wrap";
-
-  const size = 188;
-  const cx = size / 2;
-  const cy = size / 2;
-  const r = 68;
-  const circ = 2 * Math.PI * r;
-
-  const svg = svgEl("svg", {
-    viewBox: `0 0 ${size} ${size}`,
-    class: "donut-svg",
-    role: "img",
-    "aria-label": "Giving share by cause bucket",
-  });
-
-  svg.append(
-    svgEl("circle", {
-      cx,
-      cy,
-      r,
-      fill: "none",
-      stroke: "var(--surface-2)",
-      "stroke-width": 22,
-    }),
-  );
-
-  let offset = 0;
-  const triggers = [];
-  for (const c of active) {
-    const share = Number(c.actual_usd) / total;
-    const dash = Math.max(2, share * circ);
-    const seg = svgEl("circle", {
-      cx,
-      cy,
-      r,
-      fill: "none",
-      stroke: c.color || "var(--accent)",
-      "stroke-width": 22,
-      "stroke-dasharray": `${dash} ${circ - dash}`,
-      "stroke-dashoffset": -offset,
-      transform: `rotate(-90 ${cx} ${cy})`,
-      class: "chart-interactive",
-      tabindex: "0",
-      "aria-label": `${c.name}: ${fmtUsd(c.actual_usd)} (${(share * 100).toFixed(1)}%)`,
-    });
-    svg.append(seg);
-    triggers.push({
-      el: seg,
-      lines: [
-        c.name,
-        `${fmtUsd(c.actual_usd)} (${(share * 100).toFixed(1)}%)`,
-        `Target: ${Number(c.target_pct || 0).toFixed(0)}% · ${c.org_count || 0} org(s)`,
-      ],
-    });
-    offset += dash;
-  }
-
-  svg.append(
-    svgEl("text", { x: cx, y: cy - 4, "text-anchor": "middle", class: "donut-total num" }, fmtCompactUsd(total)),
-  );
-  svg.append(
-    svgEl("text", { x: cx, y: cy + 14, "text-anchor": "middle", class: "donut-sub" }, "Granted"),
-  );
-
-  const legend = document.createElement("ul");
-  legend.className = "donut-legend";
-  for (const c of active.slice(0, 7)) {
-    const li = document.createElement("li");
-    const label = document.createElement("span");
-    label.className = "swatch-label";
-    const sw = document.createElement("span");
-    sw.className = "swatch";
-    sw.style.background = c.color || "var(--accent)";
-    const nm = document.createElement("span");
-    nm.textContent = c.name;
-    label.append(sw, nm);
-    const val = document.createElement("span");
-    val.className = "num muted";
-    val.textContent = `${Number(c.actual_pct || 0).toFixed(0)}%`;
-    li.append(label, val);
-    legend.append(li);
-  }
-
-  wrap.append(svg, legend);
-  container.append(wrap);
-  attachChartTooltip(wrap, triggers);
-}
-
-/**
- * Interactive Grouped Monthly Bar Chart: DAF Contributions vs. Grants Distributed
+ * Interactive Grouped Monthly Bar Chart: DAF Contributions vs. Grants Distributed (or Grants Only)
  */
 export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
   container.replaceChildren();
   const rows = monthlyTrend || [];
-  const undatedCount = Number(opts.undatedCount || 0);
-  const undatedUsd = Number(opts.undatedUsd || 0);
+  const hasDaf = opts.hasDaf !== false;
+  const undatedCount = hasDaf ? Number(opts.undatedCount || 0) : 0;
+  const undatedUsd = hasDaf ? Number(opts.undatedUsd || 0) : 0;
   const onFixDates = opts.onFixDates;
 
   if (!rows.length && undatedCount === 0) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Import Grants and Contributions CSVs to chart monthly inflows and grants.";
+    p.textContent = hasDaf
+      ? "Import Grants and Contributions CSVs to chart monthly inflows and grants."
+      : "Import a CSV or record grants to chart monthly giving.";
     container.append(p);
     return;
   }
 
-  const hasDatedContribs = rows.some((r) => Number(r.contributed_usd || 0) > 0);
+  const hasDatedContribs = hasDaf && rows.some((r) => Number(r.contributed_usd || 0) > 0);
   const width = 680;
   const height = 225;
   const padL = 54;
@@ -384,7 +283,7 @@ export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
 
   const rawMax = Math.max(
     100,
-    ...rows.map((r) => Math.max(Number(r.granted_usd || 0), Number(r.contributed_usd || 0))),
+    ...rows.map((r) => Math.max(Number(r.granted_usd || 0), hasDatedContribs ? Number(r.contributed_usd || 0) : 0)),
   );
   const yMax = niceBarMax(rawMax);
 
@@ -392,7 +291,7 @@ export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
     viewBox: `0 0 ${width} ${height}`,
     class: "flow-svg",
     role: "img",
-    "aria-label": "Monthly DAF contributions versus charity grants",
+    "aria-label": hasDaf ? "Monthly DAF contributions versus charity grants" : "Monthly charitable grants",
   });
 
   // Grid lines & Y-axis labels
@@ -502,7 +401,7 @@ export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
       makeLegendItem("var(--muted)", "DAF Contributions In", "0.55"),
     );
   } else {
-    legend.append(makeLegendItem("var(--accent)", "Grants Out (Dated)"));
+    legend.append(makeLegendItem("var(--accent)", hasDaf ? "Grants Out (Dated)" : "Grants Out"));
   }
 
   if (rows.length) {

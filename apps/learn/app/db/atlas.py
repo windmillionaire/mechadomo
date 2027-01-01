@@ -82,22 +82,6 @@ class AtlasShelfMixin(LessonsMixin, CardsMixin):
             row = conn.execute("SELECT * FROM recommendation_batches WHERE id = ?", (rid,)).fetchone()
         return self._serialize_rec_batch(row)
 
-    def get_latest_recommendations(
-        self,
-        user_id: str,
-        *,
-        scope_type: str,
-        scope_key: str,
-    ) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                """SELECT * FROM recommendation_batches
-                   WHERE user_id = ? AND scope_type = ? AND scope_key = ?
-                   ORDER BY created_at DESC LIMIT 1""",
-                (user_id, scope_type, scope_key),
-            ).fetchone()
-        return self._serialize_rec_batch(row) if row else None
-
     def list_recent_recommendation_batches(self, user_id: str, limit: int = 12) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(

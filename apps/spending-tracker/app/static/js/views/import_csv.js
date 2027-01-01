@@ -4,7 +4,6 @@ import { api, tzHeaders } from "../api.js";
 import { $, confirmAction, formatBadgeLabel, llcLabel, scopeLabel, showToast } from "../dom.js";
 import { buildCategoryPickerOptions, createCategoryPicker } from "../picker.js";
 import { actions, state } from "../state.js";
-import { runMatchTransfers } from "./triage.js";
 
 // ── CSV Upload Handler & Multi-Bank Auto-Account Detection (S5) ───────────────
 
@@ -791,8 +790,6 @@ export function wireImportEvents() {
       await actions.refreshAll();
     });
   });
-
-  $("import-match-transfers-btn").addEventListener("click", runMatchTransfers);
 
   // AI Categorizer controls
   $("cat-start-swarm-btn").addEventListener("click", startCategorizeSwarm);

@@ -210,9 +210,13 @@ def test_polish_radar_1_autocomplete_details_extract_and_manual_create(tmp_path:
         'id="edit-last-visited-input"',
         'id="discover-sources-index-section"',
         'id="discover-sources-table"',
-        'id="nb-sources-strip"',
+        'id="mode-events-wrapup"',
+        'data-event-detail-status="missed"',
     ):
         assert marker in html, f"Expected {marker} in Radar HTML shell"
+    assert 'id="nb-sources-strip"' not in html
+    assert 'data-source-filter="place"' not in html
+    assert 'data-source-filter="event"' not in html
 
     sw_text = client_no_gp.get("/sw.js").text
     assert "js/views/sources.js" in sw_text
@@ -778,7 +782,6 @@ const idTags = [
   ["discover-sources-table", "table"],
   ["discover-sources-tbody", "tbody"],
   ["discover-sources-empty", "div"],
-  ["nb-sources-strip", "div"],
 ];
 for (const [id, tag] of idTags) byId.set(id, makeEl(tag, id));
 byId.get("add-cancel-btn").append(makeEl("span"));
@@ -807,9 +810,9 @@ for (const [key, type, lbl] of [
 thead.append(headRow);
 srcTable.append(thead, byId.get("discover-sources-tbody"));
 
-// Filter chips for discover-sources-filter-bar
+// Filter chips for discover-sources-filter-bar (All | Rated, synced to state.mode)
 const srcFilterBar = byId.get("discover-sources-filter-bar");
-for (const fKey of ["all", "rated", "place", "event"]) {{
+for (const fKey of ["all", "rated"]) {{
   const b = makeEl("button");
   b.dataset.sourceFilter = fKey;
   srcFilterBar.append(b);
@@ -869,7 +872,6 @@ const {{
   formatOutcomeSummary,
   initSourceHitRateTable,
   renderSourceHitRateIndex,
-  renderGazetteerSourceStrip,
 }} = await import({json.dumps(sources_uri)});
 
 // ── 1. POLISH-RADAR-1: Direct Autocomplete, Details, Extract & Manual Entry ──
@@ -1179,6 +1181,10 @@ const sampleSources = [
     events_count: 1,
     want_count: 1,
     passed_count: 0,
+    places_want: 1,
+    events_want: 0,
+    places_passed: 0,
+    events_passed: 0,
     rated_count: 3,
     great_count: 2,
     good_count: 1,
@@ -1187,7 +1193,9 @@ const sampleSources = [
     hit_count: 3,
     hit_rate_pct: 100,
     great_rate_pct: 67,
-    sample_hits: ["Olmsted", "Peppa's"],
+    sample_hits: ["Olmsted", "Peppa's", "Jazz Trio"],
+    places_sample_hits: ["Olmsted", "Peppa's"],
+    events_sample_hits: ["Jazz Trio"],
     places_great: 2,
     places_good: 0,
     places_meh: 0,
@@ -1205,6 +1213,10 @@ const sampleSources = [
     events_count: 0,
     want_count: 0,
     passed_count: 0,
+    places_want: 0,
+    events_want: 0,
+    places_passed: 0,
+    events_passed: 0,
     rated_count: 3,
     great_count: 1,
     good_count: 0,
@@ -1214,6 +1226,8 @@ const sampleSources = [
     hit_rate_pct: 33,
     great_rate_pct: 33,
     sample_hits: ["Bistro A"],
+    places_sample_hits: ["Bistro A"],
+    events_sample_hits: [],
     places_great: 1,
     places_good: 0,
     places_meh: 1,
@@ -1231,6 +1245,10 @@ const sampleSources = [
     events_count: 0,
     want_count: 2,
     passed_count: 0,
+    places_want: 2,
+    events_want: 0,
+    places_passed: 0,
+    events_passed: 0,
     rated_count: 0,
     great_count: 0,
     good_count: 0,
@@ -1240,6 +1258,8 @@ const sampleSources = [
     hit_rate_pct: null,
     great_rate_pct: null,
     sample_hits: [],
+    places_sample_hits: [],
+    events_sample_hits: [],
     places_great: 0,
     places_good: 0,
     places_meh: 0,
@@ -1253,11 +1273,14 @@ const sampleSources = [
 
 assert.equal(computeScopedSourceRow(sampleSources[0], "place").great_count, 2);
 assert.equal(computeScopedSourceRow(sampleSources[0], "event").good_count, 1);
+assert.deepEqual(computeScopedSourceRow(sampleSources[0], "event").sample_hits, ["Jazz Trio"]);
+assert.equal(computeScopedSourceRow(sampleSources[0], "event").want_count, 0);
 assert.equal(filterSourceHitRateRows(sampleSources, "rated").length, 2);
 assert.equal(filterSourceHitRateRows(sampleSources, "event").length, 1);
 assert.equal(formatOutcomeSummary(computeScopedSourceRow(sampleSources[0], "all")), "2 Great · 1 Good");
 assert.equal(formatOutcomeSummary(computeScopedSourceRow(sampleSources[2], "all")), "2 saved to try");
 
+state.mode = "place";
 state.tasteSummary = {{ source_hit_rates: sampleSources }};
 state.sourceIndexFilter = "all";
 initSourceHitRateTable();
@@ -1289,14 +1312,14 @@ firstSrcBtn.click();
 assert.equal(state.placeFilters.recommended_by, "Eater NY");
 assert.equal(lastTab, "saved");
 
-// Gazetteer top-source strip renders & hides when Pocket Sheet is open
-state.gazetteer.sheetOpen = false;
-renderGazetteerSourceStrip();
-assert.equal(byId.get("nb-sources-strip").hidden, false);
-assert.match(byId.get("nb-sources-strip").allText(), /Maya/);
-state.gazetteer.sheetOpen = true;
-renderGazetteerSourceStrip();
-assert.equal(byId.get("nb-sources-strip").hidden, true);
+// Events mode scopes Discover Sources table to Event sources without leaking Place sample hits
+state.mode = "event";
+state.sourceIndexFilter = "all";
+renderSourceHitRateIndex();
+assert.equal(byId.get("discover-sources-index-section").hidden, false);
+assert.equal(byId.get("discover-sources-tbody").children.length, 1);
+assert.match(byId.get("discover-sources-tbody").allText(), /Jazz Trio/);
+assert.doesNotMatch(byId.get("discover-sources-tbody").allText(), /Olmsted/);
 """
 
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)

@@ -199,7 +199,7 @@ export function renderOmniNudges(nudges) {
           });
           const created = res.events || [];
           await loadAllData();
-          showToast(`Logged ${nudge.label.replace(/\s+due$/i, "")}`, {
+          showToast(`Logged ${nudge.label.replace(/\s+due(?:\s+\([^)]*\))?$/i, "")}`, {
             tone: "ok",
             durationMs: 5000,
             undoLabel: created.length ? "Undo" : "",
@@ -384,7 +384,7 @@ export function renderKpis(kpis, prof) {
   }
 }
 
-export function renderDailyGuardrails(kpis, interventions, isEmpty) {
+export function renderDailyGuardrails(kpis, isEmpty) {
   const strip = $("daily-guardrails");
   if (!strip) return;
   strip.replaceChildren();
@@ -393,13 +393,6 @@ export function renderDailyGuardrails(kpis, interventions, isEmpty) {
     return;
   }
   strip.hidden = false;
-
-  const activeRules = new Set(
-    (interventions || [])
-      .filter((i) => i.status === "playbook" || i.status === "testing")
-      .map((i) => i.auto_detect_rule)
-      .filter(Boolean),
-  );
 
   const pro = Math.round(Number(kpis.today_protein_g || 0));
   const fib = Math.round(Number(kpis.today_fiber_g || 0));
@@ -411,9 +404,7 @@ export function renderDailyGuardrails(kpis, interventions, isEmpty) {
   const highSodMeal = Boolean(kpis.today_has_high_sodium_meal);
   const highSodMealCount = Number(kpis.today_high_sodium_meal_count || (highSodMeal ? 1 : 0));
 
-  const actGoal = activeRules.has("walk_30m") || activeRules.has("activity_30m") ? 25 : 30;
-  const noAlcRule = activeRules.has("no_alcohol");
-  const noLateCafRule = activeRules.has("no_caffeine_after_13");
+  const actGoal = 30;
 
   let sodTone = "ok";
   let sodNote = "";
@@ -443,7 +434,7 @@ export function renderDailyGuardrails(kpis, interventions, isEmpty) {
       value: Math.min(pro, 100),
       max: 100,
       tone: pro >= 100 ? "ok" : "accent",
-      note: pro >= 100 ? "Goal met" : activeRules.has("protein_100g") ? "Habit target" : "",
+      note: pro >= 100 ? "Goal met" : "",
     },
     {
       label: "Fiber",
@@ -475,16 +466,16 @@ export function renderDailyGuardrails(kpis, interventions, isEmpty) {
       valText: `${caf} / 400mg`,
       value: Math.min(caf, 400),
       max: 400,
-      tone: caf >= 400 || (lateCaf && noLateCafRule) ? "danger" : caf >= 300 || lateCaf ? "warm" : "ok",
+      tone: caf >= 400 ? "danger" : caf >= 300 || lateCaf ? "warm" : "ok",
       note: lateCaf ? "After 1 PM" : caf >= 400 ? "Over cap" : "",
     },
     {
       label: "Alcohol",
-      valText: noAlcRule ? `${drinks} / 0 drinks` : `${drinks} / 2 drinks`,
-      value: noAlcRule ? (drinks > 0 ? 1 : 0) : Math.min(drinks, 2),
-      max: noAlcRule ? 1 : 2,
-      tone: drinks === 0 ? "ok" : noAlcRule || drinks > 2 ? "danger" : "warm",
-      note: drinks === 0 ? "Dry today" : noAlcRule ? "Habit slip" : drinks > 2 ? "Over cap" : "",
+      valText: `${drinks} / 2 drinks`,
+      value: Math.min(drinks, 2),
+      max: 2,
+      tone: drinks === 0 ? "ok" : drinks > 2 ? "danger" : "warm",
+      note: drinks === 0 ? "Dry today" : drinks > 2 ? "Over cap" : "",
     },
   ];
 

@@ -1,53 +1,27 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import date, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.analytics import build_analytics_bundle
-from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal_experiments, normalize_effort
-from app.extractor import design_experiment_locally
+from app.catalog import CATALOG_BY_KEY, normalize_effort
+from app.db.experiments import _clean_start_date
 from app.presets import normalize_metric
 from app.routes.deps import (
-    check_usage_limits,
     fire_focus_push_mark_done,
     get_current_user,
     get_runtime,
-    parse_extract_request,
     sync_health_metrics_for_user,
     user_tz,
     validate_date,
 )
 from app.routes.reminders import resync_user_push_safe
-from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.tz import today_in_tz, today_iso_in_tz
 
 router = APIRouter()
-
-
-class CatalogIdeaCreateRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=140)
-    rule_text: str = ""
-    why_it_helps: str = ""
-    goal: str = "custom"
-    effort: str = "low"
-    kind: str = "lever"
-    cadence: str = ""
-    target_metric: str = ""
-    track_time: bool = False
-    target_days: int = 7
-
-
-class GenerateIdeasRequest(BaseModel):
-    hint: str = Field(default="", max_length=240)
-
-
-class DesignExperimentRequest(BaseModel):
-    goal_text: str = Field(default="", max_length=400)
-    preset_hint: str = Field(default="", max_length=40)
 
 
 class ExperimentCreateRequest(BaseModel):
@@ -143,253 +117,10 @@ class ExperimentRetestRequest(BaseModel):
     start_date: str = ""
 
 
-@router.get("/api/catalog/deal")
-def get_catalog_deal(
-    request: Request,
-    goal: str = Query(default="all"),
-    effort: str = Query(default=""),
-    lift: str = Query(default=""),
-    exclude: str = Query(default=""),
-    count: int = Query(default=3, ge=1, le=6),
-    today: str = Query(default=""),
-    window_days: int = Query(default=30, ge=7, le=90),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    uid = user["id"]
-    tz = user_tz(rt, request, uid)
-    experiments = rt.db.list_experiments(uid)
-    existing = {str(e["catalog_key"]) for e in experiments if e.get("catalog_key")}
-    custom_ideas = rt.db.list_custom_ideas(uid)
-    today_str = validate_date(today, fallback=today_iso_in_tz(tz))
-    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
-    gm = rt.db.get_goal_and_metrics(uid)
-    analytics = build_analytics_bundle(
-        daily_logs=rt.db.list_daily_logs(uid, since_date=since, limit=120),
-        pulses=rt.db.list_pulses(uid, since_date=since, limit=1000),
-        experiments=experiments,
-        checkins=rt.db.list_experiment_checkins(uid, since_date=since),
-        today_str=today_str,
-        window_days=window_days,
-        user_tags=rt.db.list_user_tags(uid),
-        metric_values=rt.db.list_metric_values(uid, since_date=since, limit=1000),
-        metrics_config=gm["metrics"],
-        goal_preset=gm["goal_preset"],
-        goal_statement=gm["goal_statement"],
-        facet_config=rt.db.get_facet_config(uid),
-        tz_name=tz,
-    )
-    excluded = {k.strip() for k in exclude.split(",") if k.strip()}
-    chosen_effort = (effort or lift or "all").strip().lower()
-    result = deal_experiments(
-        existing_catalog_keys=existing,
-        goal=goal.strip().lower(),
-        effort=chosen_effort,
-        exclude_keys=excluded,
-        count=count,
-        custom_ideas=custom_ideas,
-        analytics=analytics,
-        preset_key=gm["goal_preset"],
-    )
-    return {**result, "goals": GOALS, "efforts": EFFORTS}
-
-
-@router.post("/api/ideas/generate")
-async def generate_ideas_for_goal(
-    request: Request,
-    req: GenerateIdeasRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    uid = user["id"]
-    auth_mode = rt.coach.auth_mode_for_role(user["role"])
-    await asyncio.to_thread(check_usage_limits, rt, user, auth_mode)
-
-    def _gather() -> dict[str, Any]:
-        gm = rt.db.get_goal_and_metrics(uid)
-        exps = rt.db.list_experiments(uid)
-        daily_logs = rt.db.list_daily_logs(uid, limit=20)
-        pulses = rt.db.list_pulses(uid, limit=30)
-        notes = [str(d.get("note") or "").strip() for d in daily_logs if str(d.get("note") or "").strip()]
-        notes.extend(str(p.get("note") or "").strip() for p in pulses if str(p.get("note") or "").strip())
-        return {
-            "goal_preset": gm["goal_preset"],
-            "goal_statement": gm["goal_statement"],
-            "metrics": gm["metrics"],
-            "active_titles": [e["title"] for e in exps if e["status"] == "active"],
-            "habit_titles": [e["title"] for e in exps if e["status"] == "playbook"],
-            "archived_titles": [e["title"] for e in exps if e["status"] == "archived"],
-            "recent_notes": notes[:10],
-        }
-
-    ctx = await asyncio.to_thread(_gather)
-    try:
-        res = await asyncio.to_thread(
-            rt.extractor.generate_experiment_ideas,
-            goal_preset=ctx["goal_preset"],
-            goal_statement=ctx["goal_statement"],
-            metrics=ctx["metrics"],
-            active_titles=ctx["active_titles"],
-            habit_titles=ctx["habit_titles"],
-            archived_titles=ctx["archived_titles"],
-            recent_notes=ctx["recent_notes"],
-            user_hint=req.hint,
-        )
-    except ExtractionError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-    saved: list[dict[str, Any]] = []
-    for idea in res.get("ideas") or []:
-        saved.append(
-            rt.db.create_custom_idea(
-                uid,
-                {**idea, "source": "advisor"},
-            )
-        )
-    return {
-        "ok": True,
-        "ideas": saved,
-        "model": str(res.get("model") or "gemini-helium"),
-    }
-
-
-@router.get("/api/catalog/all")
-def get_catalog_all(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    rt = get_runtime(request)
-    uid = user["id"]
-    existing = {
-        str(e["catalog_key"]): e["status"]
-        for e in rt.db.list_experiments(uid)
-        if e.get("catalog_key")
-    }
-    custom_ideas = rt.db.list_custom_ideas(uid)
-    items = [
-        {
-            **idea,
-            "effort": normalize_effort(idea.get("effort")),
-            "is_custom": True,
-            "user_status": existing.get(idea["key"], ""),
-        }
-        for idea in custom_ideas
-    ] + [
-        {**item, "is_custom": False, "source": "builtin", "user_status": existing.get(item["key"], "")}
-        for item in EXPERIMENT_CATALOG
-    ]
-    return {"items": items, "goals": GOALS, "efforts": EFFORTS}
-
-
-@router.post("/api/catalog/ideas")
-def create_catalog_idea(
-    request: Request,
-    req: CatalogIdeaCreateRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    try:
-        idea = rt.db.create_custom_idea(user["id"], {**req.model_dump(), "source": "user"})
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"idea": idea}
-
-
-@router.delete("/api/catalog/ideas/{idea_id}")
-def delete_catalog_idea(
-    request: Request,
-    idea_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, bool]:
-    rt = get_runtime(request)
-    if not rt.db.delete_custom_idea(user["id"], idea_id):
-        raise HTTPException(status_code=404, detail="Idea not found.")
-    return {"ok": True}
-
-
 @router.get("/api/experiments")
 def list_experiments(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     rt = get_runtime(request)
     return {"experiments": rt.db.list_experiments(user["id"])}
-
-
-@router.post("/api/experiments/design")
-async def design_experiment_guided(
-    request: Request,
-    req: DesignExperimentRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    """Guided agent experimental designer: proposes 2–3 structured N-of-1 study options."""
-    rt = get_runtime(request)
-    uid = user["id"]
-    goal_text = str(req.goal_text or "").strip()[:400]
-    preset_hint = str(req.preset_hint or "").strip().lower()[:40]
-    if not goal_text and not preset_hint:
-        raise HTTPException(status_code=400, detail="Tell me what you want to improve or pick a preset.")
-
-    health_bridge_cfg = bool(
-        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
-    )
-
-    def _gather() -> dict[str, Any]:
-        gm = rt.db.get_goal_and_metrics(uid)
-        exps = rt.db.list_experiments(uid)
-        daily_logs = rt.db.list_daily_logs(uid, limit=14)
-        pulses = rt.db.list_pulses(uid, limit=20)
-        notes = [str(d.get("note") or "").strip() for d in daily_logs if str(d.get("note") or "").strip()]
-        notes.extend(str(p.get("note") or "").strip() for p in pulses if str(p.get("note") or "").strip())
-        return {
-            "metrics": gm["metrics"],
-            "active_experiments": [e for e in exps if e["status"] == "active"],
-            "habit_titles": [e["title"] for e in exps if e["status"] == "playbook"],
-            "archived_titles": [e["title"] for e in exps if e["status"] == "archived"],
-            "all_titles": {e["title"] for e in exps},
-            "recent_notes": notes[:8],
-        }
-
-    ctx = await asyncio.to_thread(_gather)
-    used_ai = False
-    fallback_reason = ""
-    design: dict[str, Any] | None = None
-
-    auth_mode = rt.coach.auth_mode_for_role(user["role"])
-    try:
-        await asyncio.to_thread(check_usage_limits, rt, user, auth_mode)
-        design = await asyncio.to_thread(
-            rt.extractor.design_experiment,
-            goal_text=goal_text or f"Improve {preset_hint}",
-            preset_hint=preset_hint,
-            existing_metrics=ctx["metrics"],
-            health_bridge_configured=health_bridge_cfg,
-            active_experiments=ctx["active_experiments"],
-            habit_titles=ctx["habit_titles"],
-            archived_titles=ctx["archived_titles"],
-            recent_notes=ctx["recent_notes"],
-        )
-        used_ai = True
-    except HTTPException as exc:
-        fallback_reason = str(exc.detail or "AI budget limit reached")
-    except ExtractionError as exc:
-        fallback_reason = str(exc)
-    except Exception:
-        fallback_reason = "AI designer temporarily unavailable"
-
-    if not design:
-        design = design_experiment_locally(
-            goal_text=goal_text,
-            preset_hint=preset_hint,
-            existing_metrics=ctx["metrics"],
-            health_bridge_configured=health_bridge_cfg,
-            active_experiments=ctx["active_experiments"],
-            exclude_titles=ctx["all_titles"],
-        )
-
-    return {
-        "ok": True,
-        "used_ai": used_ai,
-        "fallback_reason": fallback_reason,
-        "health_bridge_configured": health_bridge_cfg,
-        "summary": design.get("summary", ""),
-        "confounding_note": design.get("confounding_note", ""),
-        "options": design.get("options", []),
-    }
 
 
 @router.post("/api/experiments")
@@ -402,12 +133,7 @@ def create_experiment(
     uid = user["id"]
     tz = user_tz(rt, request, uid)
     data = req.model_dump(exclude={"metric", "reminder_time", "reminder_days", "reminder_skip_if_done"})
-    tpl: dict[str, Any] | None = None
-    if req.catalog_key:
-        if req.catalog_key in CATALOG_BY_KEY:
-            tpl = CATALOG_BY_KEY[req.catalog_key]
-        else:
-            tpl = next((i for i in rt.db.list_custom_ideas(uid) if i["key"] == req.catalog_key), None)
+    tpl: dict[str, Any] | None = CATALOG_BY_KEY.get(req.catalog_key) if req.catalog_key else None
     if tpl:
         data["title"] = req.title.strip() or tpl["title"]
         data["rule_text"] = req.rule_text.strip() or tpl["rule_text"]
@@ -423,7 +149,14 @@ def create_experiment(
         data["effort"] = normalize_effort(req.effort or req.lift or "low")
     if not str(data.get("title") or "").strip():
         raise HTTPException(status_code=400, detail="Experiment title is required.")
-    data["start_date"] = validate_date(req.start_date, fallback=today_iso_in_tz(tz))
+    today_dt = today_in_tz(tz)
+    if str(req.start_date or "").strip():
+        try:
+            data["start_date"] = _clean_start_date(req.start_date, today_date=today_dt)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        data["start_date"] = today_dt.isoformat()
 
     # Atomically attach/enable the experiment's target outcome metric when supplied
     health_bridge_cfg = bool(
@@ -493,37 +226,6 @@ def create_experiment(
     return {"experiment": created, "reminder": created_reminder}
 
 
-@router.post("/api/experiments/extract")
-async def extract_experiment_from_input(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    file_bytes, mime_type, filename, text, mode = await parse_extract_request(
-        request, empty_detail="Paste a therapy note, ADHD tip screenshot, or idea first."
-    )
-    auth_mode = rt.coach.auth_mode_for_role(user["role"])
-    await asyncio.to_thread(check_usage_limits, rt, user, auth_mode)
-    clean_mode = "habit" if str(mode or "").strip().lower() == "habit" else "experiment"
-    try:
-        res = await asyncio.to_thread(
-            rt.extractor.extract_experiment,
-            raw_bytes=file_bytes,
-            mime_type=mime_type,
-            filename=filename,
-            snippet_text=text,
-            mode=clean_mode,
-        )
-    except ExtractionError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return {
-        "ok": True,
-        "extracted": res.get("extracted") or {},
-        "model": str(res.get("model") or "gemini-helium"),
-        "photo_purged": bool(file_bytes),
-    }
-
-
 @router.patch("/api/experiments/{experiment_id}")
 def patch_experiment(
     request: Request,
@@ -535,8 +237,8 @@ def patch_experiment(
     tz = user_tz(rt, request, user["id"])
     today_dt = today_in_tz(tz)
     updates = req.model_dump(exclude_none=True)
-    if "start_date" in updates:
-        updates["start_date"] = validate_date(updates["start_date"], fallback=today_dt.isoformat())
+    if "start_date" in updates and not str(updates["start_date"]).strip():
+        updates.pop("start_date", None)
 
     # When graduating to Habits without an explicit evidence_summary, snapshot current trial evidence
     if updates.get("status") == "playbook" and not updates.get("evidence_summary"):
@@ -583,7 +285,10 @@ def patch_experiment(
                 elif ev_exp.get("total_done", 0) > 0:
                     updates["evidence_summary"] = f"{t_lbl} · {ev_exp['total_done']}d trial"
 
-    updated = rt.db.update_experiment(user["id"], experiment_id, updates, today_date=today_dt)
+    try:
+        updated = rt.db.update_experiment(user["id"], experiment_id, updates, today_date=today_dt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="Experiment not found.")
 

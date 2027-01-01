@@ -43,7 +43,7 @@ def test_health_pwa_and_unauth_guards(tmp_path: Path) -> None:
     assert "/static/icon-192.png" in sw.text
     assert "/static/icon-512.png" in sw.text
 
-    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for endpoint in ("/api/bootstrap", "/api/me"):
         r = client.get(endpoint)
         assert r.status_code == 401
         assert "suite" not in r.text
@@ -106,7 +106,7 @@ def test_strict_per_user_isolation(tmp_path: Path) -> None:
 
     # User A via dev login
     client_a = TestClient(app)
-    assert client_a.post("/api/auth/dev-login").status_code == 200
+    assert client_a.post("/api/auth/dev").status_code == 200
     exp_a = client_a.post("/api/experiments", json={"title": "User A Private Test"}).json()["experiment"]
     client_a.put("/api/daily/2026-12-24", json={"focus": 3, "mood": 3, "note": "Private A"})
 
@@ -179,12 +179,12 @@ def test_suite_apps_for_user_and_auth_me_exposure(tmp_path: Path) -> None:
     assert [a["key"] for a in admin_suite["suite_apps"]] == ["portfolio", "health", "habits"]
     assert admin_suite["is_admin"] is True
 
-    # Endpoint wiring: unauthenticated /api/bootstrap, /api/me & /api/auth/me return strict 401 (no suite leak)
+    # Endpoint wiring: unauthenticated /api/bootstrap & /api/me return strict 401 (no suite leak)
     cfg = make_settings(tmp_path, allowlist_file=al_dir / "habits.json")
     app = create_focus_app(cfg)
     client = TestClient(app)
 
-    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for endpoint in ("/api/bootstrap", "/api/me"):
         unauth_r = client.get(endpoint)
         assert unauth_r.status_code == 401
         assert "suite" not in unauth_r.text
@@ -193,11 +193,11 @@ def test_suite_apps_for_user_and_auth_me_exposure(tmp_path: Path) -> None:
     assert pub["has_wake_hub"] is True
     assert "suite" not in pub
 
-    dev_res = client.post("/api/auth/dev-login").json()
+    dev_res = client.post("/api/auth/dev").json()
     assert [a["key"] for a in dev_res["suite"]["suite_apps"]] == ["portfolio", "health", "habits"]
     assert dev_res["suite"]["is_admin"] is True
 
-    auth_me = client.get("/api/auth/me").json()
+    auth_me = client.get("/api/bootstrap").json()
     assert auth_me["authenticated"] is True
     assert [a["key"] for a in auth_me["suite"]["suite_apps"]] == ["portfolio", "health", "habits"]
     assert auth_me["suite"]["wake_origin"] == "https://wake.example.com"
@@ -208,8 +208,8 @@ def test_suite_apps_for_user_and_auth_me_exposure(tmp_path: Path) -> None:
 
     no_wake_cfg = replace(cfg, wake_origin="", base_domain="family.example.org")
     no_wake_client = TestClient(create_focus_app(no_wake_cfg))
-    assert no_wake_client.post("/api/auth/dev-login").status_code == 200
-    me_no_wake = no_wake_client.get("/api/auth/me").json()
+    assert no_wake_client.post("/api/auth/dev").status_code == 200
+    me_no_wake = no_wake_client.get("/api/bootstrap").json()
     assert me_no_wake["config"]["base_domain"] == "family.example.org"
     assert me_no_wake["config"]["has_wake_hub"] is False
     assert me_no_wake["suite"]["wake_origin"] == ""
@@ -316,19 +316,34 @@ def test_openapi_lockdown_proxy_dev_bypass_and_upload_413(
         pub = client.get("/api/public-config", headers=proxy_headers).json()
         assert pub["dev_bypass_enabled"] is False
         assert pub["dev_bypass_active"] is False
-        for endpoint in ("/api/auth/dev", "/api/auth/dev-login"):
-            resp = client.post(
-                endpoint,
-                headers={"Origin": "http://127.0.0.1:8130", **proxy_headers},
-            )
-            assert resp.status_code == 403
-            assert "set-cookie" not in resp.headers
+        resp = client.post(
+            "/api/auth/dev",
+            headers={"Origin": "http://127.0.0.1:8130", **proxy_headers},
+        )
+        assert resp.status_code == 403
+        assert "set-cookie" not in resp.headers
 
-    # Oversized multipart upload rejected with HTTP 413 by capped streaming parser
+    # Retired Focus Lab routes are cleanly removed (404/405)
     login_as(client, cfg, "admin@example.com")
-    monkeypatch.setattr("app.routes.deps.MAX_EXTRACT_BYTES", 1024)
-    resp_413 = client.post(
-        "/api/experiments/extract",
-        files={"file": ("oversized.png", b"x" * 2048, "image/png")},
-    )
-    assert resp_413.status_code == 413
+    for method, dead_path in (
+        ("GET", "/api/medications"),
+        ("POST", "/api/medications"),
+        ("POST", "/api/medications/extract"),
+        ("POST", "/api/medications/import-health"),
+        ("GET", "/api/medication-changes"),
+        ("GET", "/api/stamps"),
+        ("GET", "/api/catalog/deal"),
+        ("GET", "/api/catalog/all"),
+        ("POST", "/api/catalog/ideas"),
+        ("POST", "/api/ideas/generate"),
+        ("POST", "/api/experiments/design"),
+        ("POST", "/api/experiments/extract"),
+        ("GET", "/api/profile"),
+        ("GET", "/api/facets"),
+        ("GET", "/api/metrics"),
+        ("GET", "/api/pulses"),
+        ("GET", "/api/tags"),
+        ("POST", "/api/tags/restore"),
+    ):
+        resp = client.request(method, dead_path)
+        assert resp.status_code in (404, 405), f"Expected retired route {method} {dead_path} to be gone, got {resp.status_code}"

@@ -10,7 +10,7 @@ import {
 } from "../audio.js";
 import { $, computeDaysUntil, formatDuration, setCountBadge } from "../dom.js";
 import { refreshOfflineBadge, reviewQueue } from "../offline.js";
-import { actions, getDeckProfile, state } from "../state.js";
+import { actions, getActiveProfile, state } from "../state.js";
 
 // ── TAB 1: REVIEW & DECK (Scoped Profile Deck Header, Study Queue, Cards) ────
 
@@ -95,19 +95,115 @@ function syncUndoButton() {
   btn.hidden = !state.lastReviewUndo;
 }
 
-export function renderDeckContextHeader() {
-  const p = getDeckProfile();
-  if (!p) return;
+export function renderWorkspaceProfileBar() {
+  const bar = $("workspace-profile-bar");
+  const chipsHost = $("workspace-profile-chips");
+  const pickerLabel = $("profile-picker-label");
+  const pickerDue = $("profile-picker-due");
+  const pickerList = $("profile-picker-list");
+  if (!bar) return;
 
-  $("deck-profile-name").textContent = p.name;
-  const langLevel = `${String(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
-  $("profile-chip").textContent = langLevel;
+  const p = getActiveProfile();
+  const hasMultiple = state.profiles.length > 1;
+  const showBar = Boolean(p && hasMultiple && state.activeTab !== "profile");
+  bar.hidden = !showBar;
 
-  const pickerLabel = $("deck-picker-label");
+  if (!p || !hasMultiple) {
+    chipsHost?.replaceChildren();
+    pickerList?.replaceChildren();
+    return;
+  }
+
   if (pickerLabel) {
     const shortName = String(p.name || "").split(/\s*[—–-]\s*/)[0].trim() || p.name;
     pickerLabel.textContent = `${shortName} · ${p.cefr_level || "A2"}`;
   }
+  if (pickerDue) {
+    const activeDue = Math.max(0, Number(p.due_count ?? 0));
+    setCountBadge(pickerDue, activeDue);
+    pickerDue.hidden = activeDue === 0;
+  }
+
+  if (chipsHost) {
+    chipsHost.replaceChildren();
+    for (const prof of state.profiles) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "tb-chip";
+      chip.setAttribute("aria-pressed", String(prof.id === p.id));
+      const label = document.createElement("span");
+      label.textContent = prof.name;
+      chip.append(label);
+      const due = Math.max(0, Number(prof.due_count ?? 0));
+      if (due > 0) {
+        const cnt = document.createElement("span");
+        cnt.className = "tb-count";
+        const inner = document.createElement("span");
+        inner.textContent = String(due);
+        cnt.append(inner);
+        chip.append(cnt);
+      }
+      chip.addEventListener("click", () => {
+        if (prof.id === p.id) return;
+        void actions.switchActiveProfile?.(prof.id);
+      });
+      chipsHost.append(chip);
+    }
+  }
+
+  if (pickerList) {
+    pickerList.replaceChildren();
+    for (const prof of state.profiles) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `list-item-card interactive profile-picker-item${prof.id === p.id ? " active" : ""}`;
+      item.setAttribute("aria-pressed", String(prof.id === p.id));
+
+      const topRow = document.createElement("div");
+      topRow.className = "row-between";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = prof.name;
+      const rightBadges = document.createElement("div");
+      rightBadges.className = "row-inline";
+      const lvl = document.createElement("span");
+      lvl.className = "badge badge-quiet";
+      lvl.textContent = `${String(prof.target_lang || "es").toUpperCase()} · ${prof.cefr_level || "A2"}`;
+      rightBadges.append(lvl);
+      const due = Math.max(0, Number(prof.due_count ?? 0));
+      if (due > 0) {
+        const cnt = document.createElement("span");
+        cnt.className = "tb-count tb-count-accent";
+        const inner = document.createElement("span");
+        inner.textContent = String(due);
+        cnt.append(inner);
+        rightBadges.append(cnt);
+      }
+      topRow.append(nameEl, rightBadges);
+
+      const subRow = document.createElement("div");
+      subRow.className = "muted tiny";
+      subRow.textContent = `Speak: ${prof.spoken_dialect} · Listen: ${prof.listening_dialect}`;
+
+      item.append(topRow, subRow);
+      item.addEventListener("click", () => {
+        actions.closeDialogById?.("profile-picker-dialog");
+        if (prof.id === p.id) return;
+        void actions.switchActiveProfile?.(prof.id);
+      });
+      pickerList.append(item);
+    }
+  }
+}
+
+export function renderDeckContextHeader() {
+  const p = getActiveProfile();
+  if (!p) return;
+
+  $("deck-context-card")?.classList?.toggle("has-multi-profiles", state.profiles.length > 1);
+
+  $("deck-profile-name").textContent = p.name;
+  const langLevel = `${String(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
+  $("profile-chip").textContent = langLevel;
 
   const isCards = state.deckView === "cards";
   const days = computeDaysUntil(p.goal_date);
@@ -142,83 +238,6 @@ export function renderDeckContextHeader() {
   });
   $("deck-study-pane").hidden = isCards;
   $("deck-cards-pane").hidden = !isCards;
-
-  const pickerList = $("deck-picker-list");
-  if (pickerList) {
-    pickerList.replaceChildren();
-    for (const prof of state.profiles) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.className = `list-item-card interactive deck-picker-item${prof.id === p.id ? " active" : ""}`;
-      item.setAttribute("aria-pressed", String(prof.id === p.id));
-
-      const topRow = document.createElement("div");
-      topRow.className = "row-between";
-      const nameEl = document.createElement("strong");
-      nameEl.textContent = prof.name;
-      const rightBadges = document.createElement("div");
-      rightBadges.className = "row-inline";
-      const lvl = document.createElement("span");
-      lvl.className = "badge badge-quiet";
-      lvl.textContent = `${String(prof.target_lang || "es").toUpperCase()} · ${prof.cefr_level || "A2"}`;
-      rightBadges.append(lvl);
-      const due = Number(prof.due_count ?? 0);
-      if (due > 0) {
-        const cnt = document.createElement("span");
-        cnt.className = "tb-count tb-count-accent";
-        const inner = document.createElement("span");
-        inner.textContent = String(due);
-        cnt.append(inner);
-        rightBadges.append(cnt);
-      }
-      topRow.append(nameEl, rightBadges);
-
-      const subRow = document.createElement("div");
-      subRow.className = "muted tiny";
-      subRow.textContent = `Speak: ${prof.spoken_dialect} · Listen: ${prof.listening_dialect}`;
-
-      item.append(topRow, subRow);
-      item.addEventListener("click", () => {
-        actions.closeDialogById?.("deck-picker-dialog");
-        if (prof.id === p.id) return;
-        actions.openProfileDeck?.(prof.id, { view: state.deckView });
-      });
-      pickerList.append(item);
-    }
-  }
-
-  const chipsWrap = $("review-profile-chips-wrap");
-  const chipsHost = $("review-profile-chips");
-  if (state.profiles.length > 1) {
-    chipsWrap.hidden = false;
-    chipsHost.replaceChildren();
-    for (const prof of state.profiles) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "tb-chip";
-      chip.setAttribute("aria-pressed", String(prof.id === p.id));
-      const label = document.createElement("span");
-      label.textContent = prof.name;
-      chip.append(label);
-      const due = Number(prof.due_count ?? 0);
-      if (due > 0) {
-        const cnt = document.createElement("span");
-        cnt.className = "tb-count";
-        const inner = document.createElement("span");
-        inner.textContent = String(due);
-        cnt.append(inner);
-        chip.append(cnt);
-      }
-      chip.addEventListener("click", () => {
-        if (prof.id === p.id) return;
-        actions.openProfileDeck?.(prof.id, { view: state.deckView });
-      });
-      chipsHost.append(chip);
-    }
-  } else {
-    chipsWrap.hidden = true;
-    chipsHost.replaceChildren();
-  }
 }
 
 export function setDeckView(view, { updateHash = true } = {}) {
@@ -235,7 +254,7 @@ export function setDeckView(view, { updateHash = true } = {}) {
   }
   if (next === "cards") {
     actions.loadAllCards?.();
-  } else if (state.reviewQueue?.profile?.id !== getDeckProfile()?.id) {
+  } else if (state.reviewQueue?.profile?.id !== getActiveProfile()?.id) {
     loadReviewQueue();
   }
 }
@@ -246,7 +265,7 @@ export async function loadReviewQueue({ profileId = "" } = {}) {
   clearLastReviewUndo();
   state.cardEvalSeq += 1;
   const token = reviewQueueEpoch.next();
-  const pid = profileId || getDeckProfile()?.id || "";
+  const pid = profileId || getActiveProfile()?.id || "";
   const params = new URLSearchParams();
   if (pid) params.set("profile_id", pid);
   if (state.reviewDeckFilter) params.set("deck", state.reviewDeckFilter);
@@ -254,20 +273,26 @@ export async function loadReviewQueue({ profileId = "" } = {}) {
   try {
     const data = await apiJson(`/api/review/queue${qs}`, { signal: token.signal });
     if (!token.isCurrent()) return;
-    if (pid && getDeckProfile()?.id !== pid) return;
+    if (pid && getActiveProfile()?.id !== pid) return;
     state.reviewQueue = data;
     state.reviewIndex = 0;
     state.cardRevealed = false;
     state.listenTranscriptPeeked = false;
     state.cardSpeakResult = null;
     state.cardShownAt = Date.now();
-    if (data.profile?.id && !state.reviewDeckFilter) {
+    if (data.profile?.id) {
+      const profileDue = Math.max(0, Number(data.profile_due_total ?? data.due_total ?? 0));
       const targetProf = state.profiles.find((x) => x.id === data.profile.id);
       if (targetProf) {
-        targetProf.due_count = Number(data.due_total || 0);
+        targetProf.due_count = profileDue;
         targetProf.card_count = Number(data.total_cards || 0);
       }
+      if (state.profile?.id === data.profile.id) {
+        state.profile.due_count = profileDue;
+        state.profile.card_count = Number(data.total_cards || 0);
+      }
     }
+    renderWorkspaceProfileBar();
     renderDeckContextHeader();
     renderReviewTab();
   } catch (err) {
@@ -295,15 +320,17 @@ export function renderReviewTab() {
   const q = state.reviewQueue;
   if (!q) return;
 
-  $("kpi-due").textContent = String(q.due_total || 0);
+  const profileDue = Math.max(0, Number(q.profile_due_total ?? q.due_total ?? 0));
+  const queueDue = Math.max(0, Number(q.queue_due_total ?? q.due_total ?? 0));
+
+  $("kpi-due").textContent = String(profileDue);
   $("kpi-reviewed").textContent = String(q.reviewed_today || 0);
   $("kpi-streak").textContent = `${q.streak_days || 0}d`;
   syncUndoButton();
 
   const dueBadge = $("tab-due-badge");
-  const rem = Math.max(0, (q.cards?.length || 0) - state.reviewIndex);
-  setCountBadge(dueBadge, rem);
-  dueBadge.hidden = rem === 0;
+  setCountBadge(dueBadge, profileDue);
+  dueBadge.hidden = profileDue === 0;
 
   // Deck filter chips (D5-A 6px .tb-chip)
   const chips = $("review-deck-chips");
@@ -330,9 +357,16 @@ export function renderReviewTab() {
     });
     chips.append(b);
   };
-  makeChip("All Decks", "", q.due_total);
+  makeChip("All Decks", "", profileDue);
   for (const d of q.decks || []) {
-    makeChip(d.deck, d.deck, (d.due_review || 0) + (d.new_count || 0));
+    const chipCount =
+      state.reviewDeckFilter === d.deck
+        ? queueDue
+        : Math.max(
+            0,
+            Number(d.due_available ?? Number(d.due_review || 0) + Number(d.new_count || 0)),
+          );
+    makeChip(d.deck, d.deck, chipCount);
   }
 
   const host = $("review-card-host");
@@ -616,7 +650,7 @@ export function renderReviewTab() {
             promptText: card.front,
             targetText: targetPhrase,
             cardId: targetCardId,
-            profileId: card.profile_id || getDeckProfile()?.id || "",
+            profileId: card.profile_id || getActiveProfile()?.id || "",
           });
           const activeCard = state.reviewQueue?.cards?.[state.reviewIndex];
           if (mySeq !== state.cardEvalSeq || activeCard?.id !== targetCardId) {
@@ -639,17 +673,7 @@ export function renderReviewTab() {
     });
   });
 
-  const modeChip = document.createElement("button");
-  modeChip.type = "button";
-  modeChip.className = "tb-chip flashcard-mode-chip";
-  modeChip.setAttribute("aria-pressed", String(state.user?.accent_mode !== "fast"));
-  modeChip.title = "Tap to toggle between Detailed 2-Pass and Fast (~1s)";
-  const mcSpan = document.createElement("span");
-  mcSpan.textContent = state.user?.accent_mode === "fast" ? "Fast" : "Detailed 2-Pass";
-  modeChip.append(mcSpan);
-  modeChip.addEventListener("click", () => actions.toggleAccentMode?.());
-
-  audioBar.append(speakBtn, modeChip);
+  audioBar.append(speakBtn);
   wrap.append(audioBar);
 
   if (state.cardSpeakResult && state.cardSpeakResult.attempt?.card_id === card.id) {
@@ -813,6 +837,19 @@ export async function submitReviewGrade(card, grade) {
   const prevIndex = state.reviewIndex;
   const prevReviewedToday = Number(state.reviewQueue?.reviewed_today || 0);
   const prevDueTotal = Number(state.reviewQueue?.due_total || 0);
+  const prevProfileDueTotal = Number(
+    state.reviewQueue?.profile_due_total ?? state.reviewQueue?.due_total ?? 0,
+  );
+  const prevQueueDueTotal = Number(
+    state.reviewQueue?.queue_due_total ?? state.reviewQueue?.due_total ?? 0,
+  );
+  const prevRemainingNew =
+    typeof state.reviewQueue?.remaining_new === "number"
+      ? state.reviewQueue.remaining_new
+      : null;
+  const prevDecks = Array.isArray(state.reviewQueue?.decks)
+    ? state.reviewQueue.decks.map((d) => ({ ...d }))
+    : [];
   const prof = state.profiles.find((x) => x.id === state.reviewQueue?.profile?.id);
   const prevProfDue = prof ? Number(prof.due_count || 0) : 0;
   const intervalLabel = card.interval_previews?.[String(grade)] || "";
@@ -822,6 +859,10 @@ export async function submitReviewGrade(card, grade) {
     prevIndex,
     prevReviewedToday,
     prevDueTotal,
+    prevProfileDueTotal,
+    prevQueueDueTotal,
+    prevRemainingNew,
+    prevDecks,
     prevProfDue,
     grade,
     intervalLabel,
@@ -842,12 +883,49 @@ export async function submitReviewGrade(card, grade) {
   state.cardSpeakResult = null;
   state.cardShownAt = Date.now();
   if (state.reviewQueue) {
+    const nextProfileDue = Math.max(0, prevProfileDueTotal - 1);
+    const nextQueueDue = Math.max(0, prevQueueDueTotal - 1);
     state.reviewQueue.reviewed_today = prevReviewedToday + 1;
-    state.reviewQueue.due_total = Math.max(0, prevDueTotal - 1);
-    if (prof && prevProfDue > 0) {
-      prof.due_count = prevProfDue - 1;
+    state.reviewQueue.profile_due_total = nextProfileDue;
+    state.reviewQueue.queue_due_total = nextQueueDue;
+    state.reviewQueue.due_total = nextQueueDue;
+
+    const wasNew = String(card.state || "new").toLowerCase() === "new";
+    if (wasNew && prevRemainingNew !== null) {
+      state.reviewQueue.remaining_new = Math.max(0, prevRemainingNew - 1);
+    }
+    if (Array.isArray(state.reviewQueue.decks)) {
+      const gradedDeck = state.reviewQueue.decks.find((d) => d.deck === card.deck);
+      if (gradedDeck) {
+        if (wasNew) {
+          gradedDeck.new_count = Math.max(0, Number(gradedDeck.new_count || 0) - 1);
+        } else {
+          gradedDeck.due_review = Math.max(0, Number(gradedDeck.due_review || 0) - 1);
+        }
+      }
+      if (typeof state.reviewQueue.remaining_new === "number") {
+        const remNew = Math.max(0, state.reviewQueue.remaining_new);
+        for (const item of state.reviewQueue.decks) {
+          const newAvail = Math.min(Math.max(0, Number(item.new_count || 0)), remNew);
+          item.new_available = newAvail;
+          item.due_available = Math.max(0, Number(item.due_review || 0)) + newAvail;
+        }
+      } else if (gradedDeck) {
+        const prevAvail = Number(
+          gradedDeck.due_available ??
+            Number(gradedDeck.due_review || 0) + Number(gradedDeck.new_count || 0) + 1,
+        );
+        gradedDeck.due_available = Math.max(0, prevAvail - 1);
+      }
+    }
+    if (prof) {
+      prof.due_count = nextProfileDue;
+    }
+    if (state.profile && state.profile.id === state.reviewQueue.profile?.id) {
+      state.profile.due_count = nextProfileDue;
     }
   }
+  renderWorkspaceProfileBar();
   renderDeckContextHeader();
   renderReviewTab();
 
@@ -945,10 +1023,21 @@ export async function undoLastReviewGrade() {
       state.reviewQueue.cards[rec.prevIndex] = restoredCard;
       state.reviewQueue.reviewed_today = rec.prevReviewedToday;
       state.reviewQueue.due_total = rec.prevDueTotal;
+      state.reviewQueue.profile_due_total = rec.prevProfileDueTotal;
+      state.reviewQueue.queue_due_total = rec.prevQueueDueTotal;
+      if (rec.prevRemainingNew !== null) {
+        state.reviewQueue.remaining_new = rec.prevRemainingNew;
+      }
+      if (Array.isArray(rec.prevDecks)) {
+        state.reviewQueue.decks = rec.prevDecks.map((d) => ({ ...d }));
+      }
     }
     const prof = state.profiles.find((x) => x.id === state.reviewQueue?.profile?.id);
     if (prof) {
       prof.due_count = rec.prevProfDue;
+    }
+    if (state.profile && state.profile.id === state.reviewQueue?.profile?.id) {
+      state.profile.due_count = rec.prevProfDue;
     }
 
     state.reviewIndex = rec.prevIndex;
@@ -958,6 +1047,7 @@ export async function undoLastReviewGrade() {
     state.cardShownAt = Date.now();
     state.lastReviewUndo = null;
 
+    renderWorkspaceProfileBar();
     renderDeckContextHeader();
     renderReviewTab();
     showToast("Undid last grade — card restored.", { tone: "accent" });
@@ -976,16 +1066,11 @@ export function wireReviewEvents() {
   )) {
     btn.addEventListener("click", () => setDeckView(btn.dataset.deckView || "study"));
   }
-  $("deck-profiles-link").addEventListener("click", (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    e.preventDefault();
-    actions.switchTab?.("profile");
+  $("profile-picker-btn")?.addEventListener("click", () => {
+    actions.openDialogById?.("profile-picker-dialog");
   });
-  $("deck-picker-btn")?.addEventListener("click", () => {
-    actions.openDialogById?.("deck-picker-dialog");
-  });
-  $("deck-picker-manage-btn")?.addEventListener("click", () => {
-    actions.closeDialogById?.("deck-picker-dialog");
+  $("profile-picker-manage-btn")?.addEventListener("click", () => {
+    actions.closeDialogById?.("profile-picker-dialog");
     actions.switchTab?.("profile");
   });
   $("review-undo-btn").addEventListener("click", () => {

@@ -250,6 +250,7 @@ def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypat
             "cefr_level": "B1",
             "instructions": "Greet the bartender and order two glasses of house vermut with olives.",
             "reference_phrase": "Hola, ¿nos pones dos vermuts de la casa con aceitunas, por favor?",
+            "focus_sounds": ["Single-tap R", "pure_vowels", "single_tap_r"],
         }
 
     monkeypatch.setattr(ext_mod, "extract_structured_json", _fake_extract_drill)
@@ -267,6 +268,7 @@ def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypat
     assert drill_body["cefr_level"] == "B1"
     assert "vermut" in drill_body["instructions"].lower()
     assert "vermuts" in drill_body["reference_phrase"].lower()
+    assert drill_body["focus_sounds"] == ["single_tap_r", "pure_vowels"]
     assert captured_calls[-1]["mime_type"] == "image/jpeg"
 
     r_drill_empty = client.post("/api/drills/extract", data={})
@@ -284,7 +286,7 @@ def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypat
             runner=FakeRunner(),  # type: ignore[arg-type]
         )
     )
-    assert no_key_client.post("/api/auth/dev-login").status_code == 200
+    assert no_key_client.post("/api/auth/dev").status_code == 200
     r_503 = no_key_client.post("/api/cards/extract", data={"text": "Hola"})
     assert r_503.status_code == 503
     r_bad_mime = no_key_client.post(
@@ -448,11 +450,14 @@ def test_multi_profile_management_and_separate_profile_deck_review(tmp_path: Pat
 
 
 def test_tabs_separated_profile_table_and_tab_bar_alignment_markup() -> None:
-    """Verify exact tabs, separated Profile table (no select switcher), per-profile Deck link, and tab alignment."""
+    """Verify exact tabs, shared workspace profile switcher, removed redundant chrome, and tab alignment."""
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
     profile_js = (static_dir / "js" / "views" / "profile.js").read_text(encoding="utf-8")
+    review_js = (static_dir / "js" / "views" / "review.js").read_text(encoding="utf-8")
+    state_js = (static_dir / "js" / "state.js").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
 
     # Primary tabs are strictly Review / Watch / Speak / Profile
     for tab_id, label in (
@@ -465,23 +470,36 @@ def test_tabs_separated_profile_table_and_tab_bar_alignment_markup() -> None:
     assert 'id="tab-decks"' not in html
     assert "Decks &amp; Profile" not in html
 
-    # No <select> profile switcher remains; Profile tab uses .tb-table-wrapper.stackable
+    # No <select> profile switcher, no redundant Review '<- Profiles' link, no Profile tab duplicate exports
     assert 'id="profile-switcher"' not in html
+    assert 'id="deck-profiles-link"' not in html
+    assert 'id="profile-export-json-link"' not in html
+    assert 'id="profile-export-csv-link"' not in html
+    assert "flashcard-mode-chip" not in review_js
+    assert "viewedProfileId" not in state_js and "viewedProfileId" not in app_js
+    assert "getDeckProfile" not in state_js and "getDeckProfile" not in app_js
+
     profile_section_start = html.index('id="panel-profile"')
     review_section_start = html.index('id="panel-review"')
+    shared_header_section = html[:review_section_start]
     profile_section = html[profile_section_start:]
     review_section = html[review_section_start:profile_section_start]
+
+    # Shared active-profile switcher lives in workspace header above all panels (Review/Watch/Speak)
+    assert 'id="workspace-profile-bar"' in shared_header_section
+    assert 'id="workspace-profile-chips"' in shared_header_section
+    assert 'id="profile-picker-btn"' in shared_header_section
 
     assert "tb-table-wrapper stackable" in profile_section
     assert 'id="profiles-table-body"' in profile_section
     assert 'id="add-profile-btn"' in profile_section
     assert 'id="cards-table-body"' not in profile_section
 
-    # Separated Deck (Study + Cards) lives inside Review tab with profile deck chips
+    # Separated Deck (Study + Cards) lives inside Review tab with Print Sheet kept in Cards
     assert 'id="deck-study-pane"' in review_section
     assert 'id="deck-cards-pane"' in review_section
     assert 'id="cards-table-body"' in review_section
-    assert 'id="review-profile-chips"' in review_section
+    assert 'id="open-print-sheet-btn"' in review_section
 
     # Per-profile Deck links in profile.js target #tab=review&profile=...
     assert "#tab=review&profile=" in profile_js
@@ -858,8 +876,18 @@ function resetSession() {{
   state.user = {{ id: "usr_1", accent_mode: "deep" }};
   state.profile = {{ id: "p1", name: "Spanish", target_lang: "es", spoken_dialect: "es-MX", listening_dialect: "es-MX", cefr_level: "A2", due_count: 5, card_count: 5 }};
   state.profiles = [state.profile];
-  state.viewedProfileId = "p1";
-  state.reviewQueue = {{ profile: state.profile, cards: [{{ ...sampleCard }}], due_total: 5, reviewed_today: 2, streak_days: 3, decks: [] }};
+  state.reviewDeckFilter = "";
+  state.reviewQueue = {{
+    profile: state.profile,
+    cards: [{{ ...sampleCard }}],
+    due_total: 5,
+    profile_due_total: 5,
+    queue_due_total: 5,
+    remaining_new: 5,
+    reviewed_today: 2,
+    streak_days: 3,
+    decks: [{{ deck: "Basics", total: 5, due_review: 0, new_count: 5, new_available: 5, due_available: 5 }}],
+  }};
   state.reviewIndex = 0;
   state.cardRevealed = true;
   state.lastReviewUndo = null;
@@ -1123,4 +1151,277 @@ console.log("PROFILE_PLACEMENT_OK");
     )
     assert proc.returncode == 0, f"Profile/Placement Node test failed:\n{proc.stderr}\n{proc.stdout}"
     assert "PROFILE_PLACEMENT_OK" in proc.stdout
+
+
+def test_placement_items_honest_written_prompts_and_stripped_answers(tmp_path: Path) -> None:
+    """LANGUAGE-2: Placement Check uses honest written prompts and strips target/expected answers."""
+    client, _, _ = signed_in_client(tmp_path)
+
+    es_resp = client.get("/api/placement/items")
+    assert es_resp.status_code == 200
+    es_items = es_resp.json()["items"]
+    assert len(es_items) == 5
+    by_id = {item["id"]: item for item in es_items}
+    for pid in ("p1", "p2", "p3"):
+        assert by_id[pid]["kind"] == "write"
+        assert by_id[pid]["prompt"].startswith("Write how you would say in Spanish:")
+        assert "say out loud" not in by_id[pid]["prompt"].lower()
+    for item in es_items:
+        assert "target" not in item
+        assert "expected" not in item
+
+    # Non-Spanish default items also strip answer keys
+    fr_prof = client.post(
+        "/api/profiles",
+        json={"preset_key": "french_travel", "activate": False},
+    ).json()["profile"]
+    fr_items = client.get(f"/api/placement/items?profile_id={fr_prof['id']}").json()["items"]
+    assert len(fr_items) >= 3
+    for item in fr_items:
+        assert "target" not in item
+        assert "expected" not in item
+
+
+def test_review_queue_profile_vs_subdeck_counts_and_workspace_switcher(tmp_path: Path) -> None:
+    """LANGUAGE-3 & LANGUAGE-5: profile_due_total stays pinned on sub-deck filter & shared switcher renders."""
+    import subprocess
+
+    client, _, _ = signed_in_client(tmp_path)
+    active = client.get("/api/profiles").json()["active_profile"]
+
+    # Add 15 new cards into a single deck so its raw new_count exceeds daily_new_limit (12)
+    extra_cards = [
+        {"deck": "Big Deck", "card_type": "recall", "front": f"Prompt {i}", "back": f"Target {i}"}
+        for i in range(15)
+    ]
+    assert client.post("/api/cards/import", json={"cards": extra_cards}).status_code == 200
+
+    q_all = client.get("/api/review/queue").json()
+    assert q_all["profile_due_total"] == active["daily_new_limit"]
+    assert q_all["queue_due_total"] == q_all["profile_due_total"]
+    assert q_all["remaining_new"] == active["daily_new_limit"]
+    big_deck = next(d for d in q_all["decks"] if d["deck"] == "Big Deck")
+    assert big_deck["new_count"] == 15
+    assert big_deck["new_available"] == active["daily_new_limit"]
+    assert big_deck["due_available"] == active["daily_new_limit"]
+    assert all(d["due_available"] <= q_all["profile_due_total"] for d in q_all["decks"])
+
+    # Add a 1-card deck, grade it -> filtering to that now-0-due deck keeps profile_due_total > 0!
+    one_card = client.post(
+        "/api/cards",
+        json={"deck": "Solo Deck", "card_type": "recall", "front": "Solo front", "back": "Solo back"},
+    ).json()["card"]
+    q_solo_before = client.get("/api/review/queue?deck=Solo+Deck").json()
+    assert q_solo_before["queue_due_total"] == 1
+    assert q_solo_before["profile_due_total"] == active["daily_new_limit"]
+
+    assert client.post("/api/review/grade", json={"card_id": one_card["id"], "grade": 3}).status_code == 200
+    q_solo_after = client.get("/api/review/queue?deck=Solo+Deck").json()
+    assert q_solo_after["queue_due_total"] == 0
+    assert q_solo_after["cards"] == []
+    assert q_solo_after["profile_due_total"] == active["daily_new_limit"] - 1
+    assert q_solo_after["remaining_new"] == active["daily_new_limit"] - 1
+
+    # Node runtime check: review.js pins #tab-due-badge/'All Decks'/#kpi-due to profile_due_total,
+    # optimistically decrements active sub-deck chip on grade, restores on Undo,
+    # and renderWorkspaceProfileBar shows across Review/Watch/Speak for 2+ profiles.
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    review_url = (static_dir / "js" / "views" / "review.js").as_uri()
+    state_url = (static_dir / "js" / "state.js").as_uri()
+
+    script = f"""
+import module from "node:module";
+
+const mockToolboxUi = `
+export function createQueryEpoch() {{ return {{ next() {{ return {{ isCurrent: () => true, signal: undefined }}; }} }}; }}
+export function showToast() {{ return {{ dismiss() {{}} }}; }}
+export function showUndoToast() {{ return {{ dismiss() {{}} }}; }}
+export function swapPanel(_r, fn) {{ fn?.(); }}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function scrollIntoViewSafe() {{}}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+export function checkServerAwake() {{ return Promise.resolve(true); }}
+export function createOfflineQueue() {{
+  return {{
+    enqueue: async () => ({{}}),
+    list: async () => [],
+    remove: async () => {{}},
+    count: async () => 0,
+    clear: async () => {{}},
+    setUserScope: () => {{}},
+    claimUnowned: async () => {{}},
+  }};
+}}
+`;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+const elements = new Map();
+function makeEl(tag = "div", id = "") {{
+  const attrs = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    className: "",
+    textContent: "",
+    value: "",
+    dataset: {{}},
+    style: {{ setProperty() {{}} }},
+    children: [],
+    classList: {{
+      add() {{}},
+      remove() {{}},
+      toggle() {{}},
+      contains() {{ return false; }},
+    }},
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    getAttribute(k) {{ return attrs.get(k) ?? ""; }},
+    removeAttribute(k) {{ attrs.delete(k); }},
+    addEventListener() {{}},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    querySelector(sel) {{
+      if (sel === "span") return this.children.find((c) => c.tagName === "SPAN") || null;
+      return null;
+    }},
+    querySelectorAll() {{ return []; }},
+  }};
+  if (id) elements.set(id, el);
+  return el;
+}}
+
+globalThis.window = globalThis;
+globalThis.document = {{
+  getElementById(id) {{
+    if (!elements.has(id)) makeEl("div", id);
+    return elements.get(id);
+  }},
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (t) => ({{ textContent: t }}),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  activeElement: null,
+}};
+globalThis.fetch = async (url) => {{
+  if (url === "/api/review/grade") {{
+    return {{ ok: true, status: 200, json: async () => ({{ ok: true, review_log_id: "rev_1", card: {{ id: "c_a1" }} }}) }};
+  }}
+  if (url === "/api/review/undo") {{
+    return {{ ok: true, status: 200, json: async () => ({{ ok: true, card: {{ id: "c_a1", deck: "Deck A", state: "new", front: "F", back: "B", card_type: "recall" }} }}) }};
+  }}
+  return {{ ok: true, status: 200, json: async () => ({{}}) }};
+}};
+
+const {{ state }} = await import({state_url!r});
+const {{
+  renderReviewTab,
+  renderWorkspaceProfileBar,
+  submitReviewGrade,
+  undoLastReviewGrade,
+}} = await import({review_url!r});
+
+const pEs = {{ id: "p_es", name: "Spanish — Travel", target_lang: "es", spoken_dialect: "es-MX", listening_dialect: "es-MX", cefr_level: "B1", due_count: 10, card_count: 20 }};
+const pFr = {{ id: "p_fr", name: "French — Paris", target_lang: "fr", spoken_dialect: "fr-FR", listening_dialect: "fr-FR", cefr_level: "A2", due_count: 6, card_count: 12 }};
+state.user = {{ id: "u1", accent_mode: "deep" }};
+state.profile = pEs;
+state.profiles = [pEs, pFr];
+
+// Shared workspace profile bar visibility across tabs (2+ profiles)
+for (const tab of ["review", "watch", "speak"]) {{
+  state.activeTab = tab;
+  renderWorkspaceProfileBar();
+  if (document.getElementById("workspace-profile-bar").hidden !== false) {{
+    throw new Error("Expected #workspace-profile-bar visible on tab " + tab);
+  }}
+  if (document.getElementById("workspace-profile-chips").children.length !== 2) {{
+    throw new Error("Expected 2 profile chips on tab " + tab);
+  }}
+}}
+state.activeTab = "profile";
+renderWorkspaceProfileBar();
+if (document.getElementById("workspace-profile-bar").hidden !== true) {{
+  throw new Error("Expected #workspace-profile-bar hidden on profile tab");
+}}
+state.activeTab = "review";
+state.profiles = [pEs];
+renderWorkspaceProfileBar();
+if (document.getElementById("workspace-profile-bar").hidden !== true) {{
+  throw new Error("Expected #workspace-profile-bar hidden with 1 profile");
+}}
+
+// Filtered sub-deck preserves profile_due_total on All Decks, #kpi-due, and #tab-due-badge
+state.profiles = [pEs, pFr];
+state.reviewDeckFilter = "Deck A";
+const cardA = {{ id: "c_a1", profile_id: "p_es", deck: "Deck A", card_type: "recall", front: "Hi", back: "Hola", state: "new", reps: 0, interval_previews: {{ "3": "1d" }} }};
+state.reviewQueue = {{
+  profile: pEs,
+  cards: [cardA],
+  profile_due_total: 10,
+  queue_due_total: 3,
+  due_total: 3,
+  remaining_new: 10,
+  reviewed_today: 0,
+  streak_days: 4,
+  decks: [
+    {{ deck: "Deck A", total: 3, due_review: 0, new_count: 3, new_available: 3, due_available: 3 }},
+    {{ deck: "Deck B", total: 12, due_review: 0, new_count: 12, new_available: 10, due_available: 10 }},
+  ],
+}};
+state.reviewIndex = 0;
+state.cardRevealed = true;
+renderReviewTab();
+
+function readChipCounts() {{
+  const map = new Map();
+  for (const btn of document.getElementById("review-deck-chips").children) {{
+    const label = btn.children[0]?.textContent || "";
+    const cnt = btn.children[1]?.children[0]?.textContent || "";
+    map.set(label, Number(cnt));
+  }}
+  return map;
+}}
+
+const beforeCounts = readChipCounts();
+if (beforeCounts.get("All Decks") !== 10 || beforeCounts.get("Deck A") !== 3 || beforeCounts.get("Deck B") !== 10) {{
+  throw new Error("Unexpected initial chip counts: " + JSON.stringify([...beforeCounts]));
+}}
+if (document.getElementById("kpi-due").textContent !== "10") throw new Error("Expected #kpi-due pinned to 10");
+if (document.getElementById("tab-due-badge").textContent !== "10") throw new Error("Expected #tab-due-badge pinned to 10");
+
+// Grading a card in Deck A decrements All Decks (10->9), Deck A (3->2), AND caps Deck B (10->9)
+await submitReviewGrade(cardA, 3);
+const afterCounts = readChipCounts();
+if (afterCounts.get("All Decks") !== 9 || afterCounts.get("Deck A") !== 2 || afterCounts.get("Deck B") !== 9) {{
+  throw new Error("Unexpected post-grade chip counts: " + JSON.stringify([...afterCounts]));
+}}
+if (document.getElementById("tab-due-badge").textContent !== "9") throw new Error("Expected #tab-due-badge decremented to 9");
+
+// Undo restores exact counts across All Decks, Deck A, and Deck B
+await undoLastReviewGrade();
+const undoneCounts = readChipCounts();
+if (undoneCounts.get("All Decks") !== 10 || undoneCounts.get("Deck A") !== 3 || undoneCounts.get("Deck B") !== 10) {{
+  throw new Error("Unexpected post-undo chip counts: " + JSON.stringify([...undoneCounts]));
+}}
+console.log("REVIEW_COUNTS_AND_SWITCHER_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Review counts/switcher Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "REVIEW_COUNTS_AND_SWITCHER_OK" in proc.stdout
 

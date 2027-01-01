@@ -40,7 +40,7 @@ def test_ai_proposal_extraction_and_apply(tmp_path: Path) -> None:
         **props[0],
     )
 
-    apply_resp = client.post(f"/api/chat/proposals/{saved['id']}/apply")
+    apply_resp = client.post("/api/advisor/proposals/apply", json={"proposal_id": saved["id"]})
     assert apply_resp.status_code == 200
     assert apply_resp.json()["proposal"]["status"] == "applied"
     assert db.get_policy(user["id"])["max_flyer_sleeve_pct"] == 4.0
@@ -198,7 +198,7 @@ def test_rebalance_action_delete_edit_and_advisor_checklist_proposals(tmp_path: 
     msg = db.add_chat_message(user["id"], thread["id"], role="assistant", content="Updated.")
     for p in props:
         saved = db.create_chat_proposal(user["id"], thread_id=thread["id"], message_id=msg["id"], **p)
-        res = alice.post(f"/api/chat/proposals/{saved['id']}/apply")
+        res = alice.post("/api/advisor/proposals/apply", json={"proposal_id": saved["id"]})
         assert res.status_code == 200
 
     final_actions = db.get_rebalance_plan(user["id"], plan["id"])["actions"]
@@ -346,7 +346,7 @@ def test_streaming_proposal_sanitizer_zero_leak_incremental_and_sse(tmp_path: Pa
     assert ev1 is None
     assert san2.flush_chunk() == "``"
 
-    # 3. End-to-end /api/chat/stream SSE route masks proposal JSON over the wire
+    # 3. End-to-end /api/advisor/stream SSE route masks proposal JSON over the wire
     app = create_portfolio_app(make_settings(tmp_path))
 
     async def _fake_run_turn(**_kwargs):
@@ -379,7 +379,7 @@ def test_streaming_proposal_sanitizer_zero_leak_incremental_and_sse(tmp_path: Pa
 
     client = TestClient(app)
     login(client, "alice@example.com")
-    resp = client.post("/api/chat/stream", json={"message": "Update my IPS notes."})
+    resp = client.post("/api/advisor/stream", json={"message": "Update my IPS notes."})
     assert resp.status_code == 200
     raw_sse = resp.text
 
@@ -666,7 +666,7 @@ def test_custom_prompt_override_active_tab_and_sandbox_isolation(tmp_path: Path,
     client = TestClient(app)
     login(client, "alice@example.com")
     resp = client.post(
-        "/api/chat/stream",
+        "/api/advisor/stream",
         json={"message": "How should I invest new cash?", "context": {"active_tab": "rebalance"}},
     )
     assert resp.status_code == 200
@@ -738,7 +738,7 @@ def test_quota_enforced_for_usd_limits_and_parse_with_ai(tmp_path: Path) -> None
     )
 
     # All three AI endpoints must reject Bob with 429
-    r_chat = bob.post("/api/chat/stream", json={"message": "Analyze drift"})
+    r_chat = bob.post("/api/advisor/stream", json={"message": "Analyze drift"})
     assert r_chat.status_code == 429
 
     r_ext = bob.post("/api/holdings/extract-screenshot", data={"text": "AAPL 10 shares"})
@@ -746,6 +746,32 @@ def test_quota_enforced_for_usd_limits_and_parse_with_ai(tmp_path: Path) -> None
 
     r_parse = bob.post(f"/api/imports/{imp['id']}/parse-with-ai")
     assert r_parse.status_code == 429
+
+    # PORTFOLIO-6: Local CSV upload, commit, and discard MUST NOT be blocked by monthly AI budget!
+    csv_body = (
+        "Account Number,Account Name,Symbol,Description,Quantity,Last Price,Current Value,Cost Basis Total\n"
+        "Z11112222,Bob Brokerage,VTI,Vanguard Total Stock ETF,10,$300.00,$3000.00,$2500.00\n"
+    )
+    up_csv1 = bob.post(
+        "/api/imports/upload",
+        files={"file": ("local1.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert up_csv1.status_code == 200
+    imp_csv1 = up_csv1.json()["import"]
+    # Unused GET /api/imports/{import_id} route is removed (405 Method Not Allowed)
+    assert bob.get(f"/api/imports/{imp_csv1['id']}").status_code == 405
+    # Local CSV commit succeeds despite exhausted AI budget
+    commit_csv = bob.post(f"/api/imports/{imp_csv1['id']}/commit", json={})
+    assert commit_csv.status_code == 200
+
+    up_csv2 = bob.post(
+        "/api/imports/upload",
+        files={"file": ("local2.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert up_csv2.status_code == 200
+    # Local CSV discard succeeds despite exhausted AI budget
+    discard_csv = bob.post(f"/api/imports/{up_csv2.json()['import']['id']}/discard")
+    assert discard_csv.status_code == 200
 
     # Record another $0.06 -> exceeds app_monthly_usd_limit ($0.10); even admin direct API extract is blocked!
     db.log_usage(
@@ -949,7 +975,7 @@ def test_wave_b_rebalance_preview_xray_er_override_and_review_ledger_apis(tmp_pa
 
     app.state.runner.run_turn = _noop_run_turn
     app.state.market.get_treasury_yield_curve = lambda: {"available": False}
-    assert alice.post("/api/chat/stream", json={"message": "Review fees"}).status_code == 200
+    assert alice.post("/api/advisor/stream", json={"message": "Review fees"}).status_code == 200
     state_json_path = app.state.settings.user_workspace_dir(user["id"]) / "advisor" / "portfolio_state.json"
     advisor_state = json.loads(state_json_path.read_text(encoding="utf-8"))
     assert "fee_summary" in advisor_state and "top_underlying_stocks" in advisor_state
@@ -1108,3 +1134,202 @@ def test_polish_notes_endpoints_and_snapshot_reconciliation_updates(tmp_path: Pa
     scenarios = alice.get("/api/whatif/scenarios").json()["scenarios"]
     assert len(scenarios) == 1
     assert scenarios[0]["notes"] == ""
+
+
+def test_wave1_targets_undo_advisor_trade_enrichment_whatif_state_promote_live_and_account_archived(tmp_path: Path) -> None:
+    """PORTFOLIO-3, PORTFOLIO-4, PORTFOLIO-6: update_targets Undo SQL, selected_plan_id + wash-sale/tax enrichment, classify_holding schema, saved whatif_scenarios in state/prompt, live promote-to-plan, and AccountUpdateRequest archived removal."""
+    app = create_portfolio_app(make_settings(tmp_path))
+    alice = TestClient(app)
+    user = login(alice, "alice@example.com")
+    db = app.state.db
+
+    # 1. PORTFOLIO-3: Applying AND undoing update_targets (including nested parent/child) succeeds with HTTP 200
+    orig_buckets = db.list_target_buckets(user["id"])
+    orig_ids_and_pcts = [(b["id"], b["slug"], b["target_pct"], b["parent_id"]) for b in orig_buckets]
+
+    thread = db.get_or_create_default_thread(user["id"])
+    msg = db.add_chat_message(user["id"], thread["id"], role="assistant", content="Proposed targets.")
+    p_targets = db.create_chat_proposal(
+        user["id"],
+        thread_id=thread["id"],
+        message_id=msg["id"],
+        action="update_targets",
+        title="Switch to 70/30 nested",
+        summary="Update target buckets to 70/30.",
+        payload={
+            "buckets": [
+                {"slug": "equities", "name": "Equities", "target_pct": 70.0, "color": "#1e663b"},
+                {"slug": "us_eq", "parent_slug": "equities", "name": "US Equity", "target_pct": 50.0, "color": "#1e663b"},
+                {"slug": "intl_eq", "parent_slug": "equities", "name": "Intl Equity", "target_pct": 20.0, "color": "#2f7da3"},
+                {"slug": "bonds", "name": "Bonds", "target_pct": 30.0, "color": "#7c65a9"},
+            ]
+        },
+    )
+    apply_t = alice.post("/api/advisor/proposals/apply", json={"proposal_id": p_targets["id"]})
+    assert apply_t.status_code == 200
+    assert apply_t.json()["proposal"]["status"] == "applied"
+    assert len(db.list_target_buckets(user["id"])) == 4
+
+    undo_t = alice.post("/api/advisor/proposals/undo", json={"proposal_id": p_targets["id"]})
+    assert undo_t.status_code == 200
+    assert undo_t.json()["proposal"]["status"] == "undone"
+    restored = db.list_target_buckets(user["id"])
+    assert [(b["id"], b["slug"], b["target_pct"], b["parent_id"]) for b in restored] == orig_ids_and_pcts
+
+    # 2. PORTFOLIO-3: selected_plan_id routing + wash-sale & est_tax_usd enrichment in _apply_add_rebalance_action
+    acc_tax = alice.post(
+        "/api/accounts",
+        json={"name": "Taxable Brokerage", "institution": "Fidelity", "tax_bucket": "taxable"},
+    ).json()["account"]
+    acc_roth = alice.post(
+        "/api/accounts",
+        json={"name": "Roth IRA", "institution": "Fidelity", "tax_bucket": "tax_free"},
+    ).json()["account"]
+
+    # PORTFOLIO-6: archived is removed from AccountUpdateRequest (PATCH ignores archived and keeps account active)
+    patch_arch = alice.patch(f"/api/accounts/{acc_tax['id']}", json={"name": "Taxable Main", "archived": True})
+    assert patch_arch.status_code == 200
+    assert patch_arch.json()["account"]["name"] == "Taxable Main"
+    assert patch_arch.json()["account"]["archived"] is False
+    assert len(db.list_accounts(user["id"])) == 2
+
+    snap_tax = alice.post(
+        f"/api/accounts/{acc_tax['id']}/snapshots",
+        json={
+            "as_of_date": "2026-12-20",
+            "holdings": [
+                {"ticker": "VTI", "name": "Vanguard Total Stock", "shares": 100, "price_usd": 300.0, "market_value_usd": 30000.0, "cost_basis_usd": 15000.0},
+                {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 20, "price_usd": 500.0, "market_value_usd": 10000.0, "cost_basis_usd": 14000.0},
+            ],
+        },
+    ).json()["snapshot"]
+    alice.post(
+        f"/api/accounts/{acc_roth['id']}/snapshots",
+        json={
+            "as_of_date": "2026-12-20",
+            "holdings": [
+                {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 10, "price_usd": 500.0, "market_value_usd": 5000.0},
+            ],
+        },
+    )
+
+    plan_first = alice.post("/api/rebalance/plans", json={"title": "Checklist A", "empty": True}).json()["plan"]
+    plan_second = alice.post("/api/rebalance/plans", json={"title": "Checklist B", "empty": True}).json()["plan"]
+
+    p_sell_gain = db.create_chat_proposal(
+        user["id"],
+        thread_id=thread["id"],
+        message_id=msg["id"],
+        action="add_rebalance_action",
+        title="Trim VTI",
+        summary="Trim $10,000 of appreciated VTI.",
+        payload={
+            "account_id": acc_tax["id"],
+            "action": "sell",
+            "ticker": "VTI",
+            "amount_usd": 10000.0,
+        },
+    )
+    res_gain = alice.post(
+        "/api/advisor/proposals/apply",
+        json={"proposal_id": p_sell_gain["id"], "selected_plan_id": plan_first["id"]},
+    )
+    assert res_gain.status_code == 200
+    # Landed on selected_plan_id (plan_first), NOT the newest plan (plan_second)
+    p1_after = db.get_rebalance_plan(user["id"], plan_first["id"])
+    p2_after = db.get_rebalance_plan(user["id"], plan_second["id"])
+    assert p1_after is not None and len(p1_after["actions"]) == 1
+    assert p2_after is not None and len(p2_after["actions"]) == 0
+    # Proportional gain: ($15k gain * $10k/$30k) = $5k * 15% LTCG = $750
+    assert p1_after["actions"][0]["est_tax_usd"] == 750.0
+
+    p_sell_loss = db.create_chat_proposal(
+        user["id"],
+        thread_id=thread["id"],
+        message_id=msg["id"],
+        action="add_rebalance_action",
+        title="Harvest QQQ loss",
+        summary="Sell QQQ taxable loss lot.",
+        payload={
+            "account_id": acc_tax["id"],
+            "action": "sell",
+            "ticker": "QQQ",
+            "amount_usd": 5000.0,
+        },
+    )
+    res_loss = alice.post(
+        "/api/advisor/proposals/apply",
+        json={"proposal_id": p_sell_loss["id"], "selected_plan_id": plan_first["id"]},
+    )
+    assert res_loss.status_code == 200
+    qqq_act = next(a for a in db.get_rebalance_plan(user["id"], plan_first["id"])["actions"] if a["ticker"] == "QQQ")
+    assert qqq_act["wash_sale_warning"] is True
+    assert "wash-sale" in qqq_act["tax_note"].lower()
+    assert qqq_act["est_tax_usd"] == 0.0
+
+    # 3. PORTFOLIO-3: classify_holding prompt schema documents expense_ratio_pct & sector; saved whatif_scenarios in state & prompt
+    alice.post(
+        "/api/whatif/scenarios",
+        json={
+            "name": "NVDA 2% Starter",
+            "ticker": "NVDA",
+            "funding_source": "new_cash",
+            "target_account_id": acc_roth["id"],
+            "sizing_mode": "pct_portfolio",
+            "sizing_value": 2.0,
+            "notes": "Wait for dip",
+            "last_result": {"trade_usd": 900.0, "trade_pct_portfolio": 2.0, "overlap": {"total_effective_pct": 2.8}},
+        },
+    )
+    captured_prompts: list[str] = []
+
+    async def _capture_run_turn(**kwargs):
+        captured_prompts.append(kwargs["prompt"])
+        yield {"type": "init", "conversation_id": "conv_w1", "model": "test-model"}
+        yield {
+            "type": "result",
+            "conversation_id": "conv_w1",
+            "status": "SUCCESS",
+            "response": "Reviewed.",
+            "error": "",
+            "usage": {},
+            "duration_seconds": 0.1,
+        }
+
+    app.state.runner.run_turn = _capture_run_turn
+    app.state.market.get_treasury_yield_curve = lambda: {"available": False}
+    assert alice.post("/api/advisor/stream", json={"message": "Review my What-If scenarios"}).status_code == 200
+    assert len(captured_prompts) == 1
+    assert '"expense_ratio_pct"' in captured_prompts[0]
+    assert '"sector"' in captured_prompts[0]
+    assert "NVDA 2% Starter" in captured_prompts[0]
+
+    state_json_path = app.state.settings.user_workspace_dir(user["id"]) / "advisor" / "portfolio_state.json"
+    advisor_state = json.loads(state_json_path.read_text(encoding="utf-8"))
+    assert "whatif_scenarios" in advisor_state
+    assert len(advisor_state["whatif_scenarios"]) == 1
+    assert advisor_state["whatif_scenarios"][0]["ticker"] == "NVDA"
+    assert advisor_state["whatif_scenarios"][0]["notes"] == "Wait for dip"
+
+    # 4. PORTFOLIO-4: /api/whatif/promote-to-plan honors pricing_mode="live" for new plan & trim_holding price/shares
+    db.delete_rebalance_plan(user["id"], plan_first["id"])
+    db.delete_rebalance_plan(user["id"], plan_second["id"])
+    db.upsert_market_cache({"symbol": "VTI", "quote_price": 350.0, "quote_as_of": "2026-12-28T16:00:00Z"})
+    vti_id = next(h["id"] for h in snap_tax["holdings"] if h["ticker"] == "VTI")
+    prom_live = alice.post(
+        "/api/whatif/promote-to-plan",
+        json={
+            "ticker": "NVDA",
+            "funding_source": "trim_holding",
+            "target_account_id": acc_tax["id"],
+            "trim_holding_id": vti_id,
+            "trade_usd": 3500.0,
+            "pricing_mode": "live",
+        },
+    )
+    assert prom_live.status_code == 200
+    assert prom_live.json()["plan"]["pricing_mode"] == "live"
+    added = prom_live.json()["added_actions"]
+    sell_leg = next(a for a in added if a["action"] == "sell" and a["ticker"] == "VTI")
+    assert sell_leg["est_price_usd"] == 350.0
+    assert sell_leg["est_shares"] == 10.0

@@ -7,6 +7,8 @@ import { applyScheduleBundle, renderUploads } from "./workspace.js";
 
 const decisionDialog = $("decision-dialog");
 const decForm = $("decision-form");
+const decModeToggle = $("dec-mode-toggle");
+const decExtractZone = $("dec-extract-zone");
 const decPrefillBar = $("dec-prefill-bar");
 const decPrefillDot = $("dec-prefill-dot");
 const decPrefillStatus = $("dec-prefill-status");
@@ -307,6 +309,8 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
   $("dec-title-input").value = title;
   $("dec-summary-input").value = summary;
 
+  if (decModeToggle) decModeToggle.hidden = isDestinationStage;
+  if (decExtractZone) decExtractZone.hidden = isDestinationStage;
   if (decMetaRow) decMetaRow.hidden = isDestinationStage;
   if (decBookingDetails) decBookingDetails.hidden = isDestinationStage;
 
@@ -351,7 +355,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     canApplyLegs ? (legs.find((l) => l.start_date)?.start_date || "") : "";
 
   decExtractor?.reset();
-  const initialDecMode = (!decision && !option) ? "autofill" : "manual";
+  const initialDecMode = (!decision && !option && !isDestinationStage) ? "autofill" : "manual";
   decExtractor?.setMode(initialDecMode);
   openDialog(decisionDialog, {
     initialFocus: initialDecMode === "autofill" ? "#dec-snippet-input" : "#dec-title-input",
@@ -389,22 +393,14 @@ export function initDecisionDialog() {
     target: "decision",
     getStage: () => decisionCtx.stage || state.activeStage,
     getExistingTitle: () => $("dec-title-input").value.trim(),
+    canAttach: () => decisionCtx.stage !== "destinations",
     onUploadsUpdated: renderUploads,
     onExtracted(ext, upload) {
+      const isDestinationStage = decisionCtx.stage === "destinations";
       cancelDecisionPrefill();
       const filled = [];
       const titleEl = $("dec-title-input");
       const summaryEl = $("dec-summary-input");
-      const legEl = $("dec-leg-select");
-      const statusEl = $("dec-status-select");
-      const confEl = $("dec-conf-input");
-      const costEl = $("dec-cost-input");
-      const urlEl = $("dec-url-input");
-      const addrEl = $("dec-addr-input");
-      const localAddrEl = $("dec-local-addr-input");
-      const bookingDet = $("dec-booking-details");
-      let revealBookingDetails = Boolean(upload?.filename);
-
       if (ext.title && !titleEl.value.trim()) {
         titleEl.value = ext.title;
         filled.push({ el: titleEl, label: "Title" });
@@ -419,6 +415,18 @@ export function initDecisionDialog() {
           filled.push({ el: summaryEl, label: "Summary" });
         }
       }
+      if (isDestinationStage) {
+        return filled;
+      }
+      const legEl = $("dec-leg-select");
+      const statusEl = $("dec-status-select");
+      const confEl = $("dec-conf-input");
+      const costEl = $("dec-cost-input");
+      const urlEl = $("dec-url-input");
+      const addrEl = $("dec-addr-input");
+      const localAddrEl = $("dec-local-addr-input");
+      const bookingDet = $("dec-booking-details");
+      let revealBookingDetails = Boolean(upload?.filename);
       if (ext.leg_name && !legEl.value) {
         const targetLeg = ext.leg_name.trim().toLowerCase();
         const match = (state.tripDetail?.legs || []).find((l) => {

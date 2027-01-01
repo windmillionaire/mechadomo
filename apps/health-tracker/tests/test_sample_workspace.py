@@ -42,7 +42,7 @@ def test_health_sample_workspace_launch_scenarios_push_guard_role_switch_and_iso
     client = TestClient(app, base_url="http://127.0.0.1:8120", follow_redirects=False)
 
     # Create a real entry in admin's own workspace first
-    assert client.post("/api/auth/dev-login", json={"email": "admin@example.com"}).status_code == 200
+    assert client.post("/api/auth/dev", json={"email": "admin@example.com"}).status_code == 200
     real_entry = client.post(
         "/api/entries",
         json={"entry_type": "meal", "title": "Real personal breakfast", "local_date": "2026-04-01"},
@@ -78,7 +78,8 @@ def test_health_sample_workspace_launch_scenarios_push_guard_role_switch_and_iso
     assert all(e["title"] != "Real personal breakfast" for e in entries)
     assert len(client.get("/api/meds").json()["meds"]) >= 3
     assert len(client.get("/api/labs").json()["labs"]) >= 6
-    assert len(client.get("/api/interventions").json()["interventions"]) >= 3
+    dash_ivs = client.get("/api/dashboard?days=30").json()["interventions"]
+    assert len(dash_ivs) >= 1 and all(iv.get("regimen_id") for iv in dash_ivs)
 
     # Apply the pre-seeded AI Health Advisor proposal cleanly
     threads = client.get("/api/advisor/threads").json()["threads"]
@@ -87,7 +88,7 @@ def test_health_sample_workspace_launch_scenarios_push_guard_role_switch_and_iso
     proposals = thread_detail["proposals"]
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
 
     # Push is disabled in sample workspace (routes blocked + domain writes don't dispatch push pings)
@@ -101,11 +102,11 @@ def test_health_sample_workspace_launch_scenarios_push_guard_role_switch_and_iso
         == 403
     )
     push.marked_done.clear()
-    chk = client.post(
+    bp_res = client.post(
         "/api/vitals",
-        json={"vital_type": "checkin", "energy": 4, "mood": 4, "stress": 2},
+        json={"vital_type": "bp", "systolic": 122, "diastolic": 78, "time_of_day": "pm"},
     )
-    assert chk.status_code == 200
+    assert bp_res.status_code == 200
     app.state.push_dispatcher.flush()
     assert push.marked_done == []
 

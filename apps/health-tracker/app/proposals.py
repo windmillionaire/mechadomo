@@ -16,8 +16,6 @@ PROPOSAL_FENCE_TAG = "health-proposal"
 ALLOWED_HEALTH_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
     {
         "start_experiment",
-        "save_experiment_idea",
-        "save_protocol",
         "graduate_intervention",
         "update_intervention",
         "add_doctor_question",
@@ -74,7 +72,6 @@ UPDATE_INTERVENTION_ALLOWED_FIELDS: frozenset[str] = frozenset(
         "status",
         "target_metric",
         "target_direction",
-        "auto_detect_rule",
         "outcome_lag_days",
         "start_date",
         "planned_end_date",
@@ -94,7 +91,6 @@ _UPDATE_INTERVENTION_UNDO_KEYS: tuple[str, ...] = (
     "status",
     "target_metric",
     "target_direction",
-    "auto_detect_rule",
     "outcome_lag_days",
     "start_date",
     "planned_end_date",
@@ -104,6 +100,8 @@ _UPDATE_INTERVENTION_UNDO_KEYS: tuple[str, ...] = (
     "regimen_id",
     "target_biomarker",
 )
+
+_VALID_LINKED_TRIAL_STATUSES = frozenset({"testing", "playbook", "paused", "archived"})
 
 
 @dataclass
@@ -152,9 +150,17 @@ def _default_commit_parsed_items(
 def _apply_create_intervention(
     payload: dict[str, Any],
     ctx: HealthProposalContext,
-    *,
-    status: str,
 ) -> ProposalApplyResult:
+    regimen_id = str(payload.get("regimen_id") or "").strip()
+    if not regimen_id:
+        raise ProposalError(
+            "Linked trials in Health Tracker require a regimen_id matching an active medication or supplement. Track standalone lifestyle habits in the Habits app.",
+            status_code=400,
+        )
+    linked_med = ctx.db.get_med(ctx.user_id, regimen_id)
+    if not linked_med:
+        raise ProposalError("Linked medication or supplement regimen not found.", status_code=404)
+
     start_s = str(payload.get("start_date") or ctx.today_dt.isoformat())[:10]
     try:
         dur = max(3, min(180, int(payload.get("duration_days") or 14)))
@@ -166,18 +172,19 @@ def _apply_create_intervention(
         start_s = ctx.today_dt.isoformat()
         planned_end = (ctx.today_dt + timedelta(days=dur)).isoformat()
 
+    default_title = f"{linked_med['name']} {linked_med.get('dose', '')}".strip() or "Linked Trial"
     iv_data: dict[str, Any] = {
-        "title": str(payload.get("title") or ctx.proposal_title or "New Experiment"),
-        "rule_text": str(payload.get("rule_text") or payload.get("title") or ctx.proposal_title or "Daily rule"),
+        "title": str(payload.get("title") or ctx.proposal_title or default_title),
+        "rule_text": str(payload.get("rule_text") or f"Take {default_title}"),
         "hypothesis": str(payload.get("hypothesis") or ctx.proposal_summary or ""),
-        "status": status,
+        "status": "testing",
         "target_metric": str(payload.get("target_metric") or "sleep_hours"),
         "target_direction": str(payload.get("target_direction") or "higher"),
-        "auto_detect_rule": str(payload.get("auto_detect_rule") or ""),
+        "auto_detect_rule": "",
         "start_date": start_s,
         "planned_end_date": planned_end,
         "duration_days": dur,
-        "regimen_id": payload.get("regimen_id"),
+        "regimen_id": regimen_id,
         "target_biomarker": str(payload.get("target_biomarker") or ""),
     }
     if payload.get("baseline_days") is not None and payload.get("baseline_days") != "":
@@ -192,12 +199,11 @@ def _apply_create_intervention(
             pass
 
     created = ctx.db.create_intervention(ctx.user_id, iv_data)
-    verb = "Saved experiment idea" if status == "idea" else "Started experiment"
     return ProposalApplyResult(
-        summary=f'{verb}: "{created["title"]}".',
+        summary=f'Started linked trial: "{created["title"]}".',
         undo_payload={"intervention_id": created["id"], "title": created["title"]},
         data={"intervention": created},
-        refresh_hints=["dashboard", "interventions"],
+        refresh_hints=["dashboard", "meds"],
     )
 
 
@@ -206,43 +212,11 @@ def _undo_create_intervention(undo_payload: dict[str, Any], ctx: HealthProposalC
     if not iid:
         raise ProposalError("Undo snapshot is missing intervention_id.", status_code=400)
     deleted = ctx.db.delete_intervention(ctx.user_id, iid)
-    title = str(undo_payload.get("title") or "experiment")
+    title = str(undo_payload.get("title") or "trial")
     return ProposalApplyResult(
         summary=f'Removed "{title}".' if deleted else f'"{title}" was already removed.',
         data={"deleted": deleted, "intervention_id": iid},
-        refresh_hints=["dashboard", "interventions"],
-    )
-
-
-def _apply_save_protocol(payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
-    created = ctx.db.create_protocol(
-        ctx.user_id,
-        {
-            "title": str(payload.get("title") or ctx.proposal_title or "Saved Protocol"),
-            "when_to_use": str(payload.get("when_to_use") or ctx.proposal_summary or ""),
-            "body_md": str(payload.get("body_md") or payload.get("body") or ctx.proposal_summary or ""),
-            "tags": payload.get("tags") if payload.get("tags") is not None else [],
-            "source": "advisor",
-        },
-    )
-    return ProposalApplyResult(
-        summary=f'Saved protocol "{created["title"]}".',
-        undo_payload={"protocol_id": created["id"], "title": created["title"]},
-        data={"protocol": created},
-        refresh_hints=["dashboard", "protocols"],
-    )
-
-
-def _undo_save_protocol(undo_payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
-    pid = str(undo_payload.get("protocol_id") or "").strip()
-    if not pid:
-        raise ProposalError("Undo snapshot is missing protocol_id.", status_code=400)
-    deleted = ctx.db.delete_protocol(ctx.user_id, pid)
-    title = str(undo_payload.get("title") or "protocol")
-    return ProposalApplyResult(
-        summary=f'Removed protocol "{title}".' if deleted else f'Protocol "{title}" was already removed.',
-        data={"deleted": deleted, "protocol_id": pid},
-        refresh_hints=["dashboard", "protocols"],
+        refresh_hints=["dashboard", "meds"],
     )
 
 
@@ -250,7 +224,7 @@ def _apply_graduate_intervention(payload: dict[str, Any], ctx: HealthProposalCon
     iid = str(payload.get("intervention_id") or "").strip()
     prev = ctx.db.get_intervention(ctx.user_id, iid) if iid else None
     if not prev:
-        raise ProposalError("Target intervention not found.", status_code=404)
+        raise ProposalError("Target linked trial not found.", status_code=404)
 
     updated = ctx.db.update_intervention(
         ctx.user_id,
@@ -262,9 +236,9 @@ def _apply_graduate_intervention(payload: dict[str, Any], ctx: HealthProposalCon
         },
     )
     if not updated:
-        raise ProposalError("Target intervention not found.", status_code=404)
+        raise ProposalError("Target linked trial not found.", status_code=404)
     return ProposalApplyResult(
-        summary=f'Graduated "{updated["title"]}" to Proven Habits.',
+        summary=f'Marked "{updated["title"]}" as Proven.',
         undo_payload={
             "intervention_id": iid,
             "previous": {
@@ -274,7 +248,7 @@ def _apply_graduate_intervention(payload: dict[str, Any], ctx: HealthProposalCon
             },
         },
         data={"intervention": updated},
-        refresh_hints=["dashboard", "interventions"],
+        refresh_hints=["dashboard", "meds"],
     )
 
 
@@ -314,6 +288,10 @@ def _apply_update_intervention(
                 upd[k] = max(5, min(60, int(v)))
             except (TypeError, ValueError):
                 continue
+        elif k == "status":
+            norm_st = str(v).strip().lower()
+            if norm_st in _VALID_LINKED_TRIAL_STATUSES:
+                upd[k] = norm_st
         elif k == "target_direction":
             norm_dir = str(v).strip().lower()
             if norm_dir in {"higher", "lower"}:
@@ -635,13 +613,11 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
     eff_occ = f"{eff_date}T{now_local.strftime('%H:%M')}"
 
     raw_vitals = list(payload.get("vitals") or []) if isinstance(payload.get("vitals"), list) else []
-    non_checkin_vitals = [v for v in raw_vitals if isinstance(v, dict) and v.get("vital_type") != "checkin"]
-    inline_checkins = [v for v in raw_vitals if isinstance(v, dict) and v.get("vital_type") == "checkin"]
 
     sanitized = sanitize_parsed_payload(
         {
             "entries": payload.get("entries") if isinstance(payload.get("entries"), list) else [],
-            "vitals": non_checkin_vitals,
+            "vitals": raw_vitals,
             "med_events": payload.get("med_events") if isinstance(payload.get("med_events"), list) else [],
             "labs": payload.get("labs") if isinstance(payload.get("labs"), list) else [],
             "summary": ctx.proposal_summary,
@@ -708,37 +684,6 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
             if patched:
                 updated_entries.append(patched)
 
-    chk_obj = payload.get("checkin") if isinstance(payload.get("checkin"), dict) else None
-    if not chk_obj and inline_checkins:
-        chk_obj = inline_checkins[-1]
-
-    prev_checkin = ctx.db.get_daily_checkin(uid, eff_date) if chk_obj else None
-    saved_checkin = None
-    if chk_obj:
-
-        def _clamp_1_5(val: Any) -> int | None:
-            if val is None or val == "":
-                return None
-            try:
-                return max(1, min(5, int(round(float(val)))))
-            except (TypeError, ValueError):
-                return None
-
-        ce = _clamp_1_5(chk_obj.get("energy"))
-        cm = _clamp_1_5(chk_obj.get("mood"))
-        cs = _clamp_1_5(chk_obj.get("stress"))
-        cn = str(chk_obj.get("notes") or "")[:500]
-        if ce is not None or cm is not None or cs is not None or cn:
-            saved_checkin = ctx.db.upsert_daily_checkin(
-                uid,
-                local_date=eff_date,
-                recorded_at=eff_occ,
-                energy=ce,
-                mood=cm,
-                stress=cs,
-                notes=cn,
-            )
-
     logged_stack_events: list[dict[str, Any]] = []
     raw_stacks_val = payload.get("med_stacks")
     raw_stacks: list[Any] = raw_stacks_val if isinstance(raw_stacks_val, list) else []
@@ -760,45 +705,6 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
                 )
             )
 
-    logged_habit_checkins: list[dict[str, Any]] = []
-    undo_habit_checkins: list[dict[str, Any]] = []
-    raw_iv_checkins = (
-        payload.get("intervention_checkins") if isinstance(payload.get("intervention_checkins"), list) else []
-    )
-    if raw_iv_checkins:
-        all_ivs = ctx.db.list_interventions(uid)
-        by_id = {iv["id"]: iv for iv in all_ivs}
-        by_title = {iv["title"].strip().lower(): iv for iv in all_ivs}
-        for ic in raw_iv_checkins:
-            if not isinstance(ic, dict):
-                continue
-            target_iv = by_id.get(str(ic.get("intervention_id") or "").strip())
-            if not target_iv and ic.get("title"):
-                target_iv = by_title.get(str(ic["title"]).strip().lower())
-            if not target_iv:
-                continue
-            st_val = str(ic.get("status") or "done").strip().lower()
-            if st_val not in {"done", "missed", "partial"}:
-                st_val = "done"
-            prev_ic = ctx.db.get_intervention_checkin(uid, target_iv["id"], eff_date)
-            undo_habit_checkins.append(
-                {
-                    "intervention_id": target_iv["id"],
-                    "local_date": eff_date,
-                    "previous": prev_ic,
-                }
-            )
-            logged_habit_checkins.append(
-                ctx.db.upsert_intervention_checkin(
-                    uid,
-                    target_iv["id"],
-                    local_date=eff_date,
-                    status=st_val,
-                    source="advisor_checkin",
-                    notes=str(ic.get("notes") or "")[:300],
-                )
-            )
-
     if ctx.thread_id:
         ctx.db.mark_checkin_thread_completed(uid, ctx.thread_id)
     today_chk_thr = ctx.db.get_checkin_thread(uid, eff_date)
@@ -814,16 +720,6 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
         "med_event_ids": [m["id"] for m in committed.get("med_events") or []]
         + [m["id"] for m in logged_stack_events],
         "lab_ids": [lb["id"] for lb in committed.get("labs") or []],
-        "checkin": (
-            {
-                "mode": "restore" if prev_checkin else "delete",
-                "vital_id": saved_checkin["id"],
-                "previous": prev_checkin,
-            }
-            if saved_checkin
-            else None
-        ),
-        "habit_checkins": undo_habit_checkins,
     }
     return ProposalApplyResult(
         summary=ctx.proposal_summary or "Logged check-in items.",
@@ -832,12 +728,10 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
             "logged": {
                 **committed,
                 "updated_entries": updated_entries,
-                "checkin": saved_checkin,
                 "med_stack_events": logged_stack_events,
-                "intervention_checkins": logged_habit_checkins,
             }
         },
-        refresh_hints=["dashboard", "entries", "vitals", "meds", "interventions"],
+        refresh_hints=["dashboard", "entries", "vitals", "meds"],
     )
 
 
@@ -864,50 +758,10 @@ def _undo_log_checkin_items(undo_payload: dict[str, Any], ctx: HealthProposalCon
         if ctx.db.delete_lab(uid, str(lid)):
             removed += 1
 
-    chk_snap = undo_payload.get("checkin")
-    if isinstance(chk_snap, dict):
-        if chk_snap.get("mode") == "restore" and isinstance(chk_snap.get("previous"), dict):
-            prev = chk_snap["previous"]
-            ctx.db.update_vital(
-                uid,
-                str(prev["id"]),
-                {
-                    "recorded_at": prev.get("recorded_at"),
-                    "energy": prev.get("energy"),
-                    "mood": prev.get("mood"),
-                    "stress": prev.get("stress"),
-                    "notes": prev.get("notes", ""),
-                },
-            )
-            removed += 1
-        elif chk_snap.get("vital_id"):
-            if ctx.db.delete_vital(uid, str(chk_snap["vital_id"])):
-                removed += 1
-
-    for hsnap in undo_payload.get("habit_checkins") or []:
-        if not isinstance(hsnap, dict):
-            continue
-        iid = str(hsnap.get("intervention_id") or "")
-        ld = str(hsnap.get("local_date") or "")
-        prev_ic = hsnap.get("previous")
-        if isinstance(prev_ic, dict):
-            ctx.db.upsert_intervention_checkin(
-                uid,
-                iid,
-                local_date=ld,
-                status=str(prev_ic.get("status") or "done"),
-                source=str(prev_ic.get("source") or "manual"),
-                notes=str(prev_ic.get("notes") or ""),
-            )
-            removed += 1
-        elif iid and ld:
-            if ctx.db.delete_intervention_checkin(uid, iid, ld):
-                removed += 1
-
     return ProposalApplyResult(
         summary=f"Undid {removed} logged check-in item(s).",
         data={"reverted_count": removed},
-        refresh_hints=["dashboard", "entries", "vitals", "meds", "interventions"],
+        refresh_hints=["dashboard", "entries", "vitals", "meds"],
     )
 
 
@@ -1020,43 +874,27 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthPropo
 
     registry.register(
         "start_experiment",
-        description="Start a new active habit/lifestyle experiment in Habits & Experiments.",
-        apply_fn=lambda payload, ctx: _apply_create_intervention(payload, ctx, status="testing"),
+        description="Start a new regimen-linked medication or supplement trial in Meds → Linked Trials (requires regimen_id).",
+        apply_fn=_apply_create_intervention,
         undo_fn=_undo_create_intervention,
         risk="low",
-        refresh_hints=("dashboard", "interventions"),
-    )
-    registry.register(
-        "save_experiment_idea",
-        description="Save a backlog experiment idea to Ideas / Up Next without adding it to Today's checklist.",
-        apply_fn=lambda payload, ctx: _apply_create_intervention(payload, ctx, status="idea"),
-        undo_fn=_undo_create_intervention,
-        risk="low",
-        refresh_hints=("dashboard", "interventions"),
-    )
-    registry.register(
-        "save_protocol",
-        description="Save a situational protocol or reference guide in Markdown.",
-        apply_fn=_apply_save_protocol,
-        undo_fn=_undo_save_protocol,
-        risk="low",
-        refresh_hints=("dashboard", "protocols"),
+        refresh_hints=("dashboard", "meds"),
     )
     registry.register(
         "graduate_intervention",
-        description="Graduate a proven experiment into the permanent Active Playbook.",
+        description="Mark a winning regimen-linked trial as Proven in Meds → Linked Trials.",
         apply_fn=_apply_graduate_intervention,
         undo_fn=_undo_update_intervention,
         risk="low",
-        refresh_hints=("dashboard", "interventions"),
+        refresh_hints=("dashboard", "meds"),
     )
     registry.register(
         "update_intervention",
-        description="Update an intervention's title, rule, hypothesis, stage, target metric/biomarker, auto-detect rule, timing, duration, baseline window, or notes.",
+        description="Update a regimen-linked trial's title, rule, hypothesis, stage, target metric/biomarker, timing, duration, baseline window, or notes.",
         apply_fn=lambda payload, ctx: _apply_update_intervention(payload, ctx, registry=registry),
         undo_fn=_undo_update_intervention,
         risk="low",
-        refresh_hints=("dashboard", "interventions"),
+        refresh_hints=("dashboard", "meds"),
         allowed_fields=UPDATE_INTERVENTION_ALLOWED_FIELDS,
     )
     registry.register(
@@ -1094,11 +932,11 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthPropo
     )
     registry.register(
         "log_checkin_items",
-        description="Batch-log meals, vitals, medication stacks, and habit check-offs.",
+        description="Batch-log meals, vitals, and medication stacks.",
         apply_fn=_apply_log_checkin_items,
         undo_fn=_undo_log_checkin_items,
         risk="low",
-        refresh_hints=("dashboard", "entries", "vitals", "meds", "interventions"),
+        refresh_hints=("dashboard", "entries", "vitals", "meds"),
     )
     registry.register(
         "set_nudge",

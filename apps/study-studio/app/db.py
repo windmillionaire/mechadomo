@@ -720,61 +720,6 @@ class Database(SQLiteDatabase):
                 ),
             )
 
-    def get_monthly_api_usage(
-        self,
-        user_id: str | None = None,
-        month_prefix: str | None = None,
-    ) -> dict[str, Any]:
-        prefix = (month_prefix or current_month_prefix()) + "%"
-        with self.connect() as conn:
-            if user_id is not None:
-                row = conn.execute(
-                    """
-                    SELECT
-                        COUNT(id) AS calls,
-                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd
-                    FROM api_usage
-                    WHERE user_id = ? AND created_at LIKE ?
-                    """,
-                    (user_id, prefix),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """
-                    SELECT
-                        COUNT(a.id) AS calls,
-                        COALESCE(SUM(a.input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(a.output_tokens), 0) AS output_tokens,
-                        COALESCE(SUM(a.cached_tokens), 0) AS cached_tokens,
-                        COALESCE(SUM(a.total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(a.cost_usd), 0.0) AS cost_usd
-                    FROM api_usage a
-                    JOIN users u ON u.id = a.user_id
-                    WHERE a.created_at LIKE ?
-                      AND LOWER(u.email) NOT LIKE '%+sample@%'
-                      AND LOWER(u.email) NOT LIKE '%-sample@%'
-                    """,
-                    (prefix,),
-                ).fetchone()
-        inp = int(row["input_tokens"] or 0) if row else 0
-        out_tok = int(row["output_tokens"] or 0) if row else 0
-        cache = int(row["cached_tokens"] or 0) if row else 0
-        total = int(row["total_tokens"] or 0) if row else 0
-        usd = round(float(row["cost_usd"] or 0.0), 4) if row else 0.0
-        return {
-            "calls": int(row["calls"] or 0) if row else 0,
-            "input_tokens": inp,
-            "output_tokens": out_tok,
-            "cache_read_tokens": cache,
-            "total_tokens": total or (inp + out_tok),
-            "estimated_cost_usd": usd,
-            "cost_usd": usd,
-        }
-
     def user_monthly_usage(self, user_id: str, month_prefix: str | None = None) -> dict[str, Any]:
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
@@ -923,9 +868,6 @@ class Database(SQLiteDatabase):
             out["estimated_cost_usd"] = round(out["estimated_cost_usd"], 4)
             return out
 
-    def app_monthly_member_usage(self, month_prefix: str | None = None) -> dict[str, Any]:
-        return self.app_monthly_api_usage(month_prefix, include_admin_turns=False)
-
     def get_monthly_usage(
         self,
         user_key: str | None = None,
@@ -1048,35 +990,6 @@ class Database(SQLiteDatabase):
             for entry in result:
                 entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 2)
             return result
-
-    def list_usage_months(self) -> list[str]:
-        current = current_month_prefix()
-        with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT DISTINCT month FROM (
-                    SELECT substr(tr.created_at, 1, 7) AS month
-                    FROM turns tr
-                    JOIN topics t ON t.id = tr.topic_id
-                    JOIN users u ON u.id = t.user_id
-                    WHERE length(tr.created_at) >= 7
-                      AND LOWER(u.email) NOT LIKE '%+sample@%'
-                      AND LOWER(u.email) NOT LIKE '%-sample@%'
-                    UNION
-                    SELECT substr(a.created_at, 1, 7) AS month
-                    FROM api_usage a
-                    JOIN users u ON u.id = a.user_id
-                    WHERE length(a.created_at) >= 7
-                      AND LOWER(u.email) NOT LIKE '%+sample@%'
-                      AND LOWER(u.email) NOT LIKE '%-sample@%'
-                )
-                ORDER BY month DESC
-                """
-            ).fetchall()
-        months = [str(r["month"]) for r in rows if r["month"]]
-        if current not in months:
-            months.insert(0, current)
-        return months
 
     @staticmethod
     def _escape_like(text: str) -> str:

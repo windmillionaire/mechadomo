@@ -342,7 +342,7 @@ def test_bootstrap_routes_and_strict_401_contract(tmp_path: Path) -> None:
     client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
 
     # Strict 401 when unauthenticated across all canonical bootstrap/session routes
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for path in ("/api/bootstrap", "/api/me"):
         resp = client.get(path)
         assert resp.status_code == 401, f"Expected 401 for unauthenticated {path}"
         assert "suite" not in resp.text
@@ -351,7 +351,7 @@ def test_bootstrap_routes_and_strict_401_contract(tmp_path: Path) -> None:
     admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
     cookies = auth_cookie(settings, admin)
 
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for path in ("/api/bootstrap", "/api/me"):
         resp = client.get(path, cookies=cookies)
         assert resp.status_code == 200
         assert "no-store" in (resp.headers.get("cache-control") or "")

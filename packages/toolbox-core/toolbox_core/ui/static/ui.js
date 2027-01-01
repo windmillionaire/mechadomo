@@ -17,7 +17,6 @@ export * from "./auth.js";
 export * from "./sample_banner.js";
 export * from "./offline_queue.js";
 
-import { registerAutofillModalElement } from "./autofill.js";
 import { installCommandPolyfill } from "./dialog.js";
 import { registerIconElement, tbIcon } from "./icons.js";
 import { copyText } from "./markdown.js";
@@ -874,7 +873,6 @@ export function initToolboxUI() {
   registerSampleBannerElement();
   registerSettingsModalElement();
   registerToastHostElement();
-  registerAutofillModalElement();
   installCommandPolyfill();
   initViewportSync();
   initTabBarScrollFades();

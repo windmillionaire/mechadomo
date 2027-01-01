@@ -26,12 +26,10 @@ import {
   setArtifactPaneCollapsed,
   setDrawerOpen,
   setMobileView,
-  syncEffortVisibility,
-  syncTopicTuneSummary,
   syncTutorModeControls,
   toggleAnchoredPopover,
 } from "./dom.js";
-import { loadTopicMistakes } from "./mistakes.js";
+import { loadTopicMistakes, printErrorLog } from "./mistakes.js";
 import {
   generatePracticeTest,
   openPracticeTestDialog,
@@ -69,7 +67,6 @@ const ATTACHMENT_QUICK_PROMPTS = {
 
 const ARTIFACT_CREATE_PROMPTS = {
   "formula-sheet": "Build a clean, compact, printable Formula & Cheat Sheet artifact for this topic organizing the essential equations, definitions, identities, edge cases, and common pitfalls with rendered LaTeX math.",
-  flashcards: "Build an interactive spaced-repetition flashcards artifact for this topic covering the key definitions, formulas, and common pitfalls from our discussion and uploaded materials.",
   "study-guide": "Build a clean, printable interactive study guide artifact for this topic with structured summaries, worked examples, and quick self-check questions.",
   visualizer: "Build an interactive concept visualizer / formula explorer artifact for this topic with intuitive controls so I can experiment with how the concepts behave.",
 };
@@ -111,15 +108,8 @@ export function initEvents() {
 
   els.openStudySheetBtn?.addEventListener("click", async () => {
     if (!state.activeTopicId) return;
-    closePopover(els.pinnedTurnsPopover);
-    const opened = await openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet");
+    const opened = await openPreview(STUDY_SHEET_PATH, "Study Sheet");
     if (opened) setMobileView("artifact");
-  });
-
-  els.exportPinnedBtn?.addEventListener("click", () => {
-    if (!state.activeTopicId) return;
-    closePopover(els.pinnedTurnsPopover);
-    window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md&pinned_only=1`;
   });
 
   // Topic & practice test dialog triggers
@@ -152,25 +142,6 @@ export function initEvents() {
     await deleteTopicById(state.activeTopicId, state.activeTopic?.title);
   });
 
-  // Mobile Topic Tune sheet (Model, Level, Effort)
-  els.topicTuneBtn?.addEventListener("click", () => {
-    syncTopicTuneSummary();
-    openDialog(els.topicTuneDialog);
-  });
-  els.topicTuneClose?.addEventListener("click", () => closeDialog(els.topicTuneDialog));
-  els.mobileModelSelect?.addEventListener("change", () => {
-    els.modelSelect.value = els.mobileModelSelect.value;
-    els.modelSelect.dispatchEvent(new Event("change"));
-  });
-  els.mobileLevelSelect?.addEventListener("change", () => {
-    els.levelSelect.value = els.mobileLevelSelect.value;
-    els.levelSelect.dispatchEvent(new Event("change"));
-  });
-  els.mobileEffortSelect?.addEventListener("change", () => {
-    els.effortSelect.value = els.mobileEffortSelect.value;
-    els.effortSelect.dispatchEvent(new Event("change"));
-  });
-
   // Mobile Study Tool Switcher sheet & overflow menu
   els.artifactSwitcherBtn?.addEventListener("click", () => {
     renderArtifactPickerDialog();
@@ -198,24 +169,10 @@ export function initEvents() {
     els.artifactReloadBtn?.click();
   });
 
-  // Topic bar controls (model, level, effort)
-  els.modelSelect.addEventListener("change", async () => {
-    syncEffortVisibility();
-    if (!state.activeTopicId) return;
-    try {
-      await api(`/api/topics/${state.activeTopicId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ model: els.modelSelect.value }),
-      });
-    } catch (err) {
-      showToast(err.message || "Failed to update model.");
-    }
-  });
-
+  // Topic bar controls (level, tutor mode)
   els.levelSelect.addEventListener("change", async () => {
     const level = els.levelSelect.value;
     state.defaultLevel = level;
-    syncTopicTuneSummary();
     if (!state.activeTopicId) return;
     try {
       const res = await api(`/api/topics/${state.activeTopicId}`, {
@@ -230,19 +187,6 @@ export function initEvents() {
       showToast(`Level set to ${label}`);
     } catch (err) {
       showToast(err.message || "Failed to update level.");
-    }
-  });
-
-  els.effortSelect.addEventListener("change", async () => {
-    syncTopicTuneSummary();
-    if (!state.activeTopicId) return;
-    try {
-      await api(`/api/topics/${state.activeTopicId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ effort: els.effortSelect.value }),
-      });
-    } catch (err) {
-      showToast(err.message || "Failed to update effort.");
     }
   });
 
@@ -504,6 +448,10 @@ export function initEvents() {
       printCornellStudySheet();
       return;
     }
+    if (state.activePreviewPath === ERROR_LOG_PATH) {
+      printErrorLog();
+      return;
+    }
     const testSlug = getActivePracticeTestSlug();
     if (testSlug && els.practicePrintPopover) {
       e.stopPropagation();
@@ -638,7 +586,7 @@ export function initEvents() {
         if (hash.preview === ERROR_LOG_PATH) {
           await openPreview(ERROR_LOG_PATH, "Error Log", "", { skipHash: true });
         } else if (hash.preview === STUDY_SHEET_PATH) {
-          await openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet", "", { skipHash: true });
+          await openPreview(STUDY_SHEET_PATH, "Study Sheet", "", { skipHash: true });
         } else {
           const art = state.artifacts.find((a) => a.path === hash.preview);
           const up = state.uploads.find((u) => `uploads/${u.filename}` === hash.preview);

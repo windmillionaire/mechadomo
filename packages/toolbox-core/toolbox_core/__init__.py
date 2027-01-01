@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import Any
-
 from toolbox_core.advisor_store import (
     AdvisorStoreConfig,
     AdvisorStoreMixin,
@@ -32,6 +29,14 @@ from toolbox_core.app_routes import (
     register_auth_routes,
     register_settings_routes,
     register_shell_routes,
+)
+from toolbox_core.artifact_server import (
+    DEFAULT_ARTIFACT_TOKEN_MAX_AGE,
+    ScopedArtifactTokenSigner,
+    build_artifact_preview_csp,
+    create_artifact_preview_app,
+    inject_print_bridge,
+    render_embedded_image_html,
 )
 from toolbox_core.auth import (
     DEFAULT_SESSION_MAX_AGE,
@@ -336,36 +341,6 @@ from toolbox_core.uploads import (
 )
 from toolbox_core.url_safe import sanitize_http_url
 
-_UI_EXPORTS: frozenset[str] = frozenset(
-    {
-        "app_static_asset_urls",
-        "collect_modulepreload_urls",
-        "create_lab_app",
-        "get_app_accent",
-        "get_ui_version_hash",
-        "list_ui_accents",
-        "manifest_response",
-        "mount_app_static",
-        "mount_toolbox_ui",
-        "push_icon_asset_path",
-        "rewrite_static_asset_attrs",
-        "sw_response",
-        "toolbox_modulepreload_tags",
-        "toolbox_ui_head_tags",
-        "ui_asset_url",
-    }
-)
-
-
-def __getattr__(name: str) -> Any:
-    if name in _UI_EXPORTS:
-        ui_mod = importlib.import_module("toolbox_core.ui")
-        val = getattr(ui_mod, name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __version__ = "1.0.0"
 
 __all__ = [
@@ -394,6 +369,13 @@ __all__ = [
     "register_auth_routes",
     "register_settings_routes",
     "register_shell_routes",
+    # artifact_server
+    "DEFAULT_ARTIFACT_TOKEN_MAX_AGE",
+    "ScopedArtifactTokenSigner",
+    "build_artifact_preview_csp",
+    "create_artifact_preview_app",
+    "inject_print_bridge",
+    "render_embedded_image_html",
     # auth
     "AuthError",
     "DEFAULT_SESSION_MAX_AGE",

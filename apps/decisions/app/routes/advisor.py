@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, Request
 
 from app.db import new_id
 from app.prompts import (
@@ -18,14 +18,12 @@ from app.proposals import PROPOSAL_FENCE_TAG, DecisionsProposalContext
 from app.routes.deps import (
     check_usage_limits,
     export_user_workspace,
-    get_current_user,
     user_tz,
     validate_date,
 )
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
 from toolbox_core.tz import today_iso_in_tz
 
 
@@ -144,59 +142,6 @@ def register_decisions_advisor_routes(app: FastAPI) -> APIRouter:
     db = app.state.db
     proposal_registry = app.state.proposal_registry
     current_user_dep = app.state.current_user
-
-    # Thin compatibility route preserving top-level ``result`` alongside ``data`` on undo
-    # for the current Decisions frontend bundle until Phase 7 migrates it to createAdvisorController.
-    compat_router = APIRouter()
-
-    @compat_router.post("/api/advisor/proposals/{proposal_id}/undo")
-    def undo_proposal_compat(
-        proposal_id: str,
-        user: dict[str, Any] = Depends(get_current_user),
-    ) -> dict[str, Any]:
-        uid = user["id"]
-        with db.transaction():
-            prop = db.get_proposal(uid, proposal_id)
-            if not prop:
-                raise HTTPException(status_code=404, detail="Proposal not found.")
-            ctx = DecisionsProposalContext(
-                user_id=uid,
-                db=db,
-                default_decision_id=str(prop.get("decision_id") or ""),
-            )
-            try:
-                res = proposal_registry.undo_applied(prop, context=ctx)
-            except ProposalUndoExpiredError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except ProposalError as exc:
-                cause = exc.__cause__
-                if isinstance(cause, HTTPException):
-                    raise cause from exc
-                if isinstance(cause, ProposalError):
-                    raise HTTPException(status_code=cause.status_code, detail=str(cause)) from exc
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-            updated_env = res["proposal"]
-            data = dict(res.get("data") or {})
-            marked = db.mark_proposal(
-                uid,
-                proposal_id,
-                "undone",
-                data,
-                undo_payload=None,
-                meta=updated_env.get("meta"),
-                applied_at=str(updated_env.get("applied_at") or ""),
-            )
-            return {
-                "ok": True,
-                "proposal": marked or updated_env,
-                "summary": res.get("summary", ""),
-                "data": data,
-                "result": data,
-                "refresh_hints": list(res.get("refresh_hints") or []),
-            }
-
-    app.include_router(compat_router)
 
     def _prepare_turn(
         user: dict[str, Any],

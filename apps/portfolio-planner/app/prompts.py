@@ -30,6 +30,7 @@ def build_advisor_prompt(
     client_context: dict[str, Any] | None,
     attachments: list[dict[str, Any]] | None = None,
     treasury_curve: dict[str, Any] | None = None,
+    whatif_scenarios: list[dict[str, Any]] | None = None,
     custom_prompt: str = "",
 ) -> str:
     """Build a crisp, grounded prompt giving the sandboxed advisor exact deterministic portfolio numbers."""
@@ -111,12 +112,25 @@ def build_advisor_prompt(
         f"- {g['label']}: {g['status'].upper()} ({g['detail']})" for g in overview.get("guardrails", [])
     ]
 
-    whatif_block = ""
+    whatif_parts: list[str] = []
     if client_context and client_context.get("whatif"):
-        whatif_block = (
+        whatif_parts.append(
             "\n## Active What-If Lab State (Live UI)\n"
             + json.dumps(client_context["whatif"], indent=2)[:2800]
         )
+    if whatif_scenarios:
+        sc_lines: list[str] = []
+        for sc in whatif_scenarios[:10]:
+            lr = sc.get("last_result") or {}
+            ovl = lr.get("overlap") or {}
+            size_txt = f"${float(lr['trade_usd']):,.0f}" if lr.get("trade_usd") is not None else str(sc.get("sizing_value", ""))
+            eff_txt = f", eff {float(ovl['total_effective_pct']):.2f}%" if ovl.get("total_effective_pct") is not None else ""
+            note_txt = f" — {sc['notes']}" if sc.get("notes") else ""
+            sc_lines.append(
+                f"- {sc.get('name') or sc.get('ticker')} ({sc.get('ticker')}, {sc.get('funding_source')}): {size_txt}{eff_txt}{note_txt}"
+            )
+        whatif_parts.append("\n### Saved What-If Scenarios (full JSON in `/workspace/portfolio_state.json`)\n" + "\n".join(sc_lines))
+    whatif_block = "\n".join(whatif_parts)
 
     plan_block = ""
     if active_plan:
@@ -237,6 +251,8 @@ def build_advisor_prompt(
     )
 
     active_tab = (client_context or {}).get("active_tab", "overview")
+    legacy_mode = str(policy.get("legacy_handling_mode") or "carve_out")
+    derived_whatif_basis = "core" if legacy_mode == "carve_out" else "total"
     clean_custom = (custom_prompt or "").strip()
     custom_block = f"\n## Custom User Instructions\n{clean_custom}\n" if clean_custom else ""
 
@@ -247,7 +263,7 @@ Never invent numbers — rely strictly on the verified deterministic portfolio s
 ## Current Portfolio Snapshot ({overview.get('pricing_mode', 'statement')} pricing)
 - Total Net Worth: ${overview.get('total_value_usd', 0):,.2f}
 - Manageable Core (ex-Legacy): ${overview.get('core_value_usd', overview.get('total_value_usd', 0)):,.2f}
-- Legacy / Attrition-Only Sleeve: ${overview.get('legacy_value_usd', 0):,.2f} ({overview.get('legacy_pct_of_total', 0):.1f}% of Total Net Worth; handling mode={policy.get('legacy_handling_mode', 'carve_out')}, What-If basis={policy.get('whatif_basis', 'core')})
+- Legacy / Attrition-Only Sleeve: ${overview.get('legacy_value_usd', 0):,.2f} ({overview.get('legacy_pct_of_total', 0):.1f}% of Total Net Worth; handling mode={legacy_mode}, What-If basis={derived_whatif_basis})
 - Active UI Tab: {active_tab}
 - Policy Guardrails: drift bands ±{policy.get('drift_abs_threshold_pct')}% abs / ±{policy.get('drift_rel_threshold_pct')}% rel; max flyer sleeve {policy.get('max_flyer_sleeve_pct')}%; max single stock {policy.get('max_single_stock_pct')}%; max sector {policy.get('max_sector_pct')}%; default LTCG {policy.get('default_ltcg_rate_pct')}% (most taxable lots assumed long-term unless flagged short-term). Holdings marked LEGACY/ATTRITION-ONLY are intentionally excluded from normal rebalance sells and preferred for DAF gifting / cash attrition.
 - IPS Notes: {policy.get('ips_notes') or '(none set yet)'}
@@ -281,7 +297,7 @@ Allowed `proposal_type` values and payload shapes:
 1. `update_targets`: `{{"buckets": [...]}}` — supports flat OR nested parent/child buckets using `parent_slug`!
    - IMPORTANT for nested plans (e.g., `Equities 70%` with child `US Large Cap 10% of Equities`): emit the parent bucket (`{{"slug": "equities", "name": "Equities", "target_pct": 70, "color": "#1c6b5e"}}`) AND each child bucket with `"parent_slug": "equities"` and its **total-portfolio `target_pct`** (`0.70 * 10 = 7.0`). All leaf buckets' `target_pct` MUST sum to 100.0! Include helpful `proxy_tickers` for each leaf bucket when obvious (e.g. `VOO`/`SCHX`, `AVUV`/`VBR`, `SCHP`/`TIP`).
 2. `update_policy`: `{{"review_cadence": "annual", "drift_abs_threshold_pct": 3.0, "max_flyer_sleeve_pct": 5.0, "max_single_stock_pct": 2.5, "current_age": 48, "annual_spending_usd": 200000, "other_annual_income_usd": 0, "outside_assets": [{{"name": "Primary Home", "category": "primary_residence", "estimated_value_usd": 1200000, "debt_usd": 0, "annual_cashflow_usd": -18000, "notes": "Paid off"}}], "ips_notes": "..."}}` (you can update planning profile, outside real-estate/illiquid assets, or IPS notes in 1 click!)
-3. `classify_holding`: `{{"symbol_key": "VFIFX", "display_name": "Vanguard Target Retirement 2050", "asset_kind": "target_date", "splits": [{{"bucket_slug": "us_equity", "weight_pct": 54}}, {{"bucket_slug": "intl_equity", "weight_pct": 36}}, {{"bucket_slug": "bonds", "weight_pct": 10}}]}}`
+3. `classify_holding`: `{{"symbol_key": "VFIFX", "display_name": "Vanguard Target Retirement 2050", "asset_kind": "target_date", "expense_ratio_pct": 0.08, "sector": "", "splits": [{{"bucket_slug": "us_equity", "weight_pct": 54}}, {{"bucket_slug": "intl_equity", "weight_pct": 36}}, {{"bucket_slug": "bonds", "weight_pct": 10}}]}}` (optional `expense_ratio_pct` in % for funds/ETFs feeds Overview's X-Ray Fee Drag lens; optional `sector` applies to individual stocks or sector funds)
 4. `create_whatif`: `{{"name": "NVDA 1.5% Flyer", "ticker": "NVDA", "funding_source": "new_cash", "sizing_mode": "pct_portfolio", "sizing_value": 1.5}}`
 5. `add_rebalance_action`: `{{"account_id": "...", "action": "buy", "ticker": "NVDA", "bucket_name": "Flyers", "amount_usd": 3000, "rationale": "...", "tax_note": "..."}}`
 6. `update_rebalance_action`: `{{"action_id": "act_...", "ticker": "VGIT", "amount_usd": 200000, "rationale": "...", "tax_note": "...", "is_completed": false}}` (modify an existing item on the Active Execution To-Do Checklist using its exact `action_id` above!)

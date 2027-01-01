@@ -43,6 +43,13 @@ export function wireImports() {
       await handleStatementUpload(file);
     }
   });
+  dropzone.addEventListener("paste", async (e) => {
+    const imgFile = extractClipboardImage(e.clipboardData);
+    if (imgFile) {
+      e.preventDefault();
+      await handleStatementUpload(imgFile);
+    }
+  });
   fileInput.addEventListener("change", async () => {
     const files = Array.from(fileInput.files || []);
     fileInput.value = "";
@@ -51,12 +58,10 @@ export function wireImports() {
     }
   });
 
-  // Stage 3: Quick Paste Rows / Screenshot panel in Holdings & Import
+  // Quick Paste Rows or Screenshot panel (screenshots route through the unified upload handler)
   const qpBox = $("quick-paste-box");
   const qpInput = $("quick-paste-input");
   const qpStageBtn = $("quick-paste-stage-btn");
-  const qpShotBtn = $("quick-paste-shot-btn");
-  const qpShotInput = $("quick-paste-shot-input");
 
   const updateQuickPastePreview = (rows) => {
     state.quickPasteRows = rows;
@@ -72,35 +77,6 @@ export function wireImports() {
     const total = rows.reduce((s, r) => s + Number(r.market_value_usd || 0), 0);
     const sample = rows.slice(0, 4).map((r) => r.ticker || r.name).join(", ");
     prevEl.textContent = `Ready to stage ${rows.length} holding(s) totaling ${fmtUsd(total)} (${sample}${rows.length > 4 ? ", ..." : ""})`;
-  };
-
-  const handleQuickPasteScreenshot = async (file) => {
-    if (!file) return;
-    const prevEl = $("quick-paste-preview");
-    if (prevEl) prevEl.textContent = `Extracting holdings from ${file.name || "screenshot"}...`;
-    if (qpShotBtn) qpShotBtn.disabled = true;
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("stage", "true");
-      form.append("mode", "table");
-      form.append("existing_account_id", $("quick-paste-account")?.value || "__new__");
-      const data = await api("/api/holdings/extract-screenshot", { method: "POST", body: form });
-      await refreshImports();
-      const count = data.extracted?.holdings?.length || 0;
-      if (prevEl) prevEl.textContent = `Staged ${count} holding(s) from screenshot — review & confirm below.`;
-      showToast(`Extracted and staged ${count} holding(s) from screenshot.`, { tone: "ok" });
-      const stagedCard = $("staged-imports-section")?.querySelector(".card");
-      if (stagedCard) {
-        scrollIntoViewSafe(stagedCard, { behavior: "smooth", block: "nearest" });
-        flashAutofilled(stagedCard);
-      }
-    } catch (err) {
-      if (prevEl) prevEl.textContent = err.message;
-      showToast(err.message, true);
-    } finally {
-      if (qpShotBtn) qpShotBtn.disabled = false;
-    }
   };
 
   qpInput?.addEventListener("input", () => {
@@ -124,14 +100,11 @@ export function wireImports() {
     const imgFile = extractClipboardImage(e.clipboardData);
     if (imgFile) {
       e.preventDefault();
-      await handleQuickPasteScreenshot(imgFile);
+      await handleStatementUpload(imgFile, {
+        existingAccountId: $("quick-paste-account")?.value || "__new__",
+        previewEl: $("quick-paste-preview"),
+      });
     }
-  });
-  qpShotBtn?.addEventListener("click", () => qpShotInput?.click());
-  qpShotInput?.addEventListener("change", async () => {
-    const file = qpShotInput.files?.[0];
-    qpShotInput.value = "";
-    if (file) await handleQuickPasteScreenshot(file);
   });
   qpBox?.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -142,7 +115,12 @@ export function wireImports() {
     e.preventDefault();
     qpBox.classList.remove("dragover");
     const file = Array.from(e.dataTransfer?.files || []).find((f) => isImageFile(f));
-    if (file) await handleQuickPasteScreenshot(file);
+    if (file) {
+      await handleStatementUpload(file, {
+        existingAccountId: $("quick-paste-account")?.value || "__new__",
+        previewEl: $("quick-paste-preview"),
+      });
+    }
   });
   qpStageBtn?.addEventListener("click", async () => {
     const rows = state.quickPasteRows.length ? state.quickPasteRows : parseQuickPasteRows(qpInput?.value || "", "");
@@ -199,22 +177,54 @@ export function populateQuickPasteAccountSelector() {
   }
 }
 
-export async function handleStatementUpload(file) {
+export async function handleStatementUpload(file, { existingAccountId = "", previewEl = null } = {}) {
+  if (!file) return;
+  const isShot = isImageFile(file);
   const form = new FormData();
   form.append("file", file);
-  form.append("delete_raw_on_commit", $("delete-raw-default").checked ? "true" : "false");
-  showToast(`Uploading ${file.name}...`);
+  form.append("delete_raw_on_commit", $("delete-raw-default")?.checked ? "true" : "false");
+  if (existingAccountId) {
+    form.append("existing_account_id", existingAccountId);
+  }
+  if (previewEl) {
+    previewEl.textContent = isShot
+      ? `Extracting holdings from ${file.name || "screenshot"}...`
+      : `Uploading ${file.name}...`;
+  }
+  showToast(isShot ? `Extracting ${file.name || "screenshot"}...` : `Uploading ${file.name}...`);
   try {
     const data = await api("/api/imports/upload", { method: "POST", body: form });
     await refreshImports();
-    if (data.import.status === "ready") {
-      showToast(`Parsed ${file.name} locally — review & confirm below.`);
-    } else if (data.import.status === "pending_ai") {
-      showToast(`Uploaded ${file.name}. Review PII scrub details & run sandboxed AI extraction below.`);
-    } else if (data.import.status === "error") {
-      showToast(data.import.error_message || "Parse failed.", true);
+    const imp = data.import || {};
+    if (imp.status === "ready") {
+      if (imp.source_type === "screenshot") {
+        const count =
+          data.extracted?.holdings?.length ??
+          imp.parsed_payload?.accounts?.[0]?.holdings?.length ??
+          0;
+        if (previewEl) {
+          previewEl.textContent = `Staged ${count} holding(s) from screenshot — review & confirm below.`;
+        }
+        showToast(`Extracted and staged ${count} holding(s) from screenshot.`, { tone: "ok" });
+      } else {
+        showToast(`Parsed ${file.name} locally — review & confirm below.`, { tone: "ok" });
+      }
+      const stagedCard = $("staged-imports-section")?.querySelector(".card");
+      if (stagedCard) {
+        scrollIntoViewSafe(stagedCard, { behavior: "smooth", block: "nearest" });
+        if (imp.source_type === "screenshot") flashAutofilled(stagedCard);
+      }
+    } else if (imp.status === "pending_ai") {
+      if (previewEl) {
+        previewEl.textContent = `Uploaded ${file.name || "screenshot"} — run sandboxed AI extraction below.`;
+      }
+      showToast(`Uploaded ${file.name}. Review details & run sandboxed AI extraction below.`);
+    } else if (imp.status === "error") {
+      if (previewEl) previewEl.textContent = imp.error_message || "Parse failed.";
+      showToast(imp.error_message || "Parse failed.", true);
     }
   } catch (err) {
+    if (previewEl) previewEl.textContent = err.message;
     showToast(err.message, true);
   }
 }

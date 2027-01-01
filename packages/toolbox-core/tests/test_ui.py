@@ -405,7 +405,9 @@ def test_create_lab_app_serves_showcase_and_mock_extract(tmp_path: Path) -> None
     assert "tokens.css" in html_text
     assert "components.css" in html_text
     assert "advisor.css" in html_text
-    assert "tb-autofill-modal" in html_text
+    assert "lab-autofill-dialog" in html_text
+    assert "attachAutofillPane" in html_text
+    assert "tb-autofill-modal" not in html_text
     assert "tb-suite-menu" in html_text
     assert "tb-toast-host" in html_text
     assert "Run Mock SSE Stream" in html_text
@@ -755,7 +757,7 @@ listeners.get("fetch")({{
 const oldResp = await fetchPromise;
 assert.equal(await oldResp.text(), "old-chunk");
 
-// 2. Verify showToast action button + registerToolboxServiceWorker update prompt & guarded reload
+// 2. Verify showToast action button + watchToolboxServiceWorkerUpdates update prompt & guarded reload
 const elements = [];
 class FakeEl {{
   constructor(tag) {{
@@ -848,7 +850,7 @@ globalThis.window = {{
 globalThis.performance = {{ now: () => Date.now() }};
 
 const {{ showToast }} = await import({json.dumps(toast_path.as_uri())});
-const {{ registerToolboxServiceWorker }} = await import({json.dumps(offline_path.as_uri())});
+const {{ watchToolboxServiceWorkerUpdates }} = await import({json.dumps(offline_path.as_uri())});
 
 // Direct showToast with actionLabel + persistent
 let actionClicked = 0;
@@ -865,7 +867,7 @@ assert.equal(announcements.at(-1), "App updated. Actions available.");
 actionBtn.click();
 assert.equal(actionClicked, 1);
 
-// registerToolboxServiceWorker lifecycle: waiting worker -> toast -> SKIP_WAITING -> guarded reload
+// watchToolboxServiceWorkerUpdates lifecycle: waiting worker -> toast -> SKIP_WAITING -> guarded reload
 const swListeners = new Map();
 const postedMessages = [];
 const waitingWorker = {{
@@ -883,7 +885,8 @@ Object.defineProperty(globalThis, "navigator", {{
   value: {{
     serviceWorker: {{
       controller: {{ state: "activated" }},
-      async register() {{ return mockReg; }},
+      async getRegistration() {{ return mockReg; }},
+      ready: Promise.resolve(mockReg),
       addEventListener(type, fn) {{
         if (!swListeners.has(type)) swListeners.set(type, []);
         swListeners.get(type).push(fn);
@@ -893,9 +896,10 @@ Object.defineProperty(globalThis, "navigator", {{
 }});
 
 let reloadCount = 0;
-await registerToolboxServiceWorker("/sw.js", {{
+watchToolboxServiceWorkerUpdates({{
   reload: () => {{ reloadCount += 1; }},
 }});
+await new Promise((r) => setTimeout(r, 0));
 
 // Spontaneous controllerchange before clicking Reload MUST NOT reload this tab
 for (const fn of swListeners.get("controllerchange") || []) fn();
@@ -1469,13 +1473,11 @@ def test_motion_and_mobile_viewport_css_contracts() -> None:
     for tok in ("--dur-exit:", "--dur-reduced:", "--ease-standard:", "--ease-exit:", "--tb-vv-height:", "--tb-vv-bottom-inset:", "--tb-vv-offset-top:", "--tb-dialog-max-h:"):
         assert tok in tokens_css, f"Missing {tok} in tokens.css"
 
-    # Base touch-action, scroll-padding, scroll-margin & containment utilities
+    # Base touch-action, scroll-padding & scroll-margin
     assert "touch-action: manipulation;" in base_css
     assert "scroll-padding-block-start:" in base_css
     assert "scroll-padding-block-end:" in base_css
     assert "scroll-margin-block:" in base_css
-    assert ".tb-cv-auto" in base_css
-    assert ".tb-contain-paint" in base_css
 
     # Zero full-page repaint skeleton shimmer; zero backdrop-filter animation on dialog::backdrop
     assert "background-attachment: fixed" not in components_css
@@ -1486,14 +1488,14 @@ def test_motion_and_mobile_viewport_css_contracts() -> None:
     # Suite popover keeps flex-direction: column on base rule (prevents flex-row flash during
     # allow-discrete exit), gates discrete display/overlay transitions on @supports (overlay: auto),
     # keeps display: flex active during [data-closing], and keeps fallback position on base rule
-    suite_base_match = re.search(r"\.suite-popover,\s*\.tb-suite-popover\s*\{([^}]+)\}", components_css)
+    suite_base_match = re.search(r"\.suite-popover\s*\{([^}]+)\}", components_css)
     assert suite_base_match is not None
     assert "flex-direction: column;" in suite_base_match.group(1)
     assert "pointer-events: none;" in suite_base_match.group(1)
     assert "@supports (overlay: auto)" in components_css
     assert "@supports not selector(:popover-open)" in components_css
     assert re.search(
-        r"\.suite-popover:popover-open,\s*\.tb-suite-popover:popover-open\s*\{\s*display:\s*flex;\s*\}",
+        r"\.suite-popover:popover-open\s*\{\s*display:\s*flex;\s*\}",
         components_css,
     )
     fallback_pos_match = re.search(

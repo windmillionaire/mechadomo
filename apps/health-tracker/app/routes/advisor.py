@@ -299,7 +299,6 @@ def register_health_advisor_routes(app: FastAPI) -> None:
         check_budget=_check_budget,
         record_usage=_record_usage,
         default_thread_title="Health Advisor",
-        include_thread_chat_aliases=True,
         filter_unregistered_proposals=True,
         suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

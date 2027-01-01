@@ -198,58 +198,6 @@ export function applyMedFields(fields) {
   return { touched, focusEl: touched[0] || $("mf-name") };
 }
 
-export function applyInterventionFields(fields) {
-  if (!fields || typeof fields !== "object") return { touched: [] };
-  const touched = [];
-  if (fields.title) {
-    $("if-title").value = fields.title;
-    touched.push($("if-title"));
-  }
-  if (fields.rule_text) {
-    $("if-rule").value = fields.rule_text;
-    touched.push($("if-rule"));
-  }
-  const stage = fields.stage || fields.status;
-  if (stage && ["testing", "playbook", "idea", "paused", "archived"].includes(stage)) {
-    $("if-status").value = stage;
-    touched.push($("if-status"));
-  }
-  if (fields.target_metric && $("if-metric").querySelector(`option[value="${fields.target_metric}"]`)) {
-    $("if-metric").value = fields.target_metric;
-    touched.push($("if-metric"));
-  }
-  const dir = fields.goal_direction || fields.target_direction;
-  if (dir && ["higher", "lower"].includes(dir)) {
-    $("if-dir").value = dir;
-    touched.push($("if-dir"));
-  }
-  if (fields.auto_detect_rule !== undefined) {
-    $("if-auto").value = fields.auto_detect_rule || "";
-    if (fields.auto_detect_rule) touched.push($("if-auto"));
-  }
-  if (fields.outcome_lag_days !== undefined && $("if-lag")) {
-    $("if-lag").value = String(Number(fields.outcome_lag_days) >= 1 ? 1 : 0);
-    touched.push($("if-lag"));
-  }
-  const days = fields.trial_days || fields.duration_days;
-  if (days && $("if-days")) {
-    $("if-days").value = String(Math.max(3, Math.min(180, Number(days) || 14)));
-    touched.push($("if-days"));
-  }
-  if (fields.baseline_days && $("if-baseline-days")) {
-    const bVal = String(fields.baseline_days);
-    if ($("if-baseline-days").querySelector(`option[value="${bVal}"]`)) {
-      $("if-baseline-days").value = bVal;
-      touched.push($("if-baseline-days"));
-    }
-  }
-  if (fields.hypothesis) {
-    $("if-hyp").value = fields.hypothesis;
-    touched.push($("if-hyp"));
-  }
-  return { touched, focusEl: touched[0] || $("if-title") };
-}
-
 export function applyLabItemFields(item) {
   if (!item || typeof item !== "object") return { touched: [] };
   const touched = [];
@@ -408,7 +356,7 @@ export function openEditVitalDialog(vital) {
 
 export function openEditInterventionDialog(iv) {
   $("intervention-form").reset();
-  $("int-dialog-title").textContent = iv.regimen_id ? "Edit Linked Trial" : "Edit Habit / Experiment";
+  $("int-dialog-title").textContent = "Edit Linked Trial";
   setButtonText($("if-submit-btn"), "Save Changes");
   $("if-id").value = iv.id;
   if ($("if-regimen-id")) $("if-regimen-id").value = iv.regimen_id || "";
@@ -425,14 +373,15 @@ export function openEditInterventionDialog(iv) {
   }
   $("if-title").value = iv.title || "";
   $("if-rule").value = iv.rule_text || "";
-  $("if-status").value = iv.status || "testing";
+  const stageSel = $("if-status");
+  stageSel.value =
+    iv.status && stageSel.querySelector(`option[value="${iv.status}"]`) ? iv.status : "testing";
   const metricSel = $("if-metric");
   metricSel.value =
     iv.target_metric && metricSel.querySelector(`option[value="${iv.target_metric}"]`)
       ? iv.target_metric
       : "sleep_hours";
   $("if-dir").value = iv.target_direction || "higher";
-  $("if-auto").value = iv.auto_detect_rule || "";
   if ($("if-lag")) $("if-lag").value = String(Number(iv.outcome_lag_days || 0) >= 1 ? 1 : 0);
   $("if-days").value = iv.planned_days || 14;
   $("if-days-wrap").hidden = false;
@@ -444,10 +393,7 @@ export function openEditInterventionDialog(iv) {
   $("if-hyp").value = iv.hypothesis || "";
   $("if-proven").value = iv.proven_effect_summary || "";
   $("if-outcome").value = iv.outcome_notes || "";
-  $("if-edit-extras").hidden = false;
-  entryAutofillControllers.intervention?.reset({ mode: "manual" });
-  openDialog($("intervention-dialog"));
-  entryAutofillControllers.intervention?.focusActive();
+  openDialog($("intervention-dialog"), { initialFocus: $("if-title") });
 }
 
 export function openEditMedDialog(med) {

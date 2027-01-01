@@ -1,4 +1,4 @@
-"""User preferences, language profiles, and placement calibration routes."""
+"""Language profiles and placement calibration routes."""
 
 from __future__ import annotations
 
@@ -20,10 +20,6 @@ from app.routes.deps import (
 from app.starter_decks import PRESET_CATALOG, get_placement_items
 
 router = APIRouter()
-
-
-class PreferencesPayload(BaseModel):
-    accent_mode: str
 
 
 class CreateProfilePayload(BaseModel):
@@ -74,16 +70,6 @@ def _enriched_profiles_bundle(
         profiles = rt.db.list_profiles_with_stats(user["id"], tz_name=tz)
         active = next((p for p in profiles if p["id"] == raw_active["id"]), raw_active)
     return active, profiles
-
-
-@router.patch("/api/preferences")
-def update_preferences(
-    body: PreferencesPayload,
-    rt: AppRuntime = Depends(get_runtime),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    mode = rt.db.set_user_accent_mode(user["id"], body.accent_mode)
-    return {"ok": True, "accent_mode": mode}
 
 
 @router.get("/api/profiles")

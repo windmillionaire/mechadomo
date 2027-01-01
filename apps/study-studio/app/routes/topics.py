@@ -14,7 +14,11 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 
 from app.config import Settings
 from app.db import Database, utc_now
-from app.practice_tests import collect_topic_mistakes, is_valid_practice_test_slug
+from app.practice_tests import (
+    MISTAKE_CAUSE_LABELS,
+    collect_topic_mistakes,
+    is_valid_practice_test_slug,
+)
 from app.prompts import (
     DEFAULT_STUDY_LEVEL,
     DEFAULT_TUTOR_MODE,
@@ -25,6 +29,7 @@ from app.prompts import (
     normalize_study_level,
     normalize_tutor_mode,
     read_topic_user_notes,
+    write_topic_study_state,
     write_topic_user_notes,
 )
 from app.routes.deps import (
@@ -117,12 +122,52 @@ def _slugify_filename(text: str, fallback: str = "topic") -> str:
     return cleaned or fallback
 
 
+def _load_topic_export_extras(
+    cfg: Settings,
+    db: Database,
+    user_id: str,
+    topic: dict[str, Any],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Return ``(topic_notes, mistake_notes_entries)`` for a topic export."""
+    topic_id = str(topic["id"])
+    topic_dir = (cfg.users_dir / user_id / "topics" / topic_id).resolve()
+    topic_notes = ""
+    agents_file = topic_dir / "AGENTS.md"
+    if agents_file.is_file() and not agents_file.is_symlink():
+        try:
+            topic_notes = extract_topic_user_notes(agents_file.read_text(encoding="utf-8"))
+        except OSError:
+            topic_notes = ""
+
+    notes_map = db.list_mistake_notes(topic_id)
+    mistakes: list[dict[str, Any]] = []
+    if topic_dir.is_dir():
+        mistakes = collect_topic_mistakes(topic_dir, notes_map)["mistakes"]
+
+    seen_keys = {(str(m["test_slug"]), str(m["question_id"])) for m in mistakes}
+    for (slug, qid), raw_note in sorted(notes_map.items()):
+        if (slug, qid) in seen_keys:
+            continue
+        mistakes.append({
+            "test_slug": slug,
+            "question_id": qid,
+            "cause": str(raw_note.get("cause") or ""),
+            "prevention_note": str(raw_note.get("prevention_note") or ""),
+            "status": str(raw_note.get("status") or "open"),
+            "cleared_by_slug": str(raw_note.get("cleared_by_slug") or ""),
+            "updated_at": str(raw_note.get("updated_at") or ""),
+        })
+    return topic_notes, mistakes
+
+
 def _render_topic_markdown(
     topic: dict[str, Any],
     turns: list[dict[str, Any]],
     uploads: list[dict[str, Any]],
     *,
     pinned_only: bool = False,
+    topic_notes: str = "",
+    mistake_notes: list[dict[str, Any]] | None = None,
 ) -> str:
     heading = f"# {topic['title']} — Pinned Cheat Sheet" if pinned_only else f"# {topic['title']}"
     lines: list[str] = [heading]
@@ -135,6 +180,11 @@ def _render_topic_markdown(
     if (topic.get("description") or "").strip():
         lines.append("")
         lines.append(f"> {topic['description'].strip()}")
+    if (topic_notes or "").strip():
+        lines.append("")
+        lines.append("## Tutor Rules & Rubric")
+        lines.append("")
+        lines.append(topic_notes.strip())
     if uploads and not pinned_only:
         lines.append("")
         lines.append("## Uploaded Files")
@@ -176,6 +226,39 @@ def _render_topic_markdown(
             lines.append(f"**Error:** {t['error']}")
         else:
             lines.append("_(No response recorded)_")
+
+    clean_mistakes = list(mistake_notes or [])
+    if clean_mistakes:
+        lines.append("")
+        lines.append("## Error Log — Next-Time Rules" if pinned_only else "## Error Log")
+        lines.append("")
+        for m in clean_mistakes:
+            test_num = m.get("test_number")
+            q_num = m.get("question_number")
+            ref = (
+                f"Test #{test_num} · Q{q_num}"
+                if test_num and q_num
+                else f"{m.get('test_slug', '')} / {m.get('question_id', '')}".strip(" /")
+            )
+            meta_parts: list[str] = []
+            if m.get("topic_tag"):
+                meta_parts.append(str(m["topic_tag"]))
+            cause_key = str(m.get("cause") or "")
+            if cause_key:
+                meta_parts.append(MISTAKE_CAUSE_LABELS.get(cause_key, cause_key))
+            if not pinned_only:
+                st = str(m.get("status") or "open")
+                meta_parts.append("Cleared" if st == "cleared" else "Open")
+            meta_str = f" ({' · '.join(meta_parts)})" if meta_parts else ""
+            rule = str(m.get("prevention_note") or "").strip()
+            if rule:
+                lines.append(f"- **{ref}**{meta_str}: {rule}")
+            else:
+                prompt_snip = " ".join(str(m.get("prompt") or "").split()).strip()[:140]
+                if prompt_snip:
+                    lines.append(f"- **{ref}**{meta_str}: {prompt_snip}")
+                else:
+                    lines.append(f"- **{ref}**{meta_str}")
     lines.append("")
     return "\n".join(lines)
 
@@ -473,16 +556,31 @@ def delete_artifact(
         topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
         topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
     )
-    if not delete_topic_artifact(topic_dir, slug, require_practice_test=False):
+    if not delete_topic_artifact(topic_dir, slug):
         raise HTTPException(status_code=404, detail="Artifact not found.")
     if is_valid_practice_test_slug(slug):
         db.delete_mistake_notes_for_test(topic_id, slug)
-    mistakes_summary = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))["summary"]
+    mistakes_data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+    snapshot = write_topic_study_state(
+        topic_dir,
+        mistakes_data=mistakes_data,
+        turns=db.list_turns(topic_id),
+    )
+    ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+        study_snapshot=snapshot,
+    )
     return {
         "ok": True,
         "slug": slug,
         "artifacts": discover_artifacts(topic_dir),
-        "mistakes_summary": mistakes_summary,
+        "mistakes_summary": mistakes_data["summary"],
     }
 
 
@@ -494,29 +592,40 @@ def export_topic(
     pinned_only: bool = Query(default=False),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> Response:
+    cfg = get_settings(request)
     db = get_db(request)
     topic = db.get_topic(topic_id, user["id"])
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found.")
     turns = db.list_turns(topic_id, pinned_only=pinned_only)
     uploads = db.list_uploads(topic_id)
+    topic_notes, all_mistakes = _load_topic_export_extras(cfg, db, user["id"], topic)
+    export_mistakes = (
+        [m for m in all_mistakes if str(m.get("status") or "open") != "cleared"]
+        if pinned_only
+        else all_mistakes
+    )
     suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
     today = today_iso_in_tz(resolve_request_tz(request, suite_tz=suite_tz))
     slug = _slugify_filename(topic["title"], fallback=topic_id)
     suffix = "-pinned" if pinned_only else ""
     fmt = (export_format or "md").strip().lower()
     if fmt == "json":
+        data_block: dict[str, Any] = {
+            "topic": topic,
+            "turns": turns,
+            "uploads": uploads,
+            "mistake_notes": export_mistakes,
+        }
+        if topic_notes:
+            data_block["topic_notes"] = topic_notes
         payload = {
             "schema_version": 1,
             "app": "study",
             "exported_at": utc_now(),
             "pinned_only": pinned_only,
             "user": {"id": user["id"], "email": user["email"]},
-            "data": {
-                "topic": topic,
-                "turns": turns,
-                "uploads": uploads,
-            },
+            "data": data_block,
         }
         return Response(
             content=json.dumps(payload, indent=2, ensure_ascii=False),
@@ -529,7 +638,14 @@ def export_topic(
         )
     if fmt != "md":
         raise HTTPException(status_code=400, detail="Unsupported export format. Use 'md' or 'json'.")
-    md_content = _render_topic_markdown(topic, turns, uploads, pinned_only=pinned_only)
+    md_content = _render_topic_markdown(
+        topic,
+        turns,
+        uploads,
+        pinned_only=pinned_only,
+        topic_notes=topic_notes,
+        mistake_notes=export_mistakes,
+    )
     return Response(
         content=md_content,
         media_type="text/markdown; charset=utf-8",
@@ -547,18 +663,23 @@ def export_user_data(
     export_format: str = Query(default="json", alias="format"),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> Response:
+    cfg = get_settings(request)
     db = get_db(request)
     if (export_format or "json").strip().lower() != "json":
         raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json'.")
     topics = db.list_topics(user["id"])
-    exported_topics = [
-        {
+    exported_topics: list[dict[str, Any]] = []
+    for t in topics:
+        t_notes, t_mistakes = _load_topic_export_extras(cfg, db, user["id"], t)
+        entry: dict[str, Any] = {
             **t,
             "turns": db.list_turns(t["id"]),
             "uploads": db.list_uploads(t["id"]),
+            "mistake_notes": t_mistakes,
         }
-        for t in topics
-    ]
+        if t_notes:
+            entry["topic_notes"] = t_notes
+        exported_topics.append(entry)
     suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
     today = today_iso_in_tz(resolve_request_tz(request, suite_tz=suite_tz))
     payload = {

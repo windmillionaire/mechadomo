@@ -88,9 +88,12 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
 
     jwst_lsn = next(lsn for lsn in atlas["lessons"] if "James Webb" in lsn["title"])
     assert jwst_lsn["depth_level"] == 1
-    arts = client.get(f"/api/lessons/{jwst_lsn['id']}/artifacts").json()["artifacts"]
-    assert len(arts) == 1
-    assert arts[0]["slug"] == "l2-orbit-explorer"
+    assert jwst_lsn["artifact_count"] == 1
+    assert jwst_lsn["artifacts"][0]["slug"] == "l2-orbit-explorer"
+    assert jwst_lsn["artifact_token"]
+    bundle_arts = client.get(f"/api/lessons/{jwst_lsn['id']}").json()["lesson"]["artifacts"]
+    assert len(bundle_arts) == 1
+    assert bundle_arts[0]["slug"] == "l2-orbit-explorer"
 
     # Share isolation guards: sample user cannot list real allowlisted recipients, share, or open real shares
     assert client.get("/api/share/recipients").json()["recipients"] == []
@@ -112,7 +115,7 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
     prop = asst["proposals"][0]
     assert prop["status"] == "pending"
 
-    applied = client.post(f"/api/advisor/proposals/{prop['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop["id"]})
     assert applied.status_code == 200
     assert client.get("/api/atlas").json()["stats"]["total_cards"] == 8
 

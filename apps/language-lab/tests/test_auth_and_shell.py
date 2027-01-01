@@ -27,7 +27,7 @@ from toolbox_core.agent_runner import ToolboxAgentRunner
 def test_auth_suite_switcher_and_starter_seeding_with_opt_in_presets(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
     anon = TestClient(create_language_app(settings))
-    for auth_path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for auth_path in ("/api/bootstrap", "/api/me"):
         resp = anon.get(auth_path)
         assert resp.status_code == 401
         assert "suite" not in resp.text
@@ -36,7 +36,7 @@ def test_auth_suite_switcher_and_starter_seeding_with_opt_in_presets(tmp_path: P
     assert client.get("/healthz").json()["ok"] is True
 
     # Default first-login profile is neutral General Travel Spanish (no personal bio)
-    me = client.get("/api/auth/me").json()
+    me = client.get("/api/bootstrap").json()
     assert me["authenticated"] is True
     assert me["profile"]["preset_key"] == "spanish_travel"
     assert me["profile"]["spoken_dialect"] == "es-MX"
@@ -121,17 +121,16 @@ def test_public_config_endpoint_dev_login_alias_and_custom_profile_video_queries
     for doc_path in ("/openapi.json", "/docs", "/redoc"):
         assert client.get(doc_path).status_code == 404
 
-    # Proxied non-loopback requests cannot see or invoke dev-login
+    # Proxied non-loopback requests cannot see or invoke dev login
     proxied_pub = client.get("/api/public-config", headers={"CF-Connecting-IP": "203.0.113.10"}).json()
     assert proxied_pub["dev_bypass_active"] is False
     assert proxied_pub["dev_bypass_enabled"] is False
-    for dev_path in ("/api/auth/dev", "/api/auth/dev-login"):
-        assert client.post(dev_path, headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
-        assert client.post(dev_path, headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 403
+    assert client.post("/api/auth/dev", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
+    assert client.post("/api/auth/dev", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 403
+    assert client.post("/api/auth/dev-login").status_code == 404
 
-    # Both /api/auth/dev-login and compatibility alias /api/auth/dev work locally
+    # Canonical /api/auth/dev works locally
     assert client.post("/api/auth/dev").status_code == 200
-    assert client.post("/api/auth/dev-login").status_code == 200
 
     # Oversized multipart upload returns 413 cleanly without buffering entire payload
     oversized = client.post(
@@ -219,7 +218,7 @@ def test_custom_prompt_override_suite_modes_csrf_and_sandbox_isolation(tmp_path:
         runner=runner,  # type: ignore[arg-type]
     )
     client = TestClient(app)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     # Cross-origin mutation rejected by Origin CSRF middleware
     bad_csrf = client.post(
@@ -229,8 +228,8 @@ def test_custom_prompt_override_suite_modes_csrf_and_sandbox_isolation(tmp_path:
     )
     assert bad_csrf.status_code == 403
 
-    # /api/auth/me exposes empty wake_origin with valid domain URLs
-    me = client.get("/api/auth/me").json()
+    # /api/bootstrap exposes empty wake_origin with valid domain URLs
+    me = client.get("/api/bootstrap").json()
     assert me["suite"]["wake_origin"] == ""
     assert any(a["url"] == "https://study.example.org" for a in me["suite"]["suite_apps"])
 
@@ -239,8 +238,8 @@ def test_custom_prompt_override_suite_modes_csrf_and_sandbox_isolation(tmp_path:
     tid = threads[0]["id"]
     with client.stream(
         "POST",
-        f"/api/tutor/threads/{tid}/stream",
-        json={"message": "Give me café phrases", "active_tab": "speak"},
+        "/api/tutor/stream",
+        json={"thread_id": tid, "message": "Give me café phrases", "active_tab": "speak"},
     ) as resp:
         assert resp.status_code == 200
         _ = "".join(resp.iter_text())
@@ -350,8 +349,8 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
     assert "opaqueredirect" in sw_rt.text
     assert "CLEAR_USER_CACHES" in sw_rt.text
 
-    # 3. Authenticated /api/bootstrap, /api/me, and /api/auth/me all expose canonical envelope + profile
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    # 3. Authenticated /api/bootstrap and /api/me expose canonical envelope + profile
+    for path in ("/api/bootstrap", "/api/me"):
         r = client.get(path)
         assert r.status_code == 200
         body = r.json()
@@ -448,13 +447,13 @@ def test_unified_settings_agents_md_preservation_and_accent_mode_mapping(tmp_pat
     assert p_prompt.status_code == 200
     assert p_prompt.json()["exists"] is True
 
-    # Usage endpoint & /api/admin/usage alias both return standardized envelope & CSV for admin
-    for path in ("/api/usage", "/api/admin/usage"):
-        u = client.get(path)
-        assert u.status_code == 200
-        ub = u.json()
-        assert ub["supported"] is True
-        assert "me" in ub and "app" in ub
+    # Canonical usage endpoint returns standardized envelope & CSV for admin (legacy alias removed)
+    u = client.get("/api/usage")
+    assert u.status_code == 200
+    ub = u.json()
+    assert ub["supported"] is True
+    assert "me" in ub and "app" in ub
+    assert client.get("/api/admin/usage").status_code == 404
     csv_resp = client.get("/api/usage?format=csv")
     assert csv_resp.status_code == 200
     assert "text/csv" in csv_resp.headers.get("content-type", "")

@@ -1,4 +1,4 @@
-/* Learn — Atlas Trails, Topic Detail Overview & Reading/Watch Shelf */
+/* Learn — Atlas Trails & Reading/Watch Shelf */
 
 import { disableAutofill, focusIfFinePointer, preserveViewportState, showToast } from "toolbox-ui";
 import { apiJson } from "../api.js";
@@ -13,25 +13,16 @@ import {
 } from "../dom.js";
 import { openArtifactDialog } from "../modals/media_artifact.js";
 import { openShareDialog } from "../modals/share_domains.js";
-import { switchTab, updateHash } from "../nav.js";
+import { updateHash } from "../nav.js";
 import { appHooks, state } from "../state.js";
 import { generateRecommendationsFor, renderRecommendationsInto } from "./recommendations.js";
-import { renderDeckBrowser } from "./review.js";
 
-export async function loadAtlasData({ refreshDetail = false } = {}) {
+export async function loadAtlasData() {
   setAtlasSubView(state.atlasView);
   try {
     state.atlas = await apiJson("/api/atlas");
     hydrateAtlasRecCaches(state.atlas?.recent_recommendations || []);
     renderAtlas();
-    if (refreshDetail && state.atlasDetailLesson?.id && state.atlasView === "trails") {
-      const detailId = state.atlasDetailLesson.id;
-      const fresh = await apiJson(`/api/lessons/${encodeURIComponent(detailId)}`).catch(() => null);
-      if (fresh?.lesson && state.atlasDetailLesson?.id === detailId) {
-        state.atlasDetailLesson = fresh.lesson;
-        renderAtlasTopicDetail();
-      }
-    }
   } catch (err) {
     showToast(err.message);
   }
@@ -272,503 +263,70 @@ function syncAtlasFilterDrawerUI() {
 export function setAtlasSubView(view) {
   const clean = view === "shelf" ? "shelf" : "trails";
   state.atlasView = clean;
-  if (clean === "shelf") {
-    state.atlasDetailLesson = null;
-  }
-  const showingDetail = clean === "trails" && Boolean(state.atlasDetailLesson);
-  els.atlasTopBar.hidden = showingDetail;
-  els.atlasTrailsView.hidden = clean !== "trails" || showingDetail;
-  els.atlasTopicDetail.hidden = !showingDetail;
+  els.atlasTopBar.hidden = false;
+  els.atlasTrailsView.hidden = clean !== "trails";
   els.atlasShelfView.hidden = clean !== "shelf";
   syncAtlasShelfToggle();
   updateHash();
 }
 
-export function closeAtlasTopicDetail({ skipHash = false, pushHistory = false } = {}) {
-  state.atlasDetailLesson = null;
-  els.atlasTopBar.hidden = false;
-  els.atlasTopicDetail.hidden = true;
-  els.atlasTopicDetail.replaceChildren();
-  els.atlasTrailsView.hidden = state.atlasView !== "trails";
-  els.atlasShelfView.hidden = state.atlasView !== "shelf";
-  els.advisorContextSubtitle.textContent = state.activeLesson
-    ? `Context: ${state.activeLesson.title}`
-    : "Ask follow-ups or explore a topic";
-  if (!skipHash) updateHash({ push: pushHistory });
-}
-
-export async function openAtlasTopicDetail(lessonId, { skipHash = false, pushHistory = true } = {}) {
-  const changed = state.atlasDetailLesson?.id !== lessonId;
-  state.atlasView = "trails";
-  els.atlasTopBar.hidden = true;
-  els.atlasTrailsView.hidden = true;
-  els.atlasShelfView.hidden = true;
-  els.atlasTopicDetail.hidden = false;
-  els.atlasTopicDetail.replaceChildren();
-  const loading = document.createElement("p");
-  loading.className = "muted";
-  loading.textContent = "Loading topic overview...";
-  els.atlasTopicDetail.append(loading);
-  els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
-
+async function deleteLessonFromAtlas(lesson) {
+  const ok = await openConfirmDialog({
+    title: "Delete lesson?",
+    message: `Delete “${lesson.title}” and its sections, visuals, and quiz? Your saved flashcards remain in your Review deck.`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
   try {
-    const data = await apiJson(`/api/lessons/${encodeURIComponent(lessonId)}`);
-    state.atlasDetailLesson = data.lesson;
-    renderAtlasTopicDetail();
-    if (!skipHash) updateHash({ push: pushHistory && changed });
+    await apiJson(`/api/lessons/${encodeURIComponent(lesson.id)}`, { method: "DELETE" });
+    if (state.continueLesson?.id === lesson.id) state.continueLesson = null;
+    if (state.activeLesson?.id === lesson.id) state.activeLesson = null;
+    await loadAtlasData();
+    showToast("Lesson deleted.", { durationMs: 2500 });
   } catch (err) {
-    closeAtlasTopicDetail({ skipHash: true });
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
-export function renderAtlasTopicDetail() {
-  const lsn = state.atlasDetailLesson;
-  if (!lsn) {
-    closeAtlasTopicDetail({ skipHash: true });
-    return;
+function buildAtlasRowActions(lesson) {
+  const actions = document.createElement("div");
+  actions.className = "atlas-row-actions no-print";
+
+  const arts = Array.isArray(lesson.artifacts) ? lesson.artifacts : [];
+  if (arts.length > 0) {
+    const visBtn = document.createElement("button");
+    visBtn.type = "button";
+    visBtn.className = "atlas-visual-pill";
+    visBtn.setAttribute(
+      "aria-label",
+      `Open interactive visual ${arts[0].title || ""} for ${lesson.title}`.replace(/\s+/g, " ").trim(),
+    );
+    visBtn.title = arts[0].title ? `Visual: ${arts[0].title}` : "Open interactive visual";
+    const visLbl = document.createElement("span");
+    visLbl.textContent = arts.length > 1 ? `${arts.length} Visuals` : "Visual";
+    visBtn.append(visLbl);
+    visBtn.addEventListener("click", () => openArtifactDialog(lesson, arts[0]));
+    actions.append(visBtn);
   }
-  els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
-  els.atlasTopicDetail.replaceChildren();
-
-  // Top nav: Atlas | Share | Delete
-  const nav = document.createElement("div");
-  nav.className = "reader-nav-bar no-print";
-
-  const backBtn = document.createElement("button");
-  backBtn.type = "button";
-  backBtn.className = "btn btn-ghost btn-sm";
-  const backLbl = document.createElement("span");
-  backLbl.textContent = "Atlas";
-  backBtn.append(makeUiIcon("arrow-left"), backLbl);
-  backBtn.addEventListener("click", () => closeAtlasTopicDetail({ pushHistory: false }));
-
-  const navRight = document.createElement("div");
-  navRight.className = "reader-nav-right";
 
   const shareBtn = document.createElement("button");
   shareBtn.type = "button";
-  shareBtn.className = "btn btn-ghost btn-sm";
-  shareBtn.textContent = "Share";
-  shareBtn.addEventListener("click", () => openShareDialog({ lesson: lsn }));
+  shareBtn.className = "btn-icon atlas-row-action-btn";
+  shareBtn.setAttribute("aria-label", `Share ${lesson.title}`);
+  shareBtn.title = "Share";
+  shareBtn.append(makeUiIcon("share", "atlas-row-action-icon"));
+  shareBtn.addEventListener("click", () => openShareDialog({ lesson }));
 
   const delBtn = document.createElement("button");
   delBtn.type = "button";
-  delBtn.className = "btn btn-danger-ghost btn-sm";
-  delBtn.textContent = "Delete";
-  delBtn.addEventListener("click", async () => {
-    const ok = await openConfirmDialog({
-      title: "Delete lesson?",
-      message: `Delete “${lsn.title}” and its sections, visuals, and quiz? Your saved flashcards remain in your Review deck.`,
-      confirmLabel: "Delete",
-    });
-    if (!ok) return;
-    try {
-      await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}`, { method: "DELETE" });
-      if (state.continueLesson?.id === lsn.id) state.continueLesson = null;
-      if (state.activeLesson?.id === lsn.id) state.activeLesson = null;
-      closeAtlasTopicDetail({ pushHistory: false });
-      await loadAtlasData();
-      showToast("Lesson deleted.", { durationMs: 2500 });
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
+  delBtn.className = "btn-icon atlas-row-action-btn atlas-row-delete-btn";
+  delBtn.setAttribute("aria-label", `Delete ${lesson.title}`);
+  delBtn.title = "Delete";
+  delBtn.append(makeUiIcon("trash", "atlas-row-action-icon"));
+  delBtn.addEventListener("click", () => deleteLessonFromAtlas(lesson));
 
-  navRight.append(shareBtn, delBtn);
-  nav.append(backBtn, navRight);
-  els.atlasTopicDetail.append(nav);
-
-  // Header Overview Card
-  const card = document.createElement("section");
-  card.className = "atlas-detail-card";
-
-  const metaRow = document.createElement("div");
-  metaRow.className = "lesson-meta-row";
-  const domBadge = document.createElement("span");
-  domBadge.className = "badge";
-  domBadge.textContent = lsn.domain_name || "General";
-  metaRow.append(domBadge);
-  if (lsn.depth_mode === "deep") {
-    const dp = document.createElement("span");
-    dp.className = "pill pill-accent";
-    dp.textContent = "Deep";
-    metaRow.append(dp);
-  }
-  if (lsn.status === "completed") {
-    const fin = document.createElement("span");
-    fin.className = "pill pill-ok";
-    fin.textContent = "Finished";
-    metaRow.append(fin);
-  }
-  if (lsn.shared_by_name) {
-    const sh = document.createElement("span");
-    sh.className = "pill pill-accent";
-    sh.textContent = `Shared by ${lsn.shared_by_name}`;
-    metaRow.append(sh);
-  }
-
-  const h1 = document.createElement("h1");
-  h1.textContent = lsn.title;
-  card.append(metaRow, h1);
-
-  if (lsn.subtitle) {
-    const sub = document.createElement("p");
-    sub.className = "lesson-subtitle";
-    sub.textContent = lsn.subtitle;
-    card.append(sub);
-  }
-
-  const crumbs = lsn.breadcrumbs || [];
-  if (crumbs.length > 0) {
-    const trailLine = document.createElement("div");
-    trailLine.className = "atlas-detail-trail";
-    const fromTxt = document.createElement("span");
-    fromTxt.textContent = "From:";
-    trailLine.append(fromTxt);
-    crumbs.forEach((c, idx) => {
-      if (idx > 0) {
-        trailLine.append(makeUiIcon("chevron-right", "muted"));
-      }
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "crumb-btn";
-      btn.textContent = c.title;
-      btn.addEventListener("click", () => openAtlasTopicDetail(c.id));
-      trailLine.append(btn);
-    });
-    card.append(trailLine);
-  }
-
-  const statsBits = [];
-  statsBits.push(lsn.status === "completed" ? "Finished" : "In progress");
-  if (lsn.quiz?.status === "completed") {
-    statsBits.push(`Quiz ${lsn.quiz.score}/${lsn.quiz.total}`);
-  } else {
-    statsBits.push("No quiz yet");
-  }
-  const cardCount = (lsn.cards || []).length;
-  if (cardCount > 0) statsBits.push(`${cardCount} ${cardCount === 1 ? "card" : "cards"}`);
-  const artCount = (lsn.artifacts || []).length;
-  if (artCount > 0) statsBits.push(`${artCount} ${artCount === 1 ? "visual" : "visuals"}`);
-  const mediaCount = (lsn.media || []).length;
-  if (mediaCount > 0) statsBits.push(`${mediaCount} ${mediaCount === 1 ? "image" : "images"}`);
-
-  const statsLine = document.createElement("div");
-  statsLine.className = "atlas-detail-stats";
-  statsLine.textContent = statsBits.join(" · ");
-  card.append(statsLine);
-
-  const openLessonBtn = document.createElement("button");
-  openLessonBtn.type = "button";
-  openLessonBtn.className = "btn btn-primary btn-block";
-  const openLbl = document.createElement("span");
-  openLbl.textContent = "Open Lesson";
-  openLessonBtn.append(openLbl, makeUiIcon("arrow-right"));
-  openLessonBtn.addEventListener("click", () => appHooks.openLesson(lsn.id));
-  card.append(openLessonBtn);
-
-  els.atlasTopicDetail.append(card);
-
-  // Interactive Visuals (if any generated for this topic)
-  const arts = lsn.artifacts || [];
-  if (arts.length > 0) {
-    const sec = document.createElement("section");
-    sec.className = "atlas-detail-section";
-    const head = document.createElement("div");
-    head.className = "atlas-detail-section-head";
-    const lbl = document.createElement("span");
-    lbl.className = "related-table-label";
-    lbl.textContent = "Interactive Visuals";
-    const cnt = document.createElement("span");
-    cnt.className = "related-table-count";
-    cnt.textContent = String(arts.length);
-    head.append(lbl, cnt);
-    sec.append(head);
-
-    const rows = document.createElement("div");
-    rows.className = "related-table-rows";
-    for (const art of arts) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "related-row";
-      const copy = document.createElement("span");
-      copy.className = "related-row-copy";
-      const t = document.createElement("span");
-      t.className = "related-row-title";
-      t.textContent = art.title;
-      copy.append(t);
-      if (art.summary) {
-        const s = document.createElement("span");
-        s.className = "related-row-teaser";
-        s.textContent = art.summary;
-        copy.append(s);
-      }
-      row.append(copy, makeUiIcon("arrow-right", "related-row-arrow"));
-      row.addEventListener("click", () => openArtifactDialog(lsn, art));
-      rows.append(row);
-    }
-    sec.append(rows);
-    els.atlasTopicDetail.append(sec);
-  }
-
-  // What you did & what you can still do
-  const actSec = document.createElement("section");
-  actSec.className = "atlas-detail-section";
-  const actHead = document.createElement("div");
-  actHead.className = "atlas-detail-section-head";
-  const actLbl = document.createElement("span");
-  actLbl.className = "related-table-label";
-  actLbl.textContent = "Quiz & Next Steps";
-  actHead.append(actLbl);
-  actSec.append(actHead);
-
-  const actRows = document.createElement("div");
-  actRows.className = "related-table-rows";
-
-  // 1. Quiz row
-  if (lsn.quiz?.status === "completed") {
-    const qRow = document.createElement("div");
-    qRow.className = "atlas-detail-action-row";
-    const qCopy = document.createElement("div");
-    qCopy.className = "related-row-copy";
-    const qT = document.createElement("span");
-    qT.className = "atlas-row-title";
-    qT.textContent = `Quiz · ${lsn.quiz.score}/${lsn.quiz.total}`;
-    const qS = document.createElement("span");
-    qS.className = "related-row-teaser";
-    qS.textContent = "Review saved answers or take a fresh quiz";
-    qCopy.append(qT, qS);
-
-    const qBtns = document.createElement("div");
-    qBtns.className = "atlas-detail-row-btns";
-    const viewBtn = document.createElement("button");
-    viewBtn.type = "button";
-    viewBtn.className = "btn btn-secondary btn-sm";
-    viewBtn.textContent = "View";
-    viewBtn.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "view-quiz" }));
-    const retakeBtn = document.createElement("button");
-    retakeBtn.type = "button";
-    retakeBtn.className = "btn btn-ghost btn-sm";
-    retakeBtn.textContent = "New quiz";
-    retakeBtn.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "new-quiz" }));
-    qBtns.append(viewBtn, retakeBtn);
-    qRow.append(qCopy, qBtns);
-    actRows.append(qRow);
-  } else {
-    const qRow = document.createElement("button");
-    qRow.type = "button";
-    qRow.className = "related-row";
-    const qCopy = document.createElement("span");
-    qCopy.className = "related-row-copy";
-    const qT = document.createElement("span");
-    qT.className = "related-row-title";
-    qT.textContent = "Take Quick Quiz";
-    const qS = document.createElement("span");
-    qS.className = "related-row-teaser";
-    qS.textContent = "Not taken yet";
-    qCopy.append(qT, qS);
-    qRow.append(qCopy, makeUiIcon("arrow-right", "related-row-arrow"));
-    qRow.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "new-quiz" }));
-    actRows.append(qRow);
-  }
-
-  // 2. Flashcards row
-  if (cardCount > 0) {
-    const cRow = document.createElement("div");
-    cRow.className = "atlas-detail-action-row";
-    const cCopy = document.createElement("div");
-    cCopy.className = "related-row-copy";
-    const cT = document.createElement("span");
-    cT.className = "atlas-row-title";
-    cT.textContent = `Flashcards · ${cardCount} saved`;
-    const cS = document.createElement("span");
-    cS.className = "related-row-teaser";
-    cS.textContent = "Browse your deck or generate more cards";
-    cCopy.append(cT, cS);
-
-    const cBtns = document.createElement("div");
-    cBtns.className = "atlas-detail-row-btns";
-    const deckBtn = document.createElement("button");
-    deckBtn.type = "button";
-    deckBtn.className = "btn btn-secondary btn-sm";
-    deckBtn.textContent = "View";
-    deckBtn.addEventListener("click", async () => {
-      state.reviewView = "browse";
-      els.cardSearchInput.value = lsn.title;
-      await switchTab("review");
-      renderDeckBrowser();
-    });
-    const moreCardsBtn = document.createElement("button");
-    moreCardsBtn.type = "button";
-    moreCardsBtn.className = "btn btn-ai btn-sm";
-    setLabelWithRobotIcon(moreCardsBtn, "Generate");
-    moreCardsBtn.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "gen-cards" }));
-    cBtns.append(deckBtn, moreCardsBtn);
-    cRow.append(cCopy, cBtns);
-    actRows.append(cRow);
-  } else {
-    const cRow = document.createElement("button");
-    cRow.type = "button";
-    cRow.className = "related-row";
-    const cCopy = document.createElement("span");
-    cCopy.className = "related-row-copy";
-    const cT = document.createElement("span");
-    cT.className = "related-row-title";
-    cT.textContent = "Generate Flashcards";
-    const cS = document.createElement("span");
-    cS.className = "related-row-teaser";
-    cS.textContent = "No cards saved for this topic yet";
-    cCopy.append(cT, cS);
-    cRow.append(cCopy, makeUiIcon("arrow-right", "related-row-arrow"));
-    cRow.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "gen-cards" }));
-    actRows.append(cRow);
-  }
-
-  // 3. Optional still-available enrichments
-  if (lsn.depth_mode !== "deep") {
-    const dRow = document.createElement("button");
-    dRow.type = "button";
-    dRow.className = "related-row";
-    const dCopy = document.createElement("span");
-    dCopy.className = "related-row-copy";
-    const dT = document.createElement("span");
-    dT.className = "related-row-title";
-    dT.textContent = "Go Deeper";
-    const dS = document.createElement("span");
-    dS.className = "related-row-teaser";
-    dS.textContent = "Add deeper sections to this lesson";
-    dCopy.append(dT, dS);
-    dRow.append(dCopy, makeUiIcon("arrow-right", "related-row-arrow"));
-    dRow.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "deepen" }));
-    actRows.append(dRow);
-  }
-
-  if (arts.length === 0) {
-    const vRow = document.createElement("button");
-    vRow.type = "button";
-    vRow.className = "related-row";
-    const vCopy = document.createElement("span");
-    vCopy.className = "related-row-copy";
-    const vT = document.createElement("span");
-    vT.className = "related-row-title";
-    vT.textContent = "Build Interactive Visual";
-    const vS = document.createElement("span");
-    vS.className = "related-row-teaser";
-    vS.textContent = "Create an interactive diagram or explorer";
-    vCopy.append(vT, vS);
-    vRow.append(vCopy, makeUiIcon("arrow-right", "related-row-arrow"));
-    vRow.addEventListener("click", () => appHooks.openLesson(lsn.id, { autoAction: "build-artifact" }));
-    actRows.append(vRow);
-  }
-
-  actSec.append(actRows);
-  els.atlasTopicDetail.append(actSec);
-
-  // Books & Videos for THIS topic (cached collapsible disclosure, or on-demand)
-  const recSec = document.createElement("section");
-  recSec.className = "atlas-detail-section";
-
-  const recBody = document.createElement("div");
-  recBody.className = "atlas-detail-recs-body";
-  const triggerRecs = async () => {
-    await generateRecommendationsFor(recBody, {
-      scopeType: "lesson",
-      scopeKey: lsn.id,
-      lessonId: lsn.id,
-      lessonTitle: lsn.title,
-      collapsible: true,
-      open: true,
-      scrollIntoView: false,
-      onRefresh: triggerRecs,
-    });
-  };
-
-  if (lsn.recommendations) {
-    renderRecommendationsInto(recBody, lsn.recommendations, {
-      lessonId: lsn.id,
-      lessonTitle: lsn.title,
-      collapsible: true,
-      open: false,
-      onRefresh: triggerRecs,
-    });
-    recSec.append(recBody);
-  } else {
-    const recHead = document.createElement("div");
-    recHead.className = "atlas-detail-section-head";
-    const recLbl = document.createElement("span");
-    recLbl.className = "related-table-label";
-    recLbl.textContent = "Books & Videos";
-    recHead.append(recLbl);
-    recSec.append(recHead);
-
-    const findRow = document.createElement("button");
-    findRow.type = "button";
-    findRow.className = "related-row";
-    const fCopy = document.createElement("span");
-    fCopy.className = "related-row-copy";
-    const fT = document.createElement("span");
-    fT.className = "related-row-title";
-    fT.textContent = "Find Books & Videos";
-    const fS = document.createElement("span");
-    fS.className = "related-row-teaser";
-    fS.textContent = `Curated books and videos for ${lsn.title}`;
-    fCopy.append(fT, fS);
-    findRow.append(fCopy, makeUiIcon("arrow-right", "related-row-arrow"));
-    findRow.addEventListener("click", () => {
-      recHead.remove();
-      findRow.remove();
-      recSec.append(recBody);
-      triggerRecs();
-    });
-    recSec.append(findRow);
-  }
-  els.atlasTopicDetail.append(recSec);
-
-  // Child topics explored from here (if any)
-  const children = lsn.children || [];
-  if (children.length > 0) {
-    const chSec = document.createElement("section");
-    chSec.className = "atlas-detail-section";
-    const chHead = document.createElement("div");
-    chHead.className = "atlas-detail-section-head";
-    const chLbl = document.createElement("span");
-    chLbl.className = "related-table-label";
-    chLbl.textContent = "Explored From Here";
-    const chCnt = document.createElement("span");
-    chCnt.className = "related-table-count";
-    chCnt.textContent = String(children.length);
-    chHead.append(chLbl, chCnt);
-    chSec.append(chHead);
-
-    const chRows = document.createElement("div");
-    chRows.className = "related-table-rows";
-    for (const child of children) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "atlas-topic-row";
-      const copy = document.createElement("span");
-      copy.className = "atlas-row-copy";
-      const t = document.createElement("span");
-      t.className = "atlas-row-title";
-      t.textContent = child.title;
-      copy.append(t);
-      const right = document.createElement("span");
-      right.className = "atlas-row-right";
-      if (child.status === "completed") {
-        const dot = document.createElement("span");
-        dot.className = "ok-dot";
-        dot.title = "Finished";
-        right.append(dot);
-      }
-      right.append(makeUiIcon("chevron-right", "muted"));
-      row.append(copy, right);
-      row.addEventListener("click", () => openAtlasTopicDetail(child.id));
-      chRows.append(row);
-    }
-    chSec.append(chRows);
-    els.atlasTopicDetail.append(chSec);
-  }
+  actions.append(shareBtn, delBtn);
+  return actions;
 }
 
 export function renderAtlas() {
@@ -1006,11 +564,16 @@ export function renderAtlasTopicsList() {
       }
 
       const buildFlatRow = (lesson) => {
-        const row = document.createElement("button");
-        row.type = "button";
+        const row = document.createElement("div");
         row.className = "atlas-topic-row";
-        row.dataset.focusKey = `atlas:${lesson.id}`;
-        row.addEventListener("click", () => openAtlasTopicDetail(lesson.id));
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "atlas-row-open";
+        openBtn.dataset.focusKey = `atlas:${lesson.id}`;
+        openBtn.addEventListener("click", () =>
+          appHooks.openLesson(lesson.id, { fromTab: "atlas" }),
+        );
 
         const copy = document.createElement("span");
         copy.className = "atlas-row-copy";
@@ -1058,9 +621,9 @@ export function renderAtlasTopicsList() {
           qz.textContent = `${lesson.quiz_score}/${lesson.quiz_total}`;
           right.append(qz);
         }
-        right.append(makeUiIcon("chevron-right", "muted"));
 
-        row.append(copy, right);
+        openBtn.append(copy, right);
+        row.append(openBtn, buildAtlasRowActions(lesson));
         return row;
       };
 
@@ -1154,13 +717,18 @@ export function renderAtlasTopicsList() {
         for (const entry of nodes) {
           const lsn = entry.lesson;
           const clampedDepth = Math.min(3, Math.max(0, entry.treeDepth));
-          const row = document.createElement("button");
-          row.type = "button";
+          const row = document.createElement("div");
           row.className = "trail-node-row";
           row.dataset.depth = String(clampedDepth);
-          row.dataset.focusKey = `atlas:${lsn.id}`;
           row.style.setProperty("--depth", String(clampedDepth));
-          row.addEventListener("click", () => openAtlasTopicDetail(lsn.id));
+
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "trail-node-open";
+          openBtn.dataset.focusKey = `atlas:${lsn.id}`;
+          openBtn.addEventListener("click", () =>
+            appHooks.openLesson(lsn.id, { fromTab: "atlas" }),
+          );
 
           const main = document.createElement("span");
           main.className = "trail-node-main";
@@ -1220,9 +788,9 @@ export function renderAtlasTopicsList() {
             qz.textContent = `${lsn.quiz_score}/${lsn.quiz_total}`;
             right.append(qz);
           }
-          right.append(makeUiIcon("chevron-right", "muted"));
 
-          row.append(main, right);
+          openBtn.append(main, right);
+          row.append(openBtn, buildAtlasRowActions(lsn));
           list.append(row);
         }
         card.append(list);
@@ -1341,7 +909,7 @@ export function renderAtlasTopicsList() {
         singleBox.className = "atlas-topics-table";
         if (visibleTrails.length > 0) {
           const sHead = document.createElement("div");
-          sHead.className = "atlas-detail-section-head";
+          sHead.className = "atlas-section-head";
           const sLbl = document.createElement("span");
           sLbl.className = "related-table-label";
           sLbl.textContent = "Single Explorations";
@@ -1595,7 +1163,9 @@ export function renderShelfList() {
           const lsnSpan = document.createElement("span");
           lsnSpan.textContent = `From ${lsnLabel}`;
           lessonBtn.append(lsnSpan, makeUiIcon("arrow-right", "shelf-source-arrow"));
-          lessonBtn.addEventListener("click", () => appHooks.openLesson(item.lesson_id));
+          lessonBtn.addEventListener("click", () =>
+            appHooks.openLesson(item.lesson_id, { fromTab: "atlas" }),
+          );
           srcWrap.append(lessonBtn);
           textCol.append(srcWrap);
         }

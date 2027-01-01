@@ -723,23 +723,23 @@ def test_bootstrap_routes_strict_401_and_authenticated_payload(tmp_path: Path) -
         get_current_user=_current_user,
         capabilities=lambda u: {"gemini_configured": True, "is_owner": u["role"] == "admin"},
         extra_builder=lambda u: {"sync": {"enabled": True, "user_role": u["role"]}},
-        also_auth_me=True,
         allowlist_dir=al_dir,
         wake_origin="https://wake.example.com",
     )
 
     client = TestClient(app)
 
-    # Unauthenticated: strict 401 across /api/bootstrap, /api/me, and /api/auth/me — ZERO suite leakage!
-    for route in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    # Unauthenticated: strict 401 across /api/bootstrap and /api/me — ZERO suite leakage!
+    for route in ("/api/bootstrap", "/api/me"):
         resp = client.get(route)
         assert resp.status_code == 401
         raw = resp.text.lower()
         assert "suite_apps" not in raw
         assert "wake.example.com" not in raw
+    assert client.get("/api/auth/me").status_code == 404
 
-    # Authenticated: all three return full canonical bootstrap payload with Cache-Control: no-store!
-    for route in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    # Authenticated: both return full canonical bootstrap payload with Cache-Control: no-store!
+    for route in ("/api/bootstrap", "/api/me"):
         resp = client.get(route, headers={"x-test-email": "admin@example.com"})
         assert resp.status_code == 200
         assert resp.headers.get("cache-control") == "no-store"
@@ -1068,17 +1068,9 @@ def test_top_level_toolbox_core_exports(monkeypatch: pytest.MonkeyPatch) -> None
     ):
         assert hasattr(toolbox_core, sym), f"Missing export toolbox_core.{sym}"
 
-    # Verify lazy UI re-export + bootstrap ui_version resolution when toolbox_core.ui is present.
+    # Verify eager UI re-exports + bootstrap ui_version resolution when toolbox_core.ui is present.
     import sys
 
-    fake_ui = types.ModuleType("toolbox_core.ui")
-    fake_ui.get_ui_version_hash = lambda: "abc123def456"  # type: ignore[attr-defined]
-    fake_ui.mount_toolbox_ui = lambda app, **_kw: "abc123def456"  # type: ignore[attr-defined]
-    fake_ui.ui_asset_url = lambda fn, prefix="/_toolbox/ui": f"{prefix}/v/abc123def456/{fn}"  # type: ignore[attr-defined]
-    fake_ui.toolbox_ui_head_tags = lambda *a, **kw: ""  # type: ignore[attr-defined]
-    fake_ui.sw_response = lambda *a, **kw: None  # type: ignore[attr-defined]
-    fake_ui.create_lab_app = lambda: FastAPI()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "toolbox_core.ui", fake_ui)
     ui_syms = (
         "mount_toolbox_ui",
         "get_ui_version_hash",
@@ -1087,17 +1079,11 @@ def test_top_level_toolbox_core_exports(monkeypatch: pytest.MonkeyPatch) -> None
         "sw_response",
         "create_lab_app",
     )
-    saved_ui = {sym: toolbox_core.__dict__[sym] for sym in ui_syms if sym in toolbox_core.__dict__}
-    try:
-        for ui_sym in ui_syms:
-            toolbox_core.__dict__.pop(ui_sym, None)
-            assert getattr(toolbox_core, ui_sym) is getattr(fake_ui, ui_sym)
+    for ui_sym in ui_syms:
+        assert hasattr(toolbox_core, ui_sym), f"Missing UI export toolbox_core.{ui_sym}"
 
-        payload = build_bootstrap_payload("picks", "reader@example.com")
-        assert payload["ui_version"] == "abc123def456"
-    finally:
-        for ui_sym in ui_syms:
-            if ui_sym in saved_ui:
-                toolbox_core.__dict__[ui_sym] = saved_ui[ui_sym]
-            else:
-                toolbox_core.__dict__.pop(ui_sym, None)
+    fake_ui = types.ModuleType("toolbox_core.ui")
+    fake_ui.get_ui_version_hash = lambda: "abc123def456"  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "toolbox_core.ui", fake_ui)
+    payload = build_bootstrap_payload("picks", "reader@example.com")
+    assert payload["ui_version"] == "abc123def456"

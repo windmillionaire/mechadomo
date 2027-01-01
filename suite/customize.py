@@ -1414,8 +1414,8 @@ def scaffold_custom_parser(
 
 _APPLY_CONFIG_ALLOWED_SECTIONS: dict[str, frozenset[str]] = {
     "spending": frozenset({"user_email", "settings", "categories", "rules"}),
-    "health": frozenset({"user_email", "profile", "habits", "interventions", "protocols", "meds"}),
-    "habits": frozenset({"user_email", "profile", "tags", "ideas", "custom_ideas", "medications"}),
+    "health": frozenset({"user_email", "profile", "interventions", "meds"}),
+    "habits": frozenset({"user_email", "profile", "tags"}),
     "giving": frozenset({"user_email", "settings", "causes"}),
 }
 
@@ -1586,8 +1586,6 @@ try:
             applied["profile"] = {"updated": len(cfg["profile"])}
 
         habit_items = []
-        if isinstance(cfg.get("habits"), list):
-            habit_items.extend(cfg["habits"])
         if isinstance(cfg.get("interventions"), list):
             habit_items.extend(cfg["interventions"])
         if habit_items:
@@ -1605,24 +1603,7 @@ try:
                     created_item = db.create_intervention(uid, dict(item))
                     existing[title.lower()] = created_item
                     created += 1
-            applied["habits"] = {"created": created, "updated": updated}
-
-        if isinstance(cfg.get("protocols"), list):
-            existing = {p["title"].strip().lower(): p for p in db.list_protocols(uid)}
-            created = updated = 0
-            for item in cfg["protocols"]:
-                title = str(item.get("title") or "").strip()
-                if not title:
-                    continue
-                match = existing.get(title.lower())
-                if match:
-                    db.update_protocol(uid, match["id"], dict(item))
-                    updated += 1
-                else:
-                    created_p = db.create_protocol(uid, dict(item))
-                    existing[title.lower()] = created_p
-                    created += 1
-            applied["protocols"] = {"created": created, "updated": updated}
+            applied["interventions"] = {"created": created, "updated": updated}
 
         if isinstance(cfg.get("meds"), list):
             existing = {m["name"].strip().lower(): m for m in db.list_meds(uid)}
@@ -1669,43 +1650,6 @@ try:
                 db.add_user_tag(uid, label=label, slug=slug, category=category, source="config")
                 added += 1
             applied["tags"] = {"upserted": added}
-
-        idea_items = []
-        if isinstance(cfg.get("ideas"), list):
-            idea_items.extend(cfg["ideas"])
-        if isinstance(cfg.get("custom_ideas"), list):
-            idea_items.extend(cfg["custom_ideas"])
-        if idea_items:
-            existing_titles = {i["title"].strip().lower() for i in db.list_custom_ideas(uid, include_archived=True)}
-            created = skipped = 0
-            for item in idea_items:
-                title = str(item.get("title") or "").strip()
-                if not title:
-                    continue
-                if title.lower() in existing_titles:
-                    skipped += 1
-                    continue
-                db.create_custom_idea(uid, dict(item))
-                existing_titles.add(title.lower())
-                created += 1
-            applied["ideas"] = {"created": created, "skipped_existing": skipped}
-
-        if isinstance(cfg.get("medications"), list):
-            existing = {m["name"].strip().lower(): m for m in db.list_medications(uid, active_only=False)}
-            created = updated = 0
-            for item in cfg["medications"]:
-                name = str(item.get("name") or "").strip()
-                if not name:
-                    continue
-                match = existing.get(name.lower())
-                if match:
-                    db.update_medication(uid, match["id"], dict(item))
-                    updated += 1
-                else:
-                    created_m = db.create_medication(uid, dict(item))
-                    existing[name.lower()] = created_m
-                    created += 1
-            applied["medications"] = {"created": created, "updated": updated}
 
     elif app_key == "giving":
         from app.db import Database, slugify_cause

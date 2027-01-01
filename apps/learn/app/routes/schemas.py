@@ -7,12 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
-class GoogleAuthRequest(BaseModel):
-    credential: str = Field(min_length=10)
-
-
 class PreferencesPatchRequest(BaseModel):
-    fast_mode: bool | None = None
     pinned_domains: list[str] | None = None
     hidden_domains: list[str] | None = None
     custom_domains: list[dict[str, Any]] | None = None
@@ -25,7 +20,6 @@ class DealTopicsRequest(BaseModel):
 class SurpriseRequest(BaseModel):
     domain_key: str = ""
     deep: bool = False
-    fast_mode: bool | None = None
 
 
 class LessonCreateRequest(BaseModel):
@@ -35,7 +29,6 @@ class LessonCreateRequest(BaseModel):
     parent_lesson_id: str | None = None
     parent_section_id: str = ""
     deep: bool = False
-    fast_mode: bool | None = None
     force_new: bool = False
 
 
@@ -43,13 +36,8 @@ class LessonPatchRequest(BaseModel):
     status: str = Field(pattern="^(reading|completed)$")
 
 
-class LessonDeepenRequest(BaseModel):
-    fast_mode: bool | None = None
-
-
 class SectionExpandRequest(BaseModel):
     focus: str = Field(default="", max_length=240)
-    fast_mode: bool | None = None
 
 
 class MediaGenerateRequest(BaseModel):
@@ -88,6 +76,7 @@ class CardPatchRequest(BaseModel):
     back: str | None = None
     hint: str | None = None
     suspended: bool | None = None
+    clear_visual: bool | None = None
 
 
 class ReviewGradeRequest(BaseModel):
@@ -104,7 +93,7 @@ class ReviewUndoRequest(BaseModel):
 
 
 class RecommendationsRequest(BaseModel):
-    scope_type: str = Field(pattern="^(lesson|domain|trail|recent)$")
+    scope_type: str = Field(pattern="^(lesson|domain|trail)$")
     scope_key: str = Field(default="", max_length=120)
 
 
@@ -126,42 +115,6 @@ class ShelfCreateRequest(BaseModel):
 class ShelfPatchRequest(BaseModel):
     status: str | None = Field(default=None, pattern="^(saved|done)$")
     note: str | None = Field(default=None, max_length=500)
-
-
-class AdvisorThreadCreateRequest(BaseModel):
-    lesson_id: str | None = None
-    title: str = "Guide"
-
-
-class AdvisorChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-    lesson_id: str | None = None
-    artifact_context: str = Field(default="", max_length=600)
-    build_artifact: bool = False
-    model: str = "auto"
-    active_tab: str = Field(default="", max_length=40)
-
-
-class ProposalApplyRequest(BaseModel):
-    proposal_id: str = ""
-    id: str = ""
-    title: str = ""
-    action: str = ""
-    summary: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
-    lesson_id: str | None = None
-
-
-class BatchApplyProposalsRequest(BaseModel):
-    proposal_ids: list[str] = Field(default_factory=list)
-    proposals: list[dict[str, Any]] = Field(default_factory=list)
-    lesson_id: str | None = None
-
-
-class DismissProposalsRequest(BaseModel):
-    proposal_id: str = ""
-    proposal_ids: list[str] = Field(default_factory=list)
-    reason: str = ""
 
 
 class LessonShareCreateRequest(BaseModel):

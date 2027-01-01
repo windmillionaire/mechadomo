@@ -8,23 +8,20 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException, Request, Response
+from fastapi import Request, Response
 
 from app.analytics import build_analytics_bundle, suggest_tags_from_history
 from app.catalog import EXPERIMENT_CATALOG
 from app.config import Settings
 from app.db import FocusDB
-from app.extractor import MAX_EXTRACT_BYTES
 from toolbox_core.auth import TokenSigner
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.config import check_usage_budget
-from toolbox_core.gemini_extract import resolve_media_mime
 from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.push import PushBackgroundDispatcher, resolve_push_dispatcher
 from toolbox_core.sample_workspace import is_sample_email, is_sample_user
 from toolbox_core.tz import resolve_request_tz
-from toolbox_core.uploads import parse_multipart_or_json
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -273,37 +270,6 @@ def check_usage_limits(rt: AppRuntime, user: dict[str, Any], auth_mode: str) -> 
     check_usage_budget(rt.cfg, user, _get_monthly_usage)
 
 
-async def parse_extract_request(
-    request: Request,
-    *,
-    empty_detail: str,
-) -> tuple[bytes, str, str, str, str]:
-    """Parse JSON, form-urlencoded, or multipart extract requests via capped streaming parser."""
-    parsed = await parse_multipart_or_json(
-        request,
-        max_file_bytes=MAX_EXTRACT_BYTES,
-        max_total_bytes=MAX_EXTRACT_BYTES + 512 * 1024,
-        max_files=4,
-        allow_json=True,
-        file_field_hints=("file", "image", "media"),
-        lowercase_field_names=True,
-    )
-    text = parsed.first_field("text", default="")
-    mode = parsed.first_field("mode", default="experiment")
-    file_bytes = b""
-    mime_type = ""
-    filename = ""
-    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
-    if upload is not None and upload.data:
-        file_bytes = upload.data
-        filename = upload.filename
-        mime_type = resolve_media_mime(upload.content_type, filename)
-
-    if not file_bytes and not text.strip():
-        raise HTTPException(status_code=400, detail=empty_detail)
-    return file_bytes, mime_type, filename, text, mode
-
-
 def export_user_workspace(
     rt: AppRuntime,
     user_id: str,
@@ -325,7 +291,6 @@ def export_user_workspace(
     gm = rt.db.get_goal_and_metrics(user_id)
     facet_config = rt.db.get_facet_config(user_id)
     user_tags = rt.db.list_user_tags(user_id)
-    custom_ideas = rt.db.list_custom_ideas(user_id)
     reminders = rt.db.list_reminders(user_id)
     analytics = build_analytics_bundle(
         daily_logs=daily_logs,
@@ -348,6 +313,9 @@ def export_user_workspace(
     dismissed_slugs = rt.db.list_dismissed_tag_suggestions(user_id)
     tag_suggestions = suggest_tags_from_history(
         pulses=pulses,
+        daily_logs=daily_logs,
+        checkins=checkins,
+        sessions=sessions,
         existing_tag_slugs={t["slug"] for t in user_tags} | dismissed_slugs,
     )
     snapshot = {
@@ -366,7 +334,6 @@ def export_user_workspace(
         "facet_config": facet_config,
         "user_tags": user_tags,
         "tag_suggestions": tag_suggestions,
-        "custom_ideas": custom_ideas,
         "reminders": reminders,
         "analytics": analytics,
         "metric_values": metric_values[:400],
@@ -374,7 +341,7 @@ def export_user_workspace(
         "experiment_checkins": checkins[:200],
         "experiment_sessions": sessions[:300],
         "daily_checkins": daily_logs[:60],
-        "available_catalog_keys": [item["key"] for item in EXPERIMENT_CATALOG] + [i["key"] for i in custom_ideas],
+        "available_catalog_keys": [item["key"] for item in EXPERIMENT_CATALOG],
     }
     (ws / "habits_snapshot.json").write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
     return ws, analytics

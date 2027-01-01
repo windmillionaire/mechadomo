@@ -28,7 +28,7 @@ def test_guided_is_default_mode_with_six_steps(tmp_path: Path) -> None:
     from app.main import STATIC_DIR
 
     client = client_authed(tmp_path)
-    me = client.get("/api/auth/me").json()
+    me = client.get("/api/bootstrap").json()
     assert me["profile"]["default_mode"] == "guided"
     dec = client.post("/api/decisions", json={"brain_dump": "Move cities?"}).json()["decision"]
     assert dec["mode"] == "guided"
@@ -386,13 +386,14 @@ def test_phase6_db_closure_guided_quotas_dev_login_and_cycle_detection(tmp_path:
     with pytest.raises(sqlite3.ProgrammingError):
         conn.execute("SELECT 1")
 
-    # 2. POST /api/auth/dev-login alias works alongside /api/auth/dev
+    # 2. Canonical POST /api/auth/dev works locally (legacy /api/auth/dev-login removed)
     cfg = replace(make_settings(tmp_path / "dev_login"), gemini_api_key="test-key")
     app = create_decisions_app(cfg)
     client = TestClient(app, base_url="http://127.0.0.1:8170")
-    res_alias = client.post("/api/auth/dev-login")
-    assert res_alias.status_code == 200
-    assert res_alias.json()["user"]["email"] == cfg.dev_bypass_email
+    assert client.post("/api/auth/dev-login").status_code == 404
+    res_dev = client.post("/api/auth/dev")
+    assert res_dev.status_code == 200
+    assert res_dev.json()["user"]["email"] == cfg.dev_bypass_email
 
     # 3. Cyclic pairwise preference detection in infer_full_comparisons AND /guided/rank
     cyc_answers = [
@@ -428,7 +429,7 @@ def test_phase6_db_closure_guided_quotas_dev_login_and_cycle_detection(tmp_path:
     assert len(rank_body["intransitive_cycles"]) == 1
     assert set(rank_body["intransitive_cycles"][0]) == {c1["id"], c2["id"], c3["id"]}
 
-    # 4. Quota enforcement (token & USD caps) across ALL 6 Guided/generator endpoints + /api/decisions/extract
+    # 4. Quota enforcement (token & USD caps) across ALL 6 Guided/generator endpoints
     quota_cfg = replace(
         make_settings(tmp_path / "quota"),
         gemini_api_key="test-key",
@@ -437,14 +438,14 @@ def test_phase6_db_closure_guided_quotas_dev_login_and_cycle_detection(tmp_path:
     )
     q_app = create_decisions_app(quota_cfg)
     q_client = TestClient(q_app, base_url="http://127.0.0.1:8170")
-    assert q_client.post("/api/auth/dev-login").status_code == 200
+    assert q_client.post("/api/auth/dev").status_code == 200
     q_dec = q_client.post("/api/decisions", json={"title": "Quota Test", "mode": "guided"}).json()["decision"]
     q_did = q_dec["id"]
     q_crit = q_client.post(f"/api/decisions/{q_did}/criteria", json={"name": "Impact", "weight": 4}).json()["criterion"]
     q_db = DecisionsDB(quota_cfg.db_path)
     uid = q_db.upsert_user(quota_cfg.dev_bypass_email, "Local Dev", "", "admin")["id"]
 
-    # Exceed member_monthly_usd_limit ($0.06 >= $0.05) -> all 7 AI endpoints return 429
+    # Exceed member_monthly_usd_limit ($0.06 >= $0.05) -> all 6 AI endpoints return 429
     q_db.record_usage(
         uid,
         workflow="guide_frame",
@@ -458,7 +459,7 @@ def test_phase6_db_closure_guided_quotas_dev_login_and_cycle_detection(tmp_path:
     assert q_client.post(f"/api/decisions/{q_did}/scores/generate", json={"only_missing": True}).status_code == 429
     assert q_client.post(f"/api/decisions/{q_did}/commit/draft", json={}).status_code == 429
     assert q_client.post(f"/api/decisions/{q_did}/guide", json={"step": "frame"}).status_code == 429
-    assert q_client.post("/api/decisions/extract", json={"text": "Offer A vs Offer B"}).status_code == 429
+    assert q_client.post("/api/decisions/extract", json={"text": "Offer A vs Offer B"}).status_code == 405
 
 
 def test_guided_decide_single_call_drafts_summary_and_safeguards(tmp_path: Path) -> None:

@@ -8,10 +8,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import StreamingResponse
-from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, FastAPI, Request
 
 from app.prompts import (
     StreamingProposalSanitizer,
@@ -23,17 +20,6 @@ from app.routes.deps import AppRuntime, enforce_usage_caps, resolve_user_tz
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
-
-
-class _TutorStreamAliasPayload(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    message: str = Field(min_length=1, max_length=32000)
-    thread_id: str = ""
-    model: str = ""
-    effort: str = ""
-    active_tab: str = ""
-    today: str = ""
 
 
 class _ProfileScopedTutorStore:
@@ -335,7 +321,7 @@ def register_tutor_routes(
             cached_tokens=int(usage.get("cached_tokens") or 0),
         )
 
-    primary_router = register_advisor_routes(
+    return register_advisor_routes(
         app,
         settings=rt.cfg,
         get_current_user=get_current_user_dep,
@@ -360,29 +346,3 @@ def register_tutor_routes(
         in VALID_PROPOSAL_ACTIONS,
         suite_prefs_db=rt.suite_prefs_db,
     )
-
-    def _find_route_endpoint(router: APIRouter, suffix: str) -> Callable[..., Any]:
-        stack = list(router.routes)
-        while stack:
-            route = stack.pop()
-            if isinstance(route, APIRoute) and route.path.endswith(suffix):
-                return route.endpoint
-            nested = getattr(route, "original_router", None)
-            if nested is not None and hasattr(nested, "routes"):
-                stack.extend(nested.routes)
-        raise RuntimeError(f"Expected tutor route ending with {suffix!r} was not registered.")
-
-    chat_endpoint = _find_route_endpoint(primary_router, "/threads/{thread_id}/chat")
-    alias_router = APIRouter()
-
-    @alias_router.post("/api/tutor/threads/{thread_id}/stream")
-    async def stream_tutor_thread_alias(
-        thread_id: str,
-        body: _TutorStreamAliasPayload,
-        request: Request,
-        user: dict[str, Any] = Depends(get_current_user_dep),
-    ) -> StreamingResponse:
-        return await chat_endpoint(thread_id=thread_id, body=body, request=request, user=user)
-
-    app.include_router(alias_router)
-    return primary_router

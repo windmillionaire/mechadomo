@@ -27,7 +27,7 @@ def test_healthz_and_auth_boundary(tmp_path: Path) -> None:
     assert hz.json()["ok"] is True
 
     # Strict 401 on all canonical bootstrap/session routes when unauthenticated
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for path in ("/api/bootstrap", "/api/me"):
         resp = client.get(path)
         assert resp.status_code == 401
         assert "suite" not in resp.text
@@ -71,13 +71,13 @@ def test_healthz_and_auth_boundary(tmp_path: Path) -> None:
     bad_csrf = client.post("/api/auth/dev", headers={"Origin": "https://evil.example"})
     assert bad_csrf.status_code == 403
 
-    # Proxied dev-login blocked on both /api/auth/dev and /api/auth/dev-login
-    for dev_path in ("/api/auth/dev", "/api/auth/dev-login"):
-        assert client.post(dev_path, headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
-        assert client.post(dev_path, headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 403
+    # Proxied dev-login blocked on canonical /api/auth/dev (legacy /api/auth/dev-login removed)
+    assert client.post("/api/auth/dev", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
+    assert client.post("/api/auth/dev", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 403
+    assert client.post("/api/auth/dev-login", headers={"Origin": "http://127.0.0.1:8180"}).status_code == 404
 
-    # Both /api/auth/dev and /api/auth/dev-login work locally
-    assert client.post("/api/auth/dev-login", headers={"Origin": "http://127.0.0.1:8180"}).status_code == 200
+    # Canonical /api/auth/dev works locally
+    assert client.post("/api/auth/dev", headers={"Origin": "http://127.0.0.1:8180"}).status_code == 200
 
     # Oversized multipart upload returns 413 cleanly
     oversized = client.post(
@@ -131,6 +131,9 @@ def test_shared_ui_chassis_hashed_assets_sw_and_bootstrap(tmp_path: Path) -> Non
     assert "schedule-shell-" in sw_resp.text
     assert "schedule-data-v1" in sw_resp.text
     assert '"/api/board"' in sw_resp.text
+    assert '"/api/rhythm"' in sw_resp.text
+    assert '"/api/profile"' not in sw_resp.text
+    assert '"/api/presets"' not in sw_resp.text
 
     # Every precached URL (uiAssets + extraPrecache, including all split ES modules) must serve HTTP 200
     sw_cfg_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw_resp.text)

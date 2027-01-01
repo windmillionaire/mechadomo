@@ -50,7 +50,7 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
 
 
 def _login(client: TestClient, email: str = "alice@example.com") -> None:
-    resp = client.post("/api/auth/dev-login", json={"email": email})
+    resp = client.post("/api/auth/dev", json={"email": email})
     assert resp.status_code == 200
 
 
@@ -113,8 +113,8 @@ def test_spending_shared_ui_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     assert "opaqueredirect" in r_rt.text
     assert "CLEAR_USER_CACHES" in r_rt.text
 
-    # 4. Strict 401 on /api/bootstrap, /api/me, and /api/auth/me when unauthenticated
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    # 4. Strict 401 on /api/bootstrap and /api/me when unauthenticated
+    for path in ("/api/bootstrap", "/api/me"):
         r_unauth = client.get(path)
         assert r_unauth.status_code == 401
         assert "suite_apps" not in r_unauth.text
@@ -174,7 +174,7 @@ def test_spending_unified_settings_routes(tmp_path: Path) -> None:
     assert data["usage"]["supported"] is True
     assert any(h["filename"] == "custom_parsers.py" for h in data["admin"]["custom_hooks"])
 
-    # Patch app settings + life notes via unified endpoint and verify /api/settings compatibility
+    # Patch app settings + life notes via unified endpoint and verify persistence + legacy removal
     patch_res = client.patch(
         "/api/suite/app-settings",
         json={
@@ -187,10 +187,12 @@ def test_spending_unified_settings_routes(tmp_path: Path) -> None:
     assert patch_res.json()["values"]["opaque_threshold_usd"] == 500.0
     assert patch_res.json()["ai_notes"] == "Target $110k baseline living spend."
 
-    legacy_st = client.get("/api/settings").json()["settings"]
-    assert legacy_st["llc_label"] == "Studio LLC"
-    assert legacy_st["opaque_threshold_usd"] == 500.0
-    assert legacy_st["life_notes"] == "Target $110k baseline living spend."
+    suite_after = client.get("/api/suite/settings").json()
+    assert suite_after["app"]["values"]["llc_label"] == "Studio LLC"
+    assert suite_after["app"]["values"]["opaque_threshold_usd"] == 500.0
+    assert suite_after["app"]["ai_notes"]["value"] == "Target $110k baseline living spend."
+    assert client.get("/api/settings").status_code == 404
+    assert client.patch("/api/settings", json={"llc_label": "X"}).status_code == 404
 
     # Usage endpoint JSON + CSV
     assert client.get("/api/usage").status_code == 200
@@ -261,7 +263,7 @@ def test_spending_proposals_apply_batch_dismiss_and_10s_undo(tmp_path: Path) -> 
         summary="Create Gardening category and move 1 tx",
         payload={"name": "Gardening", "entity_scope": "personal", "color": "#2f855a", "tx_ids": [tx["id"]]},
     )
-    r_apply = client.post("/api/advisor/apply-proposal", json={"proposal_id": p_cat["id"]})
+    r_apply = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_cat["id"]})
     assert r_apply.status_code == 200
     applied_prop = r_apply.json()["proposal"]
     assert applied_prop["status"] == "applied"
@@ -269,7 +271,7 @@ def test_spending_proposals_apply_batch_dismiss_and_10s_undo(tmp_path: Path) -> 
     assert any(c["name"] == "Gardening" for c in db.list_categories(user_id))
     assert db.get_transactions_by_ids(user_id, [tx["id"]])[0]["category_id"] is not None
 
-    r_undo = client.post(f"/api/advisor/proposals/{p_cat['id']}/undo")
+    r_undo = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_cat["id"]})
     assert r_undo.status_code == 200
     assert r_undo.json()["proposal"]["status"] == "undone"
     assert not any(c["name"] == "Gardening" for c in db.list_categories(user_id))
@@ -303,9 +305,9 @@ def test_spending_proposals_apply_batch_dismiss_and_10s_undo(tmp_path: Path) -> 
     assert "Spring garden budget" in db.get_settings(user_id)["life_notes"]
     assert db.get_transactions_by_ids(user_id, [tx["id"]])[0]["is_one_off"] is True
 
-    assert client.post(f"/api/advisor/proposals/{p_notes['id']}/undo").status_code == 200
+    assert client.post("/api/advisor/proposals/undo", json={"proposal_id": p_notes["id"]}).status_code == 200
     assert "Spring garden budget" not in db.get_settings(user_id)["life_notes"]
-    assert client.post(f"/api/advisor/proposals/{p_flag['id']}/undo").status_code == 200
+    assert client.post("/api/advisor/proposals/undo", json={"proposal_id": p_flag["id"]}).status_code == 200
     assert db.get_transactions_by_ids(user_id, [tx["id"]])[0]["is_one_off"] is False
 
     # 3. Dismiss batch
@@ -341,7 +343,7 @@ def test_spending_proposal_undo_expired_returns_409(tmp_path: Path) -> None:
         summary="Append note",
         payload={"mode": "append", "notes": "- Ephemeral undo window test"},
     )
-    assert client.post("/api/advisor/apply-proposal", json={"proposal_id": p_note["id"]}).status_code == 200
+    assert client.post("/api/advisor/proposals/apply", json={"proposal_id": p_note["id"]}).status_code == 200
     time.sleep(0.08)
-    r_expired = client.post(f"/api/advisor/proposals/{p_note['id']}/undo")
+    r_expired = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_note["id"]})
     assert r_expired.status_code == 409

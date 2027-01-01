@@ -1,4 +1,4 @@
-"""Outcome check-ins, worry calibration summary, and Markdown/JSON export routes."""
+"""Outcome check-ins and Markdown/JSON export routes."""
 
 from __future__ import annotations
 
@@ -44,24 +44,6 @@ def create_outcome(
     bundle = db.get_decision_bundle(uid, decision_id)
     assert bundle is not None
     return {"outcome": outcome, "calibration": calibration, **bundle_response(bundle)}
-
-
-@router.get("/api/calibration")
-def get_calibration(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    uid = user["id"]
-    tz = user_tz(request, db, uid)
-    today_str = today_iso_in_tz(tz)
-    return {
-        "calibration": build_calibration_summary(
-            db.list_decisions(uid),
-            db.list_all_outcomes(uid),
-            today_str,
-        )
-    }
 
 
 @router.get("/api/export")

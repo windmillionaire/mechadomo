@@ -44,7 +44,7 @@ import {
   performRollover,
   scheduleTaskDelete,
 } from "./tasks.js";
-import { renderDaysView } from "./views/days.js";
+import { renderUpcomingView } from "./views/matrix.js";
 import {
   initOrResumePlan,
   renderPlanStep1,
@@ -88,7 +88,6 @@ export function syncHash({ push = true } = {}) {
   const params = new URLSearchParams();
   if (state.activeTab && state.activeTab !== "today") params.set("tab", state.activeTab);
   if (state.boardSpan !== 3) params.set("span", String(state.boardSpan));
-  if (state.upcomingView && state.upcomingView !== "matrix") params.set("view", state.upcomingView);
   const nextHash = params.toString() ? `#${params.toString()}` : "";
   const nextUrl = `${window.location.pathname}${nextHash}`;
   const currentUrl = `${window.location.pathname}${window.location.hash}`;
@@ -112,12 +111,6 @@ export function readHash({ resetDefaults = false } = {}) {
     state.boardSpan = span;
   } else if (resetDefaults) {
     state.boardSpan = 3;
-  }
-  const view = params.get("view");
-  if (view === "board" || view === "matrix") {
-    state.upcomingView = view;
-  } else if (resetDefaults) {
-    state.upcomingView = "matrix";
   }
 }
 
@@ -155,8 +148,6 @@ export function updateTabBadges() {
   setCountBadge("tab-badge-today", openToday, { hideZero: true });
   const blCount = state.backlog.length;
   setCountBadge("tab-badge-backlog", blCount, { hideZero: true });
-  setCountBadge("board-backlog-count", blCount);
-  setCountBadge("backlog-col-count", blCount);
 }
 
 export function renderAllViewsImpl() {
@@ -167,7 +158,7 @@ export function renderAllViewsImpl() {
 
   updateTabBadges();
   renderTodayView();
-  renderDaysView();
+  renderUpcomingView();
   renderRoutineView();
   refreshTaskTagSuggestions();
 }
@@ -189,12 +180,6 @@ export async function loadBoardImpl({ silent = false } = {}) {
     state.days = data.days || [];
     state.backlog = data.backlog || [];
     state.taskParents = data.task_parents || {};
-    if (
-      !state.mobileSelectedDate ||
-      (state.mobileSelectedDate !== "__backlog__" && !state.days.some((d) => d.date === state.mobileSelectedDate))
-    ) {
-      state.mobileSelectedDate = state.days[0]?.date || state.today;
-    }
     renderAllViewsImpl();
   } catch (err) {
     if (err.status === 401) {
@@ -279,7 +264,7 @@ export function wireEvents() {
     }, 0);
     readHash({ resetDefaults: true });
     switchTab(state.activeTab, { updateHash: false });
-    renderDaysView();
+    renderUpcomingView();
   };
   window.addEventListener("popstate", onHistoryNav);
   window.addEventListener("hashchange", onHistoryNav);
@@ -359,25 +344,16 @@ export function wireEvents() {
     });
   }
 
-  // Days / Matrix Controls
+  // Upcoming Alastair Matrix Controls
   $("upcoming-filters-toggle")?.addEventListener("click", () => {
     state.upcomingFiltersOpen = !state.upcomingFiltersOpen;
     const strip = $("upcoming-filter-strip");
     if (strip) strip.classList.toggle("is-open", state.upcomingFiltersOpen);
     $("upcoming-filters-toggle")?.setAttribute("aria-expanded", String(state.upcomingFiltersOpen));
   });
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-upcoming-view]"))) {
-    btn.addEventListener("click", () => {
-      const next = btn.dataset.upcomingView;
-      if (next !== "matrix" && next !== "board") return;
-      state.upcomingView = next;
-      syncHash();
-      renderDaysView();
-    });
-  }
   $("upcoming-sort")?.addEventListener("change", (e) => {
     state.upcomingSort = e.target.value || "due";
-    renderDaysView();
+    renderUpcomingView();
   });
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-board-span]"))) {
     btn.addEventListener("click", () => {
@@ -392,19 +368,13 @@ export function wireEvents() {
   });
   $("board-today-btn").addEventListener("click", () => {
     state.boardStart = state.today;
-    state.mobileSelectedDate = state.today;
     loadBoardImpl({ silent: true });
   });
   $("board-next-btn").addEventListener("click", () => {
     state.boardStart = addDaysIso(state.boardStart || state.today, state.boardSpan);
     loadBoardImpl({ silent: true });
   });
-  $("board-toggle-backlog-btn").addEventListener("click", () => {
-    state.backlogOpen = !state.backlogOpen;
-    renderDaysView();
-  });
   $("board-add-task-btn").addEventListener("click", () => openTaskDialog(null, state.today));
-  $("backlog-quick-add-btn").addEventListener("click", () => openTaskDialog(null, ""));
 
   // Guided Plan Controls
   $("plan-reset-btn").addEventListener("click", () => initOrResumePlan({ forceNew: true }));
@@ -527,7 +497,6 @@ export function wireEvents() {
     const panel = $("td-split-panel");
     if (panel) scrollIntoViewSafe(panel, { block: "nearest" });
   });
-  $("td-mobile-split-ai-btn")?.addEventListener("click", () => $("td-split-ai-btn")?.click());
   $("td-mobile-delete-btn")?.addEventListener("click", () => $("td-delete-btn")?.click());
   $("td-split-add-row-btn")?.addEventListener("click", () => addTaskSplitRow());
   $("td-split-cancel-btn")?.addEventListener("click", () => {

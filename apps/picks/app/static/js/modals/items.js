@@ -16,8 +16,10 @@ import {
   buildCoverMonogramTile,
   googleSearchUrl,
   isAcceptedAttachment,
+  isSyntheticTrailerSearchUrl,
   renderRatingButtons,
   setBtnLoading,
+  youtubeTrailerSearchUrl,
 } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
@@ -25,6 +27,11 @@ let _addItemFile = null;
 let _addItemAbort = null;
 let _detailEnrichAbort = null;
 let _detailItemId = "";
+const _enrichAttemptedIds = new Set();
+
+export function clearEnrichCache() {
+  _enrichAttemptedIds.clear();
+}
 
 function setAddItemStatus(message, { tone = "ok" } = {}) {
   const el = $("add-item-status");
@@ -333,7 +340,11 @@ export function openItemDialog(item, { defaultStatus = "" } = {}) {
   $("item-year-input").value = item.release_year || "";
   $("item-genres-input").value = (item.genres || []).join(", ");
   $("item-subgenre-input").value = item.subgenre || "";
-  $("item-extra-input").value = medium === "book" ? item.translator || "" : item.trailer_url || "";
+  const cleanTrailer =
+    medium === "movie" && !isSyntheticTrailerSearchUrl(item.trailer_url)
+      ? item.trailer_url || ""
+      : "";
+  $("item-extra-input").value = medium === "book" ? item.translator || "" : cleanTrailer;
   $("item-desc-input").value = item.description || "";
   $("item-notes-input").value = item.notes || "";
   setBtnLoading($("item-dialog-submit"), false);
@@ -390,6 +401,7 @@ export function initEditItemDialog() {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
+        _enrichAttemptedIds.delete(editId);
         closeDialog($("item-dialog"));
         showToast(`Saved "${title}".`, { tone: "ok" });
       }
@@ -413,16 +425,19 @@ function detailStatusLabel(item) {
   return isBook ? "To Read" : "To Watch";
 }
 
-function itemNeedsEnrich(item) {
+export function itemNeedsEnrich(item) {
   if (!item?.id) return false;
+  if (_enrichAttemptedIds.has(item.id)) return false;
   const isMovie = item.medium === "movie";
+  const hasRealTrailer =
+    Boolean(String(item.trailer_url || "").trim()) && !isSyntheticTrailerSearchUrl(item.trailer_url);
   return (
     !String(item.cover_url || "").trim() ||
     !String(item.description || "").trim() ||
     !String(item.runtime_or_pages || "").trim() ||
     !String(item.creator || "").trim() ||
     !item.release_year ||
-    (isMovie && !String(item.trailer_url || "").trim())
+    (isMovie && !hasRealTrailer)
   );
 }
 
@@ -561,7 +576,10 @@ function renderItemDetailDialog(item, { enriching = false } = {}) {
     card.append(status);
   }
 
-  const trailerUrl = !isBook ? safeHttpUrl(item.trailer_url) : "";
+  const rawTrailerUrl = !isBook ? safeHttpUrl(item.trailer_url) : "";
+  const realTrailerUrl =
+    rawTrailerUrl && !isSyntheticTrailerSearchUrl(rawTrailerUrl) ? rawTrailerUrl : "";
+  const trailerUrl = realTrailerUrl || (!isBook ? youtubeTrailerSearchUrl(item) : "");
   const googleUrl = googleSearchUrl(item);
   const externalUrl = safeHttpUrl(item.external_url);
   if (trailerUrl || googleUrl || externalUrl) {
@@ -573,7 +591,7 @@ function renderItemDetailDialog(item, { enriching = false } = {}) {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       const lbl = document.createElement("span");
-      lbl.textContent = "Trailer";
+      lbl.textContent = realTrailerUrl ? "Trailer" : "Search Trailer";
       a.append(lbl, tbIcon("external", "sm"));
       links.append(a);
     }
@@ -705,13 +723,18 @@ export function openItemDetailDialog(item) {
     signal: ctrl.signal,
   })
     .then((data) => {
-      if (ctrl.signal.aborted || _detailItemId !== targetId) return;
+      if (ctrl.signal.aborted) return;
+      _enrichAttemptedIds.add(targetId);
       const updated = data?.item || item;
-      const idx = state.shelfItems.findIndex((x) => x.id === targetId);
-      if (idx >= 0) {
-        state.shelfItems[idx] = updated;
-      }
-      if (dlg.open) {
+      const replaceIn = (arr) => {
+        if (!Array.isArray(arr)) return;
+        const idx = arr.findIndex((x) => x.id === targetId);
+        if (idx >= 0) arr[idx] = updated;
+      };
+      replaceIn(state.shelfItems);
+      replaceIn(state.stackItems);
+      replaceIn(state.unpinnedWantPool);
+      if (_detailItemId === targetId && dlg.open) {
         renderItemDetailDialog(updated, { enriching: false });
       }
       if (data?.enriched) {
@@ -749,7 +772,7 @@ export function openCsvDialog() {
 }
 
 export function initCsvDialog() {
-  $("open-csv-btn").addEventListener("click", () => openCsvDialog());
+  $("open-csv-btn")?.addEventListener("click", () => openCsvDialog());
   $("csv-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const file = $("csv-file-input").files?.[0];

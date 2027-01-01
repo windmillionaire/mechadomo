@@ -1,4 +1,4 @@
-"""Taste summary, personal notes, and interactive exploration trail routes for Picks."""
+"""Taste summary and interactive exploration trail routes for Picks."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from app.routes.schemas import (
     DeepLookPayload,
     ExploreRefinePayload,
     ExploreStartPayload,
-    TasteNotesPayload,
 )
 
 router = APIRouter()
@@ -51,19 +50,6 @@ def get_taste(
         "trails": db.list_trails(user["email"], medium=medium, limit=10),
         "sync": sync_mgr.get_status(user["email"]),
     }
-
-
-@router.put("/api/taste/notes")
-def save_taste_notes(
-    request: Request,
-    body: TasteNotesPayload,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    if body.medium not in VALID_MEDIA:
-        raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
-    saved = db.set_taste_notes(user["email"], body.medium, body.notes)
-    return {"medium": body.medium, "notes": saved}
 
 
 @router.get("/api/trails")
@@ -204,7 +190,8 @@ def explore_refine(
         excluded.append(body.anchor_title)
 
     merged_refiners = dict(trail.get("refiners") or {})
-    merged_refiners.update(body.refiners or {})
+    if body.refiners:
+        merged_refiners.update(body.refiners)
     steer_text = body.steer_prompt.strip()
     if body.reroll and parent and not steer_text:
         steer_text = parent.get("steer_prompt") or "Deal 4 fresh alternatives with the same vibe."

@@ -219,6 +219,14 @@ export async function openInlineCardDraft(mountEl, ctx) {
         });
         state.dueCount += 1;
         state.totalCards += 1;
+        const createdDomain = res.card?.domain_key || ctx.domainKey || "general";
+        if (!state.reviewDomainFilter || createdDomain === state.reviewDomainFilter) {
+          state.filteredDueCount += 1;
+          state.filteredTotalCards += 1;
+        }
+        if (res.card && state.cardsLoaded && !state.allCards.some((c) => c.id === res.card.id)) {
+          state.allCards = [res.card, ...state.allCards];
+        }
         if (res.card && state.activeLesson && res.card.lesson_id === state.activeLesson.id) {
           state.activeLesson.cards = state.activeLesson.cards || [];
           if (!state.activeLesson.cards.some((c) => c.id === res.card.id)) {
@@ -230,7 +238,7 @@ export async function openInlineCardDraft(mountEl, ctx) {
         mountEl.hidden = true;
         if (typeof ctx.onToggle === "function") ctx.onToggle(false);
         if (typeof ctx.onSaved === "function") ctx.onSaved(res.card || null);
-        appHooks.refreshActiveLessonCues();
+        appHooks.refreshActiveLessonCues({ openLessonCues: !ctx.sectionId });
         showToast("Saved to your Review deck.", { tone: "ok", durationMs: 2600 });
       } catch (err) {
         saveBtn.disabled = false;
@@ -576,7 +584,6 @@ export async function generateLessonCardsPanel() {
     saveAllBtn.textContent = "Saving...";
     let saved = 0;
     try {
-      const firstMediaId = (lsn.media && lsn.media[0]?.id) || "";
       for (const c of selected) {
         const created = await apiJson("/api/cards", {
           method: "POST",
@@ -588,19 +595,27 @@ export async function generateLessonCardsPanel() {
             domain_key: lsn.domain_key,
             domain_name: lsn.domain_name,
             lesson_title: lsn.title,
-            media_id: saved === 0 ? firstMediaId : "",
           },
         });
-        if (created?.card && state.activeLesson?.id === lsn.id) {
-          state.activeLesson.cards = state.activeLesson.cards || [];
-          state.activeLesson.cards.push(created.card);
+        if (created?.card) {
+          if (state.cardsLoaded && !state.allCards.some((card) => card.id === created.card.id)) {
+            state.allCards = [created.card, ...state.allCards];
+          }
+          if (state.activeLesson?.id === lsn.id) {
+            state.activeLesson.cards = state.activeLesson.cards || [];
+            state.activeLesson.cards.push(created.card);
+          }
         }
         saved += 1;
       }
       state.dueCount += saved;
       state.totalCards += saved;
+      if (!state.reviewDomainFilter || lsn.domain_key === state.reviewDomainFilter) {
+        state.filteredDueCount += saved;
+        state.filteredTotalCards += saved;
+      }
       updateDueBadges();
-      appHooks.refreshActiveLessonCues();
+      appHooks.refreshActiveLessonCues({ openLessonCues: true });
       els.lessonCardsPanel.hidden = true;
       els.lessonCardsPanel.replaceChildren();
       showToast(`Saved ${saved} card${saved === 1 ? "" : "s"} to your Review deck.`, { durationMs: 2600 });

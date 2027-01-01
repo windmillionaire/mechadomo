@@ -640,7 +640,7 @@ def test_polish_study3_topic_user_notes_crud_marker_preservation_and_security(tm
     assert get0.status_code == 200
     assert get0.headers.get("cache-control") == "no-store"
     assert get0.json()["notes"] == ""
-    assert "Study & Research Workspace Instructions" not in get0.json()["notes"]
+    assert "Study Studio Workspace Instructions" not in get0.json()["notes"]
 
     # 3. PUT saves teacher rubric / calculator rules strictly below <!-- toolbox:user-notes -->
     rules_text = "No graphing calculator allowed.\nUse $g = 9.8\\,\\text{m/s}^2$ and keep 3 sig figs."
@@ -656,7 +656,7 @@ def test_polish_study3_topic_user_notes_crud_marker_preservation_and_security(tm
     raw_agents = agents_md.read_text(encoding="utf-8")
     assert raw_agents.count(DEFAULT_USER_NOTES_MARKER) == 1
     header, tail = raw_agents.split(DEFAULT_USER_NOTES_MARKER, 1)
-    assert "# Study & Research Workspace Instructions" in header
+    assert "# Study Studio Workspace Instructions" in header
     assert "No graphing calculator allowed." in tail
     assert "3 sig figs." in tail
 

@@ -73,9 +73,6 @@ class VitalCreateRequest(BaseModel):
     awakenings: int | None = None
     hrv_ms: float | None = None
     resting_hr: int | None = None
-    energy: int | None = Field(default=None, ge=1, le=5)
-    mood: int | None = Field(default=None, ge=1, le=5)
-    stress: int | None = Field(default=None, ge=1, le=5)
     needs_review: bool = False
     notes: str = ""
 
@@ -96,9 +93,6 @@ class VitalUpdateRequest(BaseModel):
     awakenings: int | None = None
     hrv_ms: float | None = None
     resting_hr: int | None = None
-    energy: int | None = Field(default=None, ge=1, le=5)
-    mood: int | None = Field(default=None, ge=1, le=5)
-    stress: int | None = Field(default=None, ge=1, le=5)
     needs_review: bool | None = None
     notes: str | None = None
 
@@ -208,7 +202,6 @@ class InterventionUpdateRequest(BaseModel):
     status: str | None = None
     target_metric: str | None = None
     target_direction: str | None = None
-    auto_detect_rule: str | None = None
     outcome_lag_days: int | None = Field(default=None, ge=0, le=3)
     start_date: str | None = None
     planned_end_date: str | None = None
@@ -218,27 +211,6 @@ class InterventionUpdateRequest(BaseModel):
     outcome_notes: str | None = None
     regimen_id: str | None = None
     target_biomarker: str | None = None
-
-
-class ProtocolCreateRequest(BaseModel):
-    title: str = Field(..., min_length=1, max_length=160)
-    when_to_use: str = Field(default="", max_length=240)
-    body_md: str = Field(default="", max_length=20000)
-    tags: list[str] = Field(default_factory=list)
-    source: str = Field(default="manual", max_length=40)
-
-
-class ProtocolUpdateRequest(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=160)
-    when_to_use: str | None = Field(default=None, max_length=240)
-    body_md: str | None = Field(default=None, max_length=20000)
-    tags: list[str] | None = None
-
-
-class InterventionCheckinRequest(BaseModel):
-    local_date: str = ""
-    status: str = "done"  # done | missed | partial | clear
-    notes: str = ""
 
 
 class InterventionGraduateRequest(BaseModel):

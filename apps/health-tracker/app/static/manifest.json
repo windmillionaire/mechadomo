@@ -1,7 +1,7 @@
 {
-  "name": "Health Tracker — Quick Log & Habits",
+  "name": "Health Tracker — Logs, Meds & Labs",
   "short_name": "Health",
-  "description": "Privacy-first personal health quick-tracker, screenshot parser, correlations, and habit tracker.",
+  "description": "Personal health log, vitals, medications, lab PDF extractor, and AI Health Advisor.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

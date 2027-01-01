@@ -178,13 +178,19 @@ def _restore_revision(
 
 @_guarded_apply
 def _apply_create_decision(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
+    raw_title = str(payload.get("title") or "").strip()
+    raw_cq = str(payload.get("core_question") or "").strip()
+    raw_dump = str(payload.get("brain_dump") or "").strip()
+    eff_title = raw_title or raw_cq or "Untitled decision"
+    eff_dump = raw_dump
+    if raw_cq and raw_cq.lower() != eff_title.lower() and raw_cq not in eff_dump:
+        eff_dump = f"{raw_cq}\n\n{eff_dump}" if eff_dump else raw_cq
     bundle = ctx.db.create_decision(
         ctx.user_id,
-        title=str(payload.get("title") or "Untitled decision"),
+        title=eff_title,
         mode=str(payload.get("mode") or DEFAULT_MODE),
-        template_key=str(payload.get("template_key") or ""),
-        brain_dump=str(payload.get("brain_dump") or ""),
-        core_question=str(payload.get("core_question") or ""),
+        brain_dump=eff_dump,
+        core_question="",
         reversibility=str(payload.get("reversibility") or "two_way"),
         deadline=str(payload.get("deadline") or ""),
         good_enough_bar=str(payload.get("good_enough_bar") or ""),
@@ -204,12 +210,11 @@ def _apply_create_decision(payload: dict[str, Any], ctx: DecisionsProposalContex
 @_guarded_apply
 def _apply_update_frame(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
-    allowed_fields = {
+    allowed_fields: dict[str, Any] = {
         k: payload[k]
         for k in (
             "title",
             "mode",
-            "core_question",
             "reversibility",
             "deadline",
             "good_enough_bar",
@@ -218,6 +223,20 @@ def _apply_update_frame(payload: dict[str, Any], ctx: DecisionsProposalContext) 
         )
         if k in payload
     }
+    raw_cq = str(payload.get("core_question") or "").strip()
+    if raw_cq:
+        eff_title = str(allowed_fields.get("title") or "").strip()
+        if not eff_title:
+            allowed_fields["title"] = raw_cq[:160]
+        elif raw_cq.lower() != eff_title.lower():
+            base_dump = str(
+                allowed_fields["brain_dump"] if "brain_dump" in allowed_fields else before.get("brain_dump") or ""
+            ).strip()
+            if raw_cq not in base_dump:
+                allowed_fields["brain_dump"] = f"{raw_cq}\n\n{base_dump}" if base_dump else raw_cq
+        allowed_fields["core_question"] = ""
+    elif "title" in allowed_fields:
+        allowed_fields["core_question"] = ""
     bundle = ctx.db.update_decision(ctx.user_id, dec_id, allowed_fields)
     if not bundle:
         raise ProposalError("Target decision not found.", status_code=404)
@@ -583,7 +602,7 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
     )
     registry.register(
         "update_frame",
-        description="Refine the core question, reversibility, deadline, good-enough bar, or scope of an open decision.",
+        description="Refine the title, reversibility, deadline, good-enough bar, notes, or scope of an open decision.",
         apply_fn=_apply_update_frame,
         undo_fn=_undo_restore_decision,
         risk="low",
@@ -631,7 +650,7 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
     )
     registry.register(
         "add_stress_test",
-        description="Add premortem, mitigation, 10-10-10, or 15-minute info check notes.",
+        description="Add premortem, mitigation, or 15-minute info check notes.",
         apply_fn=_apply_add_stress_test,
         undo_fn=_undo_restore_decision,
         risk="low",

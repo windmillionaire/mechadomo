@@ -73,8 +73,6 @@ export function syncEntityLabels() {
   if (txEditLlcBtn) (txEditLlcBtn.querySelector("span") || txEditLlcBtn).textContent = lbl;
   const bulkLlcBtn = $("tx-bulk-scope-llc-btn");
   if (bulkLlcBtn) bulkLlcBtn.textContent = lbl;
-  const accSub = $("accounts-subtitle");
-  if (accSub) accSub.textContent = `Default Personal vs. ${lbl} scope for each bank or card`;
   const runwayAskBtn = $("portfolio-runway-ask-btn");
   if (runwayAskBtn) {
     runwayAskBtn.replaceChildren();

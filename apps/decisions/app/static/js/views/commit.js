@@ -12,9 +12,13 @@ import {
   makeTextarea,
   setLabelWithRobotIcon,
 } from "../dom.js";
-import { appHooks, guideKey, REVERSIBILITY_META, state, stepsForMode } from "../state.js";
+import { appHooks, guideKey, REVERSIBILITY_META, runtime, state, stepsForMode } from "../state.js";
 
-let _guidedStressTimer = null;
+export async function flushCommitSafeguards(dec) {
+  if (typeof runtime.pendingSafeguardsFlush === "function") {
+    await runtime.pendingSafeguardsFlush(dec);
+  }
+}
 
 const OUTCOME_RATING_LABELS = {
   glad: "Glad I chose it",
@@ -207,20 +211,20 @@ export function renderCommitStep(container, dec, analysis) {
   const isDraftingCommit = state.draftingCommitFor === dec.id;
   const isDecideLoading = dec.mode === "guided" && state.guideLoading.has(guideKey(dec.id, "decide"));
 
-  // Guided stress-test auto-save helpers (rendered as a separate Pre-Commit Safeguards card above Commit)
-  let guidedStressDirty = false;
-  const guidedStress = { ...dec.stress_test };
-  const flushGuidedStress = async () => {
-    if (_guidedStressTimer) {
-      clearTimeout(_guidedStressTimer);
-      _guidedStressTimer = null;
+  // Pre-Commit Safeguards auto-save helpers (canonical home for both Guided Step 6 and Manual Step 5)
+  let safeguardsDirty = false;
+  const stressDraft = { ...dec.stress_test };
+  const flushSafeguards = async (targetDec = dec) => {
+    if (runtime.safeguardsSaveTimer) {
+      clearTimeout(runtime.safeguardsSaveTimer);
+      runtime.safeguardsSaveTimer = null;
     }
-    if (!guidedStressDirty) return;
-    guidedStressDirty = false;
+    if (!safeguardsDirty || (targetDec && targetDec.id !== dec.id)) return;
+    safeguardsDirty = false;
     try {
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
         method: "PATCH",
-        body: { stress_test: guidedStress },
+        body: { stress_test: stressDraft },
       });
       if (state.currentDecision?.id === dec.id) {
         const keepStep = state.currentDecision.current_step;
@@ -230,12 +234,13 @@ export function renderCommitStep(container, dec, analysis) {
       // non-fatal
     }
   };
-  const queueGuidedStressSave = () => {
-    guidedStressDirty = true;
-    dec.stress_test = { ...guidedStress };
-    if (_guidedStressTimer) clearTimeout(_guidedStressTimer);
-    _guidedStressTimer = window.setTimeout(() => {
-      flushGuidedStress();
+  runtime.pendingSafeguardsFlush = flushSafeguards;
+  const queueSafeguardsSave = () => {
+    safeguardsDirty = true;
+    dec.stress_test = { ...stressDraft };
+    if (runtime.safeguardsSaveTimer) clearTimeout(runtime.safeguardsSaveTimer);
+    runtime.safeguardsSaveTimer = window.setTimeout(() => {
+      void flushSafeguards(dec);
     }, 450);
   };
 
@@ -249,72 +254,87 @@ export function renderCommitStep(container, dec, analysis) {
     });
   };
 
-  // Reconsider trigger field (placed in Pre-Commit Safeguards card in Guided mode, or in Commit in Quick/Deep)
-  const pivField = document.createElement("div");
-  pivField.className = "field";
-  const pLbl = document.createElement("label");
-  pLbl.textContent = "Reconsider trigger";
-  const pTa = makeTextarea("e.g. Costs exceed budget or key assumption breaks", 1, "tb-autogrow commit-line-input");
-  pTa.value = state.commitDraft.pivot_trigger || "";
-  wireSingleSentenceEnter(pTa);
-  pTa.addEventListener("input", () => {
-    state.commitDraft.pivot_trigger = pTa.value.replace(/[\r\n]+/g, " ");
-  });
-  pivField.append(pLbl, pTa);
-
-  // Build optional Pre-Commit Safeguards fields (open card in Guided, collapsed disclosure in Manual)
+  // Build Pre-Commit Safeguards fields consistently across Guided Step 6 and Manual Step 5
   const buildSafeguardsFields = () => {
     const pmField = document.createElement("div");
     pmField.className = "field";
+    const pmId = `safeguard-premortem-${dec.id}`;
     const pmLbl = document.createElement("label");
+    pmLbl.htmlFor = pmId;
     pmLbl.textContent = "Premortem · what could go wrong in 6 months?";
     const pmTa = makeTextarea("Most likely way this could fail...", 2, "tb-autogrow commit-reason-input");
-    pmTa.value = guidedStress.premortem || "";
+    pmTa.id = pmId;
+    pmTa.name = "premortem";
+    pmTa.value = stressDraft.premortem || "";
     pmTa.addEventListener("input", () => {
-      guidedStress.premortem = pmTa.value;
-      queueGuidedStressSave();
+      stressDraft.premortem = pmTa.value;
+      queueSafeguardsSave();
     });
     pmField.append(pmLbl, pmTa);
 
     const mitField = document.createElement("div");
     mitField.className = "field";
+    const mitId = `safeguard-mitigation-${dec.id}`;
     const mitLbl = document.createElement("label");
+    mitLbl.htmlFor = mitId;
     mitLbl.textContent = "Safeguard or exit plan";
     const mitTa = makeTextarea("e.g. 14-day return window or semester checkpoint", 1, "tb-autogrow commit-line-input");
-    mitTa.value = guidedStress.mitigation || "";
+    mitTa.id = mitId;
+    mitTa.name = "mitigation";
+    mitTa.value = stressDraft.mitigation || "";
     wireSingleSentenceEnter(mitTa);
     mitTa.addEventListener("input", () => {
-      guidedStress.mitigation = mitTa.value.replace(/[\r\n]+/g, " ");
-      queueGuidedStressSave();
+      stressDraft.mitigation = mitTa.value.replace(/[\r\n]+/g, " ");
+      queueSafeguardsSave();
     });
     mitField.append(mitLbl, mitTa);
 
+    const pivField = document.createElement("div");
+    pivField.className = "field";
+    const pivId = `safeguard-pivot-${dec.id}`;
+    const pLbl = document.createElement("label");
+    pLbl.htmlFor = pivId;
+    pLbl.textContent = "Reconsider trigger";
+    const pTa = makeTextarea("e.g. Costs exceed budget or key assumption breaks", 1, "tb-autogrow commit-line-input");
+    pTa.id = pivId;
+    pTa.name = "pivot_trigger";
+    pTa.value = state.commitDraft.pivot_trigger || "";
+    wireSingleSentenceEnter(pTa);
+    pTa.addEventListener("input", () => {
+      state.commitDraft.pivot_trigger = pTa.value.replace(/[\r\n]+/g, " ");
+    });
+    pivField.append(pLbl, pTa);
+
     const infoField = document.createElement("div");
     infoField.className = "field";
+    const infoId = `safeguard-info-${dec.id}`;
     const infoLbl = document.createElement("label");
+    infoLbl.htmlFor = infoId;
     infoLbl.textContent = "15-minute info check";
     const infoTa = makeTextarea("One fact to verify in 15 min", 1, "tb-autogrow commit-line-input");
-    infoTa.value = guidedStress.info_check || "";
+    infoTa.id = infoId;
+    infoTa.name = "info_check";
+    infoTa.value = stressDraft.info_check || "";
     wireSingleSentenceEnter(infoTa);
     infoTa.addEventListener("input", () => {
-      guidedStress.info_check = infoTa.value.replace(/[\r\n]+/g, " ");
-      queueGuidedStressSave();
+      stressDraft.info_check = infoTa.value.replace(/[\r\n]+/g, " ");
+      queueSafeguardsSave();
     });
     const doneLbl = document.createElement("label");
     doneLbl.className = "checkbox-row";
     const doneChk = makeInput("checkbox");
     doneChk.setAttribute("role", "switch");
-    doneChk.checked = Boolean(guidedStress.info_check_done);
+    doneChk.checked = Boolean(stressDraft.info_check_done);
     doneChk.addEventListener("change", () => {
-      guidedStress.info_check_done = doneChk.checked;
-      queueGuidedStressSave();
+      stressDraft.info_check_done = doneChk.checked;
+      queueSafeguardsSave();
     });
     const doneTxt = document.createElement("span");
     doneTxt.textContent = "Info check complete";
     doneLbl.append(doneChk, doneTxt);
     infoField.append(infoLbl, infoTa, doneLbl);
 
-    return { pmField, mitField, infoField };
+    return { pmField, mitField, pivField, infoField };
   };
 
   if (dec.mode === "guided" && !isDecideLoading) {
@@ -334,24 +354,25 @@ export function renderCommitStep(container, dec, analysis) {
 
     const safeguardsStack = document.createElement("div");
     safeguardsStack.className = "stack-md";
-    const { pmField, mitField, infoField } = buildSafeguardsFields();
+    const { pmField, mitField, pivField, infoField } = buildSafeguardsFields();
     safeguardsStack.append(pmField, mitField, pivField, infoField);
     safeguardsCard.append(safeguardsStack);
     container.append(safeguardsCard);
   } else if (dec.mode !== "guided") {
-    const hasStressContent = Boolean(
-      String(guidedStress.premortem || "").trim() ||
-        String(guidedStress.mitigation || "").trim() ||
-        String(guidedStress.info_check || "").trim(),
+    const hasSafeguardsContent = Boolean(
+      String(stressDraft.premortem || "").trim() ||
+        String(stressDraft.mitigation || "").trim() ||
+        String(state.commitDraft.pivot_trigger || "").trim() ||
+        String(stressDraft.info_check || "").trim(),
     );
     const safeguardsDet = document.createElement("details");
     safeguardsDet.className = "tb-disclosure";
-    safeguardsDet.open = hasStressContent;
+    safeguardsDet.open = hasSafeguardsContent;
     const sum = makeDisclosureSummary("Pre-Commit Safeguards (optional)");
     const body = document.createElement("div");
     body.className = "disclosure-body stack-md";
-    const { pmField, mitField, infoField } = buildSafeguardsFields();
-    body.append(pmField, mitField, infoField);
+    const { pmField, mitField, pivField, infoField } = buildSafeguardsFields();
+    body.append(pmField, mitField, pivField, infoField);
     safeguardsDet.append(sum, body);
     container.append(safeguardsDet);
   }
@@ -469,9 +490,13 @@ export function renderCommitStep(container, dec, analysis) {
   // Rationale (auto-growing textarea)
   const reasonField = document.createElement("div");
   reasonField.className = "field";
+  const reasonId = `commit-reason-${dec.id}`;
   const rLbl = document.createElement("label");
+  rLbl.htmlFor = reasonId;
   rLbl.textContent = "Rationale";
   const rTa = makeTextarea("Why this option makes sense...", 2, "tb-autogrow commit-reason-input");
+  rTa.id = reasonId;
+  rTa.name = "decision_reason";
   rTa.value = state.commitDraft.decision_reason || "";
   rTa.addEventListener("input", () => {
     state.commitDraft.decision_reason = rTa.value;
@@ -482,9 +507,13 @@ export function renderCommitStep(container, dec, analysis) {
   // Next step (auto-growing textarea so long steps wrap cleanly instead of clipping)
   const stepField = document.createElement("div");
   stepField.className = "field";
+  const stepId = `commit-first-step-${dec.id}`;
   const sLbl = document.createElement("label");
+  sLbl.htmlFor = stepId;
   sLbl.textContent = "Next step";
   const sTa = makeTextarea("e.g. Email advisor or book visit", 1, "tb-autogrow commit-line-input");
+  sTa.id = stepId;
+  sTa.name = "first_step";
   sTa.value = state.commitDraft.first_step || "";
   wireSingleSentenceEnter(sTa);
   sTa.addEventListener("input", () => {
@@ -590,15 +619,11 @@ export function renderCommitStep(container, dec, analysis) {
   commitBtn.append(commitSpan);
   submitRow.append(commitBtn);
 
-  if (dec.mode === "guided") {
-    form.append(reasonField, stepField, confField, revField, submitRow);
-  } else {
-    form.append(reasonField, stepField, pivField, confField, revField, submitRow);
-  }
+  form.append(reasonField, stepField, confField, revField, submitRow);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      await flushGuidedStress();
+      await flushSafeguards(dec);
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/commit`, {
         method: "POST",
         body: {

@@ -157,7 +157,7 @@ def _build_trip_state_snapshot(db: Database, trip_id: str) -> dict[str, Any]:
                 "votes": votes_by_opt.get(oid, {"yes": [], "maybe": [], "no": []}),
                 "comments": comments_by_opt.get(oid, [])[-4:],
             })
-        art_summaries.append({
+        art_entry: dict[str, Any] = {
             "slug": art["slug"],
             "file": f"artifacts/{art['slug']}/data.json",
             "stage": art["stage"],
@@ -168,7 +168,35 @@ def _build_trip_state_snapshot(db: Database, trip_id: str) -> dict[str, Any]:
             "version": art["version"],
             "board_comments": comments_by_opt.get("", [])[-5:],
             "options": options_brief,
-        })
+        }
+        if art.get("template_type") == "day_plan_proposal":
+            days_brief = []
+            for day in data.get("days") or []:
+                if not isinstance(day, dict):
+                    continue
+                blocks_brief = []
+                for blk in day.get("blocks") or []:
+                    if not isinstance(blk, dict):
+                        continue
+                    bid = str(blk.get("id") or "")
+                    blocks_brief.append({
+                        "id": bid,
+                        "label": blk.get("title") or blk.get("name") or bid,
+                        "time_slot": blk.get("time_slot") or "anytime",
+                        "start_time": blk.get("start_time") or "",
+                        "votes": votes_by_opt.get(bid, {"yes": [], "maybe": [], "no": []}),
+                        "comments": comments_by_opt.get(bid, [])[-4:],
+                    })
+                days_brief.append({
+                    "id": str(day.get("id") or ""),
+                    "day_date": str(day.get("day_date") or ""),
+                    "day_index": day.get("day_index"),
+                    "day_label": str(day.get("day_label") or ""),
+                    "leg_name": str(day.get("leg_name") or ""),
+                    "blocks": blocks_brief,
+                })
+            art_entry["days"] = days_brief
+        art_summaries.append(art_entry)
 
     return {
         "trip": {
@@ -208,6 +236,10 @@ def _build_trip_state_snapshot(db: Database, trip_id: str) -> dict[str, Any]:
                     "maybe": [a["user_name"] or a["user_email"] for a in it.get("approvals") or [] if a.get("vote") == "maybe"],
                     "no": [a["user_name"] or a["user_email"] for a in it.get("approvals") or [] if a.get("vote") == "no"],
                 },
+                "comments": [
+                    f"{cm['user_name'] or cm['user_email']}: {cm['body'][:160]}"
+                    for cm in (it.get("comments") or [])[-4:]
+                ],
             }
             for it in schedule
         ],

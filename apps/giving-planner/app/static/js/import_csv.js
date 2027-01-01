@@ -1,9 +1,15 @@
 /* Giving Planner — Multi-File Schwab CSV Dropzone Preview, Column Mapping & Commit */
 
+import { closeDialog } from "toolbox-ui";
 import { fmtExactUsd } from "../charts.js";
 import { apiFetch } from "./api.js";
-import { $, showToast } from "./dom.js";
+import { $, openModal, showToast } from "./dom.js";
 import { appHooks, state } from "./state.js";
+
+export function openCsvImportModal() {
+  const modal = $("csv-import-modal");
+  if (modal && !modal.open) openModal(modal);
+}
 
 let _importPreviewSeq = 0;
 
@@ -243,6 +249,8 @@ export function renderImportPreview() {
       if (ckptCnt) parts.push(`${ckptCnt} balance snapshot`);
       showToast({ message: `Imported ${parts.join(", ") || "files"} successfully.` });
       clearPendingImport();
+      const importModal = $("csv-import-modal");
+      if (importModal?.open) closeDialog(importModal);
       await appHooks.refreshAll();
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
@@ -257,6 +265,9 @@ export function renderImportPreview() {
 }
 
 export function wireCsvDropzoneEvents() {
+  $("open-csv-import-btn")?.addEventListener("click", () => {
+    openCsvImportModal();
+  });
   const dz = $("csv-dropzone");
   dz.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -267,6 +278,13 @@ export function wireCsvDropzoneEvents() {
     e.preventDefault();
     dz.classList.remove("drag-over");
     previewCsvFiles(e.dataTransfer?.files);
+  });
+  // Auto-open the CSV importer modal when dragging files over the Grants panel
+  const ledgerPanel = $("panel-ledger");
+  ledgerPanel?.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    if ($("csv-import-modal")?.open) return;
+    openCsvImportModal();
   });
   $("csv-file-input").addEventListener("change", (e) => {
     const files = Array.from(e.target.files || []);

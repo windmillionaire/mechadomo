@@ -136,7 +136,7 @@ def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
     assert sw_match is not None
     sw_cfg = json.loads(sw_match.group(1))
     assert sw_cfg["enablePush"] is True
-    assert sw_cfg["pushDefaultUrl"] == "/#tab=now"
+    assert sw_cfg["pushDefaultUrl"] == "/#tab=now&m=event"
     extra_precache = sw_cfg["extraPrecache"]
     static_root = APP_DIR / "app" / "static"
     assert not any(u.endswith("/sw-extra.js") for u in extra_precache)
@@ -535,16 +535,7 @@ def test_discover_events_saved_first_and_live_web_grounding(tmp_path: Path) -> N
         },
     )
 
-    # Saved-first mode makes zero Gemini web calls
-    saved_only = client.post(
-        "/api/discover",
-        json={"kind": "event", "query": "Jazz", "live_web": False, "today": "2026-06-01"},
-    ).json()
-    assert saved_only["live_web"] is False
-    assert [e["title"] for e in saved_only["saved_matches"]] == ["Prospect Park Jazz Night"]
-    assert saved_only["items"] == []
-
-    # Explicit live web mode uses Gemini Search grounding
+    # Live web event discovery pairs matching saved events with Gemini Search grounding
     fake_grounded = (
         {
             "round_title": "Brooklyn June Jazz",
@@ -670,14 +661,14 @@ def test_advisor_stream_post_verification_apply_and_10s_undo(tmp_path: Path) -> 
     assert (Path(seen["workspace_dir"]) / "radar_context.json").is_file()
 
     # Apply the auto-verified proposal
-    applied = client.post("/api/advisor/apply-proposal", json={"proposal_id": "prop_peppas"}).json()
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": "prop_peppas"}).json()
     assert applied["ok"] is True and applied["undoable"] is True
     saved_places = client.get("/api/places").json()["places"]
     assert len(saved_places) == 1
     assert saved_places[0]["google_place_id"] == "gpid_peppas"
 
     # Undo within 10s removes it cleanly
-    undone = client.post("/api/advisor/proposals/prop_peppas/undo", json={}).json()
+    undone = client.post("/api/advisor/proposals/undo", json={"proposal_id": "prop_peppas"}).json()
     assert undone["ok"] is True
     assert client.get("/api/places").json()["places"] == []
 
@@ -1109,7 +1100,7 @@ def test_unified_settings_suite_sync_radius_usage_and_export(tmp_path: Path) -> 
     assert data["push"]["slots"][0]["id"] == "daily"
     assert data["push"]["slots"][0]["label"] == "Radar Events & Deadlines"
     assert data["push"]["slots"][0]["supports_skip_if_done"] is False
-    assert data["push"]["slots"][0]["url"] == "/#tab=now"
+    assert data["push"]["slots"][0]["url"] == "/#tab=now&m=event"
     assert data["bridges"]["provides"] == [{"name": "radar_context", "active": True}]
     assert data["data_actions"]["exports"][0]["url"] == "/api/export?format=json"
     assert data["data_actions"]["print"] is True
@@ -1263,7 +1254,7 @@ def test_radar_web_push_subscribe_daily_summary_and_suite_resync(tmp_path: Path)
         assert sync_calls[0]["timezone"] == "America/New_York"
         assert sync_calls[0]["reminders"][0]["id"] == "daily"
         assert sync_calls[0]["reminders"][0]["skip_if_done"] is False
-        assert sync_calls[0]["reminders"][0]["url"] == "/#tab=now"
+        assert sync_calls[0]["reminders"][0]["url"] == "/#tab=now&m=event"
 
         # Add an event with a ticket deadline tomorrow -> triggers coalesced daily-summary update!
         today_dt = datetime.now(UTC).date()
@@ -1307,6 +1298,6 @@ def test_radar_web_push_subscribe_daily_summary_and_suite_resync(tmp_path: Path)
         assert len(test_calls) == 1
         assert test_calls[0]["title"] == "Radar Events & Deadlines"
         assert "Rooftop Film Night" in test_calls[0]["body"]
-        assert test_calls[0]["url"] == "/#tab=now"
+        assert test_calls[0]["url"] == "/#tab=now&m=event"
 
 

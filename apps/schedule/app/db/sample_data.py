@@ -397,8 +397,8 @@ def _seed_rich_week(db: ScheduleDB, uid: str, today: date) -> tuple[dict[str, An
         ),
         state={
             "day_hints": [
-                {"date": today_iso, "note": "Dentist at 2 PM — protect morning focus"},
-                {"date": tomorrow_iso, "note": "Good window for demo rehearsal"},
+                {"date": today_iso, "anchor": "Dentist at 2 PM — protect morning focus", "suggested_energy": "light"},
+                {"date": tomorrow_iso, "anchor": "Good window for demo rehearsal", "suggested_energy": "normal"},
             ],
             "selected_backlog_ids": [],
         },

@@ -1,6 +1,6 @@
-/* Picks — Taste Tab: Rating/Genre Stats, Top Creators, Taste Notes & External Sync Connector */
+/* Picks — External Sync Connector Dialog & Live Polling (launched from Settings -> This App) */
 
-import { showToast } from "toolbox-ui";
+import { openDialog } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
 import { $, formatShortTime } from "../dom.js";
 import { appHooks, state } from "../state.js";
@@ -23,12 +23,14 @@ export function startSyncPolling() {
       state.sync = res.sync;
       renderSyncBadges();
       if (res.sync?.syncing) {
-        fb.hidden = false;
-        fb.textContent = res.sync.progress || "Syncing from external library...";
+        if (fb) {
+          fb.hidden = false;
+          fb.textContent = res.sync.progress || "Syncing from external library...";
+        }
       } else {
         stopSyncPolling();
         const r = res.sync?.last_pull_result;
-        if (r) {
+        if (r && fb) {
           fb.hidden = false;
           fb.textContent = r.ok === false
             ? r.error || "Pull failed."
@@ -44,11 +46,13 @@ export function startSyncPolling() {
 
 export async function runSyncPull(full) {
   const fb = $("sync-feedback-msg");
-  fb.hidden = false;
   const syncTarget = state.sync?.name || "connector";
-  fb.textContent = full
-    ? `Starting full backfill from ${syncTarget}...`
-    : "Pulling recent updates...";
+  if (fb) {
+    fb.hidden = false;
+    fb.textContent = full
+      ? `Starting full backfill from ${syncTarget}...`
+      : "Pulling recent updates...";
+  }
   try {
     const res = await apiJson("/api/sync/pull", {
       method: "POST",
@@ -58,38 +62,43 @@ export async function runSyncPull(full) {
     renderSyncBadges();
     const r = res.result || {};
     if (r.started && r.background) {
-      fb.textContent = res.sync?.progress || "Fetching your library in the background...";
+      if (fb) fb.textContent = res.sync?.progress || "Fetching your library in the background...";
       startSyncPolling();
       return;
     }
-    fb.textContent = r.ok === false
-      ? r.error || "Pull failed."
-      : `Pulled ${r.fetched || 0} record(s): ${r.created || 0} new, ${r.updated || 0} updated.`;
+    if (fb) {
+      fb.textContent = r.ok === false
+        ? r.error || "Pull failed."
+        : `Pulled ${r.fetched || 0} record(s): ${r.created || 0} new, ${r.updated || 0} updated.`;
+    }
     await refreshAllData();
   } catch (err) {
-    fb.textContent = err.message || "Pull failed.";
+    if (fb) fb.textContent = err.message || "Pull failed.";
   }
 }
 
 export function renderSyncBadges() {
   const s = state.sync;
-  const syncCard = $("sync-card");
-  const syncDetails = $("sync-details");
+  const syncBody = $("sync-dialog-body");
   const cardBadge = $("sync-status-badge");
-  const cardTitle = $("sync-card-title");
+  const cardTitle = $("sync-dialog-title");
   const metaRows = $("sync-meta-rows");
   const pendingList = $("sync-pending-list");
   const pullBtn = $("sync-pull-btn");
   const fullPullBtn = $("sync-full-pull-btn");
   const flushBtn = $("sync-flush-btn");
+  if (!cardBadge || !cardTitle || !metaRows || !pendingList || !pullBtn || !fullPullBtn || !flushBtn) {
+    return;
+  }
 
   if (!s || !s.configured) {
-    if (syncCard) syncCard.dataset.configured = "false";
-    if (syncDetails) syncDetails.open = false;
+    if (syncBody) syncBody.dataset.configured = "false";
     cardTitle.textContent = "External Sync Connector";
     cardBadge.className = "badge";
-    cardBadge.textContent = "Not configured";
-    metaRows.textContent = "Add data/custom_sync_hook.py to enable two-way sync.";
+    cardBadge.textContent = s?.sample_disabled ? "Sample mode" : "Not configured";
+    metaRows.textContent = s?.sample_disabled
+      ? s.ready_detail || "External sync is disabled in Sample Workspace."
+      : "Add data/custom_sync_hook.py to enable two-way sync.";
     pendingList.hidden = true;
     pullBtn.hidden = true;
     fullPullBtn.hidden = true;
@@ -97,12 +106,11 @@ export function renderSyncBadges() {
     return;
   }
 
-  if (syncCard) syncCard.dataset.configured = "true";
-  if (syncDetails) syncDetails.open = true;
+  if (syncBody) syncBody.dataset.configured = "true";
   cardTitle.textContent = s.name || "External Sync Connector";
   pullBtn.hidden = false;
   fullPullBtn.hidden = false;
-  flushBtn.hidden = (s.pending_count + s.error_count) === 0;
+  flushBtn.hidden = s.pending_count + s.error_count === 0;
 
   if (!s.ready) {
     cardBadge.className = "badge pill-warn";
@@ -152,132 +160,53 @@ export function renderSyncBadges() {
   }
 }
 
-function buildBarRow(label, count, maxVal) {
-  const row = document.createElement("div");
-  row.className = "bar-row";
-  const lbl = document.createElement("span");
-  lbl.textContent = label;
-  const track = document.createElement("div");
-  track.className = "bar-track";
-  const fill = document.createElement("div");
-  fill.className = "bar-fill";
-  fill.style.width = `${Math.round((count / maxVal) * 100)}%`;
-  track.append(fill);
-  const num = document.createElement("span");
-  num.className = "num muted";
-  num.textContent = String(count);
-  row.append(lbl, track, num);
-  return row;
-}
-
-export function renderTasteTab() {
-  const taste = state.taste;
-  if (!taste) return;
-  $("taste-notes-input").value = taste.notes || "";
-
-  const rWrap = $("taste-ratings-bars");
-  rWrap.replaceChildren();
-  const ratings = taste.ratings || {};
-  const maxR = Math.max(1, ...Object.values(ratings));
-  for (const label of ["Great", "Good", "Meh", "Bad"]) {
-    rWrap.append(buildBarRow(label, ratings[label] || 0, maxR));
-  }
-
-  const gWrap = $("taste-genres-bars");
-  gWrap.replaceChildren();
-  const topGenres = (taste.genres || []).filter((g) => g.count > 0).slice(0, 8);
-  const maxG = Math.max(1, ...topGenres.map((g) => g.count));
-  if (!topGenres.length) {
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "No rated items yet.";
-    gWrap.append(p);
-  } else {
-    for (const g of topGenres) {
-      gWrap.append(buildBarRow(g.name, g.count, maxG));
+export function openSyncDialog() {
+  const dlg = $("sync-dialog");
+  if (!dlg) return;
+  const fb = $("sync-feedback-msg");
+  if (fb) {
+    if (state.sync?.syncing) {
+      fb.hidden = false;
+      fb.textContent = state.sync.progress || "Syncing from external library...";
+    } else {
+      fb.hidden = true;
+      fb.textContent = "";
     }
   }
-
-  const cWrap = $("taste-creators-chips");
-  cWrap.replaceChildren();
-  const creators = taste.top_creators || [];
-  if (!creators.length) {
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "Rate items to list your top creators.";
-    cWrap.append(p);
-  } else {
-    for (const c of creators) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "tb-chip";
-      const lbl = document.createElement("span");
-      lbl.textContent = c.name;
-      const cnt = document.createElement("span");
-      cnt.className = "genre-chip-count num";
-      cnt.textContent = String(c.count);
-      btn.append(lbl, cnt);
-      btn.addEventListener("click", () => {
-        appHooks.setActiveTab?.("explore");
-        appHooks.startExploration?.({
-          query: `Works with the voice or craft of ${c.name}`,
-          label: c.name,
-        });
-      });
-      cWrap.append(btn);
-    }
-  }
-
   renderSyncBadges();
+  openDialog(dlg);
+  void apiJson("/api/sync/status")
+    .then((res) => {
+      if (res?.sync) {
+        state.sync = res.sync;
+        renderSyncBadges();
+        if (res.sync.syncing) startSyncPolling();
+      }
+    })
+    .catch(() => undefined);
 }
 
 export function wireSettingsEvents() {
-  const statsGroup = document.querySelector(".taste-stats-group");
-  if (statsGroup) {
-    /** @type {NodeListOf<HTMLElement>} */ (statsGroup.querySelectorAll(".taste-stat-tab")).forEach((tabBtn) => {
-      tabBtn.addEventListener("click", () => {
-        const nextPanel = tabBtn.dataset.statPanel || "genres";
-        statsGroup.setAttribute("data-active-stat", nextPanel);
-        statsGroup.querySelectorAll(".taste-stat-tab").forEach((btn) => {
-          const active = btn === tabBtn;
-          btn.setAttribute("aria-selected", String(active));
-          btn.setAttribute("aria-pressed", String(active));
-        });
-      });
-    });
-  }
-
-  $("taste-notes-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const notes = $("taste-notes-input").value;
-    try {
-      await apiJson("/api/taste/notes", {
-        method: "PUT",
-        body: JSON.stringify({ medium: state.medium, notes }),
-      });
-      $("taste-notes-status").textContent = "Saved";
-      window.setTimeout(() => ($("taste-notes-status").textContent = ""), 2000);
-    } catch (err) {
-      showToast(err.message || "Could not save notes.", { tone: "danger" });
-    }
-  });
-
-  $("sync-pull-btn").addEventListener("click", () => runSyncPull(false));
-  $("sync-full-pull-btn").addEventListener("click", () => runSyncPull(true));
-  $("sync-flush-btn").addEventListener("click", async () => {
+  $("sync-pull-btn")?.addEventListener("click", () => runSyncPull(false));
+  $("sync-full-pull-btn")?.addEventListener("click", () => runSyncPull(true));
+  $("sync-flush-btn")?.addEventListener("click", async () => {
     const fb = $("sync-feedback-msg");
-    fb.hidden = false;
-    fb.textContent = "Pushing pending ratings...";
+    if (fb) {
+      fb.hidden = false;
+      fb.textContent = "Pushing pending ratings...";
+    }
     try {
       const res = await apiJson("/api/sync/flush", { method: "POST" });
       state.sync = res.sync;
       renderSyncBadges();
-      fb.textContent = res.result?.ok
-        ? `Pushed ${res.result.synced || 0} item(s).`
-        : res.result?.error || "Push finished with errors.";
+      if (fb) {
+        fb.textContent = res.result?.ok
+          ? `Pushed ${res.result.synced || 0} item(s).`
+          : res.result?.error || "Push finished with errors.";
+      }
       if (state.tab === "shelf") await appHooks.loadShelf?.();
     } catch (err) {
-      fb.textContent = err.message || "Push failed.";
+      if (fb) fb.textContent = err.message || "Push failed.";
     }
   });
 }

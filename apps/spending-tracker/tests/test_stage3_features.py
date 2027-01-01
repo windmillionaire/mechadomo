@@ -40,7 +40,7 @@ def _make_settings(tmp_path: Path, *, gemini_api_key: str = "") -> Settings:
 
 
 def _login(client: TestClient, email: str) -> dict[str, Any]:
-    r = client.post("/api/auth/dev-login", json={"email": email})
+    r = client.post("/api/auth/dev", json={"email": email})
     assert r.status_code == 200
     return r.json()["user"]
 

@@ -1,8 +1,7 @@
 import { preserveViewportState, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
 import { api } from "../api.js";
-import { $, confirmAction, formatBadgeLabel, formatMonthLabel, scopeLabel, showToast } from "../dom.js";
+import { $, confirmAction, formatBadgeLabel, formatMonthLabel, llcLabel, scopeLabel, showToast } from "../dom.js";
 import { actions, state } from "../state.js";
-import { runMatchTransfers } from "./triage.js";
 
 // ── Tab 3/4: Accounts, Statement Coverage, Imports, Categories, Rules ─────────
 
@@ -43,22 +42,60 @@ async function archiveOrRestoreAccount(acc, nextArchived) {
   }
 }
 
+async function deleteAccountWithConfirm(acc) {
+  const id = acc.account_id || acc.id;
+  const name = acc.name || "Account";
+  const txCount = Number(acc.tx_count || 0);
+  const ok = await confirmAction({
+    title: `Delete "${name}"?`,
+    body: `This permanently removes "${name}" and all ${txCount} of its transactions.`,
+    confirmLabel: "Delete Account",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
+    showToast(`Deleted account "${name}".`, { tone: "warm" });
+    await actions.refreshAll();
+  } catch (err) {
+    showToast(err.message, { tone: "danger" });
+  }
+}
+
 export function renderStatementCoverage() {
   const card = $("statement-coverage-card");
   const list = $("statement-coverage-list");
   if (!card || !list) return;
 
   const cov = state.overview?.statement_coverage;
-  const accounts = Array.isArray(cov?.accounts) ? cov.accounts : [];
-  if (!cov || !accounts.length) {
-    card.hidden = true;
-    list.replaceChildren();
-    return;
-  }
+  const covAccounts = Array.isArray(cov?.accounts) ? cov.accounts : [];
+  const acctById = new Map((state.accounts || []).map((a) => [a.id, a]));
+  const archived = state.archivedAccounts || [];
+  const lbl = llcLabel();
 
   card.hidden = false;
   const pill = $("coverage-summary-pill");
+  const legend = $("coverage-legend");
+  const sub = $("coverage-subtitle");
+
+  if (!cov || !covAccounts.length) {
+    if (pill) pill.hidden = true;
+    if (legend) legend.hidden = true;
+    if (sub) {
+      sub.textContent = `Trailing 6-month CSV coverage and default Personal vs. ${lbl} scope`;
+    }
+    list.replaceChildren();
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = archived.length
+      ? "No active accounts. Restore an archived account below or add a new one."
+      : "No accounts added yet. Add a bank or card to import CSVs.";
+    list.append(p);
+    return;
+  }
+
   if (pill) {
+    pill.hidden = false;
     if (cov.gap_count === 0) {
       pill.className = "pill pill-ok num";
       pill.textContent = `All ${cov.active_count} current`;
@@ -67,15 +104,27 @@ export function renderStatementCoverage() {
       pill.textContent = `${cov.gap_count} of ${cov.active_count} need CSV`;
     }
   }
+  if (legend) legend.hidden = false;
 
-  const sub = $("coverage-subtitle");
   if (sub) {
-    const archPart = cov.archived_count > 0 ? ` · ${cov.archived_count} archived hidden` : "";
-    sub.textContent = `Trailing 6-month CSV coverage across active accounts${archPart}`;
+    const archPart = cov.archived_count > 0 ? ` · ${cov.archived_count} archived` : "";
+    sub.textContent = `Trailing 6-month CSV coverage and default Personal vs. ${lbl} scope${archPart}`;
   }
 
   list.replaceChildren();
-  for (const acc of accounts) {
+  for (const acc of covAccounts) {
+    const fullAcc = acctById.get(acc.account_id) || {
+      id: acc.account_id,
+      name: acc.name,
+      institution: acc.institution,
+      account_mask: acc.account_mask,
+      account_type: acc.account_type,
+      entity_scope: acc.entity_scope,
+      notes: acc.notes,
+      tx_count: acc.tx_count,
+      archived: false,
+    };
+
     const row = document.createElement("div");
     row.className = `cov-row cov-status-${acc.status}`;
     row.dataset.accountId = acc.account_id;
@@ -118,13 +167,17 @@ export function renderStatementCoverage() {
 
     const meta = document.createElement("div");
     meta.className = "cov-meta muted num";
-    const metaBits = [];
+    const metaBits = [
+      acc.institution,
+      String(acc.account_type || "checking").replace("_", " "),
+      `${acc.tx_count || 0} txs`,
+    ].filter(Boolean);
     if (acc.last_import_date_max) {
       metaBits.push(`CSV through ${acc.last_import_date_max}`);
     } else if (acc.last_tx_date) {
       metaBits.push(`Last tx ${acc.last_tx_date}`);
     } else {
-      metaBits.push("No CSVs uploaded yet");
+      metaBits.push("No CSVs uploaded");
     }
     if (acc.missing_months?.length) {
       const missStr = acc.missing_months.map(formatShortMonth).join(", ");
@@ -188,6 +241,13 @@ export function renderStatementCoverage() {
       $("csv-file-input")?.click();
     });
 
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.title = `Edit ${acc.name}`;
+    editBtn.addEventListener("click", () => actions.openAccountDialog(fullAcc));
+
     const archBtn = document.createElement("button");
     archBtn.type = "button";
     archBtn.className = "btn btn-ghost btn-sm";
@@ -195,7 +255,15 @@ export function renderStatementCoverage() {
     archBtn.textContent = "Archive";
     archBtn.addEventListener("click", () => archiveOrRestoreAccount(acc, true));
 
-    rowActs.append(uploadBtn, archBtn);
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    delBtn.title = `Delete ${acc.name}`;
+    delBtn.setAttribute("aria-label", `Delete account ${acc.name}`);
+    delBtn.append(tbIcon("close"));
+    delBtn.addEventListener("click", () => deleteAccountWithConfirm(acc));
+
+    rowActs.append(uploadBtn, editBtn, archBtn, delBtn);
     row.append(info, monthsWrap, rowActs);
     list.append(row);
   }
@@ -235,28 +303,25 @@ export function renderSettingsTab() {
     if (prevVal && state.accounts.some((a) => a.id === prevVal)) impSel.value = prevVal;
   }
 
-  // Accounts list (active + collapsible archived disclosure)
-  const buildAccountItem = (a, { archived = false } = {}) => {
+  // Archived accounts collapsible disclosure inside Accounts & Statement Coverage card
+  const buildArchivedAccountItem = (a) => {
     const item = document.createElement("div");
-    item.className = archived ? "list-item is-archived" : "list-item";
+    item.className = "list-item is-archived";
     const left = document.createElement("div");
     left.className = "list-item-main";
     const top = document.createElement("div");
     top.className = "list-item-top";
     const nm = document.createElement("strong");
     nm.className = "list-item-title";
-    nm.textContent = a.name;
+    nm.textContent = a.account_mask ? `${a.name} ${a.account_mask}` : a.name;
     nm.title = a.name;
     const pill = document.createElement("span");
     pill.className = `pill ${a.entity_scope === "llc" ? "pill-llc" : ""}`;
     pill.textContent = scopeLabel(a.entity_scope);
-    top.append(nm, pill);
-    if (archived) {
-      const archPill = document.createElement("span");
-      archPill.className = "pill";
-      archPill.textContent = "Archived";
-      top.append(archPill);
-    }
+    const archPill = document.createElement("span");
+    archPill.className = "pill";
+    archPill.textContent = "Archived";
+    top.append(nm, pill, archPill);
 
     const sub = document.createElement("div");
     sub.className = "muted list-item-sub num";
@@ -282,54 +347,22 @@ export function renderSettingsTab() {
     editBtn.textContent = "Edit";
     editBtn.addEventListener("click", () => actions.openAccountDialog(a));
 
-    const toggleArchBtn = document.createElement("button");
-    toggleArchBtn.type = "button";
-    toggleArchBtn.className = "btn btn-sm";
-    toggleArchBtn.textContent = archived ? "Restore" : "Archive";
-    toggleArchBtn.title = archived
-      ? `Restore "${a.name}" to active accounts`
-      : `Archive "${a.name}" without deleting transactions`;
-    toggleArchBtn.addEventListener("click", () => archiveOrRestoreAccount(a, !archived));
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "btn btn-sm";
+    restoreBtn.textContent = "Restore";
+    restoreBtn.title = `Restore "${a.name}" to active accounts`;
+    restoreBtn.addEventListener("click", () => archiveOrRestoreAccount(a, false));
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn btn-ghost btn-sm text-danger";
     delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", async () => {
-      const ok = await confirmAction({
-        title: `Delete "${a.name}"?`,
-        body: `This permanently removes "${a.name}" and all ${a.tx_count || 0} of its transactions.`,
-        confirmLabel: "Delete Account",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await api(`/api/accounts/${a.id}`, { method: "DELETE" });
-        showToast(`Deleted account "${a.name}".`, { tone: "warm" });
-        await actions.refreshAll();
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
-    actBtns.append(editBtn, toggleArchBtn, delBtn);
+    delBtn.addEventListener("click", () => deleteAccountWithConfirm(a));
+    actBtns.append(editBtn, restoreBtn, delBtn);
     item.append(left, actBtns);
     return item;
   };
-
-  const accList = $("accounts-list");
-  accList.replaceChildren();
-  if (!state.accounts.length) {
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = (state.archivedAccounts || []).length
-      ? "No active accounts. Restore an archived account below or add a new one."
-      : "No accounts added yet.";
-    accList.append(p);
-  } else {
-    for (const a of state.accounts) {
-      accList.append(buildAccountItem(a, { archived: false }));
-    }
-  }
 
   const archDisc = $("archived-accounts-disclosure");
   const archList = $("archived-accounts-list");
@@ -342,20 +375,35 @@ export function renderSettingsTab() {
       archSummary.textContent = `Archived Accounts (${archived.length})`;
     }
     for (const a of archived) {
-      archList.append(buildAccountItem(a, { archived: true }));
+      archList.append(buildArchivedAccountItem(a));
     }
   }
 
-  // Imports list
+  // Recent Imports disclosure (collapsed by default inside Upload card)
+  const impDisc = $("import-history-disclosure");
+  const impCountEl = $("import-history-count");
+  const impLatestEl = $("import-history-latest");
   const impList = $("imports-list");
-  impList.replaceChildren();
-  if (!state.imports.length) {
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = "No CSV imports yet.";
-    impList.append(p);
-  } else {
-    for (const imp of state.imports.slice(0, 12)) {
+  const imports = state.imports || [];
+  if (impDisc) {
+    impDisc.hidden = imports.length === 0;
+  }
+  if (impCountEl) {
+    const sp = impCountEl.querySelector("span") || impCountEl;
+    sp.textContent = String(imports.length);
+  }
+  if (impLatestEl) {
+    if (imports.length > 0) {
+      const latest = imports[0];
+      const dateStr = (latest.created_at || "").slice(0, 10);
+      impLatestEl.textContent = `Latest: ${latest.filename}${dateStr ? ` (${dateStr})` : ""}`;
+    } else {
+      impLatestEl.textContent = "";
+    }
+  }
+  if (impList) {
+    impList.replaceChildren();
+    for (const imp of imports.slice(0, 12)) {
       const item = document.createElement("div");
       item.className = "list-item";
       const left = document.createElement("div");
@@ -735,12 +783,27 @@ export function renderPortfolioBridge() {
 }
 
 export function wireSettingsEvents() {
-  $("rules-match-transfers-btn")?.addEventListener("click", runMatchTransfers);
-
   $("reapply-rules-btn").addEventListener("click", async () => {
-    const res = await api("/api/rules/reapply", { method: "POST" });
-    showToast(`Re-applied rules to ${res.reapplied_count} unlocked transactions.`);
-    await actions.refreshAll();
+    try {
+      const res = await api("/api/rules/reapply", { method: "POST" });
+      const reapplied = Number(res.reapplied_count || 0);
+      const pairsNew = Number(res.transfers?.pairs_newly_matched || 0);
+      const totalPairs = Number(res.transfers?.total_pairs_found || 0);
+      const parts = [];
+      if (reapplied > 0) parts.push(`re-applied rules to ${reapplied} transaction${reapplied === 1 ? "" : "s"}`);
+      if (pairsNew > 0) parts.push(`matched ${pairsNew} transfer pair${pairsNew === 1 ? "" : "s"}`);
+      if (parts.length > 0) {
+        showToast(`Updated: ${parts.join(" & ")}.`, { tone: "ok" });
+      } else {
+        const pairNote = totalPairs > 0
+          ? ` (${totalPairs} transfer pair${totalPairs === 1 ? "" : "s"} already matched)`
+          : "";
+        showToast(`All unlocked transactions are up to date${pairNote}.`);
+      }
+      await actions.refreshAll();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
   });
 
   // Merchant Rules search, filters, sorting, and pagination

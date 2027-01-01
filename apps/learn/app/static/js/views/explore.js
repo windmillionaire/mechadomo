@@ -13,6 +13,7 @@ import {
   safeExternalUrl,
   setTileLabel,
 } from "../dom.js";
+import { openCardEditDialog } from "../modals/card_edit.js";
 import { openArtifactDialog, openIllustrationDialog, openLightbox } from "../modals/media_artifact.js";
 import { openDomainsDialog, openShareDialog } from "../modals/share_domains.js";
 import { scheduleScrollJumpSync, switchTab, syncTopbarShareVisibility, updateHash } from "../nav.js";
@@ -166,19 +167,158 @@ function formatCueDueSummary(card) {
     }
   }
   const bits = [`FSRS: ${stateLabel}`, duePart];
-  if (card.svg_markup) bits.push("Attached diagram");
+  if (card.media_url) bits.push("Attached image");
+  else if (card.svg_markup) bits.push("Attached diagram");
   return bits.join(" · ");
+}
+
+function syncLessonCuesBadgeExpanded() {
+  if (!els.lessonCuesBadge || !els.lessonSavedCuesPanel) return;
+  const det = els.lessonSavedCuesPanel.querySelector(":scope > details.lesson-saved-cues-details");
+  els.lessonCuesBadge.setAttribute("aria-expanded", String(Boolean(det?.open)));
 }
 
 function updateLessonCuesBadge(lsn) {
   const count = (lsn?.cards || []).length;
   if (count > 0) {
-    els.lessonCuesBadge.textContent = `${count} saved ${count === 1 ? "cue" : "cues"}`;
+    const span = document.createElement("span");
+    span.textContent = `${count} saved ${count === 1 ? "cue" : "cues"}`;
+    els.lessonCuesBadge.replaceChildren(span);
     els.lessonCuesBadge.hidden = false;
+    syncLessonCuesBadgeExpanded();
   } else {
     els.lessonCuesBadge.hidden = true;
-    els.lessonCuesBadge.textContent = "";
+    els.lessonCuesBadge.replaceChildren();
+    els.lessonCuesBadge.setAttribute("aria-expanded", "false");
   }
+}
+
+function buildCueCardElement(card, { sectionHeading = "" } = {}) {
+  const item = document.createElement("div");
+  item.className = "cue-card";
+
+  const head = document.createElement("div");
+  head.className = "cue-card-head";
+
+  const qWrap = document.createElement("div");
+  qWrap.className = "cue-q-wrap";
+  if (sectionHeading) {
+    const secBadge = document.createElement("span");
+    secBadge.className = "badge cue-section-badge";
+    secBadge.textContent = sectionHeading;
+    qWrap.append(secBadge);
+  }
+  const qEl = document.createElement("div");
+  qEl.className = "cue-q";
+  renderInlineMarkdown(qEl, card.front || "");
+  qWrap.append(qEl);
+
+  const headActions = document.createElement("div");
+  headActions.className = "cue-card-actions no-print";
+
+  const revealBtn = document.createElement("button");
+  revealBtn.type = "button";
+  revealBtn.className = "btn btn-secondary btn-sm";
+  revealBtn.setAttribute("aria-expanded", "false");
+  const revealSpan = document.createElement("span");
+  revealSpan.textContent = "Reveal";
+  revealBtn.append(revealSpan);
+
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "btn btn-ghost btn-sm";
+  const editSpan = document.createElement("span");
+  editSpan.textContent = "Edit";
+  editBtn.append(editSpan);
+  editBtn.addEventListener("click", () => openCardEditDialog(card));
+
+  headActions.append(revealBtn, editBtn);
+  head.append(qWrap, headActions);
+
+  const ansEl = document.createElement("div");
+  ansEl.className = "cue-a prose";
+  ansEl.hidden = true;
+  renderMarkdown(ansEl, card.back || "");
+  if (card.hint) {
+    const hintLine = document.createElement("div");
+    hintLine.className = "cue-hint muted tiny";
+    const strong = document.createElement("strong");
+    strong.textContent = "Hint: ";
+    const hVal = document.createElement("span");
+    renderInlineMarkdown(hVal, card.hint);
+    hintLine.append(strong, hVal);
+    ansEl.append(hintLine);
+  }
+
+  revealBtn.addEventListener("click", () => {
+    const show = ansEl.hidden;
+    ansEl.hidden = !show;
+    revealBtn.setAttribute("aria-expanded", String(show));
+    revealSpan.textContent = show ? "Hide" : "Reveal";
+    scheduleScrollJumpSync();
+  });
+
+  const meta = document.createElement("div");
+  meta.className = "cue-meta num";
+  meta.textContent = formatCueDueSummary(card);
+
+  item.append(head, ansEl, meta);
+  return item;
+}
+
+function renderLessonSavedCuesPanel(lsn, { autoOpen = false } = {}) {
+  const host = els.lessonSavedCuesPanel;
+  if (!host) return;
+  const cards = lsn?.cards || [];
+  const existingDet = host.querySelector(":scope > details.lesson-saved-cues-details");
+  const keepOpen = autoOpen || Boolean(existingDet?.open);
+  host.replaceChildren();
+  if (!cards.length) {
+    host.hidden = true;
+    syncLessonCuesBadgeExpanded();
+    return;
+  }
+  host.hidden = false;
+
+  const sectionHeadings = new Map(
+    (lsn?.sections || []).map((s) => [String(s.id || ""), String(s.heading || "")]),
+  );
+
+  const details = document.createElement("details");
+  details.className = "tb-disclosure lesson-saved-cues-details";
+  details.open = keepOpen;
+
+  const summary = document.createElement("summary");
+  summary.className = "lesson-saved-cues-summary";
+  const left = document.createElement("span");
+  left.className = "section-cue-summary-left";
+  left.append(makeUiIcon("chevron-right", "section-cue-chevron"));
+  const label = document.createElement("span");
+  label.textContent = "Saved Cues";
+  const countBadge = document.createElement("span");
+  countBadge.className = "badge num";
+  countBadge.textContent = String(cards.length);
+  left.append(label, countBadge);
+
+  const toggleLbl = document.createElement("span");
+  toggleLbl.className = "quiz-summary-toggle";
+  summary.append(left, toggleLbl);
+  details.append(summary);
+
+  const list = document.createElement("div");
+  list.className = "section-cue-list";
+  for (const card of cards) {
+    const secHeading = card.section_id ? sectionHeadings.get(String(card.section_id)) || "" : "";
+    list.append(buildCueCardElement(card, { sectionHeading: secHeading }));
+  }
+
+  details.append(list);
+  details.addEventListener("toggle", () => {
+    syncLessonCuesBadgeExpanded();
+    scheduleScrollJumpSync();
+  });
+  host.append(details);
+  syncLessonCuesBadgeExpanded();
 }
 
 function renderSectionCueStrip(cueHost, lsn, sec, { autoOpen = false } = {}) {
@@ -214,53 +354,7 @@ function renderSectionCueStrip(cueHost, lsn, sec, { autoOpen = false } = {}) {
   const list = document.createElement("div");
   list.className = "section-cue-list";
   for (const card of cards) {
-    const item = document.createElement("div");
-    item.className = "cue-card";
-
-    const head = document.createElement("div");
-    head.className = "cue-card-head";
-    const qEl = document.createElement("div");
-    qEl.className = "cue-q";
-    renderInlineMarkdown(qEl, card.front || "");
-
-    const revealBtn = document.createElement("button");
-    revealBtn.type = "button";
-    revealBtn.className = "btn btn-secondary btn-sm";
-    revealBtn.setAttribute("aria-expanded", "false");
-    const revealSpan = document.createElement("span");
-    revealSpan.textContent = "Reveal";
-    revealBtn.append(revealSpan);
-    head.append(qEl, revealBtn);
-
-    const ansEl = document.createElement("div");
-    ansEl.className = "cue-a prose";
-    ansEl.hidden = true;
-    renderMarkdown(ansEl, card.back || "");
-    if (card.hint) {
-      const hintLine = document.createElement("div");
-      hintLine.className = "cue-hint muted tiny";
-      const strong = document.createElement("strong");
-      strong.textContent = "Hint: ";
-      const hVal = document.createElement("span");
-      renderInlineMarkdown(hVal, card.hint);
-      hintLine.append(strong, hVal);
-      ansEl.append(hintLine);
-    }
-
-    revealBtn.addEventListener("click", () => {
-      const show = ansEl.hidden;
-      ansEl.hidden = !show;
-      revealBtn.setAttribute("aria-expanded", String(show));
-      revealSpan.textContent = show ? "Hide" : "Reveal";
-      scheduleScrollJumpSync();
-    });
-
-    const meta = document.createElement("div");
-    meta.className = "cue-meta num";
-    meta.textContent = formatCueDueSummary(card);
-
-    item.append(head, ansEl, meta);
-    list.append(item);
+    list.append(buildCueCardElement(card));
   }
 
   details.append(list);
@@ -268,9 +362,10 @@ function renderSectionCueStrip(cueHost, lsn, sec, { autoOpen = false } = {}) {
   cueHost.append(details);
 }
 
-export function refreshActiveLessonCues({ openSectionId = "" } = {}) {
+export function refreshActiveLessonCues({ openSectionId = "", openLessonCues = false } = {}) {
   const lsn = state.activeLesson;
   if (!lsn || els.lessonReader.hidden) return;
+  renderLessonSavedCuesPanel(lsn, { autoOpen: openLessonCues });
   updateLessonCuesBadge(lsn);
   for (const sec of lsn.sections || []) {
     const host = els.lessonSections.querySelector(
@@ -291,6 +386,7 @@ export async function openSharedTopic(shareId) {
       method: "POST",
     });
     state.activeLesson = data.lesson;
+    state.lessonReturnTab = "";
     if (data.lesson.status === "reading") {
       state.continueLesson = data.lesson;
     }
@@ -320,12 +416,13 @@ export async function openSharedTopic(shareId) {
 export function showExploreHome({ skipHash = false, pushHistory = true } = {}) {
   const hadLesson = Boolean(state.activeLesson);
   state.activeLesson = null;
+  state.lessonReturnTab = "";
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = true;
   els.exploreHome.hidden = false;
   syncTopbarShareVisibility();
   renderHomeQuickBanners();
-  els.advisorContextSubtitle.textContent = "Ask follow-ups or explore a topic";
+  appHooks.syncAdvisorContext();
   if (!skipHash) updateHash({ push: pushHistory && hadLesson });
   scheduleScrollJumpSync();
 }
@@ -484,6 +581,7 @@ export async function startLesson({
       },
     });
     state.activeLesson = data.lesson;
+    state.lessonReturnTab = "";
     if (data.lesson.status === "reading") {
       state.continueLesson = data.lesson;
     }
@@ -505,6 +603,7 @@ export async function startSurpriseLesson() {
       body: {},
     });
     state.activeLesson = data.lesson;
+    state.lessonReturnTab = "";
     state.continueLesson = data.lesson;
     els.topicDealPanel.hidden = true;
     renderActiveLesson();
@@ -517,9 +616,10 @@ export async function startSurpriseLesson() {
 
 export async function openLesson(
   lessonId,
-  { skipHash = false, pushHistory = true, autoAction = "", sectionId = "" } = {},
+  { skipHash = false, pushHistory = true, sectionId = "", fromTab = "" } = {},
 ) {
   const changed = state.activeLesson?.id !== lessonId;
+  state.lessonReturnTab = fromTab === "atlas" ? "atlas" : "";
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Loading lesson...", "");
   try {
@@ -532,17 +632,6 @@ export async function openLesson(
     if (!skipHash) updateHash({ push: pushHistory && changed });
     if (sectionId) {
       highlightAndScrollToSection(sectionId);
-    } else if (autoAction === "view-quiz" && data.lesson.quiz) {
-      renderQuizPanel(data.lesson.quiz, { expandCompleted: true, expandActive: true });
-      scrollIntoViewSafe(els.lessonQuizPanel, { block: "start" });
-    } else if (autoAction === "new-quiz") {
-      startLessonQuiz({ forceNew: true });
-    } else if (autoAction === "gen-cards") {
-      generateLessonCardsPanel();
-    } else if (autoAction === "deepen") {
-      els.deepenLessonBtn.click();
-    } else if (autoAction === "build-artifact") {
-      els.buildArtifactBtn.click();
     }
   } catch (err) {
     showExploreHome({ pushHistory: false });
@@ -560,6 +649,11 @@ export function renderActiveLesson() {
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = false;
 
+  const backSpan = els.backToExploreBtn.querySelector("span");
+  if (backSpan) {
+    backSpan.textContent = state.lessonReturnTab === "atlas" ? "Back to Atlas" : "Explore";
+  }
+
   // Breadcrumbs for related topic chains
   els.lessonBreadcrumbs.replaceChildren();
   const crumbs = lsn.breadcrumbs || [];
@@ -570,7 +664,7 @@ export function renderActiveLesson() {
       btn.type = "button";
       btn.className = "crumb-btn";
       btn.textContent = c.title;
-      btn.addEventListener("click", () => openLesson(c.id));
+      btn.addEventListener("click", () => openLesson(c.id, { fromTab: state.lessonReturnTab }));
       const sep = makeUiIcon("chevron-right", "muted");
       els.lessonBreadcrumbs.append(btn, sep);
     }
@@ -610,13 +704,17 @@ export function renderActiveLesson() {
 
   syncTopbarShareVisibility();
   renderFinishButton(lsn.status === "completed");
-  els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
+  appHooks.syncAdvisorContext();
 
   // Structured Sections (with section-anchored media hosts)
   renderLessonSections(lsn);
 
   // Media Strip (unanchored Wikimedia + whole-lesson visuals; also syncs section-anchored illustrations)
   renderLessonMediaStrip(lsn);
+
+  // Unified Lesson-Level Saved Cues Disclosure (includes unanchored cards)
+  renderLessonSavedCuesPanel(lsn);
+  updateLessonCuesBadge(lsn);
 
   // Interactive HTML Artifacts
   renderLessonArtifacts(lsn);
@@ -1194,7 +1292,25 @@ export function wireExploreEvents() {
   });
 
   // Lesson Reader events
-  els.backToExploreBtn.addEventListener("click", () => showExploreHome());
+  els.backToExploreBtn.addEventListener("click", () => {
+    if (state.lessonReturnTab === "atlas") {
+      state.lessonReturnTab = "";
+      switchTab("atlas");
+      return;
+    }
+    showExploreHome();
+  });
+  els.lessonCuesBadge.addEventListener("click", () => {
+    const det = els.lessonSavedCuesPanel?.querySelector(":scope > details.lesson-saved-cues-details");
+    if (!det) return;
+    const nextOpen = !det.open;
+    det.open = nextOpen;
+    syncLessonCuesBadgeExpanded();
+    if (nextOpen) {
+      scrollIntoViewSafe(els.lessonSavedCuesPanel, { block: "start" });
+    }
+    scheduleScrollJumpSync();
+  });
   if (els.lessonPrintBtn) {
     els.lessonPrintBtn.addEventListener("click", () => {
       if (!state.activeLesson) return;
@@ -1213,7 +1329,11 @@ export function wireExploreEvents() {
     try {
       await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}`, { method: "DELETE" });
       if (state.continueLesson?.id === lsn.id) state.continueLesson = null;
-      showExploreHome();
+      const returnToAtlas = state.lessonReturnTab === "atlas";
+      showExploreHome({ skipHash: returnToAtlas });
+      if (returnToAtlas) {
+        await switchTab("atlas");
+      }
       showToast("Lesson deleted.", { durationMs: 2500 });
     } catch (err) {
       showToast(err.message, { tone: "danger" });

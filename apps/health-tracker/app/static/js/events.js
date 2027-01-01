@@ -32,7 +32,6 @@ import {
 } from "./advisor.js";
 import {
   apiJson,
-  downloadExport,
   flushPendingDeletesNow,
   loadAllData,
   loadDoctorSummary,
@@ -212,7 +211,7 @@ export function wireEvents() {
 
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      await apiJson("/api/auth/dev-login", { method: "POST", body: JSON.stringify({}) });
+      await apiJson("/api/auth/dev", { method: "POST", body: JSON.stringify({}) });
       await appHooks.checkAuthAndBoot();
     } catch (err) {
       showToast(`Login failed: ${err.message}`, { tone: "danger" });
@@ -285,7 +284,7 @@ export function wireEvents() {
   $("clear-sample-btn").addEventListener("click", async () => {
     const confirmed = await confirmAction({
       title: "Clear sample data?",
-      body: "This removes the 35-day sample entries, vitals, medications, labs, and sample habits. Any real health logs you added will be preserved.",
+      body: "This removes the 35-day sample entries, vitals, medications, labs, and sample linked trials. Any real health logs you added will be preserved.",
       confirmLabel: "Clear Sample Data",
       cancelLabel: "Cancel",
       danger: true,
@@ -534,8 +533,6 @@ export function wireEvents() {
   // Profile form (biometrics, clinical targets & doctor questions)
   $("profile-form").addEventListener("input", () => setProfileDirty(true));
   $("profile-form").addEventListener("change", () => setProfileDirty(true));
-  $("doctor-export-json-btn")?.addEventListener("click", () => downloadExport("json"));
-  $("doctor-export-csv-btn")?.addEventListener("click", () => downloadExport("csv"));
 
   $("profile-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -608,8 +605,6 @@ export function wireEvents() {
     $("doctor-export-menu")?.removeAttribute("open");
     const kind = btn.dataset.doctorExport;
     if (kind === "print") $("print-doctor-btn")?.click();
-    else if (kind === "json") downloadExport("json");
-    else if (kind === "csv") downloadExport("csv");
   });
   $("copy-doctor-md-btn").addEventListener("click", async () => {
     if (!state.doctorSummary?.markdown) return;

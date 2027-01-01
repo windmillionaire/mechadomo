@@ -398,8 +398,8 @@ def test_checkin_reminder_deeplink_and_advisor_direct_habit_creation(tmp_path: P
     # Advisor start_experiment proposal with status='playbook' creates a Habit directly
     th = client.post("/api/advisor/threads", json={"title": "Add habit"}).json()["thread"]
     assert client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Add drinking water on waking as a habit", "today": "2026-12-31"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Add drinking water on waking as a habit", "today": "2026-12-31"},
     ).status_code == 200
     msgs = client.get(f"/api/advisor/threads/{th['id']}").json()["messages"]
     prop_id = [p for m in msgs for p in (m.get("proposals") or [])][0]["id"]

@@ -236,7 +236,6 @@ def capabilities_for_user(
     return {
         "gemini_configured": bool(cfg.gemini_api_key),
         "guided_mode": True,
-        "extract_supported": True,
         "push_configured": bool(cfg.push_configured if push_configured is None else push_configured),
         "admin_subscription_active": user.get("role") == "admin" and cfg.admin_auth_mode != "api_key",
     }

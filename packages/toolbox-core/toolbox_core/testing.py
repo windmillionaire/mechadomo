@@ -40,7 +40,7 @@ SKIP_INPUT_TYPES: frozenset[str] = frozenset(
 )
 
 _AUTOFILL_HELPER_RE = re.compile(
-    r"\b(?:disableAutofill|applyNoAutofill|suppressAutofill|setAutofillOff|applyAutofillGuards)\s*\("
+    r"\b(?:disableAutofill|applyNoAutofill|suppressAutofill|setAutofillOff)\s*\("
 )
 _CREATE_INPUT_RE = re.compile(
     r"createElement\s*\(\s*['\"](input|textarea)['\"]\s*\)"
@@ -1228,22 +1228,16 @@ _ADVISOR_ROUTE_SUFFIXES: tuple[str, ...] = (
     "/threads",
     "/threads/{thread_id}",
     "/threads/{thread_id}/messages",
-    "/threads/{thread_id}/chat",
-    "/threads/{thread_id}/cancel",
     "/cancel",
     "/stream",
-    "/apply-proposal",
     "/proposals/apply",
     "/proposals/batch-apply",
     "/proposals/dismiss",
     "/proposals/undo",
-    "/proposals/{proposal_id}/apply",
-    "/proposals/{proposal_id}/dismiss",
-    "/proposals/{proposal_id}/undo",
 )
 
 _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
-    "register_bootstrap_routes": ("/api/bootstrap", "/api/me", "/api/auth/me"),
+    "register_bootstrap_routes": ("/api/bootstrap", "/api/me"),
     "register_auth_routes": (
         "/api/public-config",
         "/api/auth/google",
@@ -1252,7 +1246,6 @@ _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/auth/logout",
         "/api/bootstrap",
         "/api/me",
-        "/api/auth/me",
     ),
     "register_advisor_routes": tuple(f"/api/advisor{suffix}" for suffix in _ADVISOR_ROUTE_SUFFIXES),
     "register_settings_routes": (
@@ -1356,7 +1349,7 @@ def _extract_core_helper_routes_from_text(text: str) -> set[str]:
                 routes.update(helper_routes)
         return routes
 
-    const_str, const_seq = _collect_module_str_constants(tree)
+    const_str, _const_seq = _collect_module_str_constants(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -1373,37 +1366,14 @@ def _extract_core_helper_routes_from_text(text: str) -> set[str]:
                 if route == "/api/auth/dev" and include_dev is False:
                     continue
                 routes.add(route)
-            for alias in _eval_ast_str_seq(kw_map.get("public_config_aliases"), const_str, const_seq):
-                clean = alias.strip().rstrip("/") or "/"
-                if clean.startswith("/api/"):
-                    routes.add(clean)
-            if include_dev is not False:
-                for alias in _eval_ast_str_seq(kw_map.get("dev_login_aliases"), const_str, const_seq):
-                    clean = alias.strip().rstrip("/") or "/"
-                    if clean.startswith("/api/"):
-                        routes.add(clean)
         elif helper == "register_advisor_routes":
             resolved_prefix = _eval_ast_str(kw_map.get("prefix"), const_str)
-            primary_prefix = (resolved_prefix or "/api/advisor").strip().rstrip("/")
-            legacy_prefixes = _eval_ast_str_seq(kw_map.get("legacy_prefixes"), const_str, const_seq)
-            include_chat_aliases = _eval_ast_bool(kw_map.get("include_thread_chat_aliases"))
-            suffixes = tuple(
-                s
-                for s in _ADVISOR_ROUTE_SUFFIXES
-                if not (include_chat_aliases is False and s == "/threads/{thread_id}/chat")
-            )
-            for raw_pref in (primary_prefix, *legacy_prefixes):
-                clean_pref = raw_pref.strip().rstrip("/")
-                if not clean_pref.startswith("/api"):
-                    continue
-                for suffix in suffixes:
+            clean_pref = (resolved_prefix or "/api/advisor").strip().rstrip("/")
+            if clean_pref.startswith("/api"):
+                for suffix in _ADVISOR_ROUTE_SUFFIXES:
                     routes.add(f"{clean_pref}{suffix}")
         elif helper == "register_settings_routes":
             routes.update(_CORE_HELPER_ROUTES["register_settings_routes"])
-            for alias in _eval_ast_str_seq(kw_map.get("usage_aliases"), const_str, const_seq):
-                clean = alias.strip().rstrip("/") or "/"
-                if clean.startswith("/api/"):
-                    routes.add(clean)
         elif helper == "register_push_routes":
             routes.update(_CORE_HELPER_ROUTES["register_push_routes"])
 

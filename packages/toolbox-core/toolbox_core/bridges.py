@@ -84,9 +84,6 @@ def _extract_bridge_token(request: Request) -> str:
     direct = (request.headers.get(INTERNAL_TOKEN_HEADER) or "").strip()
     if direct:
         return direct
-    legacy = (request.headers.get("x-internal-token") or "").strip()
-    if legacy:
-        return legacy
     auth_hdr = (request.headers.get("authorization") or "").strip()
     if auth_hdr.lower().startswith("bearer "):
         return auth_hdr[7:].strip()

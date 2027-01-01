@@ -160,8 +160,6 @@ def create_travel_app(
             "monthly_limit": limits["member_monthly_token_limit"] if user["role"] == "member" else 0,
             "limits": limits,
             "model_defaults": model_defaults,
-            "default_model": "",
-            "default_effort": cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
             "available_models": [
                 {"id": mid, "label": label}
                 for mid, label in (ADMIN_MODELS if use_admin_models else MEMBER_MODELS)
@@ -210,17 +208,23 @@ def create_travel_app(
         return result
 
     def _travel_deep_links(user: dict[str, Any]) -> list[dict[str, Any]]:
-        if user.get("role") != "admin":
+        trips = db.list_trips_for_user(email=user["email"], role=user["role"])
+        if not trips:
             return []
-        if not db.list_trips_for_user(email=user["email"], role=user["role"]):
-            return []
-        return [
-            {
+        links: list[dict[str, Any]] = []
+        if user.get("role") == "admin":
+            links.append({
                 "label": "Trip Settings & Access",
                 "description": "Edit active trip details and participant access.",
                 "action": "open-trip-settings",
-            }
-        ]
+            })
+        links.append({
+            "label": "Print / Pocket Itinerary",
+            "description": "Open printable Full Itinerary and Bifold Pocket Sheet.",
+            "action": "open-pocket-plan",
+            "url": f"/plan/{trips[0]['id']}",
+        })
+        return links
 
     register_travel_shell_routes(app, settings=cfg, static_dir=static_dir)
     register_auth_routes(
@@ -232,7 +236,6 @@ def create_travel_app(
         suite_builder=_travel_suite_builder,
         extra_builder=_travel_bootstrap_extra,
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=False,
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_travel_sample_provider(db, cfg),
@@ -250,10 +253,9 @@ def create_travel_app(
         },
         deep_links=_travel_deep_links,
         usage_builder=_travel_usage_builder,
-        usage_aliases=("/api/usage/summary", "/api/admin/usage"),
         data_actions={
             "exports": [{"label": "Export JSON", "url": "/api/export?format=json"}],
-            "print": True,
+            "print": False,
         },
         allow_admin_prompt_edit=True,
         root_dir=cfg.root_dir,

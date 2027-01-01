@@ -24,7 +24,7 @@ logger = logging.getLogger("health_tracker.config")
 
 APP_KEY = "health"
 APP_NAME = "Health Tracker"
-APP_TAGLINE = "Fast personal health quick-tracker with correlations, habits & AI Health Advisor"
+APP_TAGLINE = "Fast personal health log, meds, labs, trends & AI Health Advisor"
 ENV_PREFIX = "HEALTH"
 
 __all__ = [

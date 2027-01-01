@@ -110,17 +110,13 @@ export const state = {
   generatingOptionsFor: "",
   refiningOptionFor: "",
   refiningOptionId: "",
-  autoGenOptionsTried: new Set(),
   editingOptionId: "",
   addingNoteFor: null, // { optionId, kind: "pros" | "cons" }
   generatingPrioritiesFor: "",
   refiningPriorityFor: "",
-  autoGenPrioritiesTried: new Set(),
   editingCriterionId: "",
   generatingScoresFor: "",
-  autoGenScoresTried: new Set(),
   draftingCommitFor: "",
-  autoGenCommitTried: new Set(),
   guideCache: new Map(),
   guideLoading: new Set(),
   guideErrors: new Map(),
@@ -132,7 +128,6 @@ export const state = {
   commitDraftedForOptionId: "",
   criterionClarify: new Map(),
   worriesJarOpen: false,
-  worriesJarFilter: "open", // "open" | "worry" | "unknown" | "constraint" | "settled"
   worriesJarKind: "worry", // "worry" | "unknown" | "constraint"
   standingsHighlightCriterionId: "",
   whatIfOpen: false,
@@ -155,6 +150,8 @@ export const runtime = {
   pendingStep1Saves: new Set(),
   frameNoteTimers: new Map(),
   pendingRankSave: null,
+  safeguardsSaveTimer: null,
+  pendingSafeguardsFlush: null,
 };
 
 /** @type {Record<string, (...args: any[]) => any>} */

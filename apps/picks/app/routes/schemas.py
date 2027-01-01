@@ -72,7 +72,7 @@ class ExploreRefinePayload(BaseModel):
     anchor_title: str = ""
     anchor_creator: str = ""
     reroll: bool = False
-    refiners: dict[str, Any] = Field(default_factory=dict)
+    refiners: dict[str, Any] | None = None
     verify_external: bool = True
 
 
@@ -84,25 +84,8 @@ class DeepLookPayload(BaseModel):
     description: str = ""
 
 
-class TasteNotesPayload(BaseModel):
-    medium: str
-    notes: str = ""
-
-
 class PullSyncPayload(BaseModel):
     full: bool = False
-
-
-class CreateThreadPayload(BaseModel):
-    medium: str = "book"
-    title: str = "Curator Chat"
-
-
-class AdvisorChatPayload(BaseModel):
-    message: str
-    medium: str = "book"
-    trail_id: str = ""
-    active_tab: str = ""
 
 
 def parse_bool_flag(raw: Any, default: bool = True) -> bool:

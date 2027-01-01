@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -102,8 +103,8 @@ def test_health_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     assert 'path.startsWith("/_toolbox/push/")' in sw_runtime
     assert 'path.startsWith("/_toolbox/")' not in sw_runtime
 
-    # 4. Strict 401 on unauthenticated /api/bootstrap, /api/me, /api/auth/me; public config stays 200
-    for auth_path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    # 4. Strict 401 on unauthenticated /api/bootstrap & /api/me; public config stays 200
+    for auth_path in ("/api/bootstrap", "/api/me"):
         r = client.get(auth_path)
         assert r.status_code == 401, f"Expected 401 on {auth_path}, got {r.status_code}"
     pub = client.get("/api/public-config")
@@ -111,7 +112,7 @@ def test_health_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     assert pub.json()["dev_bypass_enabled"] is True
 
     # 5. Authenticated /api/bootstrap returns user + suite + config
-    login_res = client.post("/api/auth/dev-login", json={"email": "admin@example.com"})
+    login_res = client.post("/api/auth/dev", json={"email": "admin@example.com"})
     assert login_res.status_code == 200
     boot = client.get("/api/bootstrap")
     assert boot.status_code == 200
@@ -122,53 +123,74 @@ def test_health_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
 
 
 def test_health_proposal_registry_apply_batch_dismiss_and_10s_undo(tmp_path: Path) -> None:
+    app = create_health_app(_make_contract_settings(tmp_path), runner=_ContractFakeRunner(""))
+    client = TestClient(app)
+    assert client.post("/api/auth/dev", json={"email": "admin@example.com"}).status_code == 200
+
+    med = client.post(
+        "/api/meds",
+        json={"name": "Magnesium Glycinate", "kind": "supplement", "dose": "400 mg", "schedule_slot": "bedtime"},
+    ).json()
+
     advisor_reply = (
         "Here are three actionable updates.\n\n"
         "```health-proposal\n"
-        '{"action":"start_experiment","title":"Start 14d walk trial","summary":"Walk 20 min after dinner.",'
-        '"payload":{"title":"After-dinner 20m walk","rule_text":"Walk 20 min after dinner","target_metric":"sleep_hours","target_direction":"higher","duration_days":14}}\n'
-        "```\n"
+        + json.dumps(
+            {
+                "action": "start_experiment",
+                "title": "Start 14d Magnesium trial",
+                "summary": "Track Magnesium Glycinate 400 mg against sleep.",
+                "payload": {
+                    "regimen_id": med["id"],
+                    "title": "Magnesium 400 mg trial",
+                    "rule_text": "Take Magnesium Glycinate 400 mg at bedtime",
+                    "target_metric": "sleep_hours",
+                    "target_direction": "higher",
+                    "outcome_lag_days": 1,
+                    "duration_days": 14,
+                },
+            }
+        )
+        + "\n```\n"
         "```health-proposal\n"
         '{"action":"add_doctor_question","title":"Ask about ApoB","summary":"Add ApoB question for next visit.",'
         '"payload":{"question":"Should we add ApoB to my next lipid panel?"}}\n'
         "```\n"
         "```health-proposal\n"
-        '{"action":"save_protocol","title":"Save jet lag protocol","summary":"Light timing checklist.",'
-        '"payload":{"title":"Eastbound Jet Lag Protocol","when_to_use":"Before international flights","body_md":"- Morning sunlight\\n- Early dinner","tags":["sleep","travel"]}}\n'
+        '{"action":"set_nudge","title":"Add BP timing reminder","summary":"Note pre-coffee BP readings.",'
+        '"payload":{"text":"Note pre-coffee BP timing","prefill":"BP ","days":7}}\n'
         "```"
     )
-    app = create_health_app(_make_contract_settings(tmp_path), runner=_ContractFakeRunner(advisor_reply))
-    client = TestClient(app)
-    assert client.post("/api/auth/dev-login", json={"email": "admin@example.com"}).status_code == 200
+    app.state.runner = _ContractFakeRunner(advisor_reply)
 
     th = client.post("/api/advisor/threads", json={"title": "Proposal contract"}).json()
-    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Give me proposals"})
+    chat_res = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Give me proposals"})
     assert chat_res.status_code == 200
 
     detail = client.get(f"/api/advisor/threads/{th['id']}").json()
     proposals = detail["proposals"]
     assert len(proposals) == 3
-    p_exp, p_doc, p_proto = proposals
+    p_exp, p_doc, p_nudge = proposals
     assert all(p["status"] == "pending" for p in proposals)
     assert all(p["title"] for p in proposals)
 
-    # 1. Single apply via canonical /api/advisor/apply-proposal -> applied + undo_until + real DB write
-    ap1 = client.post("/api/advisor/apply-proposal", json={"proposal_id": p_exp["id"]})
+    # 1. Single apply via canonical /api/advisor/proposals/apply -> applied + undo_until + real DB write
+    ap1 = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_exp["id"]})
     assert ap1.status_code == 200, ap1.text
     ap1_body = ap1.json()
     assert ap1_body["ok"] is True
     assert ap1_body["undoable"] is True
     assert ap1_body["proposal"]["status"] == "applied"
     assert ap1_body["proposal"].get("meta", {}).get("undo_expires_at")
-    interventions = client.get("/api/interventions").json()["interventions"]
-    assert any(iv["title"] == "After-dinner 20m walk" for iv in interventions)
+    interventions = client.get("/api/dashboard?days=30").json()["interventions"]
+    assert any(iv["title"] == "Magnesium 400 mg trial" for iv in interventions)
 
-    # 2. 10s compensating Undo via /api/advisor/proposals/{id}/undo reverts DB mutation!
-    undo1 = client.post(f"/api/advisor/proposals/{p_exp['id']}/undo")
+    # 2. 10s compensating Undo via /api/advisor/proposals/undo reverts DB mutation!
+    undo1 = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_exp["id"]})
     assert undo1.status_code == 200, undo1.text
     assert undo1.json()["proposal"]["status"] == "undone"
-    interventions_after = client.get("/api/interventions").json()["interventions"]
-    assert not any(iv["title"] == "After-dinner 20m walk" for iv in interventions_after)
+    interventions_after = client.get("/api/dashboard?days=30").json()["interventions"]
+    assert not any(iv["title"] == "Magnesium 400 mg trial" for iv in interventions_after)
 
     # 3. Dismiss via canonical /api/advisor/proposals/dismiss
     dis = client.post("/api/advisor/proposals/dismiss", json={"proposal_ids": [p_doc["id"]]})
@@ -176,30 +198,30 @@ def test_health_proposal_registry_apply_batch_dismiss_and_10s_undo(tmp_path: Pat
     assert dis.json()["count"] == 1
     assert dis.json()["dismissed"][0]["status"] == "dismissed"
 
-    # 4. Batch apply via /api/advisor/proposals/batch-apply applies pending protocol proposal
-    batch = client.post("/api/advisor/proposals/batch-apply", json={"proposal_ids": [p_proto["id"]]})
+    # 4. Batch apply via /api/advisor/proposals/batch-apply applies pending nudge proposal
+    batch = client.post("/api/advisor/proposals/batch-apply", json={"proposal_ids": [p_nudge["id"]]})
     assert batch.status_code == 200, batch.text
     batch_body = batch.json()
     assert batch_body["ok"] is True
     assert batch_body["count"] == 1
     assert batch_body["applied"][0]["status"] == "applied"
-    protos = client.get("/api/protocols").json()["protocols"]
-    assert any(pr["title"] == "Eastbound Jet Lag Protocol" for pr in protos)
+    dash_nudges = client.get("/api/dashboard?days=30").json()["nudges"]
+    assert any("Note pre-coffee BP timing" in n["label"] for n in dash_nudges)
 
     # 5. Expired Undo returns 409 Conflict (enforcing 10s compensating Undo window)
     db = app.state.db
-    user_id = p_proto["user_id"]
-    stored_proto = db.get_proposal(user_id, p_proto["id"])
-    assert stored_proto is not None
+    user_id = p_nudge["user_id"]
+    stored_nudge = db.get_proposal(user_id, p_nudge["id"])
+    assert stored_nudge is not None
     expired_iso = (datetime.now(UTC) - timedelta(seconds=30)).isoformat()
-    expired_meta = {**(stored_proto.get("meta") or {}), "undo_expires_at": expired_iso}
+    expired_meta = {**(stored_nudge.get("meta") or {}), "undo_expires_at": expired_iso}
     db.update_proposal_record(
         user_id,
-        p_proto["id"],
+        p_nudge["id"],
         status="applied",
         applied_at=expired_iso,
-        undo_payload=stored_proto.get("undo_payload"),
+        undo_payload=stored_nudge.get("undo_payload"),
         meta=expired_meta,
     )
-    expired_undo = client.post(f"/api/advisor/proposals/{p_proto['id']}/undo")
+    expired_undo = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_nudge["id"]})
     assert expired_undo.status_code == 409

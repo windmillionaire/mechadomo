@@ -20,7 +20,7 @@ def test_auth_boundary_and_healthz(tmp_path: Path) -> None:
 
     assert client.get("/healthz").json() == {"ok": True, "app": "learn"}
 
-    for ep in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for ep in ("/api/bootstrap", "/api/me"):
         anon = client.get(ep)
         assert anon.status_code == 401
         assert "suite" not in anon.text
@@ -33,13 +33,13 @@ def test_auth_boundary_and_healthz(tmp_path: Path) -> None:
 
     login = client.post("/api/auth/dev")
     assert login.status_code == 200
-    me_authed = client.get("/api/auth/me").json()
+    me_authed = client.get("/api/bootstrap").json()
     assert me_authed["authenticated"] is True
     assert me_authed["user"]["email"] == "admin@example.com"
     assert "suite" in me_authed
 
     assert client.post("/api/auth/logout").status_code == 200
-    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/bootstrap").status_code == 401
 
 
 def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path: Path) -> None:
@@ -59,14 +59,13 @@ def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path
         assert pub["dev_bypass_enabled"] is False
         assert pub["dev_bypass_active"] is False
 
-        for endpoint in ("/api/auth/dev", "/api/auth/dev-login"):
-            resp = client.post(
-                endpoint,
-                headers={"Origin": "http://127.0.0.1:8190", **proxy_headers},
-            )
-            assert resp.status_code == 403
-            assert "disabled" in resp.json()["detail"].lower()
-            assert "set-cookie" not in resp.headers
+        resp = client.post(
+            "/api/auth/dev",
+            headers={"Origin": "http://127.0.0.1:8190", **proxy_headers},
+        )
+        assert resp.status_code == 403
+        assert "disabled" in resp.json()["detail"].lower()
+        assert "set-cookie" not in resp.headers
 
     # Logout emits HttpOnly and SameSite=lax (without Secure on HTTP)
     assert client.post("/api/auth/dev").status_code == 200
@@ -220,7 +219,7 @@ def test_openapi_lockdown_and_capped_upload_413(tmp_path: Path, monkeypatch) -> 
     for doc_path in ("/openapi.json", "/docs", "/redoc"):
         assert art_client.get(doc_path).status_code == 404
 
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     monkeypatch.setattr("app.routes.deps.DEFAULT_MAX_MEDIA_BYTES", 1024)
     resp_413 = client.post(
         "/api/cards/draft",

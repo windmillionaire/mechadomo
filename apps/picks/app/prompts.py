@@ -42,21 +42,60 @@ Whenever you recommend saving a title to the Library, logging something the user
 """
 
 
+def _compact_taste_summary(summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Distill a taste summary into a compact, cross-medium-safe context block for the AI Curator."""
+    if not isinstance(summary, dict):
+        return {}
+    top_genres = [
+        {
+            "name": g["name"],
+            "count": g.get("count", 0),
+            "great_count": g.get("great_count", 0),
+            **({"sample_greats": list(g["sample_greats"][:3])} if g.get("sample_greats") else {}),
+        }
+        for g in (summary.get("genres") or [])
+        if isinstance(g, dict) and int(g.get("count") or 0) > 0
+    ][:10]
+    return {
+        "medium": str(summary.get("medium") or ""),
+        "total": int(summary.get("total") or 0),
+        "counts": summary.get("counts") or {},
+        "ratings": summary.get("ratings") or {},
+        "top_genres": top_genres,
+        "top_subgenres": list((summary.get("top_subgenres") or [])[:8]),
+        "top_creators": list((summary.get("top_creators") or [])[:10]),
+        "decades": list(summary.get("decades") or []),
+        "sample_greats": list((summary.get("sample_greats") or [])[:12]),
+        "anti_count": int(summary.get("anti_count") or 0),
+        "want_count": int(summary.get("want_count") or 0),
+        "notes": str(summary.get("notes") or ""),
+    }
+
+
 def write_workspace_context(
     workspace_dir: Path,
     *,
     data_dir: Path,
     medium: str,
-    taste_summary: dict[str, Any],
+    taste_summary: dict[str, Any] | None = None,
+    taste_summaries: dict[str, dict[str, Any]] | None = None,
     active_trail: dict[str, Any] | None = None,
     today_iso: str = "",
     timezone: str = "",
 ) -> Path:
     workspace_dir.mkdir(parents=True, exist_ok=True)
     custom = load_custom_prompt(data_dir)
+    if taste_summaries is not None:
+        compact_by_medium = {
+            med: _compact_taste_summary(raw_sum)
+            for med, raw_sum in taste_summaries.items()
+        }
+    else:
+        compact_by_medium = {medium: _compact_taste_summary(taste_summary)}
+
     ctx_payload: dict[str, Any] = {
         "active_medium": medium,
-        "taste_summary": taste_summary,
+        "taste_summaries": compact_by_medium,
         "active_trail": (
             {
                 "title": active_trail.get("title"),
@@ -92,7 +131,7 @@ def write_workspace_context(
         registry.render_prompt_instructions(PROPOSAL_FENCE_TAG).rstrip(),
         "\n## Current Context",
         f"- Active medium: `{medium}`",
-        "- Read `taste_context.json` for the user's ratings, favorite creators, genre mix, personal taste notes, and current exploration trail.",
+        "- Read `taste_context.json` for compact taste summaries across both books and movies (`taste_summaries`, with `active_medium` flagged), personal taste notes, and the current exploration trail.",
         "- Read `_toolbox_manifest.json` for available capabilities and allowed proposal actions.",
     ]
     if custom:

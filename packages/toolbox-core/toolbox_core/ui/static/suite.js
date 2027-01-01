@@ -172,7 +172,7 @@ function safeHref(raw, allowRelative = false) {
 
 /**
  * Initialize a 2-column Editorial Jewel Suite & Account popover (D6 locked).
- * Works with payloads from /api/bootstrap or legacy /api/me / /api/auth/me.
+ * Works with payloads from /api/bootstrap or /api/me.
  *
  * @param {SuiteSwitcherOptions} [options]
  * @returns {SuiteSwitcherController}

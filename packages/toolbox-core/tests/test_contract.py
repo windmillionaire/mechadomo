@@ -1,4 +1,4 @@
-"""Unit tests for the 19-point Personal Toolbox contract suite (`toolbox_core.testing`)."""
+"""Unit tests for the 20-point Personal Toolbox contract suite (`toolbox_core.testing`)."""
 
 from __future__ import annotations
 
@@ -491,42 +491,33 @@ export function good(autoScroll, activityEl, raw) {
         assert_toolbox_app_contract(app_root, app_key="demo", check_js_syntax=False)
 
 
-def test_contract_point_14_parses_auth_and_advisor_aliases_and_prefixes(tmp_path: Path) -> None:
-    # 1. Custom auth aliases + custom advisor prefix + legacy_prefixes (including module constant)
+def test_contract_point_14_parses_auth_and_advisor_prefixes(tmp_path: Path) -> None:
+    # 1. Canonical auth routes + custom advisor prefix
     app_root = _write_full_contract_app(tmp_path / "aliases-app", with_chassis=True)
     (app_root / "app" / "main.py").write_text(
         """from fastapi import FastAPI
 from toolbox_core.app_routes import register_advisor_routes, register_auth_routes
 
-LEGACY_CHAT_PREFIXES = ("/api/chat",)
 app = FastAPI()
-register_auth_routes(
-    app,
-    public_config_aliases=("/api/config",),
-    dev_login_aliases=("/api/auth/dev-login",),
-)
-register_advisor_routes(
-    app,
-    prefix="/api/tutor",
-    legacy_prefixes=LEGACY_CHAT_PREFIXES,
-)
+register_auth_routes(app)
+register_advisor_routes(app, prefix="/api/tutor")
 """,
         encoding="utf-8",
     )
     js_sub = app_root / "app" / "static" / "js"
     js_sub.mkdir()
     (js_sub / "client.js").write_text(
-        """export async function calls(tid, pid) {
-  await fetch("/api/config");
-  await fetch("/api/auth/dev-login", { method: "POST" });
+        """export async function calls(tid) {
+  await fetch("/api/public-config");
+  await fetch("/api/auth/dev", { method: "POST" });
   await fetch(`/api/tutor/threads/${tid}`);
-  await fetch(`/api/tutor/threads/${tid}/chat`, { method: "POST" });
-  await fetch(`/api/tutor/threads/${tid}/messages`, { method: "POST" });
-  await fetch(`/api/tutor/threads/${tid}/cancel`, { method: "POST" });
-  await fetch(`/api/tutor/proposals/${pid}/apply`, { method: "POST" });
-  await fetch(`/api/tutor/proposals/${pid}/dismiss`, { method: "POST" });
-  await fetch(`/api/chat/stream`, { method: "POST" });
-  await fetch(`/api/chat/proposals/${pid}/undo`, { method: "POST" });
+  await fetch(`/api/tutor/threads/${tid}/messages`);
+  await fetch("/api/tutor/stream", { method: "POST" });
+  await fetch("/api/tutor/cancel", { method: "POST" });
+  await fetch("/api/tutor/proposals/apply", { method: "POST" });
+  await fetch("/api/tutor/proposals/batch-apply", { method: "POST" });
+  await fetch("/api/tutor/proposals/dismiss", { method: "POST" });
+  await fetch("/api/tutor/proposals/undo", { method: "POST" });
 }
 """,
         encoding="utf-8",
@@ -542,7 +533,7 @@ register_advisor_routes(
     violations = audit_js_api_routes(app_root)
     assert len(violations) == 1 and "/api/advisor/stream" in violations[0]
 
-    # 2. Without public_config_aliases / dev_login_aliases (and include_dev_login=False), aliases are flagged
+    # 2. Legacy aliases and disabled /api/auth/dev (include_dev_login=False) are flagged
     app_root2 = _write_full_contract_app(tmp_path / "strict-auth-app", with_chassis=True)
     (app_root2 / "app" / "main.py").write_text(
         """from fastapi import FastAPI
@@ -560,6 +551,7 @@ register_auth_routes(app, include_dev_login=False)
   await fetch("/api/config");
   await fetch("/api/auth/dev", { method: "POST" });
   await fetch("/api/auth/dev-login", { method: "POST" });
+  await fetch("/api/auth/me");
 }
 """,
         encoding="utf-8",
@@ -568,6 +560,7 @@ register_auth_routes(app, include_dev_login=False)
     assert any("/api/config" in item for item in v2)
     assert any("/api/auth/dev" in item and "/api/auth/dev-login" not in item for item in v2)
     assert any("/api/auth/dev-login" in item for item in v2)
+    assert any("/api/auth/me" in item for item in v2)
 
 
 def _write_full_19_point_app(root: Path) -> Path:

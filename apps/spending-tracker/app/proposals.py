@@ -98,18 +98,44 @@ def _resolve_category(all_cats: list[dict[str, Any]], ref: str) -> dict[str, Any
     return None
 
 
-def _resolve_tx_ids(
+def _partition_proposal_tx_ids(
     db: Database,
     user_id: str,
     raw_tx_ids: list[str],
     raw_merchant_keys: list[str],
-) -> list[str]:
-    tx_ids = [str(x).strip() for x in raw_tx_ids if str(x).strip()]
+) -> tuple[list[str], list[str], list[str]]:
+    """Resolve non-split target tx_ids while separating synthetic ``::split:`` IDs and split parents.
+
+    Returns ``(eligible_tx_ids, synthetic_split_ids, skipped_split_parent_ids)``.
+    """
+    clean_raw = list(dict.fromkeys(str(x).strip() for x in raw_tx_ids if str(x).strip()))
+    synthetic_split_ids = [tid for tid in clean_raw if "::split:" in tid]
+    direct_ids = [tid for tid in clean_raw if "::split:" not in tid]
+
     mkeys = {str(x).strip().upper() for x in raw_merchant_keys if str(x).strip()}
+    skipped_parent_ids: list[str] = []
+    candidate_ids: list[str] = list(direct_ids)
+    if direct_ids:
+        direct_split_parents = db.get_split_transaction_ids(user_id, direct_ids)
+        if direct_split_parents:
+            skipped_parent_ids.extend(tid for tid in direct_ids if tid in direct_split_parents)
+            candidate_ids = [tid for tid in direct_ids if tid not in direct_split_parents]
+
     if mkeys:
         all_txs = db.list_transactions(user_id, limit=25000)
-        tx_ids.extend(t["id"] for t in all_txs if (t.get("merchant_key") or "").upper() in mkeys)
-    return list(dict.fromkeys(tx_ids))
+        for t in all_txs:
+            if (t.get("merchant_key") or "").upper() not in mkeys:
+                continue
+            if t.get("is_split") or t.get("splits"):
+                skipped_parent_ids.append(str(t["id"]))
+            else:
+                candidate_ids.append(str(t["id"]))
+
+    return (
+        list(dict.fromkeys(candidate_ids)),
+        list(dict.fromkeys(synthetic_split_ids)),
+        list(dict.fromkeys(skipped_parent_ids)),
+    )
 
 
 _TX_SNAPSHOT_FIELDS = (
@@ -242,7 +268,15 @@ def build_proposal_registry(
             created_new = True
             created_verb = f"Created category '{cat['name']}'"
 
-        tx_ids = _resolve_tx_ids(ctx.db, ctx.user_id, payload.tx_ids, payload.merchant_keys)
+        tx_ids, synthetic_split_ids, skipped_parent_ids = _partition_proposal_tx_ids(
+            ctx.db, ctx.user_id, payload.tx_ids, payload.merchant_keys
+        )
+        skipped_split_count = len(synthetic_split_ids) + len(skipped_parent_ids)
+        if not created_new and not tx_ids and skipped_split_count > 0:
+            raise ProposalError(
+                "Split transaction legs cannot be edited by proposals — open the parent row in the Split Transaction modal on the Transactions tab.",
+                status_code=400,
+            )
         snapshots = ctx.db.get_transactions_by_ids(ctx.user_id, tx_ids)
         moved = 0
         if tx_ids:
@@ -252,7 +286,16 @@ def build_proposal_registry(
                 {"category_id": cat["id"], "entity_scope": scope, "triage_reviewed": True},
                 mark_manual=True,
             )
-        detail = f"{created_verb} and moved {moved} transaction(s)." if moved else f"{created_verb}."
+        skip_suffix = (
+            f" (skipped {skipped_split_count} split row(s) — edit via Split modal)"
+            if skipped_split_count > 0
+            else ""
+        )
+        detail = (
+            f"{created_verb} and moved {moved} transaction(s){skip_suffix}."
+            if moved
+            else f"{created_verb}{skip_suffix}."
+        )
         return ProposalApplyResult(
             summary=detail,
             undo_payload={
@@ -260,7 +303,7 @@ def build_proposal_registry(
                 "category_name": cat["name"],
                 "tx_snapshots": snapshots,
             },
-            data={"category": cat, "moved_count": moved},
+            data={"category": cat, "moved_count": moved, "skipped_split_count": skipped_split_count},
             refresh_hints=["categories", "transactions", "overview"],
         )
 
@@ -485,7 +528,17 @@ def build_proposal_registry(
         payload: RecategorizeTransactionsPayload,
         ctx: SpendingProposalContext,
     ) -> ProposalApplyResult:
-        tx_ids = _resolve_tx_ids(ctx.db, ctx.user_id, payload.tx_ids, payload.merchant_keys)
+        tx_ids, synthetic_split_ids, skipped_parent_ids = _partition_proposal_tx_ids(
+            ctx.db, ctx.user_id, payload.tx_ids, payload.merchant_keys
+        )
+        skipped_split_count = len(synthetic_split_ids) + len(skipped_parent_ids)
+        if not tx_ids:
+            if skipped_split_count > 0:
+                raise ProposalError(
+                    "Split transaction legs cannot be edited by proposals — open the parent row in the Split Transaction modal on the Transactions tab.",
+                    status_code=400,
+                )
+            raise ProposalError("No matching transactions found to update.", status_code=400)
         patch: dict[str, Any] = {"triage_reviewed": True}
         if payload.category_slug.strip():
             req_slug = payload.category_slug.strip()
@@ -506,10 +559,17 @@ def build_proposal_registry(
             patch["memo"] = str(payload.memo)
         snapshots = ctx.db.get_transactions_by_ids(ctx.user_id, tx_ids)
         updated = ctx.db.bulk_update_transactions(ctx.user_id, tx_ids, patch, mark_manual=True)
+        if updated == 0:
+            raise ProposalError("No matching transactions found to update.", status_code=404)
+        skip_suffix = (
+            f" (skipped {skipped_split_count} split row(s) — edit via Split modal)"
+            if skipped_split_count > 0
+            else ""
+        )
         return ProposalApplyResult(
-            summary=f"Updated {updated} transaction(s).",
+            summary=f"Updated {updated} transaction(s){skip_suffix}.",
             undo_payload={"tx_snapshots": snapshots},
-            data={"updated_count": updated},
+            data={"updated_count": updated, "skipped_split_count": skipped_split_count},
             refresh_hints=["transactions", "overview"],
         )
 
@@ -540,16 +600,33 @@ def build_proposal_registry(
         payload: FlagOneOffsPayload,
         ctx: SpendingProposalContext,
     ) -> ProposalApplyResult:
-        tx_ids = [str(x).strip() for x in payload.tx_ids if str(x).strip()]
+        tx_ids, synthetic_split_ids, skipped_parent_ids = _partition_proposal_tx_ids(
+            ctx.db, ctx.user_id, payload.tx_ids, []
+        )
+        skipped_split_count = len(synthetic_split_ids) + len(skipped_parent_ids)
+        if not tx_ids:
+            if skipped_split_count > 0:
+                raise ProposalError(
+                    "Split transaction legs cannot be edited by proposals — open the parent row in the Split Transaction modal on the Transactions tab.",
+                    status_code=400,
+                )
+            raise ProposalError("No matching transactions found to flag.", status_code=400)
         patch: dict[str, Any] = {"is_one_off": bool(payload.is_one_off)}
         if payload.memo:
             patch["memo"] = str(payload.memo)
         snapshots = ctx.db.get_transactions_by_ids(ctx.user_id, tx_ids)
         updated = ctx.db.bulk_update_transactions(ctx.user_id, tx_ids, patch, mark_manual=True)
+        if updated == 0:
+            raise ProposalError("No matching transactions found to flag.", status_code=404)
+        skip_suffix = (
+            f" (skipped {skipped_split_count} split row(s) — edit via Split modal)"
+            if skipped_split_count > 0
+            else ""
+        )
         return ProposalApplyResult(
-            summary=f"Flagged {updated} transaction(s).",
+            summary=f"Flagged {updated} transaction(s){skip_suffix}.",
             undo_payload={"tx_snapshots": snapshots},
-            data={"updated_count": updated},
+            data={"updated_count": updated, "skipped_split_count": skipped_split_count},
             refresh_hints=["transactions", "overview"],
         )
 

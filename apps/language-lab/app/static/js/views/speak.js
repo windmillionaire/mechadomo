@@ -37,6 +37,26 @@ function formatCategoryLabel(cat) {
   return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : "Scenario";
 }
 
+/**
+ * Format the context label for a speaking attempt in Recent Evaluations.
+ * @param {Record<string, any>} att
+ * @param {{ drillTitleById?: Map<string, string> | null, videoTitleById?: Map<string, string> | null }} [lookups]
+ * @returns {string}
+ */
+export function formatAttemptContextLabel(att, { drillTitleById = null, videoTitleById = null } = {}) {
+  if (att?.drill_id) {
+    return drillTitleById?.get(att.drill_id) || "Drill";
+  }
+  if (att?.video_id) {
+    const title = String(att.video_title || videoTitleById?.get(att.video_id) || "").trim();
+    return title ? `Shadow · ${title}` : "Video shadow";
+  }
+  if (att?.card_id) {
+    return "Card check";
+  }
+  return "Free speak";
+}
+
 function getActiveSpeakProfileId() {
   return String(state.profile?.id || "").trim();
 }
@@ -458,6 +478,11 @@ export function renderSpeakTab() {
         }
 
         const drillTitleById = new Map(state.drills.map((d) => [d.id, d.title]));
+        const videoTitleById = new Map();
+        for (const v of state.videos || []) {
+          if (v?.id && v?.title) videoTitleById.set(v.id, v.title);
+          if (v?.youtube_id && v?.title) videoTitleById.set(v.youtube_id, v.title);
+        }
 
         for (const att of state.attempts.slice(0, 12)) {
           const det = document.createElement("details");
@@ -472,8 +497,8 @@ export function renderSpeakTab() {
           const ctx = document.createElement("span");
           ctx.className = "truncate";
           const takeNum = takeNumByAttemptId.get(att.id);
-          const drillTitle = att.drill_id ? drillTitleById.get(att.drill_id) || "Drill" : att.card_id ? "Card check" : "Free speak";
-          ctx.textContent = takeNum ? `${drillTitle} · Take ${takeNum}` : drillTitle;
+          const ctxLabel = formatAttemptContextLabel(att, { drillTitleById, videoTitleById });
+          ctx.textContent = takeNum ? `${ctxLabel} · Take ${takeNum}` : ctxLabel;
 
           const dt = document.createElement("span");
           dt.className = "muted tiny num attempt-summary-meta";

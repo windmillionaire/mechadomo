@@ -153,13 +153,8 @@
           </div>
         </div>
 
-        <div id="scope-filter-bar" class="scope-bar no-print" role="region" aria-label="Giving channel and timeframe filters">
+        <div id="scope-filter-bar" class="scope-bar no-print" role="region" aria-label="Timeframe filter">
           <div class="scope-bar-controls">
-            <div id="channel-segmented" class="tb-segmented" role="group" aria-label="Giving channel">
-              <button type="button" data-channel="all" aria-pressed="true"><span>All</span></button>
-              <button type="button" data-channel="daf" aria-pressed="false"><span>DAF</span></button>
-              <button type="button" data-channel="direct" aria-pressed="false"><span>Direct</span></button>
-            </div>
             <select id="timeframe-select" class="select-sm" aria-label="Timeframe">
               <option value="12m">Trailing 12M</option>
               <option value="ytd">YTD</option>
@@ -199,8 +194,8 @@
             <section id="pacing-runway-strip" class="pacing-strip" aria-label="Portfolio giving pace and recurring DAF runway" hidden></section>
           </details>
 
-          <div class="two-col-grid">
-            <div class="card">
+          <div id="overview-cards-grid" class="overview-cards-grid">
+            <div id="overview-cause-card" class="card">
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Cause Allocation (Target vs. Actual)</h2>
@@ -220,31 +215,26 @@
               <div id="cause-bars-host"></div>
             </div>
 
-            <div class="card">
+            <div id="daf-holdings-section" class="card" hidden>
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Giving Mix &amp; DAF Pool</h2>
+                  <h2 class="card-title">DAF Pool Holdings</h2>
+                  <p id="daf-holdings-sub" class="card-sub"></p>
                 </div>
               </div>
-              <div id="cause-donut-host"></div>
-              <div id="daf-holdings-section" hidden>
-                <div class="meta-inline strong" style="margin-bottom:0.35rem;">Latest DAF Holdings</div>
-                <div id="daf-holdings-list" class="holdings-list"></div>
-              </div>
+              <div id="daf-holdings-list" class="holdings-list"></div>
             </div>
-          </div>
 
-          <div class="two-col-grid">
-            <div class="card">
+            <div id="overview-monthly-card" class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Monthly DAF Inflows vs. Grants</h2>
+                  <h2 id="monthly-flow-title" class="card-title">Monthly DAF Inflows vs. Grants</h2>
                 </div>
               </div>
               <div id="monthly-flow-host"></div>
             </div>
 
-            <div class="card">
+            <div id="overview-radar-card" class="card">
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Audit &amp; Pacing Radar</h2>
@@ -392,6 +382,10 @@
               <span id="dossier-position-label" class="meta-inline num"></span>
             </div>
             <div class="dossier-nav-actions">
+              <button id="dossier-edit-profile-btn" type="button" class="btn btn-sm">
+                <tb-icon name="edit" size="sm"></tb-icon>
+                <span>Edit Profile</span>
+              </button>
               <button id="dossier-ai-audit-btn" type="button" class="btn btn-ai btn-sm">
                 <tb-icon name="robot"></tb-icon>
                 <span>Audit</span>
@@ -546,57 +540,6 @@
         <!-- TAB 3: GRANTS -->
         <section id="panel-ledger" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ledger" hidden>
           <input id="receipt-file-input" type="file" accept=".pdf,image/*" hidden>
-          <div class="card tb-no-print ledger-importer-card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">Drop Schwab DAF / Brokerage CSVs or Receipts</h2>
-                <p class="card-sub">
-                  Supports Schwab Grant History, Contributions, DAF Positions, Brokerage Transfers, and generic CSVs.
-                </p>
-              </div>
-              <div class="row-inline">
-                <label for="receipt-file-input" class="btn btn-sm" style="cursor:pointer;">
-                  <tb-icon name="upload" size="sm"></tb-icon>
-                  <span>Scan Receipt PDF/Photo</span>
-                </label>
-              </div>
-            </div>
-
-            <div id="csv-dropzone" class="dropzone">
-              <p class="strong">Drag &amp; drop CSV exports here, or select files</p>
-              <p class="meta-inline">Parsed locally · duplicate-safe · donor names scrubbed</p>
-              <label class="btn btn-primary btn-sm" style="cursor:pointer;">
-                <tb-icon name="upload" size="sm"></tb-icon>
-                <span>Choose CSV File(s)</span>
-                <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple hidden>
-              </label>
-            </div>
-
-            <div id="import-preview-host" hidden></div>
-
-            <details id="import-history-disclosure" class="tb-disclosure import-history-disclosure" hidden>
-              <summary class="import-history-summary">
-                <span class="import-history-title">Import History</span>
-                <span id="import-history-count" class="tb-count"><span>0</span></span>
-                <span id="import-history-latest" class="meta-inline import-history-latest"></span>
-              </summary>
-              <div class="import-history-body">
-                <div class="table-wrapper tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Recent CSV imports">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th scope="col">Imported</th>
-                        <th scope="col">File</th>
-                        <th scope="col">Format</th>
-                        <th scope="col" class="num">Results</th>
-                      </tr>
-                    </thead>
-                    <tbody id="import-history-tbody"></tbody>
-                  </table>
-                </div>
-              </div>
-            </details>
-          </div>
 
           <div class="toolbar ledger-toolbar tb-no-print">
             <div class="ledger-subview-wrap">
@@ -609,11 +552,17 @@
               </div>
             </div>
             <div class="row-inline ledger-toolbar-actions">
+              <div id="ledger-channel-segmented" class="tb-segmented ledger-channel-segmented" role="group" aria-label="Filter grants by channel">
+                <button type="button" data-channel="all" aria-pressed="true"><span>All</span></button>
+                <button type="button" data-channel="daf" aria-pressed="false"><span>DAF</span></button>
+                <button type="button" data-channel="direct" aria-pressed="false"><span>Direct</span></button>
+                <button type="button" data-channel="employer_match" aria-pressed="false"><span>Match</span></button>
+              </div>
               <input
                 id="ledger-search-input"
                 type="search"
                 placeholder="Filter grants…"
-                aria-label="Filter grants or contributions"
+                aria-label="Filter grants"
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -621,9 +570,18 @@
                 data-form-type="other"
               >
               <button
-                id="mobile-scan-receipt-btn"
+                id="open-csv-import-btn"
                 type="button"
-                class="btn btn-sm mobile-scan-btn"
+                class="btn btn-sm"
+                aria-label="Import CSV files"
+              >
+                <tb-icon name="upload" size="sm"></tb-icon>
+                <span>Import CSV</span>
+              </button>
+              <button
+                id="scan-receipt-btn"
+                type="button"
+                class="btn btn-sm"
                 aria-label="Scan receipt PDF or photo"
               >
                 <tb-icon name="upload" size="sm"></tb-icon>
@@ -723,7 +681,7 @@
                     <span id="tax-readiness-pill" class="tb-badge tb-badge-warm">Checking…</span>
                   </div>
                   <p class="card-sub">
-                    Form 8283 Sec. A stock lots &amp; direct gifts (synced read-only to Tax Checkup).
+                    Form 8283 Sec. A stock lots &amp; direct gifts for tax-year filing.
                   </p>
                 </div>
                 <div class="row-inline tb-no-print tax-head-actions">
@@ -831,20 +789,12 @@
               </div>
               <div class="form-grid">
                 <div class="field">
-                  <label for="set-daf-provider">DAF Provider</label>
-                  <input id="set-daf-provider" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                </div>
-                <div class="field">
                   <label for="set-annual-target">Annual Giving Target ($)</label>
                   <input id="set-annual-target" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="set-target-pct-portfolio">Target % of Portfolio (%)</label>
                   <input id="set-target-pct-portfolio" type="number" min="0" max="100" step="0.1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                </div>
-                <div class="field">
-                  <label for="set-review-cadence">Org Re-Audit Cadence (Months)</label>
-                  <input id="set-review-cadence" type="number" min="1" max="60" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="set-marginal-rate">Est. Marginal Tax Rate (%)</label>
@@ -855,9 +805,24 @@
                   <input id="set-ltcg-rate" type="number" min="0" max="45" step="0.1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
               </div>
-              <div id="thesis-suite-rates-bar" class="row-inline" style="justify-content:space-between;margin-top:0.2rem;" hidden>
-                <span id="thesis-suite-rates-note" class="meta-inline"></span>
-                <button id="apply-suite-rates-btn" type="button" class="btn btn-sm" hidden>Use Suite Rates</button>
+              <div id="thesis-suite-rates-bar" class="thesis-sync-row">
+                <label class="tb-switch-row thesis-sync-switch" for="set-sync-suite-rates">
+                  <span class="thesis-sync-copy">
+                    <span class="thesis-sync-label">Sync tax rates from Suite Finance Defaults</span>
+                    <span id="thesis-suite-rates-note" class="meta-inline"></span>
+                  </span>
+                  <input
+                    id="set-sync-suite-rates"
+                    type="checkbox"
+                    role="switch"
+                    class="tb-switch"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </label>
               </div>
               <div class="field">
                 <label for="set-thesis-notes">Giving Thesis &amp; Principles</label>
@@ -884,41 +849,27 @@
     </div>
   </div>
 
-  <!-- MODAL: Organization Detail, 990 Lookup & 5-Axis Effectiveness Audit -->
-  <dialog id="org-modal" class="tb-dialog tb-dialog-xl modal-dialog" closedby="any" aria-labelledby="org-modal-title">
+  <!-- MODAL: Organization Profile & 5-Axis Effectiveness Audit -->
+  <dialog id="org-modal" class="tb-dialog tb-dialog-lg modal-dialog" closedby="any" aria-labelledby="org-modal-title">
     <div class="modal-shell">
       <div class="modal-head">
         <div class="modal-head-info">
-          <h3 id="org-modal-title" class="modal-title">Organization Detail</h3>
+          <h3 id="org-modal-title" class="modal-title">Organization Profile</h3>
           <div id="org-modal-sub" class="meta-inline"></div>
         </div>
         <div class="row-inline" style="flex-shrink:0;">
-          <a id="org-modal-open-page-link" class="btn btn-sm" href="#">
-            <span>Full Page</span>
-            <tb-icon name="external" size="sm"></tb-icon>
-          </a>
-          <button id="org-modal-ai-audit-btn" type="button" class="btn btn-ai btn-sm">
-            <tb-icon name="robot"></tb-icon>
-            <span>Audit</span>
-          </button>
           <button id="org-modal-close-btn" type="button" class="btn-icon btn-icon-ghost" aria-label="Close">
             <tb-icon name="close"></tb-icon>
           </button>
         </div>
       </div>
 
-      <div id="org-modal-tabs" class="modal-tabs" role="tablist" aria-label="Organization detail sections">
-        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="analysis" aria-selected="true" aria-controls="org-modal-pane-analysis">Analysis</button>
+      <div id="org-modal-tabs" class="modal-tabs" role="tablist" aria-label="Organization edit sections">
+        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="profile" aria-selected="true" aria-controls="org-modal-pane-profile">Profile &amp; 990</button>
         <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="scorecard" aria-selected="false" aria-controls="org-modal-pane-scorecard">Record Audit</button>
-        <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="profile" aria-selected="false" aria-controls="org-modal-pane-profile">Profile &amp; 990</button>
       </div>
 
       <div class="modal-body">
-        <div id="org-modal-pane-analysis" class="modal-tab-pane" role="tabpanel">
-          <div id="org-modal-scorecard-host"></div>
-          <div id="org-audit-history"></div>
-        </div>
-
         <div id="org-modal-pane-scorecard" class="modal-tab-pane" role="tabpanel" hidden>
           <form id="org-audit-form" class="card audit-form-card" autocomplete="off">
             <div class="audit-form-head">
@@ -1000,7 +951,7 @@
           </form>
         </div>
 
-        <div id="org-modal-pane-profile" class="modal-tab-pane" role="tabpanel" hidden>
+        <div id="org-modal-pane-profile" class="modal-tab-pane" role="tabpanel">
           <div id="org-mode-toggle" class="tb-segmented modal-mode-toggle" role="group" aria-label="Organization entry mode">
             <button type="button" id="org-mode-autofill-btn" data-autofill-mode="autofill" data-ai aria-pressed="false">
               <tb-icon name="robot"></tb-icon>
@@ -1087,41 +1038,66 @@
               </div>
             </form>
           </div>
-
-          <div id="org-990-card" class="card" style="padding:0.85rem;">
-            <div class="card-head">
-              <div>
-                <strong style="font-size:0.9rem;">IRS Form 990 Financial History (ProPublica)</strong>
-                <div id="org-990-summary" class="meta-inline"></div>
-              </div>
-              <a id="org-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>
-                <span>Latest 990 PDF</span>
-                <tb-icon name="external" size="sm"></tb-icon>
-              </a>
-            </div>
-            <div id="org-990-chart-host"></div>
-          </div>
-
-          <div id="org-docs-card" class="card" style="padding:0.85rem;">
-            <div class="card-head">
-              <div>
-                <strong style="font-size:0.9rem;">Annual Reports &amp; 990 PDFs</strong>
-                <div class="meta-inline">PDF text is extracted locally for the AI Advisor.</div>
-              </div>
-              <label class="btn btn-sm" style="cursor:pointer;">
-                <tb-icon name="upload" size="sm"></tb-icon>
-                <span>Upload PDF</span>
-                <input id="org-doc-file-input" type="file" accept=".pdf,.txt,.md" hidden>
-              </label>
-            </div>
-            <div id="org-docs-list" class="meta-inline">No documents uploaded yet.</div>
-          </div>
         </div>
       </div>
       <div class="modal-foot">
         <button id="org-modal-delete-btn" type="button" class="btn btn-danger-ghost btn-sm" style="margin-right:auto;">Delete Org</button>
         <button id="org-modal-done-btn" type="button" class="btn btn-sm">Close</button>
         <button id="org-modal-save-audit-btn" type="submit" form="org-audit-form" class="btn btn-primary btn-sm" hidden>Save Audit Scorecard</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Import CSV Files & History -->
+  <dialog id="csv-import-modal" class="tb-dialog tb-dialog-lg modal-dialog" closedby="any" aria-labelledby="csv-import-modal-title">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <div class="modal-head-info">
+          <h3 id="csv-import-modal-title" class="modal-title">Import CSVs</h3>
+          <div class="meta-inline">Schwab Grant History, Contributions, DAF Positions, Brokerage Transfers, or generic CSVs.</div>
+        </div>
+        <button type="button" class="btn-icon btn-icon-ghost modal-close-x" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="csv-dropzone" class="dropzone">
+          <p class="strong">Drag &amp; drop CSV exports here, or select files</p>
+          <p class="meta-inline">Parsed locally · duplicate-safe · donor names scrubbed</p>
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            <tb-icon name="upload" size="sm"></tb-icon>
+            <span>Choose CSV File(s)</span>
+            <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple hidden>
+          </label>
+        </div>
+
+        <div id="import-preview-host" hidden></div>
+
+        <details id="import-history-disclosure" class="tb-disclosure import-history-disclosure" hidden>
+          <summary class="import-history-summary">
+            <span class="import-history-title">Import History</span>
+            <span id="import-history-count" class="tb-count"><span>0</span></span>
+            <span id="import-history-latest" class="meta-inline import-history-latest"></span>
+          </summary>
+          <div class="import-history-body">
+            <div class="table-wrapper tb-table-wrapper stackable" tabindex="0" role="region" aria-label="Recent CSV imports">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Imported</th>
+                    <th scope="col">File</th>
+                    <th scope="col">Format</th>
+                    <th scope="col" class="num">Results</th>
+                  </tr>
+                </thead>
+                <tbody id="import-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm modal-close-x">Close</button>
       </div>
     </div>
   </dialog>

@@ -134,7 +134,13 @@ def test_daily_checkin_local_fallback_when_ai_unavailable(tmp_path: Path) -> Non
     matched = set(body["daily_log"]["context_tags"])
     assert {"ate_protein", "caffeine", "moved", "got_outside"}.issubset(matched)
 
-    # Direct unit test of local matcher
+    # Direct unit test of local matcher + neutral Habits check-in prompt (no legacy Focus/ADHD copy)
+    from app.extractor import _build_checkin_tags_prompt
+
+    prompt_text = _build_checkin_tags_prompt([{"slug": "bad_sleep", "label": "Rough sleep", "category": "context"}])
+    assert "focus/adhd" not in prompt_text.lower()
+    assert "adhd" not in prompt_text.lower()
+
     local = match_checkin_tags_locally(
         "Barely slept and scrolled tiktok too long",
         [

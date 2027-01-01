@@ -16,7 +16,7 @@ from toolbox_core.overrides import load_custom_prompt
 
 from app.config import Settings
 from app.db import DEFAULT_GENRES, PicksDB, normalize_key
-from app.media_verify import verify_candidates_parallel
+from app.media_verify import persisted_trailer_url, verify_candidates_parallel
 
 logger = logging.getLogger("picks.ai")
 
@@ -650,7 +650,11 @@ def deal_recommendations(
                     "library_id": library_id,
                     "library_status": existing_status,
                     "cover_url": existing["cover_url"] if existing and existing.get("cover_url") else "",
-                    "trailer_url": existing["trailer_url"] if existing and existing.get("trailer_url") else "",
+                    "trailer_url": (
+                        persisted_trailer_url(existing["trailer_url"])
+                        if existing and existing.get("trailer_url")
+                        else ""
+                    ),
                 }
             )
 
@@ -991,107 +995,6 @@ def research_library_item_preview(
         verify_external=verify_external,
     )[0]
     verified["medium"] = resolved_medium
-    verified["model_used"] = model_used or "fallback"
-    verified["auth_mode"] = auth_mode
-    verified["usage"] = usage
-    return verified
-
-
-def research_library_item(
-    settings: Settings,
-    *,
-    medium: str,
-    title: str,
-    use_admin_subscription: bool = False,
-    user_id: str = "",
-    verify_external: bool = True,
-) -> dict[str, Any]:
-    """Use Helium + TMDB/Open Library to research full metadata from just a title."""
-    clean_query = " ".join(str(title or "").split())[:220]
-    allowed_genres = DEFAULT_GENRES.get(medium, [])
-    sys_prompt = (
-        "You are an accurate, concise bibliographic and film metadata researcher. "
-        "Identify the real published book or released feature film the user named (handling minor typos, "
-        "optional year/creator hints, or remakes sensibly — pick the most notable/canonical match unless "
-        "a year or creator hint specifies another). Never invent facts or include spoilers."
-    )
-    user_prompt = (
-        f"Medium: {medium.upper()}\n"
-        f"User input: {clean_query}\n"
-        f"Standard genres (choose 1-3 strictly from this list): {', '.join(allowed_genres)}\n\n"
-        "Return canonical title, primary author/director, translator (if translated book else empty string), "
-        "original release year, 1-3 standard genres, a crisp 2-5 word subgenre, a tight 1-2 sentence "
-        "spoiler-free premise, and approximate runtime/page count."
-    )
-
-    parsed: dict[str, Any] | None = None
-    usage: dict[str, int] = {}
-    model_used = ""
-    auth_mode = "api_key"
-    if use_admin_subscription and settings.admin_auth_mode != "api_key":
-        parsed, usage, model_used = _unpack_llm_result(
-            call_agy_json(
-                settings,
-                user_id=user_id,
-                model=settings.fast_model,
-                system_instruction=sys_prompt,
-                user_prompt=user_prompt,
-                response_schema=RESEARCH_ITEM_SCHEMA,
-                tier="medium",
-                timeout=90,
-            )
-        )
-        if parsed and parsed.get("title"):
-            auth_mode = "subscription"
-        else:
-            parsed = None
-            usage = {}
-
-    if parsed is None:
-        parsed, usage, model_used = _unpack_llm_result(
-            call_gemini_json(
-                settings,
-                model=settings.fast_model,
-                system_instruction=sys_prompt,
-                user_prompt=user_prompt,
-                response_schema=RESEARCH_ITEM_SCHEMA,
-                temperature=0.2,
-                timeout=45,
-            )
-        )
-        auth_mode = "api_key" if parsed else "fallback"
-
-    logger.info("Picks quick-add research via %s (%s) for %r", auth_mode, model_used or "fallback", clean_query)
-
-    allowed_map = {g.casefold(): g for g in allowed_genres}
-    raw_genres = [str(g).strip() for g in ((parsed or {}).get("genres") or []) if str(g).strip()]
-    clean_genres: list[str] = []
-    for g in raw_genres:
-        canon = allowed_map.get(g.casefold(), g)
-        if canon not in clean_genres:
-            clean_genres.append(canon)
-        if len(clean_genres) >= 3:
-            break
-
-    candidate: dict[str, Any] = {
-        "medium": medium,
-        "title": " ".join(str((parsed or {}).get("title") or clean_query).split())[:220] or clean_query,
-        "creator": " ".join(str((parsed or {}).get("creator") or "").split())[:160],
-        "translator": str((parsed or {}).get("translator") or "").strip()[:140] if medium == "book" else "",
-        "release_year": (parsed or {}).get("release_year"),
-        "genres": clean_genres,
-        "subgenre": str((parsed or {}).get("subgenre") or "").strip()[:100],
-        "description": str((parsed or {}).get("description") or "").strip()[:700],
-        "runtime_or_pages": str((parsed or {}).get("runtime_or_pages") or "").strip()[:40],
-        "cover_url": "",
-        "trailer_url": "",
-    }
-    verified = verify_candidates_parallel(
-        settings,
-        medium,
-        [candidate],
-        verify_external=verify_external,
-    )[0]
     verified["model_used"] = model_used or "fallback"
     verified["auth_mode"] = auth_mode
     verified["usage"] = usage

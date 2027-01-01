@@ -13,7 +13,6 @@ export function initSentry() {
   }
 }
 
-export const MODEL_STORAGE_KEY = "travel.selectedModel";
 export const EXPANDED_STORAGE_KEY = "travel.boardExpanded";
 export const ARTIFACT_LINK_SENTINEL = "https://travel-artifact.invalid/";
 export const VALID_STAGES = new Set(["destinations", "flights", "accommodations", "schedule"]);
@@ -61,7 +60,6 @@ export const state = {
   scheduleMapShowStays: true,
   scheduleMapShowIdeas: true,
   checklistHideChecked: false,
-  selectedModel: null,
   pendingAttachments: [],
   eventSource: null,
   liveTurnId: "",

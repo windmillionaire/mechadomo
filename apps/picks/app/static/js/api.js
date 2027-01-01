@@ -40,7 +40,6 @@ export async function refreshAllData() {
     state.sync = data.sync || state.sync;
     appHooks.renderSyncBadges?.();
     appHooks.renderExploreView?.();
-    appHooks.renderTasteTab?.();
     appHooks.renderShelfFilterControls?.();
     appHooks.updateCountsUi?.();
     if (state.tab === "shelf") {

@@ -708,33 +708,77 @@ def render_lab_html(
 
   <tb-toast-host id="lab-toast-host"></tb-toast-host>
 
-  <tb-autofill-modal id="lab-autofill-modal" modal-title="Add Demo Entry" endpoint="/_toolbox/lab/mock-extract" save-label="Save Entry">
-    <template data-slot="manual">
-      <label class="tb-field">
-        <span>Title</span>
-        <input type="text" class="tb-input" name="title"
-          autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <label class="tb-field">
-        <span>Category</span>
-        <input type="text" class="tb-input" name="category"
-          autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <label class="tb-field">
-        <span>Amount</span>
-        <input type="text" class="tb-input num" name="amount"
-          autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <label class="tb-field">
-        <span>Notes</span>
-        <textarea class="tb-textarea" name="notes" rows="2"
-          autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-      </label>
-    </template>
-  </tb-autofill-modal>
+  <dialog id="lab-autofill-dialog" class="tb-dialog" closedby="any" aria-labelledby="lab-autofill-title">
+    <form id="lab-autofill-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="lab-autofill-title" class="tb-dialog-title">Add Demo Entry</h2>
+        <button type="button" class="btn-icon" aria-label="Close dialog" command="close" commandfor="lab-autofill-dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="tb-segmented" role="group" aria-label="Entry mode">
+          <button type="button" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon><span>Autofill</span>
+          </button>
+          <button type="button" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+        <p class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+        <div class="tb-modal-pane" data-pane="autofill">
+          <label class="tb-field">
+            <span>Paste text, URL, or screenshot</span>
+            <textarea class="tb-textarea" rows="3" placeholder="Receipt, confirmation, or link…" data-autofill-text="true"
+              autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          </label>
+          <div class="autofill-dropzone">
+            <span>Drop an image or PDF</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon><span>Choose File</span>
+            </button>
+            <input type="file" hidden data-autofill-file="true"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf">
+          </div>
+          <div data-autofill-chip-slot="true" hidden></div>
+        </div>
+        <div class="tb-modal-pane" data-pane="manual" hidden>
+          <label class="tb-field">
+            <span>Title</span>
+            <input type="text" class="tb-input" name="title"
+              autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="tb-field">
+            <span>Category</span>
+            <input type="text" class="tb-input" name="category"
+              autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="tb-field">
+            <span>Amount</span>
+            <input type="text" class="tb-input num" name="amount"
+              autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="tb-field">
+            <span>Notes</span>
+            <textarea class="tb-textarea" name="notes" rows="2"
+              autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          </label>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" command="close" commandfor="lab-autofill-dialog"><span>Cancel</span></button>
+        <button type="button" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true">
+          <span class="btn-content"><tb-icon name="robot"></tb-icon><span>Extract &amp; Fill</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" class="btn btn-primary" data-pane-action="manual" hidden><span>Save Entry</span></button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module">
     import {{
+      attachAutofillPane,
       confirmDialog,
       initChatComposer,
       initPaneResizer,
@@ -869,9 +913,9 @@ def render_lab_html(
     suiteMenu.addEventListener("tb-shortcuts", () => shortcuts.open());
     suiteMenu.addEventListener("tb-logout", () => showToast("Sign Out triggered (lab preview).", {{ tone: "warm" }}));
 
-    // D7 Autofill Modal, Confirm & Shortcuts
-    const afModal = document.getElementById("lab-autofill-modal");
-    const afCtrl = afModal.configure({{
+    // D7 Autofill Dialog (<dialog class="tb-dialog"> + attachAutofillPane), Confirm & Shortcuts
+    const afDialog = document.getElementById("lab-autofill-dialog");
+    const afCtrl = attachAutofillPane(afDialog, {{
       endpoint: "/_toolbox/lab/mock-extract",
       onExtracted: (data, {{ dialog }}) => {{
         const fields = [];
@@ -885,7 +929,7 @@ def render_lab_html(
         return fields;
       }},
     }});
-    afModal.dialog.querySelector("form").addEventListener("submit", (e) => {{
+    document.getElementById("lab-autofill-form").addEventListener("submit", (e) => {{
       e.preventDefault();
       afCtrl.close();
       showToast("Saved demo entry from Manual review.", {{ tone: "ok" }});

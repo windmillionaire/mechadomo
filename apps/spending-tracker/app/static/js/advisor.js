@@ -150,6 +150,8 @@ function ensureAdvisorCtrl() {
       timeframe: state.timeframe,
       year: state.year,
       month: state.month,
+      date_from: state.customFrom,
+      date_to: state.customTo,
       context: { active_tab: state.activeTab },
     }),
     formatThreadOption: (t) => `${t.title || "Finance Advisor"} (${t.message_count || 0})`,

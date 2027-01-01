@@ -18,12 +18,30 @@ from app.db.schema import (
     VALID_SESSION_EXPOSURES,
     _loads_json,
     new_id,
-    slugify_tag,
     utc_now_iso,
 )
 from app.presets import normalize_metric, normalize_variable_config, slugify_metric_key
 
 _TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MIN_START_DATE = date(2000, 1, 1)
+
+
+def _clean_start_date(raw: Any, *, today_date: date | None = None) -> str:
+    val = str(raw or "").strip()[:10]
+    if not _ISO_DATE_RE.match(val):
+        raise ValueError("start_date must be a valid YYYY-MM-DD date.")
+    try:
+        parsed = date.fromisoformat(val)
+    except ValueError as exc:
+        raise ValueError("start_date must be a valid YYYY-MM-DD date.") from exc
+    ref_today = today_date or date.today()
+    max_allowed = ref_today + timedelta(days=365)
+    if parsed < _MIN_START_DATE or parsed > max_allowed:
+        raise ValueError(
+            f"start_date must be between {_MIN_START_DATE.isoformat()} and {max_allowed.isoformat()}."
+        )
+    return parsed.isoformat()
 
 
 def _clean_logged_time(raw: Any) -> str:
@@ -75,171 +93,7 @@ def _row_to_session(row: sqlite3.Row) -> dict[str, Any]:
 
 
 class ExperimentsMixin(FocusDBBase):
-    """Custom Lab deck ideas, Variable -> Outcome experiments, daily check-ins, and per-session logs."""
-
-    def list_custom_ideas(
-        self, user_id: str, *, include_archived: bool = False
-    ) -> list[dict[str, Any]]:
-        with self._connect() as conn:
-            if include_archived:
-                rows = conn.execute(
-                    "SELECT * FROM catalog_ideas WHERE user_id = ? ORDER BY created_at DESC",
-                    (user_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM catalog_ideas WHERE user_id = ? AND archived = 0 ORDER BY created_at DESC",
-                    (user_id,),
-                ).fetchall()
-            return [dict(r) for r in rows]
-
-    def create_custom_idea(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
-        title = str(data.get("title") or "").strip()[:140]
-        if not title:
-            raise ValueError("Idea title is required.")
-        rule_text = str(data.get("rule_text") or title).strip()[:320]
-        why = str(data.get("why_it_helps") or "").strip()[:360]
-        goal = str(data.get("goal") or "custom").strip().lower()
-        if goal not in VALID_GOALS:
-            goal = "custom"
-        effort = str(data.get("effort") or data.get("lift") or "low").strip().lower()
-        if effort == "micro":
-            effort = "low"
-        elif effort == "light":
-            effort = "medium"
-        if effort not in {"low", "medium", "high"}:
-            effort = "low"
-        try:
-            target_days = max(3, min(90, int(data.get("target_days") or 7)))
-        except (TypeError, ValueError):
-            target_days = 7
-        source = str(data.get("source") or "user").strip().lower()
-        if source not in {"user", "advisor", "research"}:
-            source = "user"
-        kind = "lever"
-        cadence = _clean_cadence(data.get("cadence"), data.get("kind"))
-        target_metric = slugify_metric_key(str(data.get("target_metric") or ""))
-        track_time = 1 if bool(data.get("track_time")) else 0
-        base_key = slugify_tag(data.get("key") or title) or new_id("idea")
-        key = f"custom_{base_key}" if not base_key.startswith("custom_") else base_key
-        now = utc_now_iso()
-
-        with self._connect() as conn:
-            existing = conn.execute(
-                "SELECT * FROM catalog_ideas WHERE user_id = ? AND key = ?",
-                (user_id, key),
-            ).fetchone()
-            if existing:
-                conn.execute(
-                    """
-                    UPDATE catalog_ideas
-                    SET title = ?, rule_text = ?, why_it_helps = ?, goal = ?, effort = ?,
-                        kind = ?, cadence = ?, target_metric = ?, track_time = ?, target_days = ?, archived = 0
-                    WHERE id = ?
-                    """,
-                    (
-                        title,
-                        rule_text,
-                        why,
-                        goal,
-                        effort,
-                        kind,
-                        cadence,
-                        target_metric,
-                        track_time,
-                        target_days,
-                        existing["id"],
-                    ),
-                )
-                row = conn.execute("SELECT * FROM catalog_ideas WHERE id = ?", (existing["id"],)).fetchone()
-                assert row is not None
-                out = dict(row)
-                out["track_time"] = bool(out.get("track_time"))
-                return out
-            iid = new_id("ida")
-            conn.execute(
-                """
-                INSERT INTO catalog_ideas (
-                    id, user_id, key, title, rule_text, why_it_helps,
-                    goal, effort, kind, cadence, target_metric, track_time,
-                    target_days, source, archived, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-                """,
-                (
-                    iid,
-                    user_id,
-                    key,
-                    title,
-                    rule_text,
-                    why,
-                    goal,
-                    effort,
-                    kind,
-                    cadence,
-                    target_metric,
-                    track_time,
-                    target_days,
-                    source,
-                    now,
-                ),
-            )
-            row = conn.execute("SELECT * FROM catalog_ideas WHERE id = ?", (iid,)).fetchone()
-            assert row is not None
-            out = dict(row)
-            out["track_time"] = bool(out.get("track_time"))
-            return out
-
-    def delete_custom_idea(self, user_id: str, idea_id: str) -> bool:
-        with self._connect() as conn:
-            cur = conn.execute(
-                "DELETE FROM catalog_ideas WHERE id = ? AND user_id = ?",
-                (idea_id, user_id),
-            )
-            return cur.rowcount > 0
-
-    def get_custom_idea_by_key(self, user_id: str, key: str) -> dict[str, Any] | None:
-        base_key = slugify_tag(key)
-        if not base_key:
-            return None
-        norm_key = base_key if base_key.startswith("custom_") else f"custom_{base_key}"
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM catalog_ideas WHERE user_id = ? AND key = ?",
-                (user_id, norm_key),
-            ).fetchone()
-            return dict(row) if row else None
-
-    def restore_custom_idea_snapshot(self, user_id: str, previous: dict[str, Any]) -> dict[str, Any] | None:
-        iid = str(previous.get("id") or "").strip()
-        if not iid:
-            return None
-        with self._connect() as conn:
-            conn.execute(
-                """
-                UPDATE catalog_ideas
-                SET title = ?, rule_text = ?, why_it_helps = ?, goal = ?, effort = ?,
-                    target_days = ?, source = ?, archived = ?
-                WHERE id = ? AND user_id = ?
-                """,
-                (
-                    str(previous.get("title") or ""),
-                    str(previous.get("rule_text") or ""),
-                    str(previous.get("why_it_helps") or ""),
-                    str(previous.get("goal") or "custom"),
-                    str(previous.get("effort") or "low"),
-                    int(previous.get("target_days") or 7),
-                    str(previous.get("source") or "user"),
-                    int(previous.get("archived") or 0),
-                    iid,
-                    user_id,
-                ),
-            )
-            row = conn.execute(
-                "SELECT * FROM catalog_ideas WHERE id = ? AND user_id = ?",
-                (iid, user_id),
-            ).fetchone()
-            return dict(row) if row else None
+    """Variable -> Outcome experiments, daily check-ins, and per-session logs."""
 
     def create_experiment(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
         now = utc_now_iso()
@@ -469,6 +323,13 @@ class ExperimentsMixin(FocusDBBase):
                 cols.append("verdict_note = ?")
                 vals.append(str(updates["verdict_note"] or "").strip()[:400])
 
+            start_date_written = False
+            if "start_date" in updates and updates["start_date"] is not None and str(updates["start_date"]).strip():
+                clean_start = _clean_start_date(updates["start_date"], today_date=today_date)
+                cols.append("start_date = ?")
+                vals.append(clean_start)
+                start_date_written = True
+
             if "status" in updates:
                 new_status = str(updates["status"]).strip().lower()
                 if new_status in VALID_EXP_STATUS:
@@ -496,9 +357,10 @@ class ExperimentsMixin(FocusDBBase):
                         vals.append(now)
                         cols.append("waiting_on_experiment_id = ''")
                     elif new_status == "active" and cur["status"] != "active":
-                        ref_today = today_date or date.today()
-                        cols.append("start_date = ?")
-                        vals.append(str(updates.get("start_date") or ref_today.isoformat())[:10])
+                        if not start_date_written:
+                            ref_today = today_date or date.today()
+                            cols.append("start_date = ?")
+                            vals.append(ref_today.isoformat())
                         cols.append("waiting_on_experiment_id = ''")
                         if cur["status"] != "queued":
                             cols.append("rotated_count = ?")

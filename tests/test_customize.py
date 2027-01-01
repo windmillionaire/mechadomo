@@ -480,29 +480,26 @@ def test_apply_app_config_through_real_app_dbs_and_rejects_secrets(tmp_path: Pat
     assert res2["applied"]["categories"]["updated"] == 1
     assert res2["applied"]["categories"]["created"] == 0
 
-    # Health: habits + protocols
+    # Health: meds + profile
     hl_cfg = tmp_path / "health_cfg.json"
     hl_cfg.write_text(
         json.dumps(
             {
-                "habits": [{"title": "Morning Walk", "rule_text": "20m sunlight walk", "target_metric": "energy"}],
-                "protocols": [{"title": "Sleep Wind-Down", "category": "sleep", "body_md": "Dim lights at 9pm"}],
+                "meds": [{"name": "Magnesium Glycinate", "dose_text": "200mg", "schedule_label": "Evening"}],
             }
         ),
         encoding="utf-8",
     )
     hl_res = apply_app_config(fake_root, "health", hl_cfg, user_email="admin@example.com")
     assert hl_res["ok"] is True
-    assert hl_res["applied"]["habits"]["created"] == 1
-    assert hl_res["applied"]["protocols"]["created"] == 1
+    assert hl_res["applied"]["meds"]["created"] == 1
 
-    # Focus: tags + ideas
-    fc_cfg = tmp_path / "focus_cfg.json"
+    # Habits: tags + profile
+    fc_cfg = tmp_path / "habits_cfg.json"
     fc_cfg.write_text(
         json.dumps(
             {
                 "tags": [{"label": "Deep Work", "category": "work"}],
-                "ideas": [{"title": "Phone in other room", "rule_text": "No phone for first 90m"}],
             }
         ),
         encoding="utf-8",
@@ -510,7 +507,6 @@ def test_apply_app_config_through_real_app_dbs_and_rejects_secrets(tmp_path: Pat
     fc_res = apply_app_config(fake_root, "habits", fc_cfg, user_email="admin@example.com")
     assert fc_res["ok"] is True
     assert fc_res["applied"]["tags"]["upserted"] == 1
-    assert fc_res["applied"]["ideas"]["created"] == 1
 
     # Giving: causes + settings
     gv_cfg = tmp_path / "giving_cfg.json"

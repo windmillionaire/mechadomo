@@ -85,7 +85,7 @@ export async function flushOfflineQueue() {
         headers: { "X-Toolbox-Queue-Owner": op.user_scope },
         body: req.body,
       });
-      if (!result?.task?.id) break;
+      if (result?.ok !== true && !result?.task?.id) break;
       await offlineQueue.remove([op.client_id], op.user_scope);
       flushedAny = true;
     } catch (err) {

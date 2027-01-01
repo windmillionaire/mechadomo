@@ -70,6 +70,14 @@ def test_decisions_sample_workspace_launch_scenarios_isolation_and_proposal_appl
     decisions = listed["decisions"]
     assert len(decisions) == 8
     assert all(d["title"] != "Real personal decision" for d in decisions)
+    assert all(d["core_question"] == "" for d in decisions)
+    assert all(d["template_key"] == "" for d in decisions)
+    assert all(
+        not d["stress_test"].get("ten_days")
+        and not d["stress_test"].get("ten_months")
+        and not d["stress_test"].get("ten_years")
+        for d in decisions
+    )
     assert listed["calibration"]["counts"]["reviewed"] == 3
     assert listed["calibration"]["counts"]["revisit_due"] >= 1
 
@@ -79,8 +87,9 @@ def test_decisions_sample_workspace_launch_scenarios_isolation_and_proposal_appl
     thread_detail = client.get(f"/api/advisor/threads/{threads[0]['id']}").json()
     proposals = thread_detail["proposals"]
     assert len(proposals) == 1
+    assert proposals[0]["action"] == "manage_parked"
     assert proposals[0]["status"] == "pending"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
 
     # Switch to near_cap -> sample user gets usage, but real admin app rollup stays clean

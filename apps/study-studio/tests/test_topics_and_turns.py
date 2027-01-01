@@ -54,11 +54,11 @@ def test_user_isolation_and_admin_usage(tmp_path: Path) -> None:
         == 404
     )
 
-    son_usage = client.get("/api/admin/usage", cookies=auth_cookie(settings, son))
+    son_usage = client.get("/api/usage", cookies=auth_cookie(settings, son))
     assert son_usage.status_code == 200
     assert son_usage.json()["app"] is None
-    assert client.get("/api/admin/usage?format=csv", cookies=auth_cookie(settings, son)).status_code == 403
-    usage_res = client.get("/api/admin/usage", cookies=auth_cookie(settings, admin))
+    assert client.get("/api/usage?format=csv", cookies=auth_cookie(settings, son)).status_code == 403
+    usage_res = client.get("/api/usage", cookies=auth_cookie(settings, admin))
     assert usage_res.status_code == 200
     assert len(usage_res.json()["app"]["by_user"]) == 3
 
@@ -118,7 +118,7 @@ def test_cumulative_usage_delta_and_cost_estimation(tmp_path: Path) -> None:
     assert [t["output_tokens"] for t in turns] == [20_000, 1_000, 1_000]
     assert [t["cache_read_tokens"] for t in turns] == [40_000, 35_000, 35_000]
 
-    usage = client.get("/api/usage/summary", cookies=auth_cookie(settings, admin)).json()["app"]["by_user"]
+    usage = client.get("/api/usage", cookies=auth_cookie(settings, admin)).json()["app"]["by_user"]
     son_row = next(u for u in usage if u["email"] == "son@example.com")
     assert son_row["calls"] == 3
     assert son_row["total_tokens"] == 70_000
@@ -415,10 +415,22 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     assert "btn-ai" in idx.text
     assert 'id="composer" class="composer no-print" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
+    assert 'id="sidebar-review-section"' in idx.text
     assert 'id="sidebar-test-mastery"' in idx.text
     assert 'id="new-artifact-popover"' in idx.text
     assert 'data-create-tool="formula-sheet"' in idx.text
-    assert 'id="pinned-turns-popover"' in idx.text
+    assert 'data-create-tool="flashcards"' not in idx.text
+    assert "Spaced-repetition" not in idx.text
+    assert "Deep topic research" not in idx.text
+    assert "Research workbench" not in idx.text
+    assert 'id="open-study-sheet-btn"' in idx.text
+    assert 'id="pinned-turns-popover"' not in idx.text
+    assert 'id="effort-select"' not in idx.text
+    assert 'id="model-select"' not in idx.text
+    assert 'id="topic-tune-dialog"' not in idx.text
+    assert 'id="mobile-effort-select"' not in idx.text
+    assert 'id="level-select"' in idx.text
+    assert 'id="tutor-mode-switch"' in idx.text
     assert 'id="selection-ask-popover"' in idx.text
     assert 'id="search-results-panel"' in idx.text
     assert 'id="artifact-attach-btn"' in idx.text
@@ -508,10 +520,14 @@ def test_topic_extract_and_admin_api_key_usage_budget_parity(tmp_path: Path, mon
 
     monkeypatch.setattr(gextract, "extract_structured_json_with_usage", _fake_extract_with_usage)
 
+    # Pruned dead DB usage helpers stay deleted (STUDY-6)
+    assert not hasattr(db, "get_monthly_api_usage")
+    assert not hasattr(db, "app_monthly_member_usage")
+    assert not hasattr(db, "list_usage_months")
+
     # 1. Member extracts once (350 tokens recorded in api_usage) -> exceeds member_monthly_token_limit (300) on 2nd call
     r1 = client.post("/api/topics/extract", json={"text": "Linear Algebra notes"}, cookies=son_cookies)
     assert r1.status_code == 200
-    assert db.get_monthly_api_usage(son["id"])["total_tokens"] == 350
     assert db.get_monthly_usage(son["id"])["total_tokens"] == 350
 
     r2 = client.post("/api/topics/extract", json={"text": "More notes"}, cookies=son_cookies)
@@ -522,7 +538,7 @@ def test_topic_extract_and_admin_api_key_usage_budget_parity(tmp_path: Path, mon
     a1 = client.post("/api/topics/extract", json={"text": "Admin notes"}, cookies=admin_cookies)
     assert a1.status_code == 200
     assert len(calls) == 2
-    assert db.get_monthly_api_usage()["total_tokens"] == 700
+    assert db.get_monthly_usage(None, include_admin_turns=True)["total_tokens"] == 700
 
     # 3. Now total app usage (700 >= 600) blocks admin on BOTH /api/topics/extract AND api_key mode /turns!
     a2 = client.post("/api/topics/extract", json={"text": "Admin blocked"}, cookies=admin_cookies)
@@ -540,3 +556,66 @@ def test_topic_extract_and_admin_api_key_usage_budget_parity(tmp_path: Path, mon
         cookies=admin_cookies,
     )
     assert a_turn.status_code == 429
+
+
+def test_study4_suite_ai_tier_overrides_legacy_topic_model(tmp_path: Path) -> None:
+    settings = dataclasses.replace(
+        make_settings(tmp_path),
+        admin_default_model="auto",
+        member_default_model="auto",
+    )
+    runner = FakeAgentRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+
+    # Legacy topic with a previously stored model override
+    topic_id = client.post(
+        "/api/topics",
+        json={"title": "Legacy Topic", "model": "gemini-4-neon-low"},
+        cookies=cookies,
+        headers=CSRF_HEADERS,
+    ).json()["topic"]["id"]
+
+    # Setting Suite AI Tier to "fast" overrides legacy topic.model
+    assert (
+        client.patch(
+            "/api/suite/settings",
+            json={"ai_tier": "fast"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": "Quick check"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert runner.calls[-1]["model"] == "gemini-helium-low"
+
+    # Setting Suite AI Tier to "deep" overrides legacy topic.model to heavy default
+    assert (
+        client.patch(
+            "/api/suite/settings",
+            json={"ai_tier": "deep"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": "Deep proof"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert runner.calls[-1]["model"] == settings.effective_model_defaults()["member_heavy"]

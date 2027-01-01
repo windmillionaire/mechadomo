@@ -50,7 +50,6 @@ def test_sw_response_enable_push_and_new_core_assets(tmp_path: Path) -> None:
     for rule_key, expected_file in (
         ("morning", "habits-morning.png"),
         ("evening", "habits-evening.png"),
-        ("medication", "habits-medication.png"),
         ("habit", "habits-habit.png"),
         ("experiment", "habits-experiment.png"),
     ):

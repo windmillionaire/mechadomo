@@ -1,6 +1,6 @@
 /* Radar — Recommended-By Source Hit-Rate Index (POLISH-RADAR-3) */
 
-import { scrollIntoViewSafe, sortRows, wireSortableTable } from "toolbox-ui";
+import { sortRows, wireSortableTable } from "toolbox-ui";
 import { $ } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
@@ -21,19 +21,28 @@ export function computeScopedSourceRow(row, filter = "all") {
   let meh = Number(row?.meh_count || 0);
   let bad = Number(row?.bad_count || 0);
   let totalSaved = Number(row?.total_saved || 0);
+  let wantCount = Number(row?.want_count || 0);
+  let passedCount = Number(row?.passed_count || 0);
+  let sampleHits = Array.isArray(row?.sample_hits) ? row.sample_hits : [];
 
   if (scope === "place") {
-    great = Number(row?.places_great ?? row?.great_count ?? 0);
-    good = Number(row?.places_good ?? row?.good_count ?? 0);
-    meh = Number(row?.places_meh ?? row?.meh_count ?? 0);
-    bad = Number(row?.places_bad ?? row?.bad_count ?? 0);
-    totalSaved = Number(row?.places_count ?? totalSaved);
+    great = Number(row?.places_great ?? 0);
+    good = Number(row?.places_good ?? 0);
+    meh = Number(row?.places_meh ?? 0);
+    bad = Number(row?.places_bad ?? 0);
+    totalSaved = Number(row?.places_count ?? 0);
+    wantCount = Number(row?.places_want ?? 0);
+    passedCount = Number(row?.places_passed ?? 0);
+    sampleHits = Array.isArray(row?.places_sample_hits) ? row.places_sample_hits : [];
   } else if (scope === "event") {
-    great = Number(row?.events_great ?? row?.great_count ?? 0);
-    good = Number(row?.events_good ?? row?.good_count ?? 0);
-    meh = Number(row?.events_meh ?? row?.meh_count ?? 0);
-    bad = Number(row?.events_bad ?? row?.bad_count ?? 0);
-    totalSaved = Number(row?.events_count ?? totalSaved);
+    great = Number(row?.events_great ?? 0);
+    good = Number(row?.events_good ?? 0);
+    meh = Number(row?.events_meh ?? 0);
+    bad = Number(row?.events_bad ?? 0);
+    totalSaved = Number(row?.events_count ?? 0);
+    wantCount = Number(row?.events_want ?? 0);
+    passedCount = Number(row?.events_passed ?? 0);
+    sampleHits = Array.isArray(row?.events_sample_hits) ? row.events_sample_hits : [];
   }
 
   const rated = great + good + meh + bad;
@@ -47,8 +56,8 @@ export function computeScopedSourceRow(row, filter = "all") {
     total_saved: totalSaved,
     places_count: Number(row?.places_count || 0),
     events_count: Number(row?.events_count || 0),
-    want_count: Number(row?.want_count || 0),
-    passed_count: Number(row?.passed_count || 0),
+    want_count: wantCount,
+    passed_count: passedCount,
     rated_count: rated,
     great_count: great,
     good_count: good,
@@ -57,26 +66,35 @@ export function computeScopedSourceRow(row, filter = "all") {
     hit_count: hitCount,
     hit_rate_pct: hitRatePct,
     great_rate_pct: greatRatePct,
-    sample_hits: Array.isArray(row?.sample_hits) ? row.sample_hits : [],
+    sample_hits: sampleHits,
   };
 }
 
 /**
- * Filter and sort source hit-rate rows for a given scope chip.
+ * Filter and sort source hit-rate rows for a given scope and filter chip.
  * Pure helper exported for unit testing.
  *
  * @param {Record<string, any>[]} rows
  * @param {"all" | "rated" | "place" | "event" | string} [filter="all"]
+ * @param {{ scope?: "all" | "place" | "event" | string }} [options]
  */
-export function filterSourceHitRateRows(rows, filter = "all") {
+export function filterSourceHitRateRows(rows, filter = "all", { scope = "all" } = {}) {
   const mode = ["all", "rated", "place", "event"].includes(filter) ? filter : "all";
+  const effScope =
+    mode === "place" || mode === "event"
+      ? mode
+      : scope === "place" || scope === "event"
+        ? scope
+        : "all";
+  const ratedOnly = mode === "rated";
+
   const scoped = (rows || [])
-    .map((r) => computeScopedSourceRow(r, mode))
+    .map((r) => computeScopedSourceRow(r, effScope))
     .filter((r) => {
       if (!r.source) return false;
-      if (mode === "rated") return r.rated_count > 0;
-      if (mode === "place") return r.places_count > 0;
-      if (mode === "event") return r.events_count > 0;
+      if (effScope === "place" && r.places_count <= 0) return false;
+      if (effScope === "event" && r.events_count <= 0) return false;
+      if (ratedOnly) return r.rated_count > 0;
       return r.total_saved > 0;
     });
 
@@ -183,21 +201,26 @@ export function renderSourceHitRateIndex() {
   if (!section || !tbody) return;
 
   const rawRows = state.tasteSummary?.source_hit_rates || [];
-  if (!rawRows.length) {
+  const activeScope = state.mode === "event" ? "event" : "place";
+  const allModeRows = filterSourceHitRateRows(rawRows, "all", { scope: activeScope });
+  if (!allModeRows.length) {
     section.hidden = true;
     tbody.replaceChildren();
     return;
   }
 
   section.hidden = false;
-  const activeFilter = state.sourceIndexFilter || "all";
+  const activeFilter = state.sourceIndexFilter === "rated" ? "rated" : "all";
   /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#discover-sources-filter-bar button")
   ).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.sourceFilter === activeFilter));
   });
 
-  let rows = filterSourceHitRateRows(rawRows, activeFilter);
+  let rows =
+    activeFilter === "rated"
+      ? filterSourceHitRateRows(rawRows, "rated", { scope: activeScope })
+      : allModeRows;
 
   const totalRated = rows.reduce((sum, r) => sum + r.rated_count, 0);
   if (metaEl) {
@@ -210,7 +233,9 @@ export function renderSourceHitRateIndex() {
       emptyEl.hidden = false;
       emptyEl.textContent =
         activeFilter === "rated"
-          ? "Rate saved places or events to compute hit rates."
+          ? activeScope === "event"
+            ? "Rate saved events to compute hit rates."
+            : "Rate saved places to compute hit rates."
           : "No attributed sources in this view yet.";
     }
     tbody.replaceChildren();
@@ -242,8 +267,7 @@ export function renderSourceHitRateIndex() {
   for (const row of rows) {
     const tr = document.createElement("tr");
     const openSource = () => {
-      const preferred = activeFilter === "place" || activeFilter === "event" ? activeFilter : "";
-      filterByRecommendedSource(row.source, { preferredMode: preferred });
+      filterByRecommendedSource(row.source, { preferredMode: activeScope });
     };
     tr.addEventListener("click", (e) => {
       const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
@@ -328,58 +352,6 @@ export function renderSourceHitRateIndex() {
   }
 }
 
-export function renderGazetteerSourceStrip() {
-  const strip = $("nb-sources-strip");
-  if (!strip) return;
-  strip.replaceChildren();
-
-  const rawRows = state.tasteSummary?.source_hit_rates || [];
-  const rated = filterSourceHitRateRows(rawRows, "rated").filter((r) => r.places_count > 0);
-  const top = rated.length ? rated.slice(0, 4) : filterSourceHitRateRows(rawRows, "place").slice(0, 4);
-
-  if (!top.length || state.gazetteer.sheetOpen) {
-    strip.hidden = true;
-    return;
-  }
-
-  strip.hidden = false;
-  const label = document.createElement("span");
-  label.className = "discover-group-label nb-sources-label";
-  label.textContent = "Sources";
-
-  const chips = document.createElement("div");
-  chips.className = "tb-chip-bar nb-sources-chips";
-  for (const row of top) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tb-chip";
-    const sp = document.createElement("span");
-    sp.textContent =
-      row.hit_rate_pct !== null
-        ? `${row.source} · ${row.hit_rate_pct}%`
-        : `${row.source} (${row.places_count})`;
-    btn.append(sp);
-    btn.addEventListener("click", () => filterByRecommendedSource(row.source, { preferredMode: "place" }));
-    chips.append(btn);
-  }
-
-  const allBtn = document.createElement("button");
-  allBtn.type = "button";
-  allBtn.className = "btn btn-ghost btn-sm nb-sources-all-btn";
-  const allSp = document.createElement("span");
-  allSp.textContent = "Full Index";
-  allBtn.append(allSp);
-  allBtn.addEventListener("click", () => {
-    appHooks.setActiveTab("discover");
-    const sec = $("discover-sources-index-section");
-    if (sec && !sec.hidden) {
-      requestAnimationFrame(() => scrollIntoViewSafe(sec, { block: "start" }));
-    }
-  });
-
-  strip.append(label, chips, allBtn);
-}
-
 function _syncMobileSortSelect(key, direction) {
   const sel = $("discover-sources-sort-select");
   if (!sel) return;
@@ -415,7 +387,7 @@ export function initSourceHitRateTable() {
     document.querySelectorAll("#discover-sources-filter-bar button")
   ).forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.sourceIndexFilter = btn.dataset.sourceFilter || "all";
+      state.sourceIndexFilter = btn.dataset.sourceFilter === "rated" ? "rated" : "all";
       renderSourceHitRateIndex();
     });
   });

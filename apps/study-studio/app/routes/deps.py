@@ -13,7 +13,6 @@ from fastapi import Depends, HTTPException, Request, Response
 from app.artifact_auth import ArtifactTokenSigner
 from app.config import Settings
 from app.db import Database
-from app.practice_tests import is_valid_practice_test_slug
 from toolbox_core.config import check_usage_budget, touch_activity
 from toolbox_core.preferences import SuitePrefsDB
 
@@ -114,11 +113,16 @@ def resolve_model(
     *,
     tier: str = "auto",
 ) -> str:
-    chosen = (requested if requested is not None else topic_model) or ""
-    chosen = chosen.strip()
+    req = (requested or "").strip()
+    if req and req.lower() != "auto":
+        return req
+    clean_tier = (tier or "auto").strip().lower()
+    if clean_tier in {"fast", "balanced", "deep"}:
+        return cfg.resolve_auto_model(user["role"], workflow, tier=clean_tier)
+    chosen = (topic_model or "").strip()
     if chosen and chosen.lower() != "auto":
         return chosen
-    return cfg.resolve_auto_model(user["role"], workflow, tier=tier)
+    return cfg.resolve_auto_model(user["role"], workflow, tier="auto")
 
 
 def check_member_budget(
@@ -144,14 +148,9 @@ def check_member_budget(
 def delete_topic_artifact(
     topic_dir: Path,
     slug: str,
-    *,
-    require_practice_test: bool = False,
 ) -> bool:
     clean_slug = (slug or "").strip()
-    if require_practice_test:
-        if not is_valid_practice_test_slug(clean_slug):
-            raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
-    elif not _ARTIFACT_SLUG_RE.match(clean_slug) or ".." in clean_slug:
+    if not _ARTIFACT_SLUG_RE.match(clean_slug) or ".." in clean_slug:
         raise HTTPException(status_code=400, detail="Invalid artifact identifier.")
 
     artifacts_root = (topic_dir / "artifacts").resolve()
@@ -168,15 +167,14 @@ def delete_topic_artifact(
         shutil.rmtree(dir_target)
         return True
 
-    if not require_practice_test:
-        html_name = clean_slug if clean_slug.lower().endswith(".html") else f"{clean_slug}.html"
-        file_target = (artifacts_root / html_name).resolve()
-        try:
-            file_target.relative_to(artifacts_root)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid artifact path.") from exc
-        if file_target != artifacts_root and file_target.is_file():
-            file_target.unlink()
-            return True
+    html_name = clean_slug if clean_slug.lower().endswith(".html") else f"{clean_slug}.html"
+    file_target = (artifacts_root / html_name).resolve()
+    try:
+        file_target.relative_to(artifacts_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid artifact path.") from exc
+    if file_target != artifacts_root and file_target.is_file():
+        file_target.unlink()
+        return True
 
     return False

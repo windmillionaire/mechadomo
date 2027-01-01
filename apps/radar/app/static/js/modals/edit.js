@@ -1,9 +1,24 @@
 /* Radar — Edit Existing Place or Event Modal */
 
 import { closeDialog, openDialog, showToast } from "toolbox-ui";
-import { apiJson } from "../api.js";
-import { $, populateSelect, renderRatingPicker, setBtnLoading } from "../dom.js";
+import { apiJson, ensureAllPlacesLoaded } from "../api.js";
+import { $, populatePlaceLinkSelect, populateSelect, renderRatingPicker, setBtnLoading } from "../dom.js";
 import { EVENT_CATEGORIES, PLACE_CATEGORIES, appHooks, state } from "../state.js";
+
+let _activeEditLinkedPlace = null;
+
+function _getLinkablePlaces() {
+  if (Array.isArray(state.allPlaces)) return state.allPlaces;
+  if (Array.isArray(state.gazetteerPlaces)) return state.gazetteerPlaces;
+  return state.places || [];
+}
+
+function _refreshEditPlaceLinkSelect(selectedId = undefined) {
+  populatePlaceLinkSelect($("edit-place-link-select"), _getLinkablePlaces(), {
+    selectedId,
+    linkedPlace: _activeEditLinkedPlace,
+  });
+}
 
 function syncEditPlaceStatusMeta() {
   const isPlace = $("edit-entity-type").value !== "event";
@@ -60,20 +75,7 @@ function syncEditEntityUi() {
   stEl.value = opts.some(([v]) => v === curStatus) ? curStatus : "want";
 
   if (isEvent) {
-    const linkSel = $("edit-place-link-select");
-    const curLink = linkSel.value;
-    linkSel.replaceChildren();
-    const standalone = document.createElement("option");
-    standalone.value = "";
-    standalone.textContent = "Standalone venue";
-    linkSel.append(standalone);
-    for (const p of state.places) {
-      const o = document.createElement("option");
-      o.value = p.id;
-      o.textContent = `${p.name}${p.neighborhood ? ` (${p.neighborhood})` : ""}`;
-      linkSel.append(o);
-    }
-    linkSel.value = curLink;
+    _refreshEditPlaceLinkSelect();
   }
 
   syncEditPlaceStatusMeta();
@@ -87,6 +89,7 @@ function syncEditEntityUi() {
 export function openEditDialog({ editPlace = null, editEvent = null } = {}) {
   $("edit-form").reset();
   if (editPlace) {
+    _activeEditLinkedPlace = null;
     $("edit-dialog-title").textContent = "Edit Place";
     $("edit-id").value = editPlace.id;
     $("edit-entity-type").value = "place";
@@ -113,6 +116,14 @@ export function openEditDialog({ editPlace = null, editEvent = null } = {}) {
     $("edit-description-input").value = editPlace.description || "";
     $("edit-notes-input").value = editPlace.notes || "";
   } else if (editEvent) {
+    _activeEditLinkedPlace = editEvent.place_id
+      ? {
+          id: editEvent.place_id,
+          name: editEvent.linked_place?.name || editEvent.venue_name || "Linked saved place",
+          neighborhood: editEvent.linked_place?.neighborhood || editEvent.neighborhood || "",
+          city: editEvent.linked_place?.city || editEvent.city || "",
+        }
+      : null;
     $("edit-dialog-title").textContent = "Edit Event";
     $("edit-id").value = editEvent.id;
     $("edit-entity-type").value = "event";
@@ -121,7 +132,7 @@ export function openEditDialog({ editPlace = null, editEvent = null } = {}) {
     $("edit-category-select").value = editEvent.category || "Exhibit & Art";
     $("edit-status-select").value = editEvent.status || "want";
     $("edit-venue-input").value = editEvent.venue_name || "";
-    $("edit-place-link-select").value = editEvent.place_id || "";
+    _refreshEditPlaceLinkSelect(editEvent.place_id || "");
     $("edit-city-input").value = editEvent.city || "";
     $("edit-area-input").value = editEvent.area || "";
     $("edit-neighborhood-input").value = editEvent.neighborhood || "";
@@ -149,9 +160,29 @@ export function openEditDialog({ editPlace = null, editEvent = null } = {}) {
   syncEditEntityUi();
   setBtnLoading($("edit-save-btn"), false);
   openDialog($("edit-dialog"), { initialFocus: $("edit-name-input") });
+
+  if (editEvent && !Array.isArray(state.allPlaces)) {
+    const targetEditId = editEvent.id;
+    void ensureAllPlacesLoaded().then((places) => {
+      if (
+        $("edit-dialog")?.open &&
+        $("edit-entity-type")?.value === "event" &&
+        $("edit-id")?.value === targetEditId
+      ) {
+        populatePlaceLinkSelect($("edit-place-link-select"), places, {
+          selectedId: $("edit-place-link-select").value,
+          linkedPlace: _activeEditLinkedPlace,
+        });
+      }
+    });
+  }
 }
 
 export function initEditDialog() {
+  $("edit-dialog")?.addEventListener("close", () => {
+    _activeEditLinkedPlace = null;
+  });
+
   $("edit-status-select")?.addEventListener("change", () => {
     syncEditPlaceStatusMeta();
   });

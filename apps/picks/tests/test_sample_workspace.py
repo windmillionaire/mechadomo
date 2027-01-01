@@ -116,7 +116,7 @@ def test_picks_sample_workspace_launch_scenarios_proposal_shares_sync_and_isolat
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
     assert proposals[0]["action"] == "save_want"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
     updated_books = client.get("/api/library?medium=book").json()["items"]
     assert any(it["title"] == "The Gone World" for it in updated_books)

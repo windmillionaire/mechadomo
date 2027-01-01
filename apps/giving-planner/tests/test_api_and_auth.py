@@ -35,7 +35,7 @@ def test_healthz_auth_suite_switcher_and_internal_bridge_security(tmp_path: Path
     assert client.get("/healthz").json() == {"ok": True, "app": "giving"}
     assert client.get("/api/me").status_code == 401
 
-    login = client.post("/api/auth/dev-login")
+    login = client.post("/api/auth/dev")
     assert login.status_code == 200
     body = login.json()
     assert body["user"]["email"] == "alice@example.com"
@@ -71,7 +71,7 @@ def test_healthz_auth_suite_switcher_and_internal_bridge_security(tmp_path: Path
 
 def test_multifile_schwab_import_backfill_audits_and_slates(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     grants_csv = (
         b"Requested Date,Status,Charity Name,Amount,Submitted By\n"
@@ -239,7 +239,7 @@ def test_zero_leak_streaming_sanitizer_and_proposal_apply(tmp_path: Path) -> Non
 
     # Persist into advisor message and apply via API
     client = _make_app(tmp_path)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     assert client.get("/api/advisor/threads/thr_missing").status_code == 404
     assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
     thr = client.post("/api/advisor/threads", json={"title": "Audit"}).json()
@@ -248,7 +248,7 @@ def test_zero_leak_streaming_sanitizer_and_proposal_apply(tmp_path: Path) -> Non
     saved_msg = db.add_advisor_message(thr["id"], role="assistant", content=cleaned, proposals=props)
     pid = saved_msg["proposals"][0]["id"]
 
-    applied = client.post(f"/api/advisor/proposals/{pid}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": pid})
     assert applied.status_code == 200
     assert applied.json()["ok"] is True
     orgs = client.get("/api/orgs").json()
@@ -274,7 +274,7 @@ def test_zero_leak_streaming_sanitizer_and_proposal_apply(tmp_path: Path) -> Non
     ]
     saved_msg2 = db.add_advisor_message(thr["id"], role="assistant", content="Tailored causes.", proposals=c_props)
     pid2 = saved_msg2["proposals"][0]["id"]
-    ap2 = client.post(f"/api/advisor/proposals/{pid2}/apply")
+    ap2 = client.post("/api/advisor/proposals/apply", json={"proposal_id": pid2})
     assert ap2.status_code == 200
     causes = client.get("/api/causes").json()
     slugs = {c["slug"] for c in causes}
@@ -323,7 +323,7 @@ def test_https_runtime_guard_and_dev_bypass_blocked(tmp_path: Path) -> None:
     https_client = TestClient(create_giving_app(with_bypass))
     pub = https_client.get("/api/public-config").json()
     assert pub["dev_bypass_enabled"] is False
-    assert https_client.post("/api/auth/dev-login").status_code == 403
+    assert https_client.post("/api/auth/dev").status_code == 403
 
 
 def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monkeypatch) -> None:
@@ -405,7 +405,7 @@ def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monke
 
 def test_origin_csrf_rejection_and_security_headers(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    login = client.post("/api/auth/dev-login")
+    login = client.post("/api/auth/dev")
     assert login.status_code == 200
     assert login.headers.get("x-content-type-options") == "nosniff"
     assert login.headers.get("referrer-policy") == "same-origin"
@@ -535,7 +535,7 @@ def test_suite_switcher_base_domain_local_custom_prompt_and_sandbox_isolation(
 
 def test_generic_csv_column_map_preview_and_commit_api(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     generic_csv = (
         b"When,PayeeName,Dollars,TaxID\n"
@@ -956,7 +956,7 @@ def test_giving_document_security_sample_clear_guard_csv_export_and_healthz_cors
     assert hz.headers.get("access-control-allow-origin") == "https://wake.example.com"
     assert hz.headers.get("vary") == "Origin"
 
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     # 2. Sample seed -> unforced /api/sample/clear succeeds
     assert client.post("/api/sample/seed").status_code == 200
@@ -1059,7 +1059,7 @@ def test_giving_tz_module_and_zero_innerhtml_in_static_js() -> None:
 
 def test_sample_cleanup_preserves_manual_giving_and_documents(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    uid = client.post("/api/auth/dev-login").json()["user"]["id"]
+    uid = client.post("/api/auth/dev").json()["user"]["id"]
     db = client.app.state.db
     db.update_user_settings(uid, {"thesis_notes": "Original thesis"})
     assert client.post("/api/sample/seed").status_code == 200
@@ -1085,7 +1085,7 @@ def test_sample_cleanup_preserves_manual_giving_and_documents(tmp_path: Path) ->
 
 def test_sample_seed_refuses_checkpoint_only_workspace(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    client.post("/api/auth/dev-login")
+    client.post("/api/auth/dev")
     checkpoint = client.post("/api/daf-checkpoints", json={"as_of_date": "2026-04-01", "balance_usd": 100}).json()
     assert client.get("/api/overview").json()["can_seed_sample"] is False
     assert client.post("/api/sample/seed").status_code == 409
@@ -1107,7 +1107,7 @@ def test_daf_transfer_reconciliation_in_both_orders_and_across_uploads(tmp_path:
         root = tmp_path / str(i)
         root.mkdir()
         client = _make_app(root)
-        client.post("/api/auth/dev-login")
+        client.post("/api/auth/dev")
         for files in uploads:
             preview = client.post("/api/import/preview", files=files).json()["files"]
             results = client.post("/api/import/commit", files=files).json()["files"]
@@ -1126,7 +1126,7 @@ def test_daf_transfer_reconciliation_in_both_orders_and_across_uploads(tmp_path:
 
 def test_legacy_giving_demo_cleanup_preserves_unmarked_additions(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    uid = client.post("/api/auth/dev-login").json()["user"]["id"]
+    uid = client.post("/api/auth/dev").json()["user"]["id"]
     db = client.app.state.db
     assert client.post("/api/sample/seed").status_code == 200
     manual = db.create_contribution(uid, contrib_date="2026-04-01", fmv_usd=500)
@@ -1158,7 +1158,7 @@ def test_dev_bypass_blocked_on_proxied_requests(tmp_path: Path) -> None:
         assert pub["dev_bypass_active"] is False
 
         resp = client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             headers={"Origin": "http://127.0.0.1:8150", **proxy_headers},
         )
         assert resp.status_code == 403
@@ -1173,7 +1173,7 @@ def test_openapi_lockdown_and_capped_upload_413(tmp_path: Path, monkeypatch) -> 
     for doc_path in ("/openapi.json", "/docs", "/redoc"):
         assert client.get(doc_path).status_code == 404
 
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     monkeypatch.setattr("app.routes.orgs.MAX_EXTRACT_BYTES", 1024)
     resp = client.post(
         "/api/orgs/extract",

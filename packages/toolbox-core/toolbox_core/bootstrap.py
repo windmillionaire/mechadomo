@@ -214,7 +214,6 @@ def register_bootstrap_routes(
     extra_builder: Callable[..., Mapping[str, Any] | None] | None = None,
     suite_builder: Callable[..., Mapping[str, Any]] | None = None,
     sample_workspace_builder: Callable[..., Mapping[str, Any] | None] | None = None,
-    also_auth_me: bool = False,
     allowlist_file: Path | str | None = None,
     allowlist_dir: Path | str | None = None,
     wake_origin: str = "",
@@ -222,7 +221,7 @@ def register_bootstrap_routes(
     root_dir: Path | str | None = None,
     suite_prefs_db: SuitePrefsDB | Path | str | None = None,
 ) -> None:
-    """Mount strict ``401`` ``GET /api/bootstrap`` and ``GET /api/me`` (plus optional ``/api/auth/me``).
+    """Mount strict ``401`` ``GET /api/bootstrap`` and ``GET /api/me``.
 
     Unauthenticated callers ALWAYS receive ``HTTP 401`` and NEVER receive ``suite`` or ``user`` data.
     """
@@ -295,9 +294,3 @@ def register_bootstrap_routes(
     @app.get("/api/me")
     def api_me(request: Request, user: Any = user_dep) -> JSONResponse:
         return _build_response(request, user)
-
-    if also_auth_me:
-
-        @app.get("/api/auth/me")
-        def api_auth_me(request: Request, user: Any = user_dep) -> JSONResponse:
-            return _build_response(request, user)

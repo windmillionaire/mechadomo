@@ -552,17 +552,22 @@ function buildFinishSlip(item) {
   return slip;
 }
 
+function hasActiveNextFilter() {
+  return Boolean(state.shelfSearch.trim() || state.shelfGenre);
+}
+
 function renderNightstandStack() {
   const section = $("nightstand-section");
   const grid = $("nightstand-grid");
   if (!section || !grid) return;
 
   const isNext = state.shelfStatus === "want";
+  const hasActiveFilter = hasActiveNextFilter();
   const hasAnyNext =
     state.stackItems.length > 0 ||
     state.unpinnedWantPool.length > 0 ||
     state.shelfItems.some((it) => it.status === "want");
-  section.hidden = !isNext || !hasAnyNext;
+  section.hidden = !isNext || hasActiveFilter || !hasAnyNext;
   if (section.hidden) return;
 
   const isBook = state.medium === "book";
@@ -753,9 +758,6 @@ function filterDrawPool(pool) {
       return val !== null && val <= limit;
     });
   }
-  if (state.drawGenre && state.drawGenre !== "All") {
-    out = out.filter((it) => Array.isArray(it.genres) && it.genres.includes(state.drawGenre));
-  }
   return out;
 }
 
@@ -798,12 +800,12 @@ function pickDrawItems(filteredPool, { forceShuffle = false } = {}) {
 function renderDrawSection({ forceShuffle = false } = {}) {
   const section = $("draw-section");
   const grid = $("draw-grid");
-  const genreWrap = $("draw-genre-chips");
-  if (!section || !grid || !genreWrap) return;
+  if (!section || !grid) return;
 
   const isNext = state.shelfStatus === "want";
-  const pool = isNext ? getUnpinnedPool() : [];
-  section.hidden = !isNext || pool.length === 0;
+  const hasActiveFilter = hasActiveNextFilter();
+  const pool = isNext && !hasActiveFilter ? getUnpinnedPool() : [];
+  section.hidden = !isNext || hasActiveFilter || pool.length === 0;
   if (section.hidden) return;
 
   const shortLabel = $("draw-short-label");
@@ -815,31 +817,6 @@ function renderDrawSection({ forceShuffle = false } = {}) {
     btn.setAttribute("aria-pressed", String(btn.dataset.drawLen === state.drawLength));
   });
 
-  const genreSet = new Set();
-  for (const it of pool) {
-    for (const g of it.genres || []) {
-      if (g) genreSet.add(g);
-    }
-  }
-  const genres = ["All", ...Array.from(genreSet).sort((a, b) => a.localeCompare(b))];
-  if (!genres.includes(state.drawGenre)) state.drawGenre = "All";
-
-  genreWrap.replaceChildren();
-  for (const g of genres) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tb-chip";
-    btn.setAttribute("aria-pressed", String(state.drawGenre === g));
-    const span = document.createElement("span");
-    span.textContent = g;
-    btn.append(span);
-    btn.addEventListener("click", () => {
-      state.drawGenre = g;
-      renderDrawSection({ forceShuffle: true });
-    });
-    genreWrap.append(btn);
-  }
-
   const filtered = filterDrawPool(pool);
   const drawn = pickDrawItems(filtered, { forceShuffle });
   const cap = currentStackCap();
@@ -849,7 +826,7 @@ function renderDrawSection({ forceShuffle = false } = {}) {
   if (!drawn.length) {
     const empty = document.createElement("div");
     empty.className = "card-well muted tiny";
-    empty.textContent = "No unpinned items match this length and genre filter.";
+    empty.textContent = "No unpinned items match this length filter.";
     grid.append(empty);
     return;
   }
@@ -919,7 +896,7 @@ export function renderShelfList() {
       list.replaceChildren();
 
       const isNext = state.shelfStatus === "want";
-      const hasActiveFilter = Boolean(state.shelfSearch.trim() || state.shelfGenre);
+      const hasActiveFilter = hasActiveNextFilter();
       const pinnedIds = new Set(state.stackItems.map((it) => it.id));
 
       const visibleItems =

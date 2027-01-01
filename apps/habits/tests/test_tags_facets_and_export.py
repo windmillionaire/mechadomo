@@ -8,45 +8,60 @@ from app.main import create_focus_app
 from tests.conftest import FakeCoachRunner, login_as, make_settings
 
 
-def test_dismissible_tag_suggestions_and_recent_activities(tmp_path: Path) -> None:
+def test_tag_suggestions_scan_daily_logs_and_field_notes_and_tag_crud(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     app = create_focus_app(cfg)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
+    # Daily Check-In notes (the live Habits capture path!) feed "From recent notes" suggestions
     for d in ("2026-12-22", "2026-12-23", "2026-12-24"):
         assert (
-            client.post(
-                "/api/pulses",
-                json={
-                    "local_date": d,
-                    "time_label": "10:00",
-                    "focus": 3,
-                    "activity": "library",
-                    "note": "had cold brew before class",
-                },
+            client.put(
+                f"/api/daily/{d}",
+                json={"note": "had cold brew before deep study session"},
+            ).status_code
+            == 200
+        )
+
+    # Experiment check-in field notes also feed recurring tag suggestions
+    exp = client.post(
+        "/api/experiments",
+        json={"title": "Morning stretch", "rule_text": "Stretch 5m", "start_date": "2026-12-20"},
+    ).json()["experiment"]
+    for d in ("2026-12-21", "2026-12-22", "2026-12-23"):
+        assert (
+            client.put(
+                f"/api/experiments/{exp['id']}/checkin",
+                json={"local_date": d, "status": "done", "note": "quiet library room"},
             ).status_code
             == 200
         )
 
     dash1 = client.get("/api/dashboard?today=2026-12-24").json()
-    assert "library" in [a.lower() for a in dash1["recent_activities"]]
     sug_slugs_1 = {s["slug"] for s in dash1["tag_suggestions"]}
-    assert "library" in sug_slugs_1
     assert "cold_brew" in sug_slugs_1
+    assert "quiet_library" in sug_slugs_1 or "library" in sug_slugs_1
 
-    # Dismiss 'cold_brew' -> disappears from /api/dashboard and /api/tags
-    assert client.post("/api/tags/suggestions/cold_brew/dismiss").status_code == 200
+    # Adding 'Cold brew' via POST /api/tags adds it to user_tags and removes it from suggestions
+    add_res = client.post("/api/tags", json={"label": "Cold brew", "slug": "cold_brew", "category": "context"})
+    assert add_res.status_code == 200
     dash2 = client.get("/api/dashboard?today=2026-12-24").json()
+    assert "cold_brew" in {t["slug"] for t in dash2["user_tags"]}
     assert "cold_brew" not in {s["slug"] for s in dash2["tag_suggestions"]}
-    tags2 = client.get("/api/tags").json()
-    assert "cold_brew" not in {s["slug"] for s in tags2["suggestions"]}
-    assert "cold_brew" in tags2["dismissed_suggestions"]
 
-    # Undismiss -> reappears cleanly (Undo flow)
-    assert client.delete("/api/tags/suggestions/cold_brew/dismiss").status_code == 200
-    tags3 = client.get("/api/tags").json()
-    assert "cold_brew" in {s["slug"] for s in tags3["suggestions"]}
+    # Removing a tag via DELETE /api/tags/{slug} removes/hides it cleanly
+    assert client.delete("/api/tags/cold_brew").status_code == 200
+    dash3 = client.get("/api/dashboard?today=2026-12-24").json()
+    assert "cold_brew" not in {t["slug"] for t in dash3["user_tags"]}
+    # Removing a default tag hides it cleanly (and default tags contain zero Focus Lab stimulant tags)
+    default_slugs = {t["slug"] for t in dash3["user_tags"]}
+    assert not default_slugs & {"smooth", "flat", "wired", "no_appetite"}
+    assert {"calm", "stressed", "tired", "headache"}.issubset(default_slugs)
+    assert client.delete("/api/tags/tired").status_code == 200
+    dash4 = client.get("/api/dashboard?today=2026-12-24").json()
+    assert "tired" not in {t["slug"] for t in dash4["user_tags"]}
+    assert dash4["has_hidden_defaults"] is True
 
 
 def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
@@ -66,8 +81,7 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     # User A logs private data
     client_a = TestClient(app)
     login_as(client_a, cfg, "admin@example.com")
-    client_a.patch("/api/profile", json={"notes": "User A secret clinical note"})
-    client_a.post("/api/medications", json={"name": "Vyvanse", "dose": "30mg"})
+    client_a.patch("/api/suite/app-settings", json={"ai_notes": "User A secret note"})
     client_a.post(
         "/api/pulses",
         json={
@@ -91,7 +105,8 @@ def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
     assert body["schema_version"] == 2
     assert body["app"] == "habits"
     assert body["user"]["email"] == "admin@example.com"
-    assert body["data"]["profile"]["notes"] == "User A secret clinical note"
+    assert body["data"]["profile"]["notes"] == "User A secret note"
+    assert "custom_ideas" not in body["data"]
     assert len(body["data"]["pulses"]) == 1
     assert body["data"]["pulses"][0]["note"] == "Private A pulse"
 
@@ -356,9 +371,8 @@ def test_series_daily_metrics_and_pulses_range_query(tmp_path: Path) -> None:
     assert series_by_date["2026-12-23"]["mood"] == 3.0
     assert series_by_date["2026-12-24"]["pulse_count"] == 1
 
-    # GET /api/pulses?days=...&today=... returns multi-day entries
-    pulses_res = client.get("/api/pulses?days=14&today=2026-12-24").json()
-    assert len(pulses_res["pulses"]) == 3
+    export_pulses = client.get("/api/export?format=json").json()["data"]["pulses"]
+    assert len(export_pulses) == 3
 
 
 def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path: Path) -> None:
@@ -366,9 +380,11 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
     app = create_focus_app(cfg)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
+    db = app.state.runtime.db
+    admin_id = client.get("/api/me").json()["user"]["id"]
 
-    # 1. Default facets shape
-    f0 = client.get("/api/facets").json()["facet_config"]
+    # 1. Default facets shape on dashboard
+    f0 = client.get("/api/dashboard?today=2026-12-24").json()["facet_config"]
     assert f0["facets"]["focus"]["label"] == "Focus"
     assert f0["facets"]["focus"]["options"] == {"1": "Low", "2": "Okay", "3": "High"}
     assert f0["show_meds"] is None
@@ -401,9 +417,9 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
     ).json()["pulse"]
 
     # 3. Mapped update with historical value_maps remapping (focus: 1->2, 3->1)
-    mapped_res = client.patch(
-        "/api/facets",
-        json={
+    f1 = db.update_facet_config(
+        admin_id,
+        {
             "facets": {
                 "focus": {
                     "label": "Locked in",
@@ -411,13 +427,11 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
                     "enabled": True,
                 }
             },
-            "continuity": "mapped",
-            "value_maps": {"focus": {"1": 2, "3": 1}},
             "show_meds": False,
         },
+        continuity="mapped",
+        value_maps={"focus": {"1": 2, "3": 1}},
     )
-    assert mapped_res.status_code == 200
-    f1 = mapped_res.json()["facet_config"]
     assert f1["facets"]["focus"]["label"] == "Locked in"
     assert f1["facets"]["focus"]["options"]["3"] == "Locked"
     assert f1["facets"]["focus"]["effective_from"] == ""
@@ -425,29 +439,24 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
     assert len(f1["history"]) == 1
 
     # Verify old pulses were remapped atomically (p1: 1->2, p2: 3->1)
-    pulses_after_map = {
-        p["id"]: p
-        for p in client.get("/api/pulses?days=14&today=2026-12-24").json()["pulses"]
-    }
+    pulses_after_map = {p["id"]: p for p in db.list_pulses(admin_id, limit=50)}
     assert pulses_after_map[p1["id"]]["focus"] == 2
     assert pulses_after_map[p2["id"]]["focus"] == 1
 
     # 4. Discontinuous change on mood sets effective_from on mood only
-    disc_res = client.patch(
-        "/api/facets",
-        json={
+    f2 = db.update_facet_config(
+        admin_id,
+        {
             "facets": {
                 "mood": {
                     "label": "Stress",
                     "options": {"1": "Calm", "2": "Tense", "3": "Stressed"},
                     "enabled": True,
                 }
-            },
-            "continuity": "discontinuous",
+            }
         },
+        continuity="discontinuous",
     )
-    assert disc_res.status_code == 200
-    f2 = disc_res.json()["facet_config"]
     assert f2["facets"]["mood"]["label"] == "Stress"
     assert f2["facets"]["mood"]["effective_from"] != ""
     assert f2["facets"]["focus"]["effective_from"] == ""
@@ -478,14 +487,7 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
     assert s24["mood"] == 2.0
     assert s24["focus"] == 3.0
 
-    # 5. Adding a medication automatically resets explicit show_meds=False back to auto (None)
-    assert client.post(
-        "/api/medications",
-        json={"name": "Concerta", "dose": "18mg", "med_type": "stimulant"},
-    ).status_code == 200
-    assert client.get("/api/facets").json()["facet_config"]["show_meds"] is None
-
-    # 6. Export includes facet_config; prescriber summary uses custom labels & Habits (not Playbook)
+    # 5. Export includes facet_config
     exp_habit = client.post(
         "/api/experiments",
         json={
@@ -502,27 +504,23 @@ def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path
     assert export_data["data"]["facet_config"]["facets"]["focus"]["label"] == "Locked in"
     assert export_data["data"]["facet_config"]["facets"]["mood"]["label"] == "Stress"
 
-    # 7. Strict per-user isolation BEFORE resetting admin's custom facets
+    # 6. Strict per-user isolation BEFORE resetting admin's custom facets
     from app.config import SESSION_COOKIE, make_session_signer
-    from app.db import FocusDB
 
-    db = FocusDB(cfg.db_path)
     user_b = db.upsert_user(email="son@example.com", name="Son", picture="", role="member")
     signer = make_session_signer(cfg.app_secret_key)
     client_son = TestClient(app)
     client_son.cookies.set(SESSION_COOKIE, signer.sign_session(user_b["id"], user_b["email"], "member"))
-    son_facets = client_son.get("/api/facets").json()["facet_config"]
+    son_facets = client_son.get("/api/dashboard?today=2026-12-24").json()["facet_config"]
     assert son_facets["facets"]["focus"]["label"] == "Focus"
     assert son_facets["facets"]["mood"]["label"] == "Mood"
     assert son_facets["history"] == []
 
-    # 8. Reset restores defaults without losing pulses
-    reset_res = client.post("/api/facets/reset")
-    assert reset_res.status_code == 200
-    f_reset = reset_res.json()["facet_config"]
+    # 7. Reset restores defaults without losing pulses
+    f_reset = db.reset_facet_config(admin_id)
     assert f_reset["facets"]["focus"]["label"] == "Focus"
     assert f_reset["facets"]["mood"]["label"] == "Mood"
-    assert len(client.get("/api/pulses?days=14&today=2026-12-24").json()["pulses"]) == 3
+    assert len(db.list_pulses(admin_id, limit=50)) == 3
 
 
 def test_phase6_db_connection_closure_csv_sanitization_and_usd_quota(tmp_path: Path) -> None:
@@ -585,7 +583,7 @@ def test_phase6_db_connection_closure_csv_sanitization_and_usd_quota(tmp_path: P
         usage={"input_tokens": 10_000, "output_tokens": 10_000, "est_usd": 0.06},
     )
     th = son_client.post("/api/advisor/threads", json={"title": "Quota"}).json()["thread"]
-    blocked = son_client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "hi", "today": "2026-12-24"})
+    blocked = son_client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "hi", "today": "2026-12-24"})
     assert blocked.status_code == 429
     assert "spend" in blocked.json()["detail"].lower()
 
@@ -611,7 +609,7 @@ def test_phase6_db_connection_closure_csv_sanitization_and_usd_quota(tmp_path: P
     u2_client = TestClient(usd_app2)
     u2_client.cookies.set(SESSION_COOKIE, signer2.sign_session(u2["id"], u2["email"], "member"))
     th2 = u2_client.post("/api/advisor/threads", json={"title": "App Cap"}).json()["thread"]
-    blocked_app = u2_client.post(f"/api/advisor/threads/{th2['id']}/chat", json={"message": "hi", "today": "2026-12-24"})
+    blocked_app = u2_client.post("/api/advisor/stream", json={"thread_id": th2["id"], "message": "hi", "today": "2026-12-24"})
     assert blocked_app.status_code == 429
     assert "app" in blocked_app.json()["detail"].lower()
 
@@ -645,13 +643,13 @@ def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Pat
             self.test_calls.append(kwargs)
             return {"ok": True, "sent": 1, "total": 1, "results": []}
 
-    # 1. Unconfigured health bridge returns 503 on import-health & hides bridge button
+    # 1. Unconfigured health bridge returns False in dashboard & 503 on /api/health-sync
     cfg_plain = make_settings(tmp_path / "plain")
     app_plain = create_focus_app(cfg_plain, coach_runner=FakeCoachRunner("ok"))
     c_plain = TestClient(app_plain)
     login_as(c_plain, cfg_plain, "admin@example.com")
     assert c_plain.get("/api/dashboard?today=2026-12-24").json()["health_bridge_configured"] is False
-    assert c_plain.post("/api/medications/import-health").status_code == 503
+    assert c_plain.post("/api/health-sync").status_code == 503
 
     # 2. Configured push + health bridge + suite settings
     cfg = replace(
@@ -687,10 +685,10 @@ def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Pat
     assert st_body["data_actions"]["print"] is True
     assert any(b["from_app"] == "health" and b["configured"] for b in st_body["bridges"]["consumes"])
 
-    # PATCH /api/suite/app-settings saves Focus Notes
+    # PATCH /api/suite/app-settings saves Habits Notes
     notes_res = client.patch("/api/suite/app-settings", json={"ai_notes": "Deep work before noon."})
     assert notes_res.status_code == 200
-    assert client.get("/api/profile").json()["profile"]["notes"] == "Deep work before noon."
+    assert client.get("/api/dashboard?today=2026-12-24").json()["profile"]["notes"] == "Deep work before noon."
 
     # Subscribe push device (keyed by lowercase email), then PATCH /api/suite/settings -> resyncs TZ + quiet hours
     sub = client.post(
@@ -737,35 +735,5 @@ def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Pat
 
     # Advisor prompt inherits suite_ai_notes
     th = client.post("/api/advisor/threads", json={"title": "Suite Notes"}).json()["thread"]
-    assert client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Review my week"}).status_code == 200
+    assert client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Review my week"}).status_code == 200
     assert "Keep recommendations under 3 bullets." in runner.calls[-1]["prompt"]
-
-    # Non-destructive POST /api/medications/import-health imports new items and skips existing ones
-    client.post("/api/medications", json={"name": "Vyvanse", "dose": "30 mg", "med_type": "stimulant"})
-    monkeypatch.setattr(
-        app.state.bridge_hub,
-        "fetch_one",
-        lambda target, *, email, **_kw: {
-            "app_key": target,
-            "configured": True,
-            "connected": True,
-            "found": True,
-            "data": {
-                "med_regimen": [
-                    {"name": "Vyvanse", "kind": "medication", "dose": "20 mg", "schedule_slot": "morning", "notes": "Old"},
-                    {"name": "Magnesium Glycinate", "kind": "supplement", "dose": "400 mg", "schedule_slot": "bedtime", "notes": "Sleep"},
-                ]
-            },
-        },
-    )
-    imp = client.post("/api/medications/import-health")
-    assert imp.status_code == 200, imp.text
-    imp_body = imp.json()
-    assert imp_body["imported_count"] == 1
-    assert imp_body["skipped_count"] == 1
-    assert imp_body["imported"][0]["name"] == "Magnesium Glycinate"
-    assert imp_body["imported"][0]["med_type"] == "supplement"
-    # Existing Vyvanse dose was NOT overwritten
-    meds = {m["name"]: m for m in imp_body["medications"]}
-    assert meds["Vyvanse"]["dose"] == "30 mg"
-    assert meds["Magnesium Glycinate"]["dose"] == "400 mg"

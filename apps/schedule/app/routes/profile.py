@@ -33,17 +33,6 @@ def get_rhythm(
     )
 
 
-@router.get("/api/profile")
-def get_profile(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_runtime(request).db
-    prof = db.get_profile(user["id"])
-    active, presets = active_preset(db, user["id"], prof)
-    return {"profile": prof, "active_preset": active, "presets": presets}
-
-
 @router.patch("/api/profile")
 def patch_profile(
     req: ProfilePatchRequest,
@@ -58,15 +47,6 @@ def patch_profile(
     prof = db.update_profile(user["id"], updates)
     active, presets = active_preset(db, user["id"], prof)
     return {"profile": prof, "active_preset": active, "presets": presets}
-
-
-@router.get("/api/presets")
-def list_presets(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_runtime(request).db
-    return {"presets": db.list_presets(user["id"])}
 
 
 @router.post("/api/presets")
@@ -99,7 +79,7 @@ def patch_preset(
     preset = db.update_preset(user["id"], preset_id, req.model_dump(exclude_none=True))
     if not preset:
         raise HTTPException(status_code=404, detail="Routine preset not found.")
-    return {"preset": preset, "presets": db.list_presets(user["id"])}
+    return {"preset": preset, "presets": db.list_presets(user["id"]), "profile": db.get_profile(user["id"])}
 
 
 @router.post("/api/presets/{preset_id}/activate")

@@ -545,6 +545,7 @@ class EventsMixin(PlacesMixin):
                     "rating": snapshot.get("rating", ""),
                     "wrapup_dismissed": snapshot.get("wrapup_dismissed", False),
                     "recommended_by": snapshot.get("recommended_by", ""),
+                    "description": snapshot.get("description", ""),
                     "notes": snapshot.get("notes", ""),
                 },
             )

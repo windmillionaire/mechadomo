@@ -690,13 +690,9 @@
     background: var(--danger-tint);
   }
 
-  /* ===== Study Popovers (New Artifact, Print Menu & Pinned Turns) ===== */
+  /* ===== Study Popovers (New Artifact, Print Menu & Topic Actions) ===== */
   #new-artifact-btn {
     anchor-name: --study-new-artifact;
-  }
-
-  #pinned-turns-btn {
-    anchor-name: --study-pinned-turns;
   }
 
   #artifact-print-btn {
@@ -766,13 +762,6 @@
     color: var(--muted);
   }
 
-  .pinned-popover {
-    min-inline-size: 270px;
-    max-inline-size: min(360px, calc(100vw - 16px));
-    max-block-size: min(380px, calc(var(--tb-vv-height, 100dvh) - 96px));
-    overflow-y: auto;
-  }
-
   .new-artifact-popover {
     min-inline-size: 245px;
     max-inline-size: min(300px, calc(100vw - 16px));
@@ -807,14 +796,6 @@
   }
 
   @supports (position-area: block-end) {
-    .pinned-popover {
-      position-anchor: --study-pinned-turns;
-      inset: auto;
-      margin: 6px 0 0 0;
-      position-area: block-end span-inline-start;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    }
-
     .new-artifact-popover {
       position-anchor: --study-new-artifact;
       inset: auto;
@@ -849,13 +830,6 @@
   }
 
   @supports not (position-area: block-end) {
-    .pinned-popover {
-      position: fixed;
-      inset: var(--pinned-pop-top, 100px) auto auto var(--pinned-pop-left, 12px);
-      margin: 0;
-      z-index: 60;
-    }
-
     .new-artifact-popover {
       position: fixed;
       inset: var(--artifact-pop-top, 200px) auto auto var(--artifact-pop-left, 12px);
@@ -883,71 +857,6 @@
       margin: 0;
       z-index: 60;
     }
-  }
-
-  .pinned-popover-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding-inline-end: 0.2rem;
-    flex-wrap: wrap;
-  }
-
-  .pinned-popover-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    flex-shrink: 0;
-  }
-
-  .pinned-turns-list {
-    list-style: none;
-    margin: 0.15rem 0 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .pinned-turn-item {
-    inline-size: 100%;
-    text-align: left;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    padding: 0.45rem 0.55rem;
-    color: var(--text);
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-    font-family: inherit;
-    cursor: pointer;
-  }
-
-  @media (hover: hover) {
-    .pinned-turn-item:hover {
-      background: var(--surface-2);
-      border-color: var(--border);
-    }
-  }
-
-  .pinned-turn-title {
-    font-size: 0.84rem;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .pinned-turn-snippet {
-    font-size: 0.77rem;
-    color: var(--muted);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    line-height: 1.32;
   }
 
   .new-artifact-list {
@@ -1045,7 +954,14 @@
     outline: 2px solid var(--accent);
   }
 
-  .error-log-trigger {
+  .sidebar-review-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .error-log-trigger,
+  .study-sheet-trigger {
     inline-size: 100%;
     display: flex;
     align-items: center;
@@ -1065,13 +981,15 @@
   }
 
   @media (hover: hover) {
-    .error-log-trigger:hover {
+    .error-log-trigger:hover,
+    .study-sheet-trigger:hover {
       background: color-mix(in oklab, var(--accent) 18%, var(--surface));
       border-color: var(--accent);
     }
   }
 
-  .error-log-trigger.active {
+  .error-log-trigger.active,
+  .study-sheet-trigger.active {
     border-color: var(--accent);
     background: color-mix(in oklab, var(--accent) 18%, var(--surface));
   }
@@ -1348,12 +1266,8 @@
       min-inline-size: 0;
     }
 
-    #model-select {
-      max-inline-size: 9.8rem;
-    }
-
     #level-select {
-      max-inline-size: 7.4rem;
+      max-inline-size: 8.5rem;
     }
 
     .tutor-mode-switch > button {
@@ -1363,12 +1277,6 @@
     .pinned-turns-btn {
       padding: 0.22rem 0.5rem;
     }
-  }
-
-  .topic-tune-btn {
-    background: var(--surface-2);
-    border-color: var(--border);
-    color: var(--text);
   }
 
   .tutor-mode-switch {
@@ -2372,7 +2280,7 @@
     padding: 2rem 1rem;
   }
 
-  /* STUDY-1: Topic Error Log (Mistake Notebook) */
+  /* Topic Error Log */
   .mistake-shell {
     max-inline-size: 860px;
     margin-inline: auto;
@@ -2634,6 +2542,17 @@
     align-items: center;
     gap: 0.4rem;
     flex-wrap: wrap;
+  }
+
+  .mistake-print-summary {
+    display: none;
+    flex-direction: column;
+    gap: 0.22rem;
+    font-size: 0.86rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--bg);
   }
 
   /* STUDY-2: Cornell Cue-and-Cover Study Sheet */
@@ -2903,6 +2822,68 @@
     background: var(--warm-tint);
     border-color: var(--warm-border);
     color: var(--warm);
+  }
+
+  .cornell-empty-pins-note {
+    margin: 0;
+    padding: 0.72rem 0.92rem;
+    font-size: 0.84rem;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .cornell-rules-section {
+    padding: 0.82rem 0.92rem;
+    border-top: 2px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .cornell-rules-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .cornell-rules-head h3 {
+    margin: 0;
+  }
+
+  .cornell-rules-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.48rem;
+  }
+
+  .cornell-rule-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.24rem;
+    padding: 0.52rem 0.68rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .cornell-rule-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.34rem;
+    flex-wrap: wrap;
+  }
+
+  .cornell-rule-text {
+    margin: 0;
+    font-size: 0.87rem;
+    line-height: 1.45;
+    color: var(--text);
   }
 
   .cornell-summary-box {
@@ -3244,8 +3225,13 @@
       gap: 0.35rem;
     }
 
-    .topic-bar .inline-control {
+    .topic-bar .control-label {
       display: none;
+    }
+
+    #level-select {
+      min-block-size: 44px;
+      max-inline-size: 7.75rem;
     }
 
     .tutor-mode-switch > button {
@@ -3255,11 +3241,6 @@
 
     .topic-bar-right {
       gap: 0.35rem;
-    }
-
-    .topic-tune-btn {
-      min-block-size: 44px;
-      padding: 0.3rem 0.65rem;
     }
 
     .pinned-turns-btn {
@@ -3416,6 +3397,7 @@
     .cornell-self-btn,
     .cornell-cue-link,
     .error-log-trigger,
+    .study-sheet-trigger,
     .topic-item,
     .topic-filter-chip,
     .topic-notes-disclosure > summary,
@@ -3521,6 +3503,45 @@
 
     body[data-tb-printing-section="true"] .cornell-notes-prose.is-covered {
       display: block !important;
+    }
+
+    body[data-tb-printing-section="true"] .cornell-rules-section {
+      border-top: 1.5px solid #bbbbbb !important;
+      background: #ffffff !important;
+    }
+
+    body[data-tb-printing-section="true"] .cornell-rule-item {
+      border: 1px solid #cccccc !important;
+      background: #ffffff !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    body[data-tb-printing-section="true"] .mistake-shell {
+      max-inline-size: 100% !important;
+    }
+
+    body[data-tb-printing-section="true"] .mistake-head-bar > div:first-child {
+      position: static !important;
+      clip-path: none !important;
+      inline-size: auto !important;
+      block-size: auto !important;
+      overflow: visible !important;
+      white-space: normal !important;
+    }
+
+    body[data-tb-printing-section="true"] .mistake-card {
+      border: 1px solid #bbbbbb !important;
+      background: #ffffff !important;
+      opacity: 1 !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    body[data-tb-printing-section="true"] .mistake-print-summary {
+      display: flex !important;
+      border-color: #cccccc !important;
+      background: #f9f9f9 !important;
     }
 
     .chat-thread {

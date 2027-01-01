@@ -78,6 +78,31 @@ class ScheduleMixin(DatabaseBase):
             ).fetchone()
             return self._hydrate_schedule_item(conn, row) if row else None
 
+    def find_schedule_item_by_source(
+        self,
+        trip_id: str,
+        *,
+        source_artifact_id: str,
+        source_option_id: str,
+    ) -> dict[str, Any] | None:
+        art_id = (source_artifact_id or "").strip()
+        opt_id = (source_option_id or "").strip()
+        if not art_id or not opt_id:
+            return None
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM schedule_items
+                WHERE trip_id = ? AND source_artifact_id = ? AND source_option_id = ?
+                ORDER BY
+                    CASE WHEN booking_status = 'booked' THEN 0 ELSE 1 END ASC,
+                    created_at ASC
+                LIMIT 1
+                """,
+                (trip_id, art_id, opt_id),
+            ).fetchone()
+            return self._hydrate_schedule_item(conn, row) if row else None
+
     def create_schedule_item(
         self,
         *,

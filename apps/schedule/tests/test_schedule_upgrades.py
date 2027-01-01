@@ -196,7 +196,7 @@ def test_structured_preset_anchors_roundtrip_and_day_capacity(tmp_path: Path) ->
     assert saved["weekday_mins"]["4"] == 180
 
     # Verify compute_day_capacity surfaces Track practice ONLY on Tue (1) and Thu (3)
-    prof = client.get("/api/profile").json()["profile"]
+    prof = client.get("/api/board").json()["profile"]
     mon_cap = compute_day_capacity("2026-12-28", profile=prof, preset=saved, day_setting=None)  # Mon
     tue_cap = compute_day_capacity("2026-12-29", profile=prof, preset=saved, day_setting=None)  # Tue
     sat_cap = compute_day_capacity("2027-01-02", profile=prof, preset=saved, day_setting=None)  # Sat
@@ -282,13 +282,32 @@ def test_schedule_upgrades_markup_css_and_core4_primitives(tmp_path: Path) -> No
     html = client.get("/").text
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
 
-    # SCHEDULE-1: Matrix & Board toggle, filter strip, triage alert, responsive table region
-    assert 'data-upcoming-view="matrix"' in html
-    assert 'data-upcoming-view="board"' in html
+    # SCHEDULE-2: Single canonical Alastair Matrix view (Board mode & duplicate controls retired)
+    assert "data-upcoming-view=" not in html
+    assert 'id="board-toggle-backlog-btn"' not in html
+    assert 'id="mobile-day-strip"' not in html
+    assert 'id="days-board-wrap"' not in html
+    assert not (STATIC_DIR / "js" / "views" / "days.js").exists()
     assert 'id="upcoming-filter-chips"' in html
     assert 'id="upcoming-triage-alert"' in html
+    assert 'id="matrix-done-details"' in html
+    assert 'id="matrix-done-summary"' in html
+    assert 'id="matrix-done-list"' in html
     assert 'role="region" aria-label="Alastair multi-day scheduling matrix"' in html
     assert "@container matrix-shell (inline-size < 600px)" in css
+
+    # SCHEDULE-3: Single Split entry in Task Modal footer; Ask AI to Split tucked inside #td-split-panel
+    assert 'id="td-mobile-split-ai-btn"' not in html
+    split_panel_match = re.search(r'<section id="td-split-panel"[\s\S]*?</section>', html)
+    assert split_panel_match is not None
+    assert 'id="td-split-ai-btn"' in split_panel_match.group(0)
+    foot_left_match = re.search(r'<div class="modal-foot-left">[\s\S]*?</div>', html)
+    assert foot_left_match is not None
+    assert 'id="td-split-btn"' in foot_left_match.group(0)
+    assert 'id="td-split-ai-btn"' not in foot_left_match.group(0)
+
+    # SCHEDULE-5: Write-only Routine Preset Type (#pd-kind) dropdown removed
+    assert 'id="pd-kind"' not in html
 
     # SCHEDULE-2: CORE-4 .tb-stacked-bar, --tb-viz-done, .tb-delta*, Wrap-Up dialog
     assert 'id="today-capacity-fill-done"' in html
@@ -468,6 +487,134 @@ assert.equal(
   matrixMod.pickOnTimeTargetDate({{ ...tBacklogDue, due_date: "2026-12-28" }}, visibleDays, today),
   today,
 );
+
+// 3b. SCHEDULE-2: Honest Matrix completed-task header accounting & slot badges
+const doneOnlyDay = {{
+  date: "2026-12-30",
+  is_today: true,
+  capacity: {{ usable_mins: 192, is_off: false }},
+  summary: {{ planned_mins: 0, done_mins: 120, total_mins: 120, status: "comfortable", load_pct: 63 }},
+  tasks: [
+    {{ id: "d_done", title: "Finished Essay", tier: "must", est_minutes: 120, time_slot: "morning", status: "done", scheduled_date: "2026-12-30" }},
+  ],
+}};
+const capDoneOnly = matrixMod.formatMatrixDayCapSummary(doneOnlyDay);
+assert.equal(capDoneOnly.primary, "0m open / 3h 12m");
+assert.equal(capDoneOnly.mobilePrimary, "0m open");
+assert.equal(capDoneOnly.doneNote, "2h done");
+
+const capOpenOnly = matrixMod.formatMatrixDayCapSummary({{
+  capacity: {{ usable_mins: 192, is_off: false }},
+  summary: {{ planned_mins: 60, done_mins: 0, total_mins: 60 }},
+}});
+assert.equal(capOpenOnly.primary, "1h / 3h 12m");
+assert.equal(capOpenOnly.doneNote, "");
+
+const capMixed = matrixMod.formatMatrixDayCapSummary({{
+  capacity: {{ usable_mins: 192, is_off: false }},
+  summary: {{ planned_mins: 45, done_mins: 30, total_mins: 75 }},
+}});
+assert.equal(capMixed.primary, "45m open / 3h 12m");
+assert.equal(capMixed.doneNote, "30m done");
+
+const capOffWithDone = matrixMod.formatMatrixDayCapSummary({{
+  capacity: {{ usable_mins: 0, is_off: true }},
+  summary: {{ planned_mins: 0, done_mins: 30, total_mins: 30 }},
+}});
+assert.equal(capOffWithDone.primary, "Day off");
+assert.equal(capOffWithDone.doneNote, "30m done");
+
+assert.deepEqual(matrixMod.collectUpcomingDoneTasks([doneOnlyDay]).map((t) => t.id), ["d_done"]);
+
+// Render Matrix DOM with a slot-tagged open task + a done-only day to verify slot badge & Show done disclosure
+class MiniDomNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.className = "";
+    this.textContent = "";
+    this.title = "";
+    this.scope = "";
+    this.colSpan = 1;
+    this.type = "";
+    this.checked = false;
+    this.hidden = false;
+    this.dataset = {{}};
+    this.attrs = new Map();
+    this.styles = new Map();
+    this.children = [];
+    this.style = {{ setProperty: (k, v) => this.styles.set(k, v) }};
+    this.classList = {{ toggle: () => {{}} }};
+  }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  addEventListener() {{}}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (n !== null && n !== undefined) this.children.push(n);
+    }}
+  }}
+  replaceChildren(...nodes) {{
+    this.children = [];
+    this.append(...nodes);
+  }}
+  findAll(pred) {{
+    const out = [];
+    const walk = (node) => {{
+      for (const ch of node.children || []) {{
+        if (ch && typeof ch === "object") {{
+          if (pred(ch)) out.push(ch);
+          walk(ch);
+        }}
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+const domById = new Map([
+  ["matrix-view-wrap", new MiniDomNode("div")],
+  ["matrix-head", new MiniDomNode("thead")],
+  ["matrix-body", new MiniDomNode("tbody")],
+  ["matrix-mobile-cap-summary", new MiniDomNode("div")],
+  ["matrix-done-details", new MiniDomNode("details")],
+  ["matrix-done-summary", new MiniDomNode("summary")],
+  ["matrix-done-list", new MiniDomNode("div")],
+  ["workspace-main", new MiniDomNode("main")],
+]);
+globalThis.document = {{
+  createElement: (tag) => new MiniDomNode(tag),
+  createTextNode: (t) => ({{ tagName: "#TEXT", textContent: String(t), children: [] }}),
+  getElementById: (id) => domById.get(id) || null,
+  querySelectorAll: () => [],
+}};
+const statePath = {json.dumps(str(STATIC_DIR / "js" / "state.js"))};
+const {{ state }} = await import(pathToFileURL(statePath).href);
+state.today = "2026-12-30";
+state.backlog = [];
+state.upcomingFilter = "all";
+state.upcomingSort = "due";
+
+// Case A: open task with time_slot="morning" + done task on same day
+const openMorningTask = {{ id: "o1", title: "Lab Review", tier: "must", est_minutes: 45, time_slot: "morning", status: "todo", scheduled_date: "2026-12-30" }};
+const openAnytimeTask = {{ id: "o2", title: "Desk Tidy", tier: "should", est_minutes: 15, time_slot: "anytime", status: "todo", scheduled_date: "2026-12-30" }};
+matrixMod.renderAlastairMatrix([doneOnlyDay], [openMorningTask, openAnytimeTask], [doneOnlyDay.tasks[0]]);
+const slotBadges = domById.get("matrix-body").findAll((n) => n.className.includes("matrix-slot-badge"));
+assert.equal(slotBadges.length, 1);
+assert.equal(slotBadges[0].textContent, "Morning");
+assert.equal(slotBadges[0].dataset.timeSlot, "morning");
+assert.equal(domById.get("matrix-done-details").hidden, false);
+assert.equal(domById.get("matrix-done-summary").textContent, "Show done (1 · 2h)");
+const doneRows = domById.get("matrix-done-list").findAll((n) => n.className.includes("matrix-done-row"));
+assert.equal(doneRows.length, 1);
+
+// Case B: 0 open tasks, 1 done task -> empty row explicitly points to completed disclosure & header shows 0m open
+matrixMod.renderAlastairMatrix([doneOnlyDay], [], [doneOnlyDay.tasks[0]]);
+const emptyCell = domById.get("matrix-body").findAll((n) => n.tagName === "TD")[0];
+assert.ok(emptyCell.textContent.includes("1 completed below"));
+const headCaps = domById.get("matrix-head").findAll((n) => n.className.includes("col-day-cap"));
+assert.equal(headCaps[0].textContent, "0m open / 3h 12m");
+const headDones = domById.get("matrix-head").findAll((n) => n.className.includes("col-day-done"));
+assert.equal(headDones[0].textContent, "2h done");
 
 // 4. SCHEDULE-3: Anchor formatting & net usable preview helpers
 assert.equal(routineMod.formatAnchorDays([0, 1, 2, 3, 4]), "Mon–Fri");

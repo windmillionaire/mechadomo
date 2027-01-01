@@ -121,7 +121,7 @@ def test_learn_strict_401_bootstrap_and_agent_runner_feedback(tmp_path: Path) ->
     client = TestClient(app, base_url="http://127.0.0.1:8190")
 
     # Unauthenticated bootstrap routes MUST return strict 401 and never leak suite
-    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for endpoint in ("/api/bootstrap", "/api/me"):
         r = client.get(endpoint)
         assert r.status_code == 401
         assert "suite" not in r.text
@@ -135,7 +135,7 @@ def test_learn_strict_401_bootstrap_and_agent_runner_feedback(tmp_path: Path) ->
     assert "user" not in pub_json and "suite" not in pub_json
 
     # Authenticated /api/bootstrap returns canonical envelope
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     boot = client.get("/api/bootstrap")
     assert boot.status_code == 200
     data = boot.json()
@@ -242,8 +242,8 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     # 1. Stream chat turn and verify clean prose + structured proposals persisted in DB (zero raw fences)
     with client.stream(
         "POST",
-        f"/api/advisor/threads/{thread['id']}/chat",
-        json={"message": "Give me cards, a book, and a branch", "lesson_id": lsn["id"]},
+        "/api/advisor/stream",
+        json={"thread_id": thread["id"], "message": "Give me cards, a book, and a branch", "lesson_id": lsn["id"]},
     ) as resp:
         assert resp.status_code == 200
         body = "".join(resp.iter_text())
@@ -270,18 +270,18 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     assert batch_res.status_code == 200
     assert batch_res.json()["count"] == 2
     assert len(client.get("/api/cards").json()["cards"]) == 1
-    assert len(client.get("/api/shelf").json()["items"]) == 1
+    assert len(client.get("/api/atlas").json()["shelf"]) == 1
 
     # 3. Compensating Undo within 10s deletes both the created card and shelf item
-    undo_card = client.post(f"/api/advisor/proposals/{p_card['id']}/undo")
+    undo_card = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_card["id"]})
     assert undo_card.status_code == 200
     assert undo_card.json()["proposal"]["status"] == "undone"
     assert client.get("/api/cards").json()["cards"] == []
 
-    undo_shelf = client.post(f"/api/advisor/proposals/{p_shelf['id']}/undo")
+    undo_shelf = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_shelf["id"]})
     assert undo_shelf.status_code == 200
     assert undo_shelf.json()["proposal"]["status"] == "undone"
-    assert client.get("/api/shelf").json()["items"] == []
+    assert client.get("/api/atlas").json()["shelf"] == []
 
     # 4. Dismiss remaining branch proposal and verify persisted status
     dis = client.post("/api/advisor/proposals/dismiss", json={"proposal_id": p_branch["id"]})
@@ -301,7 +301,7 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
         lambda *_a, **_kw: (fake_png, "image/png", "Test diagram", {}, "gemini-image"),
     )
     gen_res = client.post(
-        "/api/proposals/apply",
+        "/api/advisor/proposals/apply",
         json={
             "action": "generate_illustration",
             "lesson_id": lsn["id"],
@@ -315,7 +315,7 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     media_url = gen_body["media"]["url"]
     assert client.get(media_url).status_code == 200
 
-    undo_gen = client.post(f"/api/advisor/proposals/{gen_pid}/undo")
+    undo_gen = client.post("/api/advisor/proposals/undo", json={"proposal_id": gen_pid})
     assert undo_gen.status_code == 200
     assert undo_gen.json()["proposal"]["status"] == "undone"
     assert client.get(media_url).status_code == 404
@@ -325,14 +325,17 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     short_client = TestClient(short_app, base_url="http://127.0.0.1:8190")
     assert short_client.post("/api/auth/dev").status_code == 200
     applied_short = short_client.post(
-        "/api/proposals/apply",
+        "/api/advisor/proposals/apply",
         json={
             "action": "add_card",
             "payload": {"front": "Short window Q", "back": "Short window A"},
         },
     ).json()
     time.sleep(0.08)
-    expired = short_client.post(f"/api/advisor/proposals/{applied_short['proposal']['id']}/undo")
+    expired = short_client.post(
+        "/api/advisor/proposals/undo",
+        json={"proposal_id": applied_short["proposal"]["id"]},
+    )
     assert expired.status_code == 409
 
     # 7. Legacy DB rows containing raw learn-proposal markdown fences normalize cleanly on read
@@ -350,7 +353,7 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     assert legacy_msg["proposals"][0]["title"]
 
 
-def test_learn_unified_settings_fast_mode_custom_domains_and_usage(tmp_path: Path) -> None:
+def test_learn_unified_settings_custom_domains_and_usage(tmp_path: Path) -> None:
     cfg = _contract_settings(tmp_path)
     (cfg.data_dir / "custom_domains.json").write_text(
         json.dumps([{"key": "typography", "name": "Typography", "blurb": "Letterforms"}]),
@@ -360,19 +363,19 @@ def test_learn_unified_settings_fast_mode_custom_domains_and_usage(tmp_path: Pat
     client = TestClient(app, base_url="http://127.0.0.1:8190")
     assert client.post("/api/auth/dev").status_code == 200
 
-    # Models exposed in bootstrap contain zero internal codenames in display labels
+    # Bootstrap omits dead models payload and exposes suite_prefs cleanly
     boot = client.get("/api/bootstrap").json()
     assert "suite_prefs" in boot
-    for m in boot["models"]:
-        assert "neon" not in m["label"].lower()
-        assert "helium" not in m["label"].lower()
+    assert "models" not in boot
+    assert "fast_mode" not in boot["preferences"]
 
-    # GET /api/suite/settings exposes fast_mode, deep_link open-domains, export, usage, custom_domains.json
+    # GET /api/suite/settings exposes deep_link open-domains, export, usage, custom_domains.json (no fast_mode no-op)
     res = client.get("/api/suite/settings")
     assert res.status_code == 200
     data = res.json()
     assert data["app"]["key"] == "learn"
-    assert data["app"]["values"]["fast_mode"] is False
+    assert data["app"]["schema"] == []
+    assert "fast_mode" not in data["app"]["values"]
     assert any(dl.get("action") == "open-domains" for dl in data["app"]["deep_links"])
     assert any(e["url"] == "/api/export" for e in data["data_actions"]["exports"])
     assert data["usage"]["supported"] is True
@@ -380,15 +383,13 @@ def test_learn_unified_settings_fast_mode_custom_domains_and_usage(tmp_path: Pat
     hooks = data["admin"]["custom_hooks"]
     assert any(h["filename"] == "custom_domains.json" and h["status"] == "ok" for h in hooks)
 
-    # PATCH /api/suite/app-settings un-orphans fast_mode
+    # PATCH /api/suite/app-settings persists ai_notes cleanly
     patched = client.patch(
         "/api/suite/app-settings",
-        json={"values": {"fast_mode": True}, "ai_notes": "Use concrete historical examples."},
+        json={"values": {}, "ai_notes": "Use concrete historical examples."},
     )
     assert patched.status_code == 200
-    assert patched.json()["values"]["fast_mode"] is True
     assert patched.json()["ai_notes"] == "Use concrete historical examples."
-    assert client.get("/api/bootstrap").json()["preferences"]["fast_mode"] is True
 
     # GET /api/usage returns standardized payload & CSV for admin
     usage_res = client.get("/api/usage")

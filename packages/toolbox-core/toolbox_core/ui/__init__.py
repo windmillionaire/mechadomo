@@ -81,7 +81,6 @@ _APP_PUSH_RULE_ICONS: dict[str, dict[str, str]] = {
         "morning": "push-icons/habits-morning.png",
         "evening": "push-icons/habits-evening.png",
         "checkin": "push-icons/habits-evening.png",
-        "medication": "push-icons/habits-medication.png",
         "habit": "push-icons/habits-habit.png",
         "experiment": "push-icons/habits-experiment.png",
         "default": "push-icons/habits-default.png",

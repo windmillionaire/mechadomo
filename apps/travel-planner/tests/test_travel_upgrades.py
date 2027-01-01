@@ -422,6 +422,68 @@ assert.equal(domesticCard.secondaryText, "");
 
 // Empty item without address/location/ref returns null
 assert.equal(utils.buildShowCardModel("item", {{ title: "Walk around" }}), null);
+
+// Unused appleMapsDirectionsUrl export has been retired
+assert.equal("appleMapsDirectionsUrl" in utils, false);
+
+// ── TRAVEL-4: Symmetric Map Filtering (Hide "No" & Scheduled Shortlist) ─
+const stayBoard = {{
+  id: "art-stays",
+  template_type: "stay_comparison",
+  data: {{
+    options: [
+      {{ id: "s1", name: "Hotel Good", lat: 35.01, lng: 135.76 }},
+      {{ id: "s2", name: "Hotel Vetoed", lat: 35.02, lng: 135.77 }},
+      {{ id: "s3", name: "Hotel Maybe", lat: 35.03, lng: 135.78 }},
+    ],
+  }},
+}};
+const stayApprovals = new Map([
+  ["s1", [{{ user_email: "a@example.com", vote: "yes" }}]],
+  ["s2", [{{ user_email: "b@example.com", vote: "no" }}]],
+  ["s3", [{{ user_email: "a@example.com", vote: "maybe" }}]],
+]);
+const stayFiltered = boards.partitionBoardOptions(stayBoard, {{
+  approvalsByOpt: stayApprovals,
+  boardHideNo: true,
+}});
+assert.deepEqual(stayFiltered.visibleOptions.map((o) => o.id), ["s1", "s3"]);
+const stayMap = boards.buildMapPointsForArtifact(stayBoard, stayFiltered.visibleOptions);
+assert.deepEqual(stayMap.points.map((p) => p.label), ["Hotel Good", "Hotel Maybe"]);
+
+// When every option is vetoed, visibleOptions and map points both drop to 0
+const allNoApprovals = new Map([
+  ["s1", [{{ user_email: "a@example.com", vote: "no" }}]],
+  ["s2", [{{ user_email: "a@example.com", vote: "no" }}]],
+  ["s3", [{{ user_email: "a@example.com", vote: "no" }}]],
+]);
+const stayAllHidden = boards.partitionBoardOptions(stayBoard, {{
+  approvalsByOpt: allNoApprovals,
+  boardHideNo: true,
+}});
+assert.equal(stayAllHidden.visibleOptions.length, 0);
+assert.equal(boards.buildMapPointsForArtifact(stayBoard, stayAllHidden.visibleOptions).points.length, 0);
+
+// activity_food_shortlist excludes already-scheduled & Ideas Pool places from map pins
+const foodBoard = {{
+  id: "art-food",
+  template_type: "activity_food_shortlist",
+  data: {{
+    options: [
+      {{ id: "f1", name: "Nishiki Market", category: "food", lat: 35.005, lng: 135.764 }},
+      {{ id: "f2", name: "Kikunoi Roan", category: "food", lat: 35.003, lng: 135.770 }},
+    ],
+  }},
+}};
+const foodPartition = boards.partitionBoardOptions(foodBoard, {{
+  scheduleItems: [
+    {{ id: "sch-1", title: "Kikunoi Roan", source_artifact_id: "art-food", source_option_id: "f2", day_date: "2027-04-10" }},
+  ],
+}});
+assert.deepEqual(foodPartition.visibleOptions.map((o) => o.id), ["f1"]);
+assert.deepEqual(foodPartition.handledShortlist.map((h) => h.opt.id), ["f2"]);
+const foodMap = boards.buildMapPointsForArtifact(foodBoard, foodPartition.visibleOptions);
+assert.deepEqual(foodMap.points.map((p) => p.label), ["Nishiki Market"]);
 """
     _run_node_module_test(script)
 

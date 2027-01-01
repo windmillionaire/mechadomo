@@ -14,14 +14,11 @@ import {
 } from "../dom.js";
 import {
   displayWeightToLb,
-  inferOutcomeLagDaysClient,
   isMetric,
-  parseInterventionQuickFill,
   parseMedQuickFill,
 } from "../format.js";
-import { LOWER_IS_BETTER_METRICS, appHooks, state } from "../state.js";
+import { appHooks, state } from "../state.js";
 import {
-  applyInterventionFields,
   applyLabItemFields,
   applyMedFields,
   clearExtractedLabItems,
@@ -161,20 +158,7 @@ export function wireModalForms() {
     }
   });
 
-  // Canonical [ Autofill | Manual ] modal controllers (Meds, Labs, Interventions)
-  entryAutofillControllers.intervention = createEntryAutofillController({
-    dialogId: "intervention-dialog",
-    prefix: "if",
-    endpoint: "/api/interventions/extract",
-    defaultFocusManualId: "if-title",
-    applyExtracted: (res) => applyInterventionFields(res?.extracted),
-    offlineFallback: (rawText) => {
-      const parsed = parseInterventionQuickFill(rawText);
-      if (!parsed) return { touched: [] };
-      return applyInterventionFields(parsed);
-    },
-  });
-
+  // Canonical [ Autofill | Manual ] modal controllers (Meds, Labs)
   entryAutofillControllers.med = createEntryAutofillController({
     dialogId: "med-dialog",
     prefix: "mf",
@@ -213,28 +197,10 @@ export function wireModalForms() {
     },
   });
 
-  const syncInferredLag = () => {
-    if ($("if-id").value || !$("if-lag")) return;
-    $("if-lag").value = String(
-      inferOutcomeLagDaysClient({
-        target_metric: $("if-metric").value,
-        auto_detect_rule: $("if-auto").value,
-        title: $("if-title").value,
-        rule_text: $("if-rule").value,
-        hypothesis: $("if-hyp").value,
-      }),
-    );
-  };
-  $("if-metric")?.addEventListener("change", () => {
-    if (!$("if-id").value) {
-      $("if-dir").value = LOWER_IS_BETTER_METRICS.has($("if-metric").value) ? "lower" : "higher";
-      syncInferredLag();
-    }
-  });
-  $("if-auto")?.addEventListener("change", syncInferredLag);
   $("intervention-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const editId = $("if-id").value.trim();
+    if (!editId) return;
     const fd = new FormData(e.target);
     const lagDays = Number(fd.get("outcome_lag_days") || 0);
     const statusVal = String(fd.get("status") || "testing");
@@ -244,54 +210,31 @@ export function wireModalForms() {
     const regimenIdVal = String($("if-regimen-id")?.value || "").trim();
     const biomarkerVal = String($("if-target-biomarker")?.value || "").trim();
     try {
-      if (editId) {
-        const patchPayload = {
-          title: String(fd.get("title") || "").trim(),
-          rule_text: String(fd.get("rule_text") || "").trim(),
-          status: statusVal,
-          target_metric: String(fd.get("target_metric") || "sleep_hours"),
-          target_direction: String(fd.get("target_direction") || "higher"),
-          auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
-          outcome_lag_days: lagDays,
-          start_date: startVal,
-          duration_days: durationVal,
-          baseline_days: baselineVal,
-          hypothesis: String(fd.get("hypothesis") || "").trim(),
-          proven_effect_summary: String(fd.get("proven_effect_summary") || "").trim(),
-          outcome_notes: String(fd.get("outcome_notes") || "").trim(),
-        };
-        if (regimenIdVal) patchPayload.regimen_id = regimenIdVal;
-        if (biomarkerVal) patchPayload.target_biomarker = biomarkerVal;
-        await apiJson(`/api/interventions/${editId}`, {
-          method: "PATCH",
-          body: JSON.stringify(patchPayload),
-        });
-        showToast("Saved trial changes", { tone: "ok" });
-      } else {
-        await apiJson("/api/interventions", {
-          method: "POST",
-          body: JSON.stringify({
-            title: String(fd.get("title") || "").trim(),
-            rule_text: String(fd.get("rule_text") || "").trim(),
-            status: statusVal,
-            target_metric: String(fd.get("target_metric") || "sleep_hours"),
-            target_direction: String(fd.get("target_direction") || "higher"),
-            auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
-            outcome_lag_days: lagDays,
-            duration_days: durationVal,
-            baseline_days: baselineVal,
-            hypothesis: String(fd.get("hypothesis") || "").trim(),
-            start_date: startVal,
-            regimen_id: regimenIdVal || null,
-            target_biomarker: biomarkerVal,
-          }),
-        });
-        showToast(statusVal === "idea" ? "Saved to Ideas / Up Next" : "Created trial", { tone: "ok" });
-      }
+      const patchPayload = {
+        title: String(fd.get("title") || "").trim(),
+        rule_text: String(fd.get("rule_text") || "").trim(),
+        status: statusVal,
+        target_metric: String(fd.get("target_metric") || "sleep_hours"),
+        target_direction: String(fd.get("target_direction") || "higher"),
+        outcome_lag_days: lagDays,
+        start_date: startVal,
+        duration_days: durationVal,
+        baseline_days: baselineVal,
+        hypothesis: String(fd.get("hypothesis") || "").trim(),
+        proven_effect_summary: String(fd.get("proven_effect_summary") || "").trim(),
+        outcome_notes: String(fd.get("outcome_notes") || "").trim(),
+      };
+      if (regimenIdVal) patchPayload.regimen_id = regimenIdVal;
+      if (biomarkerVal) patchPayload.target_biomarker = biomarkerVal;
+      await apiJson(`/api/interventions/${editId}`, {
+        method: "PATCH",
+        body: JSON.stringify(patchPayload),
+      });
+      showToast("Saved trial changes", { tone: "ok" });
       closeDialog($("intervention-dialog"));
       await loadAllData();
     } catch (err) {
-      showToast(`Could not save intervention: ${err.message}`, { tone: "danger" });
+      showToast(`Could not save trial: ${err.message}`, { tone: "danger" });
     }
   });
 

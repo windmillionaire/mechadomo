@@ -743,7 +743,6 @@ export function openPresetDialog(preset = null) {
   $("preset-dialog-title").textContent = preset ? "Edit Routine" : "New Routine";
   $("pd-id").value = preset ? preset.id : "";
   $("pd-name").value = preset ? preset.name : "";
-  $("pd-kind").value = preset ? preset.kind : "custom";
   $("pd-buffer").value = String(preset ? preset.buffer_pct : 20);
   const wd = preset?.weekday_mins || {};
   for (let i = 0; i < 7; i += 1) {
@@ -784,7 +783,6 @@ export async function savePresetDialog(e) {
 
   const payload = {
     name: $("pd-name").value.trim(),
-    kind: $("pd-kind").value,
     buffer_pct: Math.max(0, Math.min(50, Number($("pd-buffer").value) || 20)),
     weekday_mins,
     anchors,

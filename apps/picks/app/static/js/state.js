@@ -61,7 +61,6 @@ export const state = {
   stackCap: 3,
   unpinnedWantPool: [],
   drawLength: "any",
-  drawGenre: "All",
   drawItemIds: [],
   finishingItemId: "",
   finishingRating: "",
@@ -69,7 +68,6 @@ export const state = {
   advisorThreads: [],
   advisorThreadId: "",
   advisorMessages: [],
-  advisorStreaming: false,
 };
 
 export function saveMedium(medium) {

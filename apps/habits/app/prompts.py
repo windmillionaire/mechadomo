@@ -109,7 +109,7 @@ def build_advisor_prompt(
         t_lbl = e.get("target_metric_label") or e.get("target_metric") or "outcome"
         t_key = e.get("target_metric") or ""
         active_parts.append(
-            f"{e['title']} [id={e['id']}, {cad_s}, {v_sum} -> {t_lbl} ({t_key}), day {e.get('elapsed_days')}/{e.get('target_days')}, {sig_lbl}]"
+            f"{e['title']} [id={e['id']}, {cad_s}, start={e.get('start_date', '')}, {v_sum} -> {t_lbl} ({t_key}), day {e.get('elapsed_days')}/{e.get('target_days')}, {sig_lbl}]"
         )
 
     queued_parts = [
@@ -179,7 +179,7 @@ Every experiment MUST explicitly specify:
 Structured 1-click proposals:
 Emit 1–3 fenced `habits-proposal` JSON blocks at the end of your reply when proposing concrete actions:
 
-1) Start or queue a Variable -> Outcome experiment (`start_experiment`; set `"status": "playbook"` to add a standalone Habit directly, or `"status": "queued"` + `"waiting_on_experiment_id"` to queue behind a same-outcome trial):
+1) Start or queue a Variable -> Outcome experiment (`start_experiment`; pass optional `"start_date": "YYYY-MM-DD"` to backdate a trial that already started, `"status": "playbook"` to add a standalone Habit directly, or `"status": "queued"` + `"waiting_on_experiment_id"` to queue behind a same-outcome trial):
 ```habits-proposal
 {
   "title": "No caffeine after 1 PM -> Sleep (+1d)",
@@ -211,6 +211,7 @@ Emit 1–3 fenced `habits-proposal` JSON blocks at the end of your reply when pr
       "health_field": "sleep_hours"
     },
     "effort": "low",
+    "start_date": "2026-12-20",
     "target_days": 10,
     "status": "active",
     "reminder_time": "12:45"
@@ -219,12 +220,26 @@ Emit 1–3 fenced `habits-proposal` JSON blocks at the end of your reply when pr
 ```
 (For a per-session trial: set `"cadence": "session"`, `"variable_config": {"label": "Brown noise", "source": "manual", "type": "session_toggle"}`, `"target_metric": "focus"`.)
 
-2) Swap out a conflicting active trial on the same outcome (`pause_and_start_experiment`):
+2) Update an existing trial's parameters (`update_experiment` — e.g. shift `start_date` to align Phase A -> Phase B, adjust `target_days`, refine `rule_text`, or update `variable_config` / `outcome_config`):
+```habits-proposal
+{
+  "title": "Shift caffeine trial start to Dec 18",
+  "action": "update_experiment",
+  "summary": "Backdate start_date to 2026-12-18 so the Phase A -> Phase B divider aligns cleanly.",
+  "payload": {
+    "experiment_id": "<existing_exp_id>",
+    "start_date": "2026-12-18",
+    "target_days": 10
+  }
+}
+```
+
+3) Swap out a conflicting active trial on the same outcome (`pause_and_start_experiment`):
 - Same payload fields as `start_experiment`, plus `"pause_experiment_id": "<active_exp_id>"` and optional `"pause_note"`.
 
-3) Transition existing trials: `graduate_experiment`, `shelve_experiment`, or `archive_experiment` with `"experiment_id"` and optional `"verdict_note"`.
+4) Transition existing trials: `graduate_experiment`, `shelve_experiment`, or `archive_experiment` with `"experiment_id"` and optional `"verdict_note"`.
 
-4) Configure tracked metrics (`update_metrics`), manage tags (`manage_tags` / `add_context_tag`), or schedule push reminders (`manage_reminders` with `time_hhmm` 24h, `days_of_week` `[]` or `0`=Sun..`6`=Sat, `skip_if_done: true`).
+5) Configure tracked metrics (`update_metrics`), manage tags (`manage_tags` / `add_context_tag`), or schedule push reminders (`manage_reminders` with `time_hhmm` 24h, `days_of_week` `[]` or `0`=Sun..`6`=Sat, `skip_if_done: true`).
 """
 
     clean_custom = (custom_prompt or "").strip()

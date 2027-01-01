@@ -26,7 +26,7 @@ def _make_client(tmp_path: Path, *, internal_token: str = "wave-b-bridge-token")
         allowlist_file=al_dir / "giving.json",
     )
     client = TestClient(create_giving_app(settings))
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     return client
 
 

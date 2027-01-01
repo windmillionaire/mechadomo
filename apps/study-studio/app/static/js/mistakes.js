@@ -2,6 +2,7 @@ import {
   ariaNotify,
   createQueryEpoch,
   disableAutofill,
+  printSection,
   showToast,
   tbIcon,
 } from "toolbox-ui";
@@ -73,6 +74,54 @@ function computeSummaryFromItems(items) {
     }
     return counts;
   };
+  const openTagCounts = {};
+  const canonicalTagLabels = {};
+  const openTagsBySlug = new Map();
+  const untaggedOpenSlugs = new Set();
+
+  for (const it of openItems) {
+    const slug = String(it.test_slug || "");
+    const rawTag = String(it.topic_tag || "").trim();
+    if (rawTag) {
+      const key = rawTag.toLowerCase();
+      if (!canonicalTagLabels[key]) canonicalTagLabels[key] = rawTag;
+      const lbl = canonicalTagLabels[key];
+      openTagCounts[lbl] = (openTagCounts[lbl] || 0) + 1;
+      if (!openTagsBySlug.has(slug)) openTagsBySlug.set(slug, new Set());
+      openTagsBySlug.get(slug).add(key);
+    } else if (slug) {
+      untaggedOpenSlugs.add(slug);
+    }
+  }
+
+  for (const slug of untaggedOpenSlugs) {
+    const art = (state.artifacts || []).find((a) => a.slug === slug);
+    const focusAreas = Array.isArray(art?.test_meta?.focus_areas) ? art.test_meta.focus_areas : [];
+    const seenForSlug = openTagsBySlug.get(slug) || new Set();
+    for (const rawFocus of focusAreas) {
+      const cleanFocus = String(rawFocus || "").trim();
+      if (!cleanFocus) continue;
+      const fkey = cleanFocus.toLowerCase();
+      if (seenForSlug.has(fkey)) continue;
+      seenForSlug.add(fkey);
+      if (!canonicalTagLabels[fkey]) canonicalTagLabels[fkey] = cleanFocus;
+      const lbl = canonicalTagLabels[fkey];
+      openTagCounts[lbl] = (openTagCounts[lbl] || 0) + 1;
+    }
+  }
+
+  const openRules = openItems
+    .filter((it) => String(it.prevention_note || "").trim())
+    .map((it) => ({
+      test_slug: String(it.test_slug || ""),
+      test_number: Number(it.test_number || 0),
+      question_id: String(it.question_id || ""),
+      question_number: Number(it.question_number || 0),
+      topic_tag: String(it.topic_tag || ""),
+      cause: String(it.cause || ""),
+      prevention_note: String(it.prevention_note || "").trim(),
+    }));
+
   const testSlugs = new Set(items.map((m) => m.test_slug));
   return {
     total: items.length,
@@ -81,7 +130,19 @@ function computeSummaryFromItems(items) {
     graded_test_count: Math.max(testSlugs.size, Number(state.mistakesSummary?.graded_test_count || 0)),
     open_cause_counts: countCauses(openItems),
     cleared_cause_counts: countCauses(clearedItems),
+    open_tag_counts: openTagCounts,
+    open_rules: openRules,
   };
+}
+
+export function printErrorLog() {
+  const shellEl = els.errorLogView?.querySelector(".mistake-shell");
+  if (!shellEl) {
+    showToast("Open the Error Log first.");
+    return false;
+  }
+  const topicTitle = String(state.activeTopic?.title || "Error Log").trim();
+  return printSection(shellEl, { title: `${topicTitle} — Error Log` });
 }
 
 export async function loadTopicMistakes(topicId = state.activeTopicId, { force = false } = {}) {
@@ -104,6 +165,7 @@ export async function loadTopicMistakes(topicId = state.activeTopicId, { force =
     loadedTopicId = topicId;
     state.mistakes = Array.isArray(data.mistakes) ? data.mistakes : [];
     state.mistakesSummary = data.summary || computeSummaryFromItems(state.mistakes);
+    state.mistakesNeedsRefresh = false;
     loadingMistakes = false;
     mistakesHandlers.onSummaryChanged();
     renderErrorLogView();
@@ -247,14 +309,14 @@ export function renderErrorLogView() {
   const clearedItems = allMistakes.filter((m) => m.status === "cleared");
 
   const shell = document.createElement("div");
-  shell.className = "mistake-shell";
+  shell.className = "mistake-shell tb-print-sheet";
 
   const head = document.createElement("header");
-  head.className = "mistake-head-bar";
+  head.className = "mistake-head-bar tb-print-header";
 
   const titleGroup = document.createElement("div");
   const h2 = document.createElement("h2");
-  h2.textContent = "Mistake Notebook";
+  h2.textContent = "Error Log";
   const meta = document.createElement("div");
   meta.className = "mistake-summary-meta num";
   const gradedCount = Number(state.mistakesSummary?.graded_test_count || 0);
@@ -263,7 +325,7 @@ export function renderErrorLogView() {
   titleGroup.append(h2, meta);
 
   const headControls = document.createElement("div");
-  headControls.className = "mistake-head-controls";
+  headControls.className = "mistake-head-controls tb-no-print";
 
   const seg = document.createElement("div");
   seg.className = "tb-segmented";
@@ -357,7 +419,7 @@ export function renderErrorLogView() {
 
   if (pool.length > 0) {
     const bar = document.createElement("div");
-    bar.className = "tb-stacked-bar mistake-cause-bar";
+    bar.className = "tb-stacked-bar mistake-cause-bar tb-no-print";
     bar.setAttribute("role", "img");
     const descParts = [
       ...MISTAKE_CAUSES.filter((c) => counts[c.id] > 0).map((c) => `${c.label}: ${counts[c.id]}`),
@@ -383,7 +445,7 @@ export function renderErrorLogView() {
   }
 
   const filterBar = document.createElement("div");
-  filterBar.className = "tb-chip-bar mistake-filter-bar";
+  filterBar.className = "tb-chip-bar mistake-filter-bar tb-no-print";
   filterBar.setAttribute("role", "group");
   filterBar.setAttribute("aria-label", "Filter by root cause");
 
@@ -431,7 +493,7 @@ export function renderErrorLogView() {
     for (const m of visible) {
       const card = document.createElement("article");
       const isCleared = m.status === "cleared";
-      card.className = "mistake-card"
+      card.className = "mistake-card tb-print-keep"
         + (isCleared ? " is-cleared" : m.result_status === "incorrect" ? " is-incorrect" : "");
 
       const cardHead = document.createElement("div");
@@ -469,7 +531,7 @@ export function renderErrorLogView() {
 
       const toggleStatusBtn = document.createElement("button");
       toggleStatusBtn.type = "button";
-      toggleStatusBtn.className = "btn btn-sm";
+      toggleStatusBtn.className = "btn btn-sm tb-no-print";
       const toggleSpan = document.createElement("span");
       toggleSpan.textContent = isCleared ? "Reopen" : "Mark Cleared";
       toggleStatusBtn.append(toggleSpan);
@@ -486,7 +548,7 @@ export function renderErrorLogView() {
       renderStudyMarkdown(promptBox, m.prompt || "");
 
       const causeRow = document.createElement("div");
-      causeRow.className = "mistake-cause-row";
+      causeRow.className = "mistake-cause-row tb-no-print";
       const causeLabel = document.createElement("span");
       causeLabel.className = "mistake-row-label";
       causeLabel.textContent = "Why missed";
@@ -508,7 +570,7 @@ export function renderErrorLogView() {
       }
 
       const causeSelectWrap = document.createElement("div");
-      causeSelectWrap.className = "mistake-cause-select-wrap";
+      causeSelectWrap.className = "mistake-cause-select-wrap tb-no-print";
       const causeSelectId = `mistake-cause-${m.test_slug}-${m.question_id}`;
       const causeSelectLbl = document.createElement("label");
       causeSelectLbl.className = "mistake-row-label";
@@ -535,7 +597,7 @@ export function renderErrorLogView() {
       causeSelectWrap.append(causeSelectLbl, causeSelect);
 
       const prevRow = document.createElement("div");
-      prevRow.className = "mistake-prevention-row";
+      prevRow.className = "mistake-prevention-row tb-no-print";
       const inputId = `mistake-rule-${m.test_slug}-${m.question_id}`;
       const prevLabel = document.createElement("label");
       prevLabel.className = "mistake-row-label";
@@ -563,6 +625,27 @@ export function renderErrorLogView() {
         flushNoteSave(m, prevInput.value, savedStatus);
       });
       prevRow.append(prevLabel, prevInput, savedStatus);
+
+      const printSummary = document.createElement("div");
+      printSummary.className = "mistake-print-summary tb-print-only";
+      const causeText = m.cause && CAUSE_LABEL_BY_ID[m.cause] ? CAUSE_LABEL_BY_ID[m.cause] : "";
+      const ruleText = String(m.prevention_note || "").trim();
+      if (causeText || ruleText) {
+        if (causeText) {
+          const cLine = document.createElement("div");
+          const cStrong = document.createElement("strong");
+          cStrong.textContent = "Cause: ";
+          cLine.append(cStrong, document.createTextNode(causeText));
+          printSummary.append(cLine);
+        }
+        if (ruleText) {
+          const rLine = document.createElement("div");
+          const rStrong = document.createElement("strong");
+          rStrong.textContent = "Next-time rule: ";
+          rLine.append(rStrong, document.createTextNode(ruleText));
+          printSummary.append(rLine);
+        }
+      }
 
       const details = document.createElement("details");
       details.className = "tb-disclosure mistake-disclosure";
@@ -637,7 +720,7 @@ export function renderErrorLogView() {
       details.append(summary, body);
 
       const actions = document.createElement("div");
-      actions.className = "mistake-card-actions";
+      actions.className = "mistake-card-actions tb-no-print";
 
       const askBtn = document.createElement("button");
       askBtn.type = "button";
@@ -670,7 +753,11 @@ export function renderErrorLogView() {
       });
 
       actions.append(askBtn, openTestBtn);
-      card.append(cardHead, promptBox, causeRow, causeSelectWrap, prevRow, details, actions);
+      card.append(cardHead, promptBox, causeRow, causeSelectWrap, prevRow);
+      if (printSummary.childNodes.length > 0) {
+        card.append(printSummary);
+      }
+      card.append(details, actions);
       listForm.append(card);
     }
   }

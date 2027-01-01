@@ -8,8 +8,6 @@
     "/api/review/insights",
     "/api/cards",
     "/api/atlas",
-    "/api/shelf",
-    "/api/lessons",
   ];
   sw.__TOOLBOX_SW__.extraKeepCaches = [MEDIA_CACHE];
   sw.__TOOLBOX_SW__.offlineHeader = "X-Learn-Offline-Cache";

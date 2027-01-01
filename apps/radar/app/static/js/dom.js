@@ -56,6 +56,49 @@ export function populateSelect(el, values, placeholder, selectedValue) {
   el.value = (values || []).includes(selectedValue) ? selectedValue : "";
 }
 
+/**
+ * Populate a saved-place venue link `<select>` with all known places plus an optional
+ * guaranteed linkedPlace option so editing an event linked to a Visited/filtered place
+ * can never silently unlink it.
+ */
+export function populatePlaceLinkSelect(selectEl, places, { selectedId = undefined, linkedPlace = null } = {}) {
+  if (!selectEl) return;
+  const targetVal = selectedId !== undefined ? String(selectedId || "") : String(selectEl.value || "");
+  selectEl.replaceChildren();
+
+  const standalone = document.createElement("option");
+  standalone.value = "";
+  standalone.textContent = "Standalone venue";
+  selectEl.append(standalone);
+
+  const seenIds = new Set();
+  const candidates = [];
+  for (const p of places || []) {
+    if (!p?.id || seenIds.has(p.id)) continue;
+    seenIds.add(p.id);
+    candidates.push(p);
+  }
+  if (targetVal && !seenIds.has(targetVal)) {
+    const fallbackName = String(linkedPlace?.name || "Linked saved place").trim();
+    candidates.unshift({
+      id: targetVal,
+      name: fallbackName,
+      neighborhood: String(linkedPlace?.neighborhood || "").trim(),
+      city: String(linkedPlace?.city || "").trim(),
+    });
+    seenIds.add(targetVal);
+  }
+
+  for (const p of candidates) {
+    const o = document.createElement("option");
+    o.value = p.id;
+    const suffix = p.neighborhood ? ` (${p.neighborhood})` : p.city ? ` (${p.city})` : "";
+    o.textContent = `${p.name}${suffix}`;
+    selectEl.append(o);
+  }
+  selectEl.value = targetVal && seenIds.has(targetVal) ? targetVal : "";
+}
+
 export function formatLocationLabel(item) {
   return [item.neighborhood, item.area, item.city].filter(Boolean).join(", ");
 }

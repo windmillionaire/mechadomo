@@ -116,16 +116,6 @@ _PUSH_RESYNC_PREF_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _normalize_path_aliases(aliases: Sequence[str] | str) -> list[str]:
-    raw_items: Sequence[str] = (aliases,) if isinstance(aliases, str) else aliases
-    out: list[str] = []
-    for item in raw_items:
-        clean = str(item or "").strip()
-        if clean and clean not in out:
-            out.append(clean)
-    return out
-
-
 def _invoke_cb(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Invoke a callback passing only positional and keyword arguments its signature accepts."""
     sig = inspect.signature(fn)
@@ -519,12 +509,9 @@ def register_auth_routes(
     extra_builder: Callable[..., Mapping[str, Any] | None] | None = None,
     suite_builder: Callable[..., Mapping[str, Any]] | None = None,
     on_login: Callable[..., Any] | None = None,
-    also_auth_me: bool = False,
     include_dev_login: bool = True,
     root_dir: Path | str | None = None,
     public_config_extra: Mapping[str, Any] | Callable[..., Mapping[str, Any]] | None = None,
-    public_config_aliases: Sequence[str] = (),
-    dev_login_aliases: Sequence[str] = (),
     auth_error_status_code: int = 403,
     auth_rate_limit: tuple[int, float] | None = (20, 60.0),
     rate_limiter: SlidingWindowRateLimiter | None = None,
@@ -590,7 +577,6 @@ def register_auth_routes(
         if hasattr(settings, "suite_payload")
         else None,
         sample_workspace_builder=_sample_workspace_payload if sample_provider is not None else None,
-        also_auth_me=also_auth_me,
         allowlist_file=settings.allowlist_file,
         wake_origin=settings.wake_origin,
         base_domain=settings.base_domain,
@@ -632,6 +618,7 @@ def register_auth_routes(
             sample_workspace=_sample_workspace_payload(user, request),
         )
 
+    @app.get("/api/public-config")
     def public_config(request: Request) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "app_key": settings.app_key,
@@ -653,13 +640,6 @@ def register_auth_routes(
             if isinstance(extra_data, Mapping):
                 payload.update(dict(extra_data))
         return payload
-
-    pub_paths = ["/api/public-config"]
-    for alias in _normalize_path_aliases(public_config_aliases):
-        if alias not in pub_paths:
-            pub_paths.append(alias)
-    for pub_path in pub_paths:
-        app.add_api_route(pub_path, public_config, methods=["GET"])
 
     def _check_google_rate_limit(request: Request) -> int | None:
         if auth_rate_limit is None:
@@ -757,6 +737,7 @@ def register_auth_routes(
 
     if include_dev_login:
 
+        @app.post("/api/auth/dev")
         def auth_dev(
             request: Request,
             response: Response,
@@ -783,13 +764,6 @@ def register_auth_routes(
             signer.set_session_cookie(response, token, secure=settings.secure_cookies)
             touch_activity(settings.activity_file, data_dir=settings.data_dir)
             return _build_login_payload(user, request)
-
-        dev_paths = ["/api/auth/dev"]
-        for alias in _normalize_path_aliases(dev_login_aliases):
-            if alias not in dev_paths:
-                dev_paths.append(alias)
-        for dev_path in dev_paths:
-            app.add_api_route(dev_path, auth_dev, methods=["POST"])
 
     @app.post("/api/auth/logout")
     def auth_logout(response: Response) -> dict[str, bool]:
@@ -1218,7 +1192,6 @@ def register_advisor_routes(
     record_usage: Callable[..., Any] | None = None,
     max_proposal_cache: int = 256,
     prefix: str = "/api/advisor",
-    legacy_prefixes: Sequence[str] = (),
     owner_key_fn: Callable[[dict[str, Any]], str] | None = None,
     scope_id_builder: Callable[..., str] | None = None,
     thread_list_filter: Callable[..., Mapping[str, Any] | None] | None = None,
@@ -1227,8 +1200,6 @@ def register_advisor_routes(
     proposal_filter: Callable[[dict[str, Any]], bool] | None = None,
     filter_unregistered_proposals: bool = False,
     proposal_error_status: Callable[[ProposalError, Any], int] | None = None,
-    async_apply: bool = False,
-    include_thread_chat_aliases: bool = True,
     auto_title_threads: bool = True,
     suite_prefs_db: SuitePrefsDB | None = None,
 ) -> APIRouter:
@@ -1419,8 +1390,6 @@ def register_advisor_routes(
         body: _AdvisorStreamPayload,
         request: Request,
         user: dict[str, Any],
-        *,
-        require_existing_thread: bool = False,
     ) -> StreamingResponse:
         owner_key = _owner_key(user)
         if check_budget is not None:
@@ -1443,12 +1412,7 @@ def register_advisor_routes(
         user_msg: dict[str, Any] | None = None
         if has_threads:
             req_tid = body.thread_id.strip()
-            if require_existing_thread:
-                thread = await asyncio.to_thread(_get_existing_thread, owner_key, req_tid)
-                if thread is None:
-                    raise HTTPException(status_code=404, detail="Thread not found.")
-            else:
-                thread = await asyncio.to_thread(_get_or_create_thread, owner_key, req_tid or None)
+            thread = await asyncio.to_thread(_get_or_create_thread, owner_key, req_tid or None)
             thread_id = str(thread["id"])
             prior_msgs = list(await asyncio.to_thread(store.list_messages, owner_key, thread_id))
             if not prior_msgs:
@@ -1804,40 +1768,6 @@ def register_advisor_routes(
                         _cache_proposal(owner_key, prop)
             return {"ok": True, "thread": thread, "messages": msgs}
 
-        @core_router.post("/threads/{thread_id}/cancel")
-        async def cancel_thread(
-            thread_id: str,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            owner_key = _owner_key(user)
-            thread = await asyncio.to_thread(_get_existing_thread, owner_key, thread_id)
-            if thread is None:
-                raise HTTPException(status_code=404, detail="Thread not found.")
-            scope_id = _build_scope_id(user, thread_id, owner_key, request)
-            cancelled = await runner.cancel(scope_id) if hasattr(runner, "cancel") else False
-            if not cancelled and scope_id != thread_id and hasattr(runner, "cancel"):
-                cancelled = await runner.cancel(thread_id)
-            return {"ok": True, "cancelled": bool(cancelled)}
-
-        if include_thread_chat_aliases:
-
-            @core_router.post("/threads/{thread_id}/chat")
-            @core_router.post("/threads/{thread_id}/messages")
-            async def stream_thread_chat(
-                thread_id: str,
-                body: _AdvisorStreamPayload,
-                request: Request,
-                user: dict[str, Any] = user_dep,
-            ) -> StreamingResponse:
-                bound_body = body.model_copy(update={"thread_id": thread_id})
-                return await _stream_advisor_impl(
-                    bound_body,
-                    request,
-                    user,
-                    require_existing_thread=True,
-                )
-
     @core_router.post("/cancel")
     async def cancel_advisor(
         request: Request,
@@ -1856,12 +1786,13 @@ def register_advisor_routes(
         request: Request,
         user: dict[str, Any] = user_dep,
     ) -> StreamingResponse:
-        return await _stream_advisor_impl(body, request, user, require_existing_thread=False)
+        return await _stream_advisor_impl(body, request, user)
 
-    def _apply_body_sync(
+    @core_router.post("/proposals/apply")
+    def apply_proposal(
         body: _ApplyProposalPayload,
         request: Request,
-        user: dict[str, Any],
+        user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
         owner_key = _owner_key(user)
         lookup_id = (
@@ -1871,9 +1802,11 @@ def register_advisor_routes(
         ).strip()
         ctx = _proposal_ctx(user, request, body)
 
-        def _tx() -> dict[str, Any]:
+        def _tx() -> tuple[bool, dict[str, Any]]:
             stored = _load_proposal(owner_key, lookup_id) if lookup_id else None
             if stored is not None:
+                if stored.get("status") == "applied":
+                    return True, stored
                 envelope = stored
             elif isinstance(body.proposal, dict):
                 try:
@@ -1882,6 +1815,8 @@ def register_advisor_routes(
                     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
             else:
                 raw_action = (body.action or body.proposal_type or body.action_type).strip()
+                if lookup_id and not raw_action:
+                    raise HTTPException(status_code=404, detail="Proposal not found.")
                 raw: dict[str, Any] = {"action": raw_action, "payload": body.payload or {}}
                 if lookup_id:
                     raw["id"] = lookup_id
@@ -1895,45 +1830,6 @@ def register_advisor_routes(
                     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
             res = proposal_registry.apply_one(envelope, context=ctx, raise_on_error=True)
-            _persist_proposal(owner_key, res["proposal"])
-            return res
-
-        try:
-            res = _run_in_tx(_tx)
-        except ProposalError as exc:
-            _raise_proposal_error(exc, ctx)
-
-        applied_prop = res["proposal"]
-        _cache_proposal(owner_key, applied_prop)
-        extra_data = dict(res.get("data") or {})
-        summary = str(res.get("summary") or "")
-        return {
-            "ok": True,
-            "action": applied_prop["action"],
-            "proposal": applied_prop,
-            "summary": summary,
-            "undoable": bool(res.get("undoable")),
-            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
-            "refresh_hints": list(res.get("refresh_hints") or []),
-            **extra_data,
-        }
-
-    def _apply_by_id_sync(
-        proposal_id: str,
-        body: _ApplyProposalPayload | None,
-        request: Request,
-        user: dict[str, Any],
-    ) -> dict[str, Any]:
-        owner_key = _owner_key(user)
-        ctx = _proposal_ctx(user, request, body)
-
-        def _tx() -> tuple[bool, dict[str, Any]]:
-            stored = _load_proposal(owner_key, proposal_id)
-            if stored is None:
-                raise HTTPException(status_code=404, detail="Proposal not found.")
-            if stored.get("status") == "applied":
-                return True, stored
-            res = proposal_registry.apply_one(stored, context=ctx, raise_on_error=True)
             _persist_proposal(owner_key, res["proposal"])
             return False, res
 
@@ -1978,10 +1874,11 @@ def register_advisor_routes(
             **extra_data,
         }
 
-    def _batch_apply_sync(
+    @core_router.post("/proposals/batch-apply")
+    def batch_apply_proposals(
         body: _BatchApplyProposalsPayload,
         request: Request,
-        user: dict[str, Any],
+        user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
         owner_key = _owner_key(user)
         ctx = _proposal_ctx(user, request, body)
@@ -2028,9 +1925,10 @@ def register_advisor_routes(
                 _cache_proposal(owner_key, prop)
         return batch_res
 
-    def _dismiss_body_sync(
+    @core_router.post("/proposals/dismiss")
+    def dismiss_proposals(
         body: _DismissProposalsPayload,
-        user: dict[str, Any],
+        user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
         owner_key = _owner_key(user)
         ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
@@ -2057,38 +1955,11 @@ def register_advisor_routes(
             _cache_proposal(owner_key, prop)
         return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
-    def _dismiss_by_id_sync(
-        proposal_id: str,
-        body: _DismissProposalsPayload | None,
-        user: dict[str, Any],
-    ) -> dict[str, Any]:
-        owner_key = _owner_key(user)
-        reason = body.reason if body is not None else ""
-
-        def _tx() -> tuple[bool, dict[str, Any]]:
-            stored = _load_proposal(owner_key, proposal_id)
-            if stored is None:
-                raise HTTPException(status_code=404, detail="Proposal not found.")
-            if stored.get("status") == "dismissed":
-                return True, stored
-            res = proposal_registry.dismiss_one(stored, reason=reason)
-            updated = res["proposal"]
-            _persist_proposal(owner_key, updated)
-            return False, updated
-
-        try:
-            already_dismissed, updated = _run_in_tx(_tx)
-        except ProposalError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        if already_dismissed:
-            return {"ok": True, "proposal": updated, "dismissed": [updated], "count": 0}
-        _cache_proposal(owner_key, updated)
-        return {"ok": True, "proposal": updated, "dismissed": [updated], "count": 1}
-
-    def _undo_body_sync(
+    @core_router.post("/proposals/undo")
+    def undo_proposal(
         body: _UndoProposalPayload,
         request: Request,
-        user: dict[str, Any],
+        user: dict[str, Any] = user_dep,
     ) -> dict[str, Any]:
         owner_key = _owner_key(user)
         lookup_id = (
@@ -2126,169 +1997,10 @@ def register_advisor_routes(
             "data": dict(res.get("data") or {}),
         }
 
-    def _undo_by_id_sync(
-        proposal_id: str,
-        request: Request,
-        user: dict[str, Any],
-    ) -> dict[str, Any]:
-        owner_key = _owner_key(user)
-        ctx = _proposal_ctx(user, request)
-
-        def _tx() -> dict[str, Any]:
-            stored = _load_proposal(owner_key, proposal_id)
-            if stored is None:
-                raise HTTPException(status_code=404, detail="Proposal not found.")
-            res = proposal_registry.undo_applied(stored, context=ctx)
-            _persist_proposal(owner_key, res["proposal"])
-            return res
-
-        try:
-            res = _run_in_tx(_tx)
-        except ProposalUndoExpiredError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ProposalError as exc:
-            _raise_proposal_error(exc, ctx)
-
-        updated = res["proposal"]
-        _cache_proposal(owner_key, updated)
-        return {
-            "ok": True,
-            "proposal": updated,
-            "summary": res.get("summary", ""),
-            "refresh_hints": list(res.get("refresh_hints") or []),
-            "data": dict(res.get("data") or {}),
-        }
-
-    if async_apply:
-
-        @core_router.post("/apply-proposal")
-        @core_router.post("/proposals/apply")
-        async def apply_proposal_async(
-            body: _ApplyProposalPayload,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_apply_body_sync, body, request, user)
-
-        @core_router.post("/proposals/{proposal_id}/apply")
-        async def apply_proposal_by_id_async(
-            proposal_id: str,
-            request: Request,
-            body: _ApplyProposalPayload | None = _OPTIONAL_BODY,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_apply_by_id_sync, proposal_id, body, request, user)
-
-        @core_router.post("/proposals/batch-apply")
-        async def batch_apply_proposals_async(
-            body: _BatchApplyProposalsPayload,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_batch_apply_sync, body, request, user)
-
-        @core_router.post("/proposals/dismiss")
-        async def dismiss_proposals_async(
-            body: _DismissProposalsPayload,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_dismiss_body_sync, body, user)
-
-        @core_router.post("/proposals/{proposal_id}/dismiss")
-        async def dismiss_proposal_by_id_async(
-            proposal_id: str,
-            body: _DismissProposalsPayload | None = _OPTIONAL_BODY,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_dismiss_by_id_sync, proposal_id, body, user)
-
-        @core_router.post("/proposals/undo")
-        async def undo_proposal_body_async(
-            body: _UndoProposalPayload,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_undo_body_sync, body, request, user)
-
-        @core_router.post("/proposals/{proposal_id}/undo")
-        async def undo_proposal_by_id_async(
-            proposal_id: str,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return await asyncio.to_thread(_undo_by_id_sync, proposal_id, request, user)
-
-    else:
-
-        @core_router.post("/apply-proposal")
-        @core_router.post("/proposals/apply")
-        def apply_proposal(
-            body: _ApplyProposalPayload,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _apply_body_sync(body, request, user)
-
-        @core_router.post("/proposals/{proposal_id}/apply")
-        def apply_proposal_by_id(
-            proposal_id: str,
-            request: Request,
-            body: _ApplyProposalPayload | None = _OPTIONAL_BODY,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _apply_by_id_sync(proposal_id, body, request, user)
-
-        @core_router.post("/proposals/batch-apply")
-        def batch_apply_proposals(
-            body: _BatchApplyProposalsPayload,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _batch_apply_sync(body, request, user)
-
-        @core_router.post("/proposals/dismiss")
-        def dismiss_proposals(
-            body: _DismissProposalsPayload,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _dismiss_body_sync(body, user)
-
-        @core_router.post("/proposals/{proposal_id}/dismiss")
-        def dismiss_proposal_by_id(
-            proposal_id: str,
-            body: _DismissProposalsPayload | None = _OPTIONAL_BODY,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _dismiss_by_id_sync(proposal_id, body, user)
-
-        @core_router.post("/proposals/undo")
-        def undo_proposal_body(
-            body: _UndoProposalPayload,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _undo_body_sync(body, request, user)
-
-        @core_router.post("/proposals/{proposal_id}/undo")
-        def undo_proposal_by_id(
-            proposal_id: str,
-            request: Request,
-            user: dict[str, Any] = user_dep,
-        ) -> dict[str, Any]:
-            return _undo_by_id_sync(proposal_id, request, user)
-
     clean_prefix = prefix.rstrip("/")
     primary_router = APIRouter(prefix=clean_prefix)
     primary_router.include_router(core_router)
     app.include_router(primary_router)
-
-    seen_prefixes = {clean_prefix}
-    for raw_legacy in _normalize_path_aliases(legacy_prefixes):
-        clean_legacy = raw_legacy.rstrip("/")
-        if not clean_legacy or clean_legacy in seen_prefixes:
-            continue
-        seen_prefixes.add(clean_legacy)
-        app.include_router(core_router, prefix=clean_legacy)
 
     return primary_router
 
@@ -2427,7 +2139,6 @@ def register_settings_routes(
     share_status_builder: Callable[..., Mapping[str, Any]] | None = None,
     bridges_builder: Callable[..., Mapping[str, Any]] | None = None,
     usage_builder: Callable[..., Mapping[str, Any]] | None = None,
-    usage_aliases: Sequence[str] = (),
     data_actions: Mapping[str, Any] | Callable[..., Mapping[str, Any]] | None = None,
     custom_hooks_builder: Callable[..., Sequence[Mapping[str, Any]]] | None = None,
     on_suite_prefs_changed: Callable[..., Any] | None = None,
@@ -2997,12 +2708,7 @@ def register_settings_routes(
             headers={"Cache-Control": "no-store"},
         )
 
-    usage_paths = ["/api/usage"]
-    for alias in _normalize_path_aliases(usage_aliases):
-        if alias not in usage_paths:
-            usage_paths.append(alias)
-    for usage_path in usage_paths:
-        app.add_api_route(usage_path, get_usage_summary, methods=["GET"])
+    app.add_api_route("/api/usage", get_usage_summary, methods=["GET"])
 
 
 __all__ = [

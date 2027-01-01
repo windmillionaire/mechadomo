@@ -27,7 +27,7 @@ export function renderDecisionsList() {
     if (state.listFilter === "archived" && d.status !== "archived") return false;
     if (state.listFilter === "due" && !dueIds.has(d.id)) return false;
     if (q) {
-      const hay = `${d.title} ${d.core_question} ${d.chosen_option_title || ""}`.toLowerCase();
+      const hay = `${d.title} ${d.core_question || ""} ${d.chosen_option_title || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

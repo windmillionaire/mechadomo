@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "decisions"
 version = "0.1.0"
-description = "Low-cognitive-load decision workbench with Quick & Deep guided flows, pairwise priority weighting, outcome calibration, and AI Adviser"
+description = "Low-cognitive-load decision workbench with Guided and Manual flows, pairwise priority weighting, outcome calibration, and AI Adviser"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"

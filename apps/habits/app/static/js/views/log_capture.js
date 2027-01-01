@@ -239,13 +239,28 @@ function renderDailyCheckinTags() {
     allBox.replaceChildren();
     const selSet = new Set(selected);
     for (const t of state.userTags || []) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "chip-btn chip-btn-xs";
-      chip.setAttribute("aria-pressed", String(selSet.has(t.slug)));
-      chip.textContent = t.label;
-      chip.addEventListener("click", () => toggleCheckinTag(t.slug));
-      allBox.append(chip);
+      const isSelected = selSet.has(t.slug);
+      const pill = document.createElement("span");
+      pill.className = "checkin-tag-pill";
+      pill.dataset.selected = String(isSelected);
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "checkin-tag-toggle";
+      toggleBtn.setAttribute("aria-pressed", String(isSelected));
+      toggleBtn.textContent = t.label;
+      toggleBtn.addEventListener("click", () => toggleCheckinTag(t.slug));
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn-chip-close";
+      rmBtn.setAttribute("aria-label", `Remove tag ${t.label}`);
+      rmBtn.title = `Remove "${t.label}"`;
+      rmBtn.append(tbIcon("close", "sm"));
+      rmBtn.addEventListener("click", () => removeTagFromPicker(t));
+
+      pill.append(toggleBtn, rmBtn);
+      allBox.append(pill);
     }
 
     if (sugWrap && sugRow) {
@@ -333,6 +348,59 @@ async function toggleCheckinTag(slug) {
     renderDailyCheckinTags();
   } catch (err) {
     showToast(err.message || "Could not update tags", { tone: "danger" });
+  }
+}
+
+async function removeTagFromPicker(tag) {
+  if (!tag || !tag.slug) return;
+  const slug = tag.slug;
+  const label = tag.label || tagLabelFor(slug);
+  const category = tag.category || "context";
+  const wasSelected = (state.dailyCheckin.tags || []).includes(slug);
+  state.userTags = (state.userTags || []).filter((t) => t.slug !== slug);
+  if (wasSelected) {
+    state.dailyCheckin.tags = state.dailyCheckin.tags.filter((s) => s !== slug);
+  }
+  renderDailyCheckinTags();
+  try {
+    await apiJson(`/api/tags/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    if (wasSelected) {
+      await apiJson(`/api/daily/${encodeURIComponent(state.dailyCheckin.date)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          note: $("daily-checkin-note")?.value.trim() || state.dailyCheckin.note || "",
+          context_tags: state.dailyCheckin.tags,
+        }),
+      });
+    }
+    await actions.loadDashboard();
+    renderDailyCheckinTags();
+    showToast(`Removed tag "${label}"`, {
+      tone: "warm",
+      onUndo: async () => {
+        await apiJson("/api/tags", {
+          method: "POST",
+          body: JSON.stringify({ label, slug, category }),
+        });
+        if (wasSelected) {
+          const nextTags = [...new Set([...(state.dailyCheckin.tags || []), slug])];
+          state.dailyCheckin.tags = nextTags;
+          await apiJson(`/api/daily/${encodeURIComponent(state.dailyCheckin.date)}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              note: $("daily-checkin-note")?.value.trim() || state.dailyCheckin.note || "",
+              context_tags: nextTags,
+            }),
+          });
+        }
+        await actions.loadDashboard();
+        renderDailyCheckinTags();
+      },
+    });
+  } catch (err) {
+    await actions.loadDashboard();
+    renderDailyCheckinTags();
+    showToast(err.message || "Could not remove tag", { tone: "danger" });
   }
 }
 

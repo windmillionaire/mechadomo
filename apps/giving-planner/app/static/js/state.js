@@ -11,6 +11,9 @@ export const QUICK_PROMPTS = [
   "Draft a DAF grant slate to close my underweight cause gaps and deploy idle DAF cash.",
 ];
 
+export const DIRECT_SLATE_QUICK_PROMPT =
+  "Draft a direct giving slate to close my underweight cause gaps within my annual budget.";
+
 export const SCORE_AXES = [
   { key: "score_evidence", label: "Evidence & Outcomes" },
   { key: "score_cost_effectiveness", label: "Cost-Effectiveness" },
@@ -68,7 +71,7 @@ export const state = {
   selectedOrgId: "",
   selectedOrgDetail: null,
   activeOrgId: "",
-  orgModalTab: "analysis",
+  orgModalTab: "profile",
   editingGrantId: "",
   editingContribId: "",
   editingSlateId: "",
@@ -82,8 +85,10 @@ export const state = {
 export const appHooks = {
   showAuthGate: () => {},
   refreshAll: async () => {},
+  refreshGrantsOnly: async () => {},
   refreshTaxSheet: async () => {},
   clearPendingImport: () => {},
+  openCsvImportModal: () => {},
   restoreAdvisorState: () => {},
   openAdvisorWithPrompt: async () => {},
   promptOrgAiAudit: () => {},

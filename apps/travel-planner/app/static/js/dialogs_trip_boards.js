@@ -3,7 +3,7 @@ import { formatMoney } from "../dates.js";
 import { makeUiIcon } from "../travel_utils.js";
 import { apiJson } from "./api.js";
 import { consumeSsePost } from "./chat.js";
-import { $, modelSelect, showToast } from "./dom.js";
+import { $, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { setMobilePanel } from "./layout.js";
 import { BOOT, getDefaultCurrency, getDefaultHomeOrigin, setCurrencySelectValue, state } from "./state.js";
@@ -340,7 +340,6 @@ export function initTripAndBoardDialogs() {
       artifact_id: refiningArtifact ? refiningArtifact.id : "",
       option_count: Number($("art-count-select").value || 4),
       focus: $("art-focus-input").value.trim(),
-      model: modelSelect.value || null,
     };
     setMobilePanel("chat");
     try {

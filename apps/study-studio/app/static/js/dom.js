@@ -44,6 +44,8 @@ export const els = {
   topicNotesSaveBtn: $("topic-notes-save-btn"),
   exportTopicBtn: $("export-topic-btn"),
   printTopicBtn: $("print-topic-btn"),
+  sidebarReviewSection: $("sidebar-review-section"),
+  sidebarReviewList: $("sidebar-review-list"),
   sidebarTestsSection: $("sidebar-tests-section"),
   sidebarTestMastery: $("sidebar-test-mastery"),
   sidebarTestList: $("sidebar-test-list"),
@@ -61,27 +63,13 @@ export const els = {
   quotaBarTrack: $("quota-bar-track"),
   quotaBarFill: $("quota-bar-fill"),
   topicBar: $("topic-bar"),
-  topicTuneBtn: $("topic-tune-btn"),
-  topicTuneLabel: $("topic-tune-label"),
-  topicTuneDialog: $("topic-tune-dialog"),
-  topicTuneClose: $("topic-tune-close"),
-  mobileModelSelect: $("mobile-model-select"),
-  mobileLevelSelect: $("mobile-level-select"),
-  mobileEffortSelect: $("mobile-effort-select"),
-  mobileEffortField: $("mobile-effort-field"),
-  pinnedTurnsBtn: $("pinned-turns-btn"),
-  pinnedTurnsCount: $("pinned-turns-count"),
-  pinnedTurnsPopover: $("pinned-turns-popover"),
-  pinnedTurnsList: $("pinned-turns-list"),
   openStudySheetBtn: $("open-study-sheet-btn"),
-  exportPinnedBtn: $("export-pinned-btn"),
+  pinnedTurnsCount: $("pinned-turns-count"),
   openStudyToolsBtn: $("open-study-tools-btn"),
-  modelSelect: $("model-select"),
   levelSelect: $("level-select"),
   tutorModeSwitch: $("tutor-mode-switch"),
   tutorModeExplainBtn: $("tutor-mode-explain"),
   tutorModeCoachBtn: $("tutor-mode-coach"),
-  effortSelect: $("effort-select"),
   renameTopicBtn: $("rename-topic-btn"),
   deleteTopicBtn: $("delete-topic-btn"),
   emptyState: $("empty-state"),
@@ -296,79 +284,6 @@ export function syncRetryButtonsState() {
   }
 }
 
-const COMPACT_TUNE_LEVEL = {
-  elementary: "Elem",
-  middle: "Mid",
-  high_school: "HS",
-  college: "College",
-  graduate: "Grad",
-};
-
-function syncMirrorSelectOptions(source, target) {
-  if (!source || !target) return;
-  target.replaceChildren();
-  for (const opt of Array.from(source.options)) {
-    const clone = document.createElement("option");
-    clone.value = opt.value;
-    clone.textContent = opt.textContent;
-    target.append(clone);
-  }
-  target.value = source.value;
-}
-
-export function syncTopicTuneSummary() {
-  const lvlKey = String(els.levelSelect?.value || "").trim().toLowerCase();
-  const lvlShort = COMPACT_TUNE_LEVEL[lvlKey] || els.levelSelect?.selectedOptions?.[0]?.textContent?.trim() || "";
-  const rawModelLabel = String(els.modelSelect?.selectedOptions?.[0]?.textContent || "Auto").trim();
-  let modelShort = "Auto";
-  if (els.modelSelect?.value) {
-    const firstWord = rawModelLabel.split(/[\s(—–-]/)[0]?.trim() || rawModelLabel;
-    modelShort = firstWord.slice(0, 12);
-  }
-  if (els.topicTuneLabel) {
-    els.topicTuneLabel.textContent = lvlShort ? `${lvlShort} · ${modelShort}` : modelShort;
-  }
-  if (els.mobileModelSelect) {
-    syncMirrorSelectOptions(els.modelSelect, els.mobileModelSelect);
-  }
-  if (els.mobileLevelSelect) {
-    syncMirrorSelectOptions(els.levelSelect, els.mobileLevelSelect);
-  }
-  if (els.mobileEffortSelect && els.effortSelect) {
-    els.mobileEffortSelect.value = els.effortSelect.value;
-  }
-  if (els.mobileEffortField) {
-    const wrap = els.effortSelect?.closest(".inline-control");
-    els.mobileEffortField.hidden = wrap ? Boolean(wrap.hidden) : true;
-  }
-}
-
-export function syncEffortVisibility() {
-  const wrap = els.effortSelect.closest(".inline-control");
-  if (!wrap) return;
-  const val = els.modelSelect.value || "";
-  const hasTier = !val || /-(low|medium|high|xhigh)$/.test(val);
-  wrap.hidden = hasTier;
-  syncTopicTuneSummary();
-}
-
-export function renderModelOptions(models, defaultModel) {
-  els.modelSelect.replaceChildren();
-  const list = [
-    { id: "", label: "Auto (by task)" },
-    ...(Array.isArray(models) ? models : []),
-  ];
-  for (const m of list) {
-    const opt = document.createElement("option");
-    opt.value = m.id;
-    opt.textContent = m.label;
-    els.modelSelect.append(opt);
-  }
-  const target = defaultModel && list.some((m) => m.id === defaultModel) ? defaultModel : "";
-  els.modelSelect.value = target;
-  syncEffortVisibility();
-}
-
 export function renderLevelOptions(levels, defaultLevel) {
   const list = Array.isArray(levels) && levels.length
     ? levels
@@ -391,7 +306,6 @@ export function renderLevelOptions(levels, defaultLevel) {
       sel.value = defaultLevel;
     }
   }
-  syncTopicTuneSummary();
 }
 
 export function closePopover(pop) {

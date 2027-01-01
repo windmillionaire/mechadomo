@@ -1,4 +1,4 @@
-"""Auth boundaries, shell/PWA assets, extraction endpoint, and runner inheritance tests."""
+"""Auth boundaries, shell/PWA assets, retired endpoints, and runner inheritance tests."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 from conftest import make_settings
@@ -43,7 +42,7 @@ def test_healthz_unauth_boundary_and_csrf_guard(tmp_path: Path) -> None:
     assert len(pub_routes) == 1
 
     # Strict 401 on all bootstrap / session identity endpoints when unauthenticated
-    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for path in ("/api/bootstrap", "/api/me"):
         resp = client.get(path)
         assert resp.status_code == 401, f"{path} should return 401 when unauthenticated"
 
@@ -107,6 +106,8 @@ def test_toolbox_ui_assets_importmap_and_sw(tmp_path: Path) -> None:
     sw_cfg = json.loads(cfg_match.group(1))
     assert sw_cfg.get("enablePush") is True
     assert sw_cfg.get("pushDefaultUrl") == "/#tab=journal"
+    assert sw_cfg.get("cacheableApiPaths") == ["/api/decisions"]
+    assert "/api/calibration" not in (sw_cfg.get("cacheableApiPaths") or [])
     precached = list(sw_cfg.get("uiAssets") or []) + list(sw_cfg.get("extraPrecache") or [])
     assert precached
     for url in precached:
@@ -121,43 +122,24 @@ def test_toolbox_ui_assets_importmap_and_sw(tmp_path: Path) -> None:
             assert any(u.endswith(f"/{rel}") for u in extra_precache), f"Missing {rel} from /sw.js precache"
 
 
-def test_decisions_extract_autofill_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_removed_templates_extract_profile_and_calibration_endpoints_404(tmp_path: Path) -> None:
     cfg = replace(make_settings(tmp_path), gemini_api_key="test-gemini-key")
     app = create_decisions_app(cfg)
     client = TestClient(app, base_url="http://127.0.0.1:8170")
-
-    # Unauthenticated returns 401
-    assert client.post("/api/decisions/extract", json={"text": "Offer A vs B"}).status_code == 401
-
     assert client.post("/api/auth/dev").status_code == 200
 
-    def fake_extract(**kwargs: Any) -> dict[str, Any]:
-        assert "Offer A" in kwargs.get("text", "")
-        return {
-            "title": "Choose between Job Offer A and Staying",
-            "mode": "deep",
-            "reversibility": "costly",
-            "core_question": "Does the extra scope outweigh the commute?",
-            "deadline": "2026-06-15",
-            "brain_dump": "Offer A pays 15% more with a 35-minute commute.",
-            "options": [{"title": "Accept Offer A"}, {"title": "Stay in current role"}],
-            "criteria": [{"name": "Daily Commute", "weight": 5, "is_dealbreaker": False}],
-            "parked": [{"kind": "worry", "text": "Will the new manager be supportive?"}],
-        }
+    # Retired endpoints are not mounted (/api/decisions/{decision_id} returns 405 for POST /extract)
+    route_paths = {getattr(r, "path", "") for r in app.routes}
+    for retired in ("/api/decisions/extract", "/api/templates", "/api/profile", "/api/calibration"):
+        assert retired not in route_paths
+    assert client.post("/api/decisions/extract", json={"text": "Offer A vs B"}).status_code == 405
+    assert client.get("/api/templates").status_code == 404
+    assert client.patch("/api/profile", json={"timezone": "UTC"}).status_code == 404
+    assert client.get("/api/calibration").status_code == 404
 
-    monkeypatch.setattr("toolbox_core.gemini_extract.extract_structured_json", fake_extract)
-
-    res = client.post("/api/decisions/extract", json={"text": "Offer A pays 15% more..."})
-    assert res.status_code == 200
-    body = res.json()
-    assert body["ok"] is True
-    fields = body["fields"]
-    assert fields["title"] == "Choose between Job Offer A and Staying"
-    assert fields["mode"] == "manual"
-    assert fields["reversibility"] == "costly"
-    assert len(fields["options"]) == 2
-    assert len(fields["criteria"]) == 1
-    assert len(fields["parked"]) == 1
+    # Capabilities no longer advertise extract_supported
+    boot = client.get("/api/bootstrap").json()
+    assert "extract_supported" not in boot["capabilities"]
 
 
 def test_decisions_agent_runner_inherits_shared_kernel(tmp_path: Path) -> None:
@@ -170,11 +152,10 @@ def test_decisions_agent_runner_inherits_shared_kernel(tmp_path: Path) -> None:
     assert runner.enable_feedback is True
     assert runner.write_manifest is True
     assert runner.proposal_fence_tag == "decisions-proposal"
+    assert "extract_supported" not in runner.capabilities
 
 
-def test_openapi_lockdown_proxy_dev_bypass_and_extract_usage_recording(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_openapi_lockdown_and_proxy_dev_bypass(tmp_path: Path) -> None:
     cfg = replace(make_settings(tmp_path), gemini_api_key="test-gemini-key")
     app = create_decisions_app(cfg)
     client = TestClient(app, base_url="http://127.0.0.1:8170")
@@ -189,38 +170,12 @@ def test_openapi_lockdown_proxy_dev_bypass_and_extract_usage_recording(
         pub = client.get("/api/public-config", headers=proxy_headers).json()
         assert pub["dev_bypass_active"] is False
         assert pub["dev_bypass"] is False
-        for endpoint in ("/api/auth/dev", "/api/auth/dev-login"):
-            resp = client.post(
-                endpoint,
-                headers={"Origin": "http://127.0.0.1:8170", **proxy_headers},
-            )
-            assert resp.status_code == 403
-            assert "set-cookie" not in resp.headers
-
-    # Extract route records token usage via register_extract_endpoint(record_usage=...)
-    assert client.post("/api/auth/dev-login").status_code == 200
-    uid = client.get("/api/auth/me").json()["user"]["id"]
-    assert app.state.db.monthly_usage(uid)["total_tokens"] == 0
-
-    def fake_extract_with_usage(**_kwargs: Any) -> tuple[dict[str, Any], dict[str, int]]:
-        return (
-            {
-                "title": "Pick Laptop",
-                "mode": "quick",
-                "reversibility": "reversible",
-                "core_question": "Which laptop?",
-                "options": [{"title": "Model X"}, {"title": "Model Y"}],
-            },
-            {"input_tokens": 120, "output_tokens": 45, "total_tokens": 165},
+        resp = client.post(
+            "/api/auth/dev",
+            headers={"Origin": "http://127.0.0.1:8170", **proxy_headers},
         )
-
-    monkeypatch.setattr(
-        "toolbox_core.gemini_extract.extract_structured_json_with_usage",
-        fake_extract_with_usage,
-    )
-    res = client.post("/api/decisions/extract", json={"text": "Model X vs Model Y"})
-    assert res.status_code == 200
-    assert app.state.db.monthly_usage(uid)["total_tokens"] == 165
+        assert resp.status_code == 403
+        assert "set-cookie" not in resp.headers
 
 
 def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> None:
@@ -239,6 +194,9 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     assert 'id="dec-share-btn"' not in html
     assert 'id="dec-print-btn"' not in html
     assert 'id="dec-export-md-btn"' not in html
+    assert 'id="dec-pinned-question"' not in html
+    assert 'id="dec-brief-btn"' not in html
+    assert 'id="dec-brief-popover"' not in html
     assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in html
     nav_switch = re.search(r'<div id="nav-switch"[^>]*>(.*?)</div>', html, re.S)
     assert nav_switch is not None
@@ -304,7 +262,9 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
     assert client.patch("/api/suite/app-settings", json={"values": {"default_mode": "invalid"}}).status_code == 400
 
     # 4. Legacy profile timezone pin cleared cleanly on PATCH /api/suite/settings (Auto reset works!)
-    assert client.patch("/api/profile", json={"timezone": "Europe/London"}).status_code == 200
+    assert client.patch("/api/profile", json={"timezone": "Europe/London"}).status_code == 404
+    uid = client.get("/api/bootstrap").json()["user"]["id"]
+    app.state.db.update_profile(uid, timezone="Europe/London")
     assert (
         client.get("/api/bootstrap", headers={"X-Timezone": "America/New_York"}).json()["profile"]["effective_timezone"]
         == "Europe/London"
@@ -331,7 +291,7 @@ def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> Non
 
     # Advisor prompt inherits suite_ai_notes
     th = client.post("/api/advisor/threads", json={"title": "Suite notes"}).json()["thread"]
-    assert client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Help decide"}).status_code == 200
+    assert client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Help decide"}).status_code == 200
     assert "Keep tradeoffs concrete." in runner.last_prompt
 
     # Usage endpoint returns JSON and admin CSV

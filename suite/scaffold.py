@@ -928,15 +928,58 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
       </main>
     </div>
   </div>
-  <tb-autofill-modal id="item-modal" modal-title="Add Entry" endpoint="/api/items/extract" save-label="Save Entry">
-    <template data-slot="manual">
-      <label class="tb-field">
-        <span>Entry text</span>
-        <input id="modal-item-text" name="text" type="text" class="tb-input" maxlength="500" required
-               autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-    </template>
-  </tb-autofill-modal>
+  <dialog id="item-modal" class="tb-dialog" closedby="any" aria-labelledby="item-modal-title">
+    <form id="item-modal-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="item-modal-title" class="tb-dialog-title">Add Entry</h2>
+        <button type="button" class="btn-icon" aria-label="Close dialog" command="close" commandfor="item-modal">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="tb-segmented" role="group" aria-label="Entry mode">
+          <button type="button" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon><span>Autofill</span>
+          </button>
+          <button type="button" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+        <p class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+        <div class="tb-modal-pane" data-pane="autofill">
+          <label class="tb-field">
+            <span>Paste text, URL, or screenshot</span>
+            <textarea class="tb-textarea" rows="3" placeholder="Receipt, confirmation, or link…" data-autofill-text="true"
+                      autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          </label>
+          <div class="autofill-dropzone">
+            <span>Drop an image or PDF</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon><span>Choose File</span>
+            </button>
+            <input type="file" hidden data-autofill-file="true"
+                   accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf">
+          </div>
+          <div data-autofill-chip-slot="true" hidden></div>
+        </div>
+        <div class="tb-modal-pane" data-pane="manual" hidden>
+          <label class="tb-field">
+            <span>Entry text</span>
+            <input id="modal-item-text" name="text" type="text" class="tb-input" maxlength="500" required
+                   autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" command="close" commandfor="item-modal"><span>Cancel</span></button>
+        <button type="button" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true">
+          <span class="btn-content"><tb-icon name="robot"></tb-icon><span>Extract &amp; Fill</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" class="btn btn-primary" data-pane-action="manual" hidden><span>Save Entry</span></button>
+      </div>
+    </form>
+  </dialog>
   <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 </body>
@@ -1065,14 +1108,13 @@ export async function apiJson(url, options = {}) {
 
 
 def _render_items_js(*, include_autofill: bool) -> str:
+    tb_imports = "attachAutofillPane, showToast, showUndoToast, tbIcon" if include_autofill else "showToast, showUndoToast, tbIcon"
     autofill_block = (
-        """  $("item-modal")?.configure?.({
+        """  const itemModalCtrl = attachAutofillPane($("item-modal"), {
     endpoint: "/api/items/extract",
     onExtracted: (data) => {
       const fields = data?.fields || data;
-      const inp = /** @type {HTMLInputElement | null} */ (
-        $("item-modal").querySelector('input[name="text"]')
-      );
+      const inp = /** @type {HTMLInputElement | null} */ ($("modal-item-text"));
       if (inp && fields?.text) {
         inp.value = String(fields.text);
         return [inp];
@@ -1080,16 +1122,17 @@ def _render_items_js(*, include_autofill: bool) -> str:
       return [];
     },
   });
-  $("add-item-btn")?.addEventListener("click", () => $("item-modal")?.open?.({ mode: "autofill" }));
-  $("item-modal")?.querySelector("form")?.addEventListener("submit", async (e) => {
+  $("add-item-btn")?.addEventListener("click", () => {
+    itemModalCtrl.reset();
+    itemModalCtrl.open({ mode: "autofill" });
+  });
+  $("item-modal-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const inp = /** @type {HTMLInputElement | null} */ (
-      $("item-modal").querySelector('input[name="text"]')
-    );
+    const inp = /** @type {HTMLInputElement | null} */ ($("modal-item-text"));
     if (!inp?.value.trim()) return;
     await apiJson("/api/items", { method: "POST", body: { text: inp.value.trim() } });
     inp.value = "";
-    $("item-modal").close();
+    itemModalCtrl.close();
     showToast("Saved", { tone: "ok" });
     await loadItems();
   });
@@ -1097,7 +1140,7 @@ def _render_items_js(*, include_autofill: bool) -> str:
         if include_autofill
         else ""
     )
-    return f"""import {{ showToast, showUndoToast, tbIcon }} from "toolbox-ui";
+    return f"""import {{ {tb_imports} }} from "toolbox-ui";
 import {{ $, apiJson }} from "./dom.js";
 
 export async function loadItems() {{

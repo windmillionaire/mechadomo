@@ -220,6 +220,7 @@ CREATE TABLE IF NOT EXISTS user_tags (
 );
 CREATE INDEX IF NOT EXISTS idx_user_tags_user ON user_tags(user_id, active, sort_order ASC);
 
+-- Deprecated Focus Lab tables retained inert in schema so older backups migrate cleanly.
 CREATE TABLE IF NOT EXISTS medications (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -336,19 +337,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_values_health_unique
 DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [
     ("bad_sleep", "Rough sleep", "context"),
     ("good_sleep", "Good sleep", "context"),
-    ("ate_protein", "Ate protein", "context"),
+    ("ate_protein", "Protein", "context"),
     ("skipped_meal", "Skipped meal", "context"),
     ("caffeine", "Caffeine", "context"),
+    ("late_meal", "Late meal", "context"),
+    ("alcohol", "Alcohol", "context"),
     ("got_outside", "Outside", "context"),
     ("moved", "Moved", "context"),
     ("phone_spiral", "Screen spiral", "context"),
     ("in_flow", "In flow", "context"),
-    ("stuck", "Stuck", "context"),
-    ("smooth", "Smooth", "feel"),
-    ("flat", "Flat", "feel"),
-    ("wired", "Wired", "feel"),
-    ("anxious", "Anxious", "feel"),
-    ("no_appetite", "No appetite", "feel"),
+    ("social", "Social", "context"),
+    ("calm", "Calm", "feel"),
+    ("stressed", "Stressed", "feel"),
+    ("tired", "Tired", "feel"),
     ("headache", "Headache", "feel"),
 ]
 
@@ -386,17 +387,6 @@ VALID_MED_TYPES = {
     "supplement",
     "other",
 }
-MED_TYPE_LABELS: dict[str, str] = {
-    "stimulant": "Stimulant",
-    "non_stimulant": "Non-stimulant",
-    "antidepressant": "Antidepressant",
-    "mood": "Antidepressant",
-    "mood_anxiety": "Anxiety / Sleep",
-    "anxiety_sleep": "Anxiety / Sleep",
-    "sleep": "Sleep",
-    "supplement": "Supplement",
-    "other": "Other",
-}
 VALID_TAG_CATEGORIES = {"feel", "context"}
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -404,7 +394,6 @@ VALID_SCALES = {1, 2, 3}
 VALID_MED_STATUS = {"", "none", "taken", "half"}
 VALID_MED_SLOTS = {"", "morning", "midday", "afternoon"}
 VALID_MED_EVENTS = {"", "no_med", "took_med", "kicking_in", "peaking", "wearing_off", "crash"}
-VALID_MED_CHANGE_TYPES = {"started", "dose_changed", "paused", "resumed"}
 VALID_GOALS = {"start", "focus", "mood", "meds", "sleep", "custom"}
 VALID_LIFTS = {"low", "medium", "high", "micro", "light"}
 VALID_EXP_STATUS = {"active", "queued", "playbook", "shelved", "archived"}
@@ -415,7 +404,7 @@ VALID_CHECKIN_STATUS = {"done", "partial", "skipped"}
 VALID_HELPFUL_RATINGS = {"", "helped", "meh", "not_really"}
 VALID_HELPED = {"", "helped", "meh", "worse"}
 VALID_EFFORT = {"", "easy", "medium", "too_hard"}
-VALID_REMINDER_TARGET_TYPES = {"habit", "experiment", "medication", "checkin", "custom"}
+VALID_REMINDER_TARGET_TYPES = {"habit", "experiment", "checkin", "custom"}
 
 
 def default_facet_config() -> dict[str, Any]:

@@ -78,38 +78,6 @@ class PulseCreateRequest(BaseModel):
     client_id: str = ""
 
 
-class MetricsConfigPatchRequest(BaseModel):
-    goal_preset: str | None = None
-    goal_statement: str | None = None
-    metrics: list[dict[str, Any]] | None = None
-    apply_preset: bool = False
-
-
-class MetricValueCreateRequest(BaseModel):
-    local_date: str = ""
-    occurred_at: str = ""
-    metric_key: str = Field(min_length=1, max_length=40)
-    value_num: float
-    note: str = ""
-    replace_day: bool = False
-
-
-class PulsePatchRequest(BaseModel):
-    local_date: str | None = None
-    occurred_at: str | None = None
-    time_label: str | None = None
-    focus: int | None = None
-    mood: int | None = None
-    energy: int | None = None
-    med_event: str | None = None
-    med_id: str | None = None
-    med_name: str | None = None
-    med_events: list[PulseMedEvent] | None = None
-    tags: list[str] | None = None
-    activity: str | None = None
-    note: str | None = None
-
-
 class OfflineSyncItem(BaseModel):
     kind: str
     client_id: str = ""
@@ -120,40 +88,11 @@ class OfflineSyncRequest(BaseModel):
     items: list[OfflineSyncItem] = Field(default_factory=list)
 
 
-class CaptureStampCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=40)
-    focus: int | None = None
-    mood: int | None = None
-    energy: int | None = None
-    med_event: str = ""
-    med_id: str = ""
-    med_name: str = ""
-    med_events: list[PulseMedEvent] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    note: str = ""
-    sort_order: int | None = None
-
-
-class CaptureStampPatchRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=40)
-    focus: int | None = None
-    mood: int | None = None
-    energy: int | None = None
-    med_event: str | None = None
-    med_id: str | None = None
-    med_name: str | None = None
-    med_events: list[PulseMedEvent] | None = None
-    tags: list[str] | None = None
-    note: str | None = None
-    sort_order: int | None = None
-
-
 @router.get("/api/dashboard")
 def get_dashboard(
     request: Request,
     today: str = Query(default=""),
     window_days: int = Query(default=30, ge=7, le=90),
-    med_id: str = Query(default=""),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     rt = get_runtime(request)
@@ -218,6 +157,9 @@ def get_dashboard(
     dismissed_slugs = rt.db.list_dismissed_tag_suggestions(uid)
     tag_suggestions = suggest_tags_from_history(
         pulses=pulses,
+        daily_logs=daily_logs,
+        checkins=checkins,
+        sessions=experiment_sessions,
         existing_tag_slugs={t["slug"] for t in active_tags} | dismissed_slugs,
     )
     recent_activities = rt.db.list_recent_activities(uid, limit=24)
@@ -281,42 +223,13 @@ def get_dashboard(
     }
 
 
-@router.get("/api/metrics")
-def get_metrics_config(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    rt = get_runtime(request)
-    gm = rt.db.get_goal_and_metrics(user["id"])
-    health_bridge_cfg = bool(
-        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
-    )
-    return {
-        **gm,
-        "presets": presets_public_summary(health_bridge_available=health_bridge_cfg),
-        "health_metrics_catalog": list(HEALTH_BRIDGE_METRICS.values()),
-    }
-
-
-@router.patch("/api/metrics")
-def patch_metrics_config(
-    request: Request,
-    req: MetricsConfigPatchRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    health_bridge_cfg = bool(
-        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
-    )
-    updated = rt.db.update_goal_and_metrics(
-        user["id"],
-        goal_preset=req.goal_preset,
-        goal_statement=req.goal_statement,
-        metrics=req.metrics,
-        apply_preset=req.apply_preset,
-        health_bridge_available=health_bridge_cfg,
-    )
-    # Trigger immediate Health sync if any Health-sourced metric was configured
-    if health_bridge_cfg and any(m.get("source") == "health" for m in updated["metrics"]):
-        sync_health_metrics_for_user(rt, user, updated["metrics"], force=True)
-    return updated
+class MetricValueCreateRequest(BaseModel):
+    local_date: str = ""
+    occurred_at: str = ""
+    metric_key: str = Field(min_length=1, max_length=40)
+    value_num: float
+    note: str = ""
+    replace_day: bool = False
 
 
 @router.post("/api/health-sync")
@@ -587,27 +500,6 @@ async def post_daily_checkin(
     return result
 
 
-@router.get("/api/pulses")
-def list_pulses(
-    request: Request,
-    local_date: str = Query(default=""),
-    days: int = Query(default=14, ge=1, le=90),
-    today: str = Query(default=""),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    uid = user["id"]
-    tz = user_tz(rt, request, uid)
-    today_fb = today_iso_in_tz(tz)
-    if local_date:
-        items = rt.db.list_pulses(uid, local_date=validate_date(local_date, fallback=today_fb))
-    else:
-        ref_today = date.fromisoformat(validate_date(today, fallback=today_fb))
-        since = (ref_today - timedelta(days=days - 1)).isoformat()
-        items = rt.db.list_pulses(uid, since_date=since, limit=1000)
-    return {"pulses": items}
-
-
 @router.post("/api/pulses")
 def create_pulse(
     request: Request,
@@ -672,26 +564,6 @@ def create_pulse(
     return {"pulse": saved, "metric_values": saved_metrics}
 
 
-@router.patch("/api/pulses/{pulse_id}")
-def patch_pulse(
-    request: Request,
-    pulse_id: str,
-    req: PulsePatchRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    updates = req.model_dump(exclude_unset=True)
-    if "local_date" in updates and updates["local_date"] is not None:
-        updates["local_date"] = validate_date(str(updates["local_date"]))
-    try:
-        updated = rt.db.update_pulse(user["id"], pulse_id, updates)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not updated:
-        raise HTTPException(status_code=404, detail="Moment not found.")
-    return {"pulse": updated}
-
-
 @router.delete("/api/pulses/{pulse_id}")
 def delete_pulse(
     request: Request,
@@ -701,59 +573,6 @@ def delete_pulse(
     rt = get_runtime(request)
     if not rt.db.delete_pulse(user["id"], pulse_id):
         raise HTTPException(status_code=404, detail="Moment not found.")
-    return {"ok": True}
-
-
-@router.get("/api/stamps")
-def list_capture_stamps(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    return {"stamps": rt.db.list_capture_stamps(user["id"])}
-
-
-@router.post("/api/stamps")
-def create_capture_stamp(
-    request: Request,
-    req: CaptureStampCreateRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    try:
-        saved = rt.db.create_capture_stamp(user["id"], req.model_dump())
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"stamp": saved, "stamps": rt.db.list_capture_stamps(user["id"])}
-
-
-@router.patch("/api/stamps/{stamp_id}")
-def patch_capture_stamp(
-    request: Request,
-    stamp_id: str,
-    req: CaptureStampPatchRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    rt = get_runtime(request)
-    updates = req.model_dump(exclude_unset=True)
-    try:
-        updated = rt.db.update_capture_stamp(user["id"], stamp_id, updates)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not updated:
-        raise HTTPException(status_code=404, detail="Capture stamp not found.")
-    return {"stamp": updated}
-
-
-@router.delete("/api/stamps/{stamp_id}")
-def delete_capture_stamp(
-    request: Request,
-    stamp_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, bool]:
-    rt = get_runtime(request)
-    if not rt.db.delete_capture_stamp(user["id"], stamp_id):
-        raise HTTPException(status_code=404, detail="Capture stamp not found.")
     return {"ok": True}
 
 

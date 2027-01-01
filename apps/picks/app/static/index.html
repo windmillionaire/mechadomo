@@ -156,9 +156,6 @@
                 <span>Library</span>
                 <span id="desktop-want-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
               </button>
-              <button type="button" class="tab-btn" role="tab" data-tab="taste" aria-selected="false">
-                <span>Taste</span>
-              </button>
             </nav>
           </div>
         </div>
@@ -344,6 +341,12 @@
               <h1 id="shelf-heading">Library</h1>
               <p id="shelf-subheading" class="muted tiny"></p>
             </div>
+            <div class="panel-header-actions">
+              <button type="button" id="open-csv-btn" class="btn btn-secondary btn-sm">
+                <tb-icon name="upload" size="sm"></tb-icon>
+                <span>Import CSV</span>
+              </button>
+            </div>
           </div>
 
           <div class="shelf-controls">
@@ -442,7 +445,6 @@
                 <button type="button" class="tb-chip draw-len-chip" data-draw-len="any" aria-pressed="true"><span>Any length</span></button>
                 <button type="button" class="tb-chip draw-len-chip" data-draw-len="short" aria-pressed="false"><span id="draw-short-label">Under 250 pp.</span></button>
               </div>
-              <div id="draw-genre-chips" class="tb-chip-bar" role="group" aria-label="Filter draw by genre"></div>
             </div>
             <div id="draw-grid" class="draw-grid"></div>
           </section>
@@ -455,106 +457,10 @@
           <div id="shelf-list" class="shelf-list"></div>
         </section>
 
-        <!-- TAB 3: TASTE -->
-        <section id="panel-taste" class="tab-panel" hidden aria-label="Taste profile">
-          <div class="panel-header-row">
-            <div>
-              <h1 id="taste-heading">Taste</h1>
-            </div>
-            <div class="panel-header-actions">
-              <button type="button" id="open-csv-btn" class="btn btn-secondary btn-sm">
-                <tb-icon name="upload" size="sm"></tb-icon>
-                <span>Import CSV</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="taste-grid">
-            <!-- Combined Stats: 2 side-by-side cards on desktop; 1 segmented card on mobile -->
-            <div class="taste-stats-group" data-active-stat="genres">
-              <div class="tb-segmented tb-segmented-full taste-stats-switch" role="tablist" aria-label="Taste breakdown">
-                <button type="button" role="tab" class="taste-stat-tab" data-stat-panel="genres" aria-selected="true" aria-pressed="true"><span>Genres</span></button>
-                <button type="button" role="tab" class="taste-stat-tab" data-stat-panel="ratings" aria-selected="false" aria-pressed="false"><span>Ratings</span></button>
-              </div>
-
-              <!-- Ratings Breakdown -->
-              <section id="taste-ratings-card" class="card taste-stat-card" data-stat-card="ratings" aria-label="Ratings breakdown">
-                <h2 class="taste-stat-heading">Rating Distribution</h2>
-                <div id="taste-ratings-bars" class="bars-list"></div>
-              </section>
-
-              <!-- Top Genres -->
-              <section id="taste-genres-card" class="card taste-stat-card" data-stat-card="genres" aria-label="Genre mix">
-                <h2 class="taste-stat-heading">Genre Breakdown</h2>
-                <div id="taste-genres-bars" class="bars-list"></div>
-              </section>
-            </div>
-
-            <!-- Top Creators -->
-            <section class="card taste-wide-card" aria-label="Favorite creators">
-              <div class="card-heading-stack">
-                <h2>Top Creators</h2>
-                <p class="muted tiny">Tap any creator to start an exploration trail.</p>
-              </div>
-              <div id="taste-creators-chips" class="tb-chip-bar creator-chips"></div>
-            </section>
-
-            <!-- Personal Taste Notes -->
-            <section class="card" aria-label="Personal taste notes">
-              <h2>Personal Taste Notes</h2>
-              <p class="muted tiny">Applied to all recommendations.</p>
-              <form id="taste-notes-form" class="taste-notes-form" autocomplete="off">
-                <label for="taste-notes-input" class="visually-hidden">Personal taste notes</label>
-                <textarea
-                  id="taste-notes-input"
-                  class="tb-textarea"
-                  rows="4"
-                  placeholder="Pacing, favorite eras, tone, or dealbreakers..."
-                  autocomplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                ></textarea>
-                <div class="form-foot-inline">
-                  <span id="taste-notes-status" class="muted tiny" role="status"></span>
-                  <button type="submit" class="btn btn-primary btn-sm"><span>Save Notes</span></button>
-                </div>
-              </form>
-            </section>
-
-            <!-- Connector Sync Card -->
-            <section id="sync-card" class="card sync-card" data-configured="false" aria-label="External connector sync">
-              <details id="sync-details" class="sync-details">
-                <summary class="sync-summary">
-                  <div class="sync-summary-main">
-                    <h2 id="sync-card-title">External Sync Connector</h2>
-                    <span class="sync-summary-sep" aria-hidden="true">·</span>
-                    <span id="sync-status-badge" class="badge">Not configured</span>
-                  </div>
-                  <tb-icon name="chevron-right" size="sm" class="sync-summary-chevron"></tb-icon>
-                </summary>
-                <div class="sync-details-body">
-                  <p id="sync-card-sub" class="muted tiny">Syncs back when marked Read/Watched with a rating.</p>
-                  <div id="sync-meta-rows" class="sync-meta-rows muted tiny"></div>
-                  <div id="sync-pending-list" class="card-well sync-pending-list" hidden></div>
-                  <div class="sync-actions-row">
-                    <button type="button" id="sync-pull-btn" class="btn btn-primary btn-sm" hidden><span>Pull Updates</span></button>
-                    <button type="button" id="sync-full-pull-btn" class="btn btn-secondary btn-sm" hidden><span>Full Backfill</span></button>
-                    <button type="button" id="sync-flush-btn" class="btn btn-secondary btn-sm" hidden><span>Push Pending Now</span></button>
-                  </div>
-                  <p id="sync-feedback-msg" class="muted tiny" role="status" hidden></p>
-                </div>
-              </details>
-            </section>
-          </div>
-        </section>
-
         <!-- Mobile Bottom Nav -->
         <nav class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
           <button type="button" class="mobile-nav-btn active" data-tab="explore" aria-current="page"><span>Suggestions</span></button>
           <button type="button" class="mobile-nav-btn" data-tab="shelf"><span>Library</span></button>
-          <button type="button" class="mobile-nav-btn" data-tab="taste"><span>Taste</span></button>
         </nav>
       </main>
     </div>
@@ -756,6 +662,34 @@
         </button>
       </div>
     </form>
+  </dialog>
+
+  <!-- External Sync Connector Dialog -->
+  <dialog id="sync-dialog" class="modal-dialog tb-dialog" closedby="any" aria-labelledby="sync-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <div class="sync-dialog-title-group">
+          <h2 id="sync-dialog-title" class="tb-dialog-title">External Sync Connector</h2>
+          <span id="sync-status-badge" class="badge">Not configured</span>
+        </div>
+        <button type="button" id="sync-dialog-close" class="btn-icon" commandfor="sync-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div id="sync-dialog-body" class="tb-dialog-body sync-dialog-body" data-configured="false">
+        <div id="sync-meta-rows" class="sync-meta-rows muted tiny"></div>
+        <div id="sync-pending-list" class="card-well sync-pending-list" hidden></div>
+        <div class="sync-actions-row">
+          <button type="button" id="sync-pull-btn" class="btn btn-primary btn-sm" hidden><span>Pull Updates</span></button>
+          <button type="button" id="sync-full-pull-btn" class="btn btn-secondary btn-sm" hidden><span>Full Backfill</span></button>
+          <button type="button" id="sync-flush-btn" class="btn btn-secondary btn-sm" hidden><span>Push Pending Now</span></button>
+        </div>
+        <p id="sync-feedback-msg" class="muted tiny" role="status" hidden></p>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" id="sync-dialog-done" class="btn btn-ghost" commandfor="sync-dialog" command="close"><span>Close</span></button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Unified Suite & App Settings Modal -->

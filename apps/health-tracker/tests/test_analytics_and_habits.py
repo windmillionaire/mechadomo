@@ -21,28 +21,30 @@ def test_sample_data_correlations_regression_watch_and_doctor_summary(tmp_path: 
     assert seed.status_code == 200
 
     dash = client.get("/api/dashboard?days=30").json()
-    assert dash["kpis"]["playbook_count"] == 1
+    # HEALTH-3: sample data seeds a real regimen-linked trial (Magnesium Glycinate), zero ghost unlinked habits
+    assert dash["kpis"]["playbook_count"] == 0
     assert dash["kpis"]["testing_count"] == 1
+    assert len(dash["interventions"]) == 1
+    testing_int = dash["interventions"][0]
+    assert testing_int["title"] == "Magnesium Glycinate 400 mg"
+    assert testing_int["regimen_id"]
+    assert testing_int["linked_med_name"] == "Magnesium Glycinate"
     assert len(dash["correlations"]) >= 2
-    # Sample data intentionally includes a slipping Playbook habit ("No caffeine after 1:00 PM")
-    assert len(dash["regression_alerts"]) >= 1
-    assert dash["regression_alerts"][0]["title"] == "No caffeine after 1:00 PM"
 
-    # Graduate the active testing experiment ("30-min brisk walk after dinner") into Playbook
-    testing_int = next(i for i in dash["interventions"] if i["status"] == "testing")
+    # Graduate the active regimen-linked trial into Proven
     grad = client.post(
         f"/api/interventions/{testing_int['id']}/graduate",
-        json={"proven_effect_summary": "-4.8 mmHg next-morning systolic BP"},
+        json={"proven_effect_summary": "-1.0 night awakenings vs. baseline"},
     )
     assert grad.status_code == 200
     assert grad.json()["intervention"]["status"] == "playbook"
 
-    # 1-tap check-in on graduated habit
+    # Retired standalone check-in endpoint returns 404 (HEALTH-3)
     chk = client.post(
         f"/api/interventions/{testing_int['id']}/checkin",
         json={"status": "done"},
     )
-    assert chk.status_code == 200
+    assert chk.status_code == 404
 
     # Urgent BP banner test
     client.post(
@@ -53,11 +55,13 @@ def test_sample_data_correlations_regression_watch_and_doctor_summary(tmp_path: 
     assert dash2["urgent_bp"] is not None
     assert dash2["urgent_bp"]["systolic"] == 184
 
-    # 90-Day Doctor Summary
+    # 90-Day Doctor Summary includes active meds + regimen-linked trial
     doc = client.get("/api/doctor-summary?days=90").json()
     assert doc["blood_pressure"]["overall"]["count"] > 20
     assert doc["blood_pressure"]["urgent_ge_180_120_count"] == 1
     assert "Amlodipine" in doc["markdown"]
+    assert "Magnesium Glycinate 400 mg" in doc["markdown"]
+    assert "## Linked Medication & Supplement Trials" in doc["markdown"]
     assert "Questions for My Clinician" in doc["markdown"]
 
 
@@ -530,152 +534,104 @@ def test_ideas_backlog_and_protocols_crud_proposals_and_legacy_migration(tmp_pat
     p_mig = migrated.create_protocol("usr_legacy", {"title": "Migrated Protocol", "body_md": "Step 1"})
     assert p_mig["title"] == "Migrated Protocol"
 
-    # 2. Full API flow: Ideas / Up Next, Start 14-Day Trial, Protocols CRUD, Proposals, Export & Workspace
+    # 2. HEALTH-1 + HEALTH-3: Retired protocols/ideas routes & proposals are removed,
+    #    while legacy protocols rows remain readable in /api/export (zero destructive data loss)
     advisor_reply = (
-        "Here is a 2:30 AM wake-up toolkit and a future experiment idea to queue up.\n\n"
+        "Here is a legacy block that should be ignored.\n\n"
         "```health-proposal\n"
         '{"action":"save_experiment_idea","title":"Queue idea: Morning bright light 15m",'
-        '"summary":"Test morning outdoor light once current sleep trial wraps.",'
-        '"payload":{"title":"Morning bright light 15 min","rule_text":"Get 15 min outdoor light within 30 min of waking",'
-        '"hypothesis":"Anchors circadian rhythm to prevent 2:30 AM wakeups.","target_metric":"sleep_quality",'
-        '"target_direction":"higher","outcome_lag_days":1,"duration_days":14}}\n'
+        '"summary":"Retired idea action.",'
+        '"payload":{"title":"Morning bright light 15 min","rule_text":"15 min light"}}\n'
         "```\n"
         "```health-proposal\n"
         '{"action":"save_protocol","title":"Save 2:30 AM Circuit Breaker Protocol",'
-        '"summary":"CBT-I stimulus control checklist for middle-of-the-night awakenings.",'
-        '"payload":{"title":"2:30 AM Circuit Breaker Protocol (CBT-I)",'
-        '"when_to_use":"Wide awake >20 min in the middle of the night",'
-        '"body_md":"1. **Do not check the clock.**\\n2. Leave bed after ~20 min to a dim chair.\\n3. Read a dull paper book until drowsy.",'
-        '"tags":["sleep","cbti","middle_of_night"]}}\n'
+        '"summary":"Retired protocol action.",'
+        '"payload":{"title":"2:30 AM Circuit Breaker Protocol","body_md":"Step 1"}}\n'
         "```"
     )
     runner = FakeRunner(advisor_text=advisor_reply)
     cfg = make_settings(tmp_path)
     app = create_health_app(cfg, runner=runner)
     client = TestClient(app)
-    other = TestClient(app)
     _login(client, "admin@example.com")
-    _login(other, "member@example.com")
 
-    # Chat creates both save_experiment_idea and save_protocol proposals
+    # Retired actions are dropped by proposal parser (never persisted into black-hole tables)
     th = client.post("/api/advisor/threads", json={"title": "2:30 AM wakeups"}).json()
-    chat_r = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "What do I do when I wake at 2:30 AM?"})
+    chat_r = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "What do I do when I wake at 2:30 AM?"})
     assert chat_r.status_code == 200
     detail = client.get(f"/api/advisor/threads/{th['id']}").json()
-    assert [p["action"] for p in detail["proposals"]] == ["save_experiment_idea", "save_protocol"]
+    assert detail["proposals"] == []
 
-    for pr in detail["proposals"]:
-        ap = client.post(f"/api/advisor/proposals/{pr['id']}/apply")
-        assert ap.status_code == 200, ap.text
-        assert ap.json()["proposal"]["status"] == "applied"
+    # All 5 /api/protocols* routes and retired intervention/profile routes are removed
+    assert client.get("/api/protocols").status_code == 404
+    assert client.post("/api/protocols", json={"title": "Test", "body_md": "Body"}).status_code == 404
+    assert client.patch("/api/protocols/proto_1", json={"title": "Updated"}).status_code == 404
+    assert client.delete("/api/protocols/proto_1").status_code == 404
+    assert client.post("/api/protocols/extract", data={"text": "Routine"}).status_code == 404
+    assert client.post("/api/interventions/extract", data={"text": "Walk"}).status_code in (404, 405)
+    assert client.post("/api/interventions/int_1/checkin", json={"status": "done"}).status_code == 404
+    assert client.get("/api/interventions").status_code == 405
+    assert client.get("/api/profile").status_code == 405
 
-    dash = client.get("/api/dashboard?days=30").json()
-    ideas = [i for i in dash["interventions"] if i["status"] == "idea"]
-    assert len(ideas) == 1
-    idea = ideas[0]
-    assert idea["title"] == "Morning bright light 15 min"
-    assert idea["days_active"] == 0
-    assert idea["recent_dots"] == []
-    assert idea["regression_alert"] is None
-    assert dash["kpis"]["ideas_count"] == 1
-
-    # Start 14-Day Trial transition on the saved idea
-    started = client.patch(
-        f"/api/interventions/{idea['id']}",
-        json={"status": "testing", "start_date": "2026-12-24", "planned_end_date": "2027-01-07"},
+    # Legacy protocols row already stored in SQLite is still exported non-destructively in /api/export JSON
+    uid = detail["thread"]["user_id"]
+    legacy_proto = app.state.db.create_protocol(
+        uid,
+        {"title": "Historical Protocol Note", "when_to_use": "Legacy backup check", "body_md": "- Keep safe"},
     )
-    assert started.status_code == 200
-    assert started.json()["status"] == "testing"
-
-    # Promoting an older Idea -> Testing via Edit modal (PATCH status='testing' without start_date) resets start_date to today!
-    from datetime import timedelta
-
-    from toolbox_core.tz import today_in_tz
-
-    today_utc = today_in_tz("UTC")
-    old_start = (today_utc - timedelta(days=30)).isoformat()
-    old_end = (today_utc - timedelta(days=9)).isoformat()  # 21-day planned length
-    stale_idea = client.post(
-        "/api/interventions",
-        json={
-            "title": "Stale Backlog Idea",
-            "rule_text": "Test fresh start date on promotion",
-            "status": "idea",
-            "start_date": old_start,
-            "planned_end_date": old_end,
-        },
-    ).json()
-    promoted = client.patch(f"/api/interventions/{stale_idea['id']}", json={"status": "testing"}).json()
-    today_iso = today_utc.isoformat()
-    assert promoted["status"] == "testing"
-    assert promoted["start_date"] == today_iso
-    assert promoted["planned_end_date"] == (today_utc + timedelta(days=21)).isoformat()
-    dash_promoted = client.get("/api/dashboard?days=30").json()
-    eval_promoted = next(i for i in dash_promoted["interventions"] if i["id"] == stale_idea["id"])
-    assert eval_promoted["days_active"] == 1
-    assert eval_promoted["planned_days"] == 21
-    # Clean up stale_idea so downstream counts stay exact
-    assert client.delete(f"/api/interventions/{stale_idea['id']}").status_code == 200
-
-    # Protocols CRUD + per-user isolation
-    protos = client.get("/api/protocols").json()["protocols"]
-    assert len(protos) == 1
-    proto = protos[0]
-    assert proto["title"] == "2:30 AM Circuit Breaker Protocol (CBT-I)"
-    assert proto["tags"] == ["sleep", "cbti", "middle_of_night"]
-    assert proto["source"] == "advisor"
-    assert len(dash["protocols"]) == 1
-
-    # Member cannot read or delete admin's protocol
-    assert other.get("/api/protocols").json()["protocols"] == []
-    assert other.delete(f"/api/protocols/{proto['id']}").status_code == 404
-
-    # PATCH & manual POST protocol
-    upd_p = client.patch(
-        f"/api/protocols/{proto['id']}",
-        json={"when_to_use": "Awake >20 min at 2–4 AM", "tags": ["sleep", "cbti"]},
-    )
-    assert upd_p.status_code == 200
-    assert upd_p.json()["when_to_use"] == "Awake >20 min at 2–4 AM"
-    assert upd_p.json()["tags"] == ["sleep", "cbti"]
-
-    manual_p = client.post(
-        "/api/protocols",
-        json={"title": "Travel Recovery Checklist", "when_to_use": "Flight days", "body_md": "- Hydrate\n- Walk 20m"},
-    )
-    assert manual_p.status_code == 200
-    assert client.delete(f"/api/protocols/{manual_p.json()['id']}").status_code == 200
-
-    # Export JSON includes protocols
     exp = client.get("/api/export?format=json").json()
-    assert len(exp["data"]["protocols"]) == 1
-    assert exp["data"]["protocols"][0]["id"] == proto["id"]
+    assert any(p["id"] == legacy_proto["id"] for p in exp["data"]["protocols"])
 
-    # Create a new idea so Advisor snapshot & workspace export contain BOTH ideas and protocols
+    # Dashboard no longer exposes protocols, and workspace export omits protocols.json & unlinked interventions
     client.post(
         "/api/interventions",
-        json={"title": "Magnesium 30m earlier", "rule_text": "Take Mg at 9:30 PM", "status": "idea"},
+        json={"title": "Unlinked legacy habit", "rule_text": "No regimen", "status": "testing"},
     )
-    chat2 = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Check my saved ideas & protocols"})
+    med = client.post(
+        "/api/meds",
+        json={"name": "Magnesium Glycinate", "kind": "supplement", "dose": "400 mg", "schedule_slot": "bedtime"},
+    ).json()
+    client.post(
+        "/api/interventions",
+        json={
+            "title": "Magnesium 400 mg trial",
+            "rule_text": "Take 400 mg at bedtime",
+            "status": "testing",
+            "regimen_id": med["id"],
+        },
+    )
+    dash_now = client.get("/api/dashboard?days=30").json()
+    assert "protocols" not in dash_now
+
+    chat2 = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Review my meds and trials"})
     assert chat2.status_code == 200
     ws_dir = runner.turn_calls[-1]["workspace_dir"]
-    proto_ws = json.loads((ws_dir / "protocols.json").read_text(encoding="utf-8"))
-    assert len(proto_ws) == 1 and proto_ws[0]["title"] == "2:30 AM Circuit Breaker Protocol (CBT-I)"
+    assert not (ws_dir / "protocols.json").exists()
+    ws_ivs = json.loads((ws_dir / "interventions.json").read_text(encoding="utf-8"))
+    assert [i["title"] for i in ws_ivs["evaluated"]] == ["Magnesium 400 mg trial"]
 
-    dash_now = client.get("/api/dashboard?days=30").json()
+    # Advisor prompt & Weekly Review prompt target strictly clinical domain (HEALTH-1)
+    from app.prompts import build_weekly_review_prompt
+
     prompt_txt = build_advisor_prompt(
-        user_message="Review my backlog",
+        user_message="Review my clinical trends",
         profile=dash_now["profile"],
         dashboard=dash_now,
         is_followup=False,
     )
-    assert "### Saved Experiment Ideas (Up Next)" in prompt_txt
-    assert "Magnesium 30m earlier" in prompt_txt
-    assert "### Saved Protocols & Reference Guides" in prompt_txt
-    assert "2:30 AM Circuit Breaker Protocol (CBT-I)" in prompt_txt
-    assert "/workspace/protocols.json" in prompt_txt
-    assert "save_experiment_idea" in prompt_txt
-    assert "save_protocol" in prompt_txt
+    assert "Magnesium 400 mg trial" in prompt_txt
+    assert "Unlinked legacy habit" not in prompt_txt
+    assert "### Saved Experiment Ideas" not in prompt_txt
+    assert "### Saved Protocols" not in prompt_txt
+    assert "/workspace/protocols.json" not in prompt_txt
+    assert "save_experiment_idea" not in prompt_txt
+    assert "save_protocol" not in prompt_txt
+    assert "regimen_id" in prompt_txt
+
+    weekly_txt = build_weekly_review_prompt(profile=dash_now["profile"], dashboard=dash_now)
+    assert "save_protocol" not in weekly_txt
+    assert "save_experiment_idea" not in weekly_txt
+    assert "regimen_id" in weekly_txt
 
 
 def test_phase6_sleep_lag1_and_welch_t_significance_guard(tmp_path: Path) -> None:
@@ -997,7 +953,7 @@ def test_health2_timeline_spans_and_dashboard_integration(tmp_path: Path) -> Non
     ).json()
     client.patch(f"/api/meds/{med2['id']}", json={"active": False, "ended_on": stop_date})
 
-    # 3. Active experiment
+    # 3. Unlinked standalone experiment (excluded from timeline_spans & markers per HEALTH-6)
     client.post(
         "/api/interventions",
         json={
@@ -1010,9 +966,26 @@ def test_health2_timeline_spans_and_dashboard_integration(tmp_path: Path) -> Non
             "duration_days": 14,
         },
     )
+    # 4. Regimen-linked trial on med1 (included in markers, attached to med1 span)
+    client.post(
+        "/api/interventions",
+        json={
+            "title": "Magnesium 400 mg Sleep Trial",
+            "rule_text": "Take 400 mg at bedtime",
+            "status": "testing",
+            "target_metric": "sleep_hours",
+            "target_direction": "higher",
+            "start_date": exp_start,
+            "duration_days": 14,
+            "regimen_id": med1["id"],
+        },
+    )
 
     dash = client.get("/api/dashboard?days=30").json()
     spans = dash["timeline_spans"]
+    assert all(s["kind"] == "med" for s in spans)
+    assert not any(s["name"] == "Evening Walk" for s in spans)
+
     mag_span = next(s for s in spans if s["name"] == "Magnesium Glycinate")
     assert mag_span["kind"] == "med"
     assert mag_span["started_before_window"] is True
@@ -1028,9 +1001,10 @@ def test_health2_timeline_spans_and_dashboard_integration(tmp_path: Path) -> Non
     stopped_span = next(s for s in spans if s["name"] == "Old Supplement")
     assert stopped_span["segments"][-1]["end_date"] == stop_date
 
-    exp_span = next(s for s in spans if s["name"] == "Evening Walk")
-    assert exp_span["kind"] == "exp"
-    assert exp_span["started_on"] == exp_start
+    # HEALTH-6: chart markers include regimen-linked trials & med changes ONLY (no unlinked standalone habits)
+    markers = dash["markers"]
+    assert any("Magnesium 400 mg Sleep Trial" in mk["label"] for mk in markers)
+    assert not any("Evening Walk" in mk["label"] for mk in markers)
 
 
 def test_health3_verdict_splits_editable_dates_and_doctor_recent_changes(tmp_path: Path) -> None:
@@ -1064,20 +1038,33 @@ def test_health3_verdict_splits_editable_dates_and_doctor_recent_changes(tmp_pat
         json={"dose": "10 mg", "effective_on": step_d, "change_reason": "Clinician titration"},
     )
 
-    # Create experiment, then PATCH start_date + duration_days + baseline_days
+    # Create regimen-linked trial + an unlinked legacy habit (to verify HEALTH-6 scoping)
     iv = client.post(
         "/api/interventions",
         json={
-            "title": "No Caffeine After 1 PM",
-            "rule_text": "Switch to decaf by 1 PM",
-            "hypothesis": "Cuts sleep latency",
+            "title": "Lisinopril 10 mg BP Trial",
+            "rule_text": "Take Lisinopril 10 mg every morning",
+            "hypothesis": "Lowers systolic BP under 125",
+            "status": "testing",
+            "target_metric": "bp_systolic",
+            "target_direction": "lower",
+            "start_date": start_d,
+            "duration_days": 14,
+            "regimen_id": m["id"],
+        },
+    ).json()
+    client.post(
+        "/api/interventions",
+        json={
+            "title": "Unlinked Standalone Habit",
+            "rule_text": "Should not appear in Doctor Brief",
             "status": "testing",
             "target_metric": "sleep_hours",
             "target_direction": "higher",
             "start_date": start_d,
             "duration_days": 14,
         },
-    ).json()
+    )
     new_start = (today - timedelta(days=10)).isoformat()
     r_patch = client.patch(
         f"/api/interventions/{iv['id']}",
@@ -1092,17 +1079,19 @@ def test_health3_verdict_splits_editable_dates_and_doctor_recent_changes(tmp_pat
     # Archive with outcome_notes
     r_arch = client.patch(
         f"/api/interventions/{iv['id']}",
-        json={"status": "archived", "outcome_notes": "No measurable change in sleep duration."},
+        json={"status": "archived", "outcome_notes": "Target BP reached; transitioned to maintenance."},
     )
     assert r_arch.status_code == 200
-    assert r_arch.json()["outcome_notes"] == "No measurable change in sleep duration."
+    assert r_arch.json()["outcome_notes"] == "Target BP reached; transitioned to maintenance."
 
-    # Doctor Summary includes recent_changes in both JSON and Markdown
+    # Doctor Summary includes regimen-linked recent_changes and EXCLUDES unlinked standalone habits (HEALTH-6)
     doc = client.get("/api/doctor-summary?days=90").json()
     changes = doc["recent_changes"]
     assert any(c["kind"] == "med_dose" and c["title"] == "Lisinopril" for c in changes)
     assert any(c["kind"] == "med_start" and c["title"] == "Lisinopril" for c in changes)
-    assert any(c["kind"] == "trial_archived" and c["title"] == "No Caffeine After 1 PM" for c in changes)
+    assert any(c["kind"] == "trial_archived" and c["title"] == "Lisinopril 10 mg BP Trial" for c in changes)
+    assert not any("Unlinked Standalone Habit" in c.get("title", "") for c in changes)
+    assert "Unlinked Standalone Habit" not in doc["markdown"]
     assert "## Recent Regimen & Trial Changes" in doc["markdown"]
     assert "Clinician titration" in doc["markdown"]
     assert "Keep systolic BP under 125" in doc["markdown"]

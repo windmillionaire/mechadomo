@@ -59,6 +59,14 @@ function _normFilterText(val) {
     .toLowerCase();
 }
 
+function _normFilterKey(val) {
+  return String(val || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 export function getPinStyleMeta(item) {
   if (item.kind === "event") {
     return {
@@ -110,20 +118,37 @@ export function getMappedItems(places, activeEvents, { showEvents = true, placeF
     });
   }
 
-  if (showEvents) {
-    const fCity = _normFilterText(placeFilters.city);
-    const fArea = _normFilterText(placeFilters.area);
-    const fNb = _normFilterText(placeFilters.neighborhood);
+  const hasPlaceOnlyFacet = Boolean(
+    _normFilterKey(placeFilters.category) ||
+      _normFilterKey(placeFilters.tag) ||
+      _normFilterKey(placeFilters.rating),
+  );
+
+  if (showEvents && !hasPlaceOnlyFacet) {
+    const fCity = _normFilterKey(placeFilters.city);
+    const fArea = _normFilterKey(placeFilters.area);
+    const fNb = _normFilterKey(placeFilters.neighborhood);
+    const fRec = _normFilterKey(placeFilters.recommended_by);
     const fQ = _normFilterText(placeFilters.q);
 
     for (const ev of activeEvents || []) {
       if (!_hasValidCoords(ev) || ev.is_past) continue;
       if (ev.status !== "want" && ev.status !== "ticketed") continue;
-      if (fCity && ev.city && _normFilterText(ev.city) !== fCity) continue;
-      if (fArea && ev.area && _normFilterText(ev.area) !== fArea) continue;
-      if (fNb && ev.neighborhood && _normFilterText(ev.neighborhood) !== fNb) continue;
+      if (fCity && _normFilterKey(ev.city) !== fCity) continue;
+      if (fArea && _normFilterKey(ev.area) !== fArea) continue;
+      if (fNb && _normFilterKey(ev.neighborhood) !== fNb) continue;
+      if (fRec && _normFilterKey(ev.recommended_by) !== fRec) continue;
       if (fQ) {
-        const hay = [ev.title, ev.category, ev.venue_name, ev.neighborhood, ev.area, ev.city, ev.notes]
+        const hay = [
+          ev.title,
+          ev.category,
+          ev.venue_name,
+          ev.neighborhood,
+          ev.area,
+          ev.city,
+          ev.recommended_by,
+          ev.notes,
+        ]
           .join(" ")
           .toLowerCase();
         if (!hay.includes(fQ)) continue;
@@ -983,10 +1008,16 @@ export function setPlacesView(nextView) {
   const statusToggle = $("places-status-toggle");
   if (statusToggle) statusToggle.hidden = isNb;
 
+  const prevRating = state.placeFilters.rating;
+  appHooks.renderFacetSelects();
+  const ratingCleared = Boolean(prevRating && !state.placeFilters.rating);
+
   if (isMap) {
-    renderPlacesMap();
+    if (ratingCleared) void appHooks.loadPlaces();
+    else renderPlacesMap();
   } else {
     destroyLeafletMap();
+    if (isList && ratingCleared) void appHooks.loadPlaces();
   }
 
   if (isNb) {

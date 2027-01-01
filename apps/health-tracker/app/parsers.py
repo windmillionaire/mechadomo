@@ -629,11 +629,6 @@ def _sanitize_vital_item(
         "body_weight": "weight",
         "bodyweight": "weight",
         "sleep": "sleep",
-        "checkin": "checkin",
-        "check_in": "checkin",
-        "check-in": "checkin",
-        "check in": "checkin",
-        "daily_checkin": "checkin",
     }
     vtype = vtype_aliases.get(raw_vtype, "")
     if not vtype:
@@ -741,10 +736,6 @@ def _sanitize_vital_item(
     hrv_ms = _f_any("hrv_ms", "hrv")
     resting_hr = _i_any("resting_hr", "rhr", "resting_heart_rate")
 
-    energy = _i_any("energy", "energy_1_5")
-    mood = _i_any("mood", "mood_1_5")
-    stress = _i_any("stress", "stress_1_5")
-
     if vtype == "weight":
         if weight_lb is None and raw_input:
             m_lb = _WEIGHT_LB_RE.search(raw_input)
@@ -768,9 +759,6 @@ def _sanitize_vital_item(
                     sleep_hours = round(hrs, 2)
         if all(x is None for x in (sleep_hours, sleep_quality, awakenings, hrv_ms, resting_hr)) and not bedtime and not wake_time:
             return None
-    elif vtype == "checkin":
-        if all(x is None for x in (energy, mood, stress)):
-            return None
 
     return {
         "vital_type": vtype,
@@ -789,9 +777,6 @@ def _sanitize_vital_item(
         "awakenings": awakenings,
         "hrv_ms": hrv_ms,
         "resting_hr": resting_hr,
-        "energy": energy,
-        "mood": mood,
-        "stress": stress,
         "source": default_source,
         "needs_review": bool(merged.get("needs_review")),
         "notes": str(merged.get("notes") or "")[:500],

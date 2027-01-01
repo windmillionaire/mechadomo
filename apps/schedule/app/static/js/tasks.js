@@ -2,7 +2,7 @@
 
 import { ariaNotify, showToast, showUndoToast } from "toolbox-ui";
 import { apiFetch } from "./api.js";
-import { $, allLoadedTasks, formatDayLabel } from "./dom.js";
+import { $, formatDayLabel } from "./dom.js";
 import { queueHttpOp } from "./offline.js";
 import { SLOT_LABELS, loadBoard, renderAllViews, state } from "./state.js";
 
@@ -29,29 +29,6 @@ export function scheduleTaskDelete(task) {
       ariaNotify(`Restored ${task.title}`);
     },
   });
-}
-
-export async function handleDropTaskOnDate(taskId, targetDate, beforeTaskId) {
-  const targetTasks = targetDate
-    ? (state.days.find((d) => d.date === targetDate)?.tasks || []).filter((t) => t.status === "todo")
-    : [...state.backlog];
-  const ids = targetTasks.map((t) => t.id).filter((id) => id !== taskId);
-  if (beforeTaskId && ids.includes(beforeTaskId)) {
-    ids.splice(ids.indexOf(beforeTaskId), 0, taskId);
-  } else {
-    ids.push(taskId);
-  }
-  const taskObj = allLoadedTasks().get(taskId);
-  try {
-    await apiFetch("/api/tasks/reorder", {
-      method: "POST",
-      body: { scheduled_date: targetDate, ordered_ids: ids },
-    });
-    ariaNotify(`Moved ${taskObj ? taskObj.title : "task"} to ${formatDayLabel(targetDate, state.today)}.`);
-    await loadBoard({ silent: true });
-  } catch (err) {
-    showToast(err.message || "Could not reorder task.", { tone: "danger" });
-  }
 }
 
 export function buildSlotReorderPayload(dateIso, dayTasks, taskId, targetSlot, beforeTaskId = null) {

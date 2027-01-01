@@ -1,6 +1,6 @@
-/* Schedule — Tab 2 (SCHEDULE-1): Alastair Week Matrix, Tag/Urgency Filters & Deadline Guardrails */
+/* Schedule — Tab 2: Alastair Week Matrix, Tag/Urgency Filters, Slot Context & Deadline Guardrails */
 
-import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { disableAutofill, preserveViewportState, tbIcon } from "toolbox-ui";
 import { buildParentLinkChip, buildParentRollupDisclosure } from "../chunks.js";
 import {
   $,
@@ -9,7 +9,7 @@ import {
   formatMins,
   formatShortDay,
 } from "../dom.js";
-import { TIER_LABELS, appHooks, state } from "../state.js";
+import { SLOT_LABELS, TIER_LABELS, appHooks, state } from "../state.js";
 import { batchMoveTasksWithUndo, moveTaskToDate, toggleTaskDone } from "../tasks.js";
 
 const TIER_RANK = { must: 0, should: 1, want: 2 };
@@ -143,6 +143,50 @@ export function collectUpcomingOpenTasks(visibleDays, backlog) {
 }
 
 /**
+ * Collect deduplicated completed tasks across visible days.
+ * @param {Array<Record<string, any>>} visibleDays
+ * @returns {Array<Record<string, any>>}
+ */
+export function collectUpcomingDoneTasks(visibleDays) {
+  const seen = new Set();
+  const out = [];
+  for (const day of visibleDays || []) {
+    for (const t of day.tasks || []) {
+      if (t.status === "done" && !seen.has(t.id)) {
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Format honest open/usable + completed-work accounting for a Matrix day header so
+ * headers never contradict an empty open-task table.
+ * @param {Record<string, any>} day
+ */
+export function formatMatrixDayCapSummary(day) {
+  const plannedMins = Math.max(0, Number(day?.summary?.planned_mins ?? 0));
+  const doneMins = Math.max(0, Number(day?.summary?.done_mins ?? 0));
+  const totalMins = Math.max(0, Number(day?.summary?.total_mins ?? (plannedMins + doneMins)));
+  const usableMins = Math.max(0, Number(day?.capacity?.usable_mins ?? 0));
+  const isOff = Boolean(day?.capacity?.is_off);
+  const doneNote = doneMins > 0 ? `${formatMins(doneMins)} done` : "";
+  const primary = isOff
+    ? (plannedMins > 0 ? `${formatMins(plannedMins)} open on Off` : "Day off")
+    : doneMins > 0
+      ? `${formatMins(plannedMins)} open / ${formatMins(usableMins)}`
+      : `${formatMins(plannedMins)} / ${formatMins(usableMins)}`;
+  const mobilePrimary = isOff
+    ? (plannedMins > 0 ? "Off!" : "Off")
+    : doneMins > 0
+      ? `${formatMins(plannedMins)} open`
+      : formatMins(plannedMins);
+  return { plannedMins, doneMins, totalMins, usableMins, isOff, primary, mobilePrimary, doneNote };
+}
+
+/**
  * Choose the best open date on or before a task's due date (clamped to >= today).
  * @param {Record<string, any>} task
  * @param {Array<Record<string, any>>} visibleDays
@@ -232,7 +276,7 @@ export function renderUpcomingFilterStrip(allOpenTasks) {
     btn.addEventListener("click", () => {
       if (state.upcomingFilter === item.key) return;
       state.upcomingFilter = item.key;
-      appHooks.renderDaysView();
+      appHooks.renderUpcomingView();
     });
     bar.append(btn);
   }
@@ -240,10 +284,6 @@ export function renderUpcomingFilterStrip(allOpenTasks) {
   const sortSel = $("upcoming-sort");
   if (sortSel && sortSel.value !== state.upcomingSort) {
     sortSel.value = state.upcomingSort;
-  }
-  const sortWrap = $("upcoming-sort-wrap");
-  if (sortWrap) {
-    sortWrap.hidden = state.upcomingView !== "matrix";
   }
 
   const filterStrip = $("upcoming-filter-strip");
@@ -321,7 +361,7 @@ export function renderUpcomingTriageAlert(allOpenTasks, visibleDays) {
     filterBtn.append(fSpan);
     filterBtn.addEventListener("click", () => {
       state.upcomingFilter = "due";
-      appHooks.renderDaysView();
+      appHooks.renderUpcomingView();
     });
     actions.append(filterBtn);
   }
@@ -370,21 +410,120 @@ function renderMobileCapSummary(visibleDays) {
     const name = document.createElement("strong");
     name.textContent = shortDayCode(day.date, state.today);
 
+    const capInfo = formatMatrixDayCapSummary(day);
     const val = document.createElement("span");
-    const total = Number(day.summary?.total_mins ?? day.summary?.planned_mins ?? 0);
     const over = day.summary?.status === "over";
     val.className = `tiny num${over ? " is-over" : " muted"}`;
-    val.textContent = day.capacity?.is_off
-      ? (total > 0 ? "Off!" : "Off")
-      : formatMins(total);
+    val.textContent = capInfo.mobilePrimary;
 
     const bar = buildStackedCapacityBar(day.summary || {}, { compact: true });
-    btn.append(name, val, bar);
+    btn.append(name, val);
+    if (capInfo.doneNote) {
+      const doneSpan = document.createElement("span");
+      doneSpan.className = "mobile-cap-done tiny num";
+      doneSpan.textContent = capInfo.doneNote;
+      btn.append(doneSpan);
+    }
+    btn.append(bar);
     wrap.append(btn);
   }
 }
 
-export function renderAlastairMatrix(visibleDays, allOpenTasks) {
+export function renderUpcomingView() {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-board-span]"))) {
+    const active = Number(btn.dataset.boardSpan) === state.boardSpan;
+    btn.setAttribute("aria-pressed", String(active));
+  }
+
+  const visibleDays = state.days.slice(0, state.boardSpan);
+  const allOpenTasks = collectUpcomingOpenTasks(visibleDays, state.backlog || []);
+  const allDoneTasks = collectUpcomingDoneTasks(visibleDays);
+  renderUpcomingFilterStrip(allOpenTasks);
+  renderUpcomingTriageAlert(allOpenTasks, visibleDays);
+  renderAlastairMatrix(visibleDays, allOpenTasks, allDoneTasks);
+}
+
+function renderMatrixDoneDisclosure(filteredDone) {
+  const details = $("matrix-done-details");
+  const summary = $("matrix-done-summary");
+  const list = $("matrix-done-list");
+  if (!details || !summary || !list) return;
+
+  if (!filteredDone.length) {
+    details.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+
+  const doneMinsTotal = filteredDone.reduce((acc, t) => acc + Math.max(0, Number(t.est_minutes) || 0), 0);
+  details.hidden = false;
+  summary.textContent = `Show done (${filteredDone.length} · ${formatMins(doneMinsTotal)})`;
+  list.replaceChildren();
+
+  for (const task of filteredDone) {
+    const row = document.createElement("div");
+    row.className = `matrix-done-row tier-${task.tier || "should"}`;
+
+    const checkLabel = document.createElement("label");
+    checkLabel.className = "task-check-wrap matrix-check-wrap";
+    const cb = disableAutofill(document.createElement("input"));
+    cb.type = "checkbox";
+    cb.checked = true;
+    cb.dataset.focusKey = `matrix-done-check:${task.id}`;
+    cb.setAttribute("aria-label", `Mark "${task.title}" not done`);
+    cb.addEventListener("change", () => toggleTaskDone(task));
+    checkLabel.append(cb);
+
+    const copy = document.createElement("div");
+    copy.className = "matrix-done-copy";
+
+    const titleBtn = document.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "task-title-btn matrix-done-title";
+    titleBtn.dataset.focusKey = `matrix-done-title:${task.id}`;
+    titleBtn.textContent = task.title;
+    titleBtn.addEventListener("click", () => appHooks.openTaskDialog(task));
+
+    const meta = document.createElement("div");
+    meta.className = "matrix-done-meta";
+
+    const daySpan = document.createElement("span");
+    daySpan.className = "badge";
+    daySpan.textContent = formatShortDay(task.scheduled_date, state.today);
+    meta.append(daySpan);
+
+    const minsSpan = document.createElement("span");
+    minsSpan.className = "tiny muted num";
+    minsSpan.textContent = formatMins(task.est_minutes);
+    meta.append(minsSpan);
+
+    if (task.time_slot && task.time_slot !== "anytime" && SLOT_LABELS[task.time_slot]) {
+      const slotBadge = document.createElement("span");
+      slotBadge.className = "badge matrix-slot-badge";
+      slotBadge.dataset.timeSlot = task.time_slot;
+      slotBadge.textContent = SLOT_LABELS[task.time_slot];
+      meta.append(slotBadge);
+    }
+
+    if (task.tag) {
+      const tagBadge = document.createElement("span");
+      tagBadge.className = "badge";
+      tagBadge.textContent = task.tag;
+      meta.append(tagBadge);
+    }
+
+    const parentChip = buildParentLinkChip(task, {
+      onOpenParent: (parent) => appHooks.openTaskDialog(parent),
+    });
+    if (parentChip) meta.append(parentChip);
+
+    copy.append(titleBtn, meta);
+    row.append(checkLabel, copy);
+    list.append(row);
+  }
+}
+
+export function renderAlastairMatrix(visibleDays, allOpenTasks, allDoneTasks = null) {
   const shell = $("matrix-view-wrap");
   const head = $("matrix-head");
   const body = $("matrix-body");
@@ -401,6 +540,8 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
     allOpenTasks.filter((t) => matchesUpcomingFilter(t, state.upcomingFilter, cutoff)),
     state.upcomingSort,
   );
+  const resolvedDone = Array.isArray(allDoneTasks) ? allDoneTasks : collectUpcomingDoneTasks(visibleDays);
+  const filteredDone = resolvedDone.filter((t) => matchesUpcomingFilter(t, state.upcomingFilter, cutoff));
   const blCount = (state.backlog || []).filter((t) => t.status === "todo").length;
 
   preserveViewportState(
@@ -433,16 +574,20 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
         lbl.textContent = formatShortDay(day.date, state.today);
         titleRow.append(lbl);
 
-        const totalMins = Number(day.summary?.total_mins ?? day.summary?.planned_mins ?? 0);
-        const usableMins = Number(day.capacity?.usable_mins ?? 0);
+        const capInfo = formatMatrixDayCapSummary(day);
         const capSpan = document.createElement("span");
         capSpan.className = `col-day-cap num${day.summary?.status === "over" ? " is-over" : ""}`;
-        capSpan.textContent = day.capacity?.is_off
-          ? (totalMins > 0 ? `${formatMins(totalMins)} on Off` : "Day off")
-          : `${formatMins(totalMins)} / ${formatMins(usableMins)}`;
+        capSpan.textContent = capInfo.primary;
 
         const bar = buildStackedCapacityBar(day.summary || {}, { compact: true });
-        dayBtn.append(titleRow, capSpan, bar);
+        dayBtn.append(titleRow, capSpan);
+        if (capInfo.doneNote) {
+          const doneSpan = document.createElement("span");
+          doneSpan.className = "col-day-done num";
+          doneSpan.textContent = capInfo.doneNote;
+          dayBtn.append(doneSpan);
+        }
+        dayBtn.append(bar);
         th.append(dayBtn);
         headRow.append(th);
       }
@@ -473,12 +618,20 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
         emptyTr.className = "matrix-empty-row";
         const emptyTd = document.createElement("td");
         emptyTd.colSpan = visibleDays.length + 2;
-        emptyTd.textContent =
-          state.upcomingFilter === "all"
-            ? "No open tasks in this range or Backlog."
-            : "No tasks match this filter.";
+        if (filteredDone.length > 0) {
+          emptyTd.textContent =
+            state.upcomingFilter === "all"
+              ? `No open tasks in this range or Backlog — ${filteredDone.length} completed below.`
+              : `No open tasks match this filter — ${filteredDone.length} completed below.`;
+        } else {
+          emptyTd.textContent =
+            state.upcomingFilter === "all"
+              ? "No open tasks in this range or Backlog."
+              : "No tasks match this filter.";
+        }
         emptyTr.append(emptyTd);
         body.append(emptyTr);
+        renderMatrixDoneDisclosure(filteredDone);
         return;
       }
 
@@ -498,7 +651,7 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
 
         const checkLabel = document.createElement("label");
         checkLabel.className = "task-check-wrap matrix-check-wrap";
-        const cb = document.createElement("input");
+        const cb = disableAutofill(document.createElement("input"));
         cb.type = "checkbox";
         cb.checked = task.status === "done";
         cb.dataset.focusKey = `matrix-check:${task.id}`;
@@ -527,7 +680,7 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
           noteBtn.append(tbIcon("info", "sm"));
           noteBtn.addEventListener("click", () => {
             state.expandedNoteTaskId = state.expandedNoteTaskId === task.id ? "" : task.id;
-            appHooks.renderDaysView();
+            appHooks.renderUpcomingView();
           });
           top.append(noteBtn);
         }
@@ -544,6 +697,14 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
         minsSpan.className = "tiny muted num";
         minsSpan.textContent = formatMins(task.est_minutes);
         meta.append(minsSpan);
+
+        if (task.time_slot && task.time_slot !== "anytime" && SLOT_LABELS[task.time_slot]) {
+          const slotBadge = document.createElement("span");
+          slotBadge.className = "badge matrix-slot-badge";
+          slotBadge.dataset.timeSlot = task.time_slot;
+          slotBadge.textContent = SLOT_LABELS[task.time_slot];
+          meta.append(slotBadge);
+        }
 
         if (task.tag) {
           const tagBadge = document.createElement("span");
@@ -664,6 +825,7 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks) {
 
         body.append(tr);
       }
+      renderMatrixDoneDisclosure(filteredDone);
     },
     { focusContainer: shell },
   );

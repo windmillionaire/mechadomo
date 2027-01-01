@@ -39,14 +39,14 @@ def test_extract_receipt_auth_validation_text_and_cost_basis(tmp_path: Path) -> 
     # Missing API key returns 503
     client_no_key = _make_client(tmp_path / "nokey", gemini_api_key="")
     assert client_no_key.post("/api/extract-receipt", data={"text": "Donated $500"}).status_code == 401
-    assert client_no_key.post("/api/auth/dev-login").status_code == 200
+    assert client_no_key.post("/api/auth/dev").status_code == 200
     assert client_no_key.post("/api/extract-receipt", data={"text": "   "}).status_code == 400
     r_503 = client_no_key.post("/api/extract-receipt", data={"text": "Donated $500 to GiveDirectly"})
     assert r_503.status_code == 503
     assert "GEMINI_API_KEY" in r_503.json()["detail"]
 
     client = _make_client(tmp_path / "withkey", gemini_api_key="test-giving-key")
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     captured: list[dict[str, Any]] = []
 
@@ -129,7 +129,7 @@ def test_extract_receipt_auth_validation_text_and_cost_basis(tmp_path: Path) -> 
 def test_extract_org_profile_with_propublica_chaining_and_fallback(tmp_path: Path) -> None:
     client = _make_client(tmp_path, gemini_api_key="test-giving-key")
     assert client.post("/api/orgs/extract", data={"text": "GiveDirectly"}).status_code == 401
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     assert client.post("/api/orgs/extract", data={"text": "  "}).status_code == 400
 
     # Ensure default causes exist so suggested_cause maps to cause_bucket_id
@@ -258,7 +258,7 @@ def test_extract_endpoints_record_usage_and_enforce_quotas(tmp_path: Path) -> No
     app = create_giving_app(settings)
     alice = TestClient(app)
     bob = TestClient(app)
-    assert alice.post("/api/auth/dev-login").status_code == 200
+    assert alice.post("/api/auth/dev").status_code == 200
     bob_user = app.state.db.upsert_user(
         email="bob@example.com", name="Bob", picture="", role="member"
     )

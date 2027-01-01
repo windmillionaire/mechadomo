@@ -19,7 +19,12 @@ import {
 import { apiFetch } from "./js/api.js";
 import { onAuthenticated, showAuthGate, wireAuthEvents } from "./js/auth.js";
 import { $, confirmAction, showToast } from "./js/dom.js";
-import { clearPendingImport, renderImportHistory, wireCsvDropzoneEvents } from "./js/import_csv.js";
+import {
+  clearPendingImport,
+  openCsvImportModal,
+  renderImportHistory,
+  wireCsvDropzoneEvents,
+} from "./js/import_csv.js";
 import { openCompareView, renderCompareView, wireCompareViewEvents } from "./js/modals/compare_modal.js";
 import {
   addOrgToDraftSlate,
@@ -64,6 +69,7 @@ import { renderThesisSettings, wireThesisEvents } from "./js/views/thesis.js";
 let _shortcutsCtrl = null;
 let _lastTz = "";
 let _taxSheetLoadSeq = 0;
+let _grantsLoadSeq = 0;
 
 async function refreshTaxSheet() {
   const ov = state.overview;
@@ -97,8 +103,23 @@ async function refreshTaxSheet() {
   renderTaxSheet();
 }
 
+async function refreshGrantsOnly() {
+  const ov = state.overview;
+  const grantQs = new URLSearchParams();
+  if (ov?.date_from) grantQs.set("date_from", ov.date_from);
+  if (ov?.date_to) grantQs.set("date_to", ov.date_to);
+  if (state.channel && state.channel !== "all") {
+    grantQs.set("channel", state.channel);
+  }
+  const seq = ++_grantsLoadSeq;
+  const grants = await apiFetch(`/api/grants?${grantQs.toString()}`);
+  if (seq !== _grantsLoadSeq) return;
+  state.grants = grants;
+  renderLedgerTables();
+}
+
 async function refreshAll() {
-  const qs = new URLSearchParams({ timeframe: state.timeframe, channel: state.channel });
+  const qs = new URLSearchParams({ timeframe: state.timeframe });
   if (state.timeframe === "full_year" && state.year) qs.set("year", state.year);
   if (state.timeframe === "custom" && state.customFrom && state.customTo) {
     qs.set("custom_from", state.customFrom);
@@ -121,11 +142,14 @@ async function refreshAll() {
     grantQs.set("channel", state.channel);
   }
 
+  const grantsSeq = ++_grantsLoadSeq;
   const [grants, contributions] = await Promise.all([
     apiFetch(`/api/grants?${grantQs.toString()}`),
     apiFetch(`/api/contributions?${contribQs.toString()}`),
   ]);
-  state.grants = grants;
+  if (grantsSeq === _grantsLoadSeq) {
+    state.grants = grants;
+  }
   state.contributions = contributions;
 
   renderTopbarAndYears();
@@ -148,8 +172,10 @@ async function refreshAll() {
 Object.assign(appHooks, {
   showAuthGate,
   refreshAll,
+  refreshGrantsOnly,
   refreshTaxSheet,
   clearPendingImport,
+  openCsvImportModal,
   restoreAdvisorState,
   openAdvisorWithPrompt,
   promptOrgAiAudit,
@@ -233,15 +259,16 @@ function wireEvents() {
   wireCsvDropzoneEvents();
   wireThesisEvents();
 
-  // Topbar filters
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#channel-segmented button")).forEach((btn) => {
+  // Grants -> Ledger channel filter (reloads only Grants table, never Overview)
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-channel-segmented button")).forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.channel = btn.dataset.channel;
+      state.channel = btn.dataset.channel || "all";
       updateChannelButtons();
       syncHashState();
-      refreshAll();
+      refreshGrantsOnly();
     });
   });
+  // Topbar timeframe filters
   $("timeframe-select").addEventListener("change", (e) => {
     state.timeframe = e.target.value;
     updateTimeframeInputsVisibility();
@@ -275,7 +302,10 @@ function wireEvents() {
   });
 
   // Overview quick buttons
-  $("empty-goto-import-btn").addEventListener("click", () => switchTab("ledger"));
+  $("empty-goto-import-btn").addEventListener("click", () => {
+    switchTab("ledger");
+    openCsvImportModal();
+  });
   $("empty-seed-sample-btn").addEventListener("click", async () => {
     await apiFetch("/api/sample/seed", { method: "POST" });
     showToast({ message: "Loaded synthetic sample giving portfolio." });
@@ -297,11 +327,14 @@ function wireEvents() {
     showToast({ message: "Cleared sample data." });
     await refreshAll();
   });
-  $("rebalance-advisor-btn").addEventListener("click", () =>
+  $("rebalance-advisor-btn").addEventListener("click", () => {
+    const hasDaf = Boolean(state.overview?.has_daf_activity ?? state.overview?.kpis?.has_daf_activity ?? true);
     openAdvisorWithPrompt(
-      "Draft a DAF grant slate to rebalance my underweight cause buckets and deploy idle DAF balance, using my Giving Thesis and best-rated organizations.",
-    ),
-  );
+      hasDaf
+        ? "Draft a DAF grant slate to rebalance my underweight cause buckets and deploy idle DAF balance, using my Giving Thesis and best-rated organizations."
+        : "Draft a direct giving slate to rebalance my underweight cause buckets within my annual giving target, using my Giving Thesis and best-rated organizations.",
+    );
+  });
   $("audit-overdue-advisor-btn").addEventListener("click", () =>
     openAdvisorWithPrompt(
       "Review all flagged, overdue, high-reserve, and unreviewed organizations in my roster. Prioritize which ones I should keep, trim, or replace with higher-leverage alternatives.",
@@ -353,8 +386,9 @@ function wireEvents() {
       }
     } else if (e.key === "/") {
       e.preventDefault();
+      const ledgerSearch = $("ledger-search-input");
       if (state.activeTab === "orgs" && !state.selectedOrgId && !state.compareViewOpen) $("org-search-input")?.focus();
-      else if (state.activeTab === "ledger") $("ledger-search-input")?.focus();
+      else if (state.activeTab === "ledger" && ledgerSearch && !ledgerSearch.hidden) ledgerSearch.focus();
       else {
         switchTab("orgs", { pushHistory: true });
         $("org-search-input")?.focus();

@@ -214,7 +214,7 @@
 
             <div id="detail-mobile-hero" class="detail-mobile-hero">
               <h1 id="detail-mobile-title" class="card-title-lg"></h1>
-              <p id="detail-mobile-sub" class="muted tiny"></p>
+              <div id="detail-mobile-sub" class="detail-mobile-sub"></div>
             </div>
 
             <div id="detail-mobile-tabs" class="tb-segmented detail-mobile-tabs" role="group" aria-label="Experiment sections">
@@ -559,7 +559,21 @@
             </div>
 
             <div class="two-col compact-two-col design-keep-two-col">
-              <div class="field-row">
+              <div class="field-row" id="design-manual-start-date-row">
+                <label for="design-manual-start-date" class="field-label">Start date</label>
+                <input
+                  type="date"
+                  id="design-manual-start-date"
+                  name="start_date"
+                  class="num"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+              <div class="field-row" id="design-manual-days-row">
                 <label for="design-manual-days" class="field-label">Trial length</label>
                 <select id="design-manual-days" name="target_days">
                   <option value="7" selected>7 days</option>
@@ -568,18 +582,19 @@
                   <option value="21">21 days</option>
                 </select>
               </div>
-              <div class="field-row">
-                <label for="design-manual-lag" class="field-label">Timing</label>
-                <select id="design-manual-lag" name="outcome_lag_days">
-                  <option value="0">Same day</option>
-                  <option value="1">Next AM (+1d)</option>
-                </select>
-              </div>
+            </div>
+
+            <div class="field-row" id="design-manual-lag-row">
+              <label for="design-manual-lag" class="field-label">Outcome timing</label>
+              <select id="design-manual-lag" name="outcome_lag_days">
+                <option value="0">Same day</option>
+                <option value="1">Next morning (+1d lag)</option>
+              </select>
             </div>
           </div>
 
-          <details class="tb-disclosure design-advanced-disclosure">
-            <summary><span>Advanced: effort &amp; reminder</span></summary>
+          <details id="design-advanced-disclosure" class="tb-disclosure design-advanced-disclosure">
+            <summary><span id="design-advanced-summary">Advanced: effort &amp; reminder</span></summary>
             <div class="design-disclosure-body two-col compact-two-col design-keep-two-col">
               <div class="field-row">
                 <label for="design-manual-effort" class="field-label">Effort</label>
@@ -589,7 +604,7 @@
                   <option value="high">High</option>
                 </select>
               </div>
-              <div class="field-row">
+              <div class="field-row" id="design-manual-reminder-row">
                 <label for="design-manual-reminder" class="field-label">Reminder</label>
                 <input
                   type="time"
@@ -724,20 +739,20 @@
     </form>
   </dialog>
 
-  <!-- MODAL: Guided Add Habit (Simple Arbitrary Habit + Optional Reminder) -->
+  <!-- MODAL: Guided Add / Edit Habit (Simple Arbitrary Habit + Optional Reminder + Collapsed Telemetry) -->
   <dialog id="add-habit-dialog" class="tb-dialog" closedby="any" aria-labelledby="add-habit-title">
     <form id="add-habit-form" class="tb-dialog-shell" autocomplete="off">
       <div class="tb-dialog-head">
         <div>
           <h2 id="add-habit-title" class="tb-dialog-title">New Habit</h2>
-          <p class="muted tiny">Add something you want to keep up with and optionally set a reminder.</p>
+          <p id="add-habit-sub" class="muted tiny">Add something you want to keep up with and optionally set a reminder.</p>
         </div>
         <button type="button" class="btn-icon" commandfor="add-habit-dialog" command="close" aria-label="Close dialog">
           <tb-icon name="close"></tb-icon>
         </button>
       </div>
       <div class="tb-dialog-body stack-md">
-        <div class="field-row">
+        <div id="add-habit-starters-row" class="field-row">
           <span class="field-label">Quick starters <span class="muted normal-weight">(optional)</span></span>
           <div id="add-habit-starters" class="tb-chip-bar" role="group" aria-label="Habit starters">
             <button type="button" class="tb-chip" data-habit-starter="daylight"><span>Morning daylight</span></button>
@@ -836,6 +851,111 @@
             </label>
           </div>
         </div>
+
+        <details id="add-habit-telemetry-disclosure" class="tb-disclosure habit-telemetry-disclosure" hidden>
+          <summary><span>Linked trial &amp; telemetry</span></summary>
+          <div class="design-disclosure-body stack-sm">
+            <div class="two-col compact-two-col">
+              <div class="field-row">
+                <label for="habit-edit-cadence" class="field-label">Cadence</label>
+                <select id="habit-edit-cadence" name="habit_cadence">
+                  <option value="daily" selected>Daily (1×/day)</option>
+                  <option value="session">Per-session</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="habit-edit-var-source" class="field-label">Variable source</label>
+                <select id="habit-edit-var-source" name="habit_variable_source">
+                  <option value="manual" selected>Manual</option>
+                  <option value="health">Health sync</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="habit-edit-var-manual-box" class="two-col compact-two-col">
+              <div class="field-row">
+                <label for="habit-edit-var-type" class="field-label">Input type</label>
+                <select id="habit-edit-var-type" name="habit_variable_type">
+                  <option value="binary" selected>Done / Partial / Skip</option>
+                  <option value="timed">Done + Clock time</option>
+                  <option value="number">Number (dose / count / min)</option>
+                </select>
+              </div>
+              <div class="field-row" id="habit-edit-var-unit-row" hidden>
+                <label for="habit-edit-var-unit" class="field-label">Input unit</label>
+                <input
+                  type="text"
+                  id="habit-edit-var-unit"
+                  name="habit_variable_unit"
+                  maxlength="16"
+                  placeholder="e.g. min, mg, pages"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+            </div>
+
+            <div id="habit-edit-var-health-box" class="sub-panel stack-sm" hidden>
+              <div class="two-col compact-two-col">
+                <div class="field-row">
+                  <label for="habit-edit-var-health-field" class="field-label">Health input</label>
+                  <select id="habit-edit-var-health-field" name="habit_variable_health_field"></select>
+                </div>
+                <div class="field-row">
+                  <label for="habit-edit-var-health-mode" class="field-label">How to evaluate</label>
+                  <select id="habit-edit-var-health-mode" name="habit_variable_health_mode">
+                    <option value="rule" selected>Rule / cutoff (On vs Off)</option>
+                    <option value="continuous">Continuous / time (Scatter)</option>
+                  </select>
+                </div>
+              </div>
+              <div id="habit-edit-var-rule-row" class="two-col compact-two-col">
+                <div class="field-row">
+                  <label for="habit-edit-var-rule-op" class="field-label">Condition</label>
+                  <select id="habit-edit-var-rule-op" name="habit_variable_rule_op">
+                    <option value="absent_or_lte">None or before / ≤</option>
+                    <option value="lte">Before / ≤</option>
+                    <option value="gte">At least / ≥</option>
+                    <option value="bool_true">Logged / taken</option>
+                    <option value="bool_false">Avoided / none</option>
+                  </select>
+                </div>
+                <div class="field-row" id="habit-edit-var-rule-val-wrap">
+                  <label for="habit-edit-var-rule-val" class="field-label" id="habit-edit-var-rule-val-lbl">Threshold</label>
+                  <input
+                    type="text"
+                    id="habit-edit-var-rule-val"
+                    name="habit_variable_rule_val"
+                    maxlength="20"
+                    placeholder="e.g. 13:00 or 30"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+              </div>
+            </div>
+
+            <div class="two-col compact-two-col">
+              <div class="field-row">
+                <label for="habit-edit-outcome" class="field-label">Outcome metric</label>
+                <select id="habit-edit-outcome" name="habit_target_metric"></select>
+              </div>
+              <div class="field-row">
+                <label for="habit-edit-lag" class="field-label">Outcome timing</label>
+                <select id="habit-edit-lag" name="habit_outcome_lag_days">
+                  <option value="0">Same day</option>
+                  <option value="1">Next morning (+1d lag)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
       <div class="tb-dialog-foot daily-checkin-foot">
         <button type="button" id="add-habit-as-exp-btn" class="btn btn-ghost btn-sm"><span>Test as experiment</span></button>
@@ -843,178 +963,6 @@
           <button type="button" class="btn btn-ghost" commandfor="add-habit-dialog" command="close"><span>Cancel</span></button>
           <button type="submit" id="add-habit-submit-btn" class="btn btn-primary"><span>Add Habit</span></button>
         </div>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- MODAL: Manual Add / Edit Experiment or Habit (Unified Variable -> Outcome Controls) -->
-  <dialog id="custom-exp-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="custom-exp-title">
-    <form id="custom-exp-form" class="tb-dialog-shell" autocomplete="off">
-      <div class="tb-dialog-head">
-        <h2 id="custom-exp-title" class="tb-dialog-title">Edit experiment</h2>
-        <button type="button" class="btn-icon" commandfor="custom-exp-dialog" command="close" aria-label="Close dialog">
-          <tb-icon name="close"></tb-icon>
-        </button>
-      </div>
-      <div class="tb-dialog-body stack-md">
-        <div class="field-row">
-          <label for="custom-exp-name" class="field-label">Name</label>
-          <input
-            type="text"
-            id="custom-exp-name"
-            name="title"
-            required
-            maxlength="120"
-            placeholder="e.g. No caffeine after 1 PM"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          >
-        </div>
-        <div class="field-row">
-          <label for="custom-exp-rule" class="field-label">What to do</label>
-          <textarea
-            id="custom-exp-rule"
-            name="rule_text"
-            rows="2"
-            required
-            maxlength="300"
-            placeholder="One clear, concrete step..."
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          ></textarea>
-        </div>
-
-        <div class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="custom-exp-cadence" class="field-label">Cadence</label>
-            <select id="custom-exp-cadence" name="cadence">
-              <option value="daily" selected>Daily (1×/day)</option>
-              <option value="session">Per-session (multiple×/day)</option>
-            </select>
-          </div>
-          <div class="field-row">
-            <label for="custom-exp-var-source" class="field-label">Variable source</label>
-            <select id="custom-exp-var-source" name="variable_source">
-              <option value="manual" selected>Manual entry in Habits</option>
-              <option value="health">Auto-sync from Health</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- Manual Variable Controls -->
-        <div id="custom-exp-var-manual-box" class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="custom-exp-var-type" class="field-label">Input type</label>
-            <select id="custom-exp-var-type" name="variable_type">
-              <option value="binary" selected>Done / Partial / Skip</option>
-              <option value="timed">Done + Clock time</option>
-              <option value="number">Number (dose / count / min)</option>
-            </select>
-          </div>
-          <div class="field-row" id="custom-exp-var-unit-row" hidden>
-            <label for="custom-exp-var-unit" class="field-label">Input unit</label>
-            <input
-              type="text"
-              id="custom-exp-var-unit"
-              name="variable_unit"
-              maxlength="16"
-              placeholder="e.g. min, mg, pages"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-        </div>
-
-        <!-- Health Variable Controls -->
-        <div id="custom-exp-var-health-box" class="sub-panel stack-sm" hidden>
-          <div class="two-col compact-two-col">
-            <div class="field-row">
-              <label for="custom-exp-var-health-field" class="field-label">Health input</label>
-              <select id="custom-exp-var-health-field" name="variable_health_field"></select>
-            </div>
-            <div class="field-row">
-              <label for="custom-exp-var-health-mode" class="field-label">How to evaluate</label>
-              <select id="custom-exp-var-health-mode" name="variable_health_mode">
-                <option value="rule" selected>Rule / cutoff (On vs Off)</option>
-                <option value="continuous">Continuous / time (Scatter)</option>
-              </select>
-            </div>
-          </div>
-          <div id="custom-exp-var-rule-row" class="two-col compact-two-col">
-            <div class="field-row">
-              <label for="custom-exp-var-rule-op" class="field-label">Condition</label>
-              <select id="custom-exp-var-rule-op" name="variable_rule_op">
-                <option value="absent_or_lte">None or before / ≤</option>
-                <option value="lte">Before / ≤</option>
-                <option value="gte">At least / ≥</option>
-                <option value="bool_true">Logged / taken</option>
-                <option value="bool_false">Avoided / none</option>
-              </select>
-            </div>
-            <div class="field-row" id="custom-exp-var-rule-val-wrap">
-              <label for="custom-exp-var-rule-val" class="field-label" id="custom-exp-var-rule-val-lbl">Threshold</label>
-              <input
-                type="text"
-                id="custom-exp-var-rule-val"
-                name="variable_rule_val"
-                maxlength="20"
-                placeholder="e.g. 13:00 or 30"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              >
-            </div>
-          </div>
-        </div>
-
-        <div class="two-col compact-two-col">
-          <div class="field-row" id="custom-exp-metric-row">
-            <label for="custom-exp-metric" class="field-label">Outcome metric</label>
-            <select id="custom-exp-metric" name="target_metric"></select>
-          </div>
-          <div class="field-row" id="custom-exp-lag-row">
-            <label for="custom-exp-lag" class="field-label">Outcome timing</label>
-            <select id="custom-exp-lag" name="outcome_lag_days">
-              <option value="0">Same day</option>
-              <option value="1">Next morning (+1d lag)</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="custom-exp-effort" class="field-label">Effort</label>
-            <select id="custom-exp-effort" name="effort">
-              <option value="low" selected>Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-            </select>
-          </div>
-          <div class="field-row" id="custom-exp-days-row">
-            <label for="custom-exp-days" class="field-label">Trial length</label>
-            <select id="custom-exp-days" name="target_days">
-              <option value="7" selected>7 days</option>
-              <option value="10">10 days</option>
-              <option value="14">14 days</option>
-              <option value="21">21 days</option>
-            </select>
-          </div>
-        </div>
-      </div>
-      <div class="tb-dialog-foot">
-        <button type="button" class="btn btn-ghost" commandfor="custom-exp-dialog" command="close"><span>Cancel</span></button>
-        <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary"><span>Save changes</span></button>
       </div>
     </form>
   </dialog>

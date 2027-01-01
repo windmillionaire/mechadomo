@@ -31,7 +31,7 @@ def build_categorize_chunk_prompt(
 
 ## Rules
 1. Broad buckets are preferred (e.g. Amazon/Target -> `shopping`, generic restaurants -> `dining`, streaming/SaaS/ebooks/AI subscriptions like Vudu/Kobo/Claude.ai -> `entertainment` for Personal or `llc_software` for LLC). Note: `source_category` comes from noisy bank MCC codes (e.g. Chase tags Vudu as `Bills & Utilities` and Claude.ai as `Shopping`) — judge primarily from the actual merchant name, not `source_category`.
-2. Respect `entity_scope` (`personal` uses Personal category slugs; `llc` uses LLC category slugs).
+2. Respect and echo `entity_scope` (`"personal"` or `"llc"`) from each input group — the same `merchant_key` can appear in both scopes (Personal uses Personal category slugs; LLC uses LLC category slugs).
 3. If an entry is clearly an internal account transfer, credit card payment, Schwab brokerage transfer, or owner transfer, set `flow_kind` to `"transfer"` and `category_slug` to `""`.
 4. If an entry is clearly a federal/state income/estimated/franchise tax payment, set `flow_kind` to `"tax"` and `category_slug` to `""`.
 5. If an entry is clearly payroll/salary/interest/client revenue, set `flow_kind` to `"income"` and `category_slug` to `""`.
@@ -57,6 +57,7 @@ Return ONLY a single fenced JSON array (no extra prose outside the fence):
 [
   {{
     "merchant_key": "EXACT_KEY_FROM_INPUT",
+    "entity_scope": "personal",
     "clean_name": "Readable Merchant Name",
     "flow_kind": "expense",
     "category_slug": "dining",
@@ -113,7 +114,7 @@ def build_advisor_prompt(
     llc_desc = f"{llc_lbl} (LLC)" if llc_lbl.upper() != "LLC" else "LLC"
 
     acct_lines = [
-        f"- {a['name']} ({a['institution']}, {a['account_type']}, scope={a['entity_scope']}): "
+        f"- {a['name']} ({a['institution']}, {a['account_type']}, scope={a['entity_scope']}{' [archived]' if a.get('archived') else ''}): "
         f"{a.get('tx_count', 0)} txs ({a.get('first_tx_date') or '—'} to {a.get('last_tx_date') or '—'})"
         for a in accounts
     ]
@@ -144,8 +145,8 @@ def build_advisor_prompt(
         # Annualized spend metrics from current overview window
         active_m = max(1, int(overview.get("active_months") or 1))
         ann_personal_base = round((float(p_split.get("baseline_usd") or 0.0) / active_m) * 12.0, 2)
-        ann_llc_total = round((float(l_split.get("total_usd") or 0.0) / active_m) * 12.0, 2)
-        ann_combined_base = round(ann_personal_base + ann_llc_total, 2)
+        ann_llc_base = round((float(l_split.get("baseline_usd") or 0.0) / active_m) * 12.0, 2)
+        ann_combined_base = round(ann_personal_base + ann_llc_base, 2)
         ann_combined_total = round(
             ((float(p_split.get("total_usd") or 0.0) + float(l_split.get("total_usd") or 0.0)) / active_m) * 12.0,
             2,
@@ -241,11 +242,12 @@ Never guess or hallucinate totals — rely on the verified summary below and run
 {chr(10).join(merchant_lines) if merchant_lines else '(None)'}
 {portfolio_block}{notes_block}
 ## Workspace Files for Exact Queries
-- `/workspace/transactions.csv`: All user transactions (sanitized — columns: `id,tx_date,account_name,entity_scope,flow_kind,transfer_subtype,amount_usd,merchant_name,merchant_key,category_slug,category_name,is_one_off,is_opaque,memo,raw_description`). Run Python whenever answering "how much did I spend on X?" or filtering across months/merchants!
-- `/workspace/spending_state.json`: Full structured summary including accounts, categories, rules, and live Portfolio Planner context.
+- `/workspace/transactions.csv`: All user transactions (sanitized — columns: `id,tx_date,account_name,entity_scope,flow_kind,transfer_subtype,amount_usd,merchant_name,merchant_key,category_slug,category_name,is_one_off,is_opaque,is_split_child,parent_tx_id,memo,raw_description`). Run Python whenever answering "how much did I spend on X?" or filtering across months/merchants!
+- `/workspace/spending_state.json`: Full structured summary including accounts (active & archived), categories, rules, and live Portfolio Planner context.
 
 ## Optional 1-Click Apply Proposals
-When the user asks you to clean up data, create/rename a category, create a merchant rule, recategorize transactions, flag one-offs, or save a life-planning note, emit one or more fenced `spending-proposal` JSON blocks at the end of your reply. Always include `"title"` and `"action"` at the top level. Valid `"action"` values:
+When the user asks you to clean up data, create/rename a category, create a merchant rule, recategorize transactions, flag one-offs, or save a life-planning note, emit one or more fenced `spending-proposal` JSON blocks at the end of your reply. Always include `"title"` and `"action"` at the top level.
+Note on split transactions: rows with `is_split_child=1` (synthetic `::split:` IDs) represent individual legs of a split transaction. Do NOT target `::split:` IDs or split parent transactions in `recategorize_transactions`, `flag_one_offs`, or `create_category` proposals — instead advise the user to edit split legs via the **Split Transaction** modal on the Transactions tab. Valid `"action"` values:
 1. `"create_category"`:
    `{{"title": "...", "action": "create_category", "summary": "...", "payload": {{"name": "Gifts & Support", "entity_scope": "personal|llc", "color": "#65a30d", "slug": "gifts_support", "tx_ids": ["tx_..."], "merchant_keys": []}}}}`
    (Keep category buckets broad and pragmatic; `tx_ids` / `merchant_keys` are optional and let you create the category AND move matching transactions into it in a single click.)

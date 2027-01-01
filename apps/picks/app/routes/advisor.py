@@ -48,7 +48,10 @@ def register_picks_advisor_routes(
             if raw_medium in VALID_MEDIA
             else (thread_medium if thread_medium in VALID_MEDIA else "book")
         )
-        taste_summary = db.compute_taste_summary(user["email"], medium)
+        taste_summaries = {
+            m: db.compute_taste_summary(user["email"], m)
+            for m in VALID_MEDIA
+        }
         raw_trail_id = str(getattr(body, "trail_id", "") or "").strip()
         active_trail = db.get_trail(user["email"], raw_trail_id) if raw_trail_id else None
         tz_name = resolve_picks_tz(request, user, suite_prefs_db)
@@ -56,7 +59,7 @@ def register_picks_advisor_routes(
             workspace_dir,
             data_dir=cfg.data_dir,
             medium=medium,
-            taste_summary=taste_summary,
+            taste_summaries=taste_summaries,
             active_trail=active_trail,
             today_iso=today_iso_in_tz(tz_name),
             timezone=tz_name,

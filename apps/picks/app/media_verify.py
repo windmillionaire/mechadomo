@@ -32,6 +32,56 @@ def youtube_trailer_search_url(title: str, year: int | None = None) -> str:
     return f"https://www.youtube.com/results?search_query={quote_plus(q)}"
 
 
+def is_synthetic_trailer_search_url(url: str | None) -> bool:
+    """Return True if *url* is a synthetic YouTube search-results page rather than a direct video."""
+    clean = str(url or "").strip().lower()
+    if not clean:
+        return False
+    return "youtube.com/results" in clean and "search_query=" in clean
+
+
+def persisted_trailer_url(url: str | None) -> str:
+    """Return *url* only when it is a real trailer URL (never a synthetic YouTube search URL)."""
+    clean = str(url or "").strip()
+    if not clean or is_synthetic_trailer_search_url(clean):
+        return ""
+    return clean
+
+
+def _lookup_youtube_trailer(
+    title: str,
+    year: int | None = None,
+    *,
+    youtube_key: str,
+    timeout: int = 6,
+) -> str:
+    """Look up a direct YouTube watch URL via the YouTube Data API."""
+    key = youtube_key.strip()
+    if not key:
+        return ""
+    try:
+        q_yt = f"{title} {year or ''} official trailer".strip()
+        yt_resp = requests.get(
+            f"{YOUTUBE_API_BASE}/search",
+            params={
+                "part": "snippet",
+                "type": "video",
+                "q": q_yt,
+                "maxResults": 1,
+                "key": key,
+            },
+            timeout=timeout,
+        )
+        if yt_resp.status_code == 200:
+            items = (yt_resp.json() or {}).get("items") or []
+            vid = str(((items[0].get("id") or {}).get("videoId")) or "") if items else ""
+            if vid:
+                return f"https://www.youtube.com/watch?v={vid}"
+    except (requests.RequestException, ValueError):
+        pass
+    return ""
+
+
 def _extract_openlibrary_description(raw: Any) -> str:
     if isinstance(raw, str):
         return " ".join(raw.split())[:600]
@@ -159,7 +209,6 @@ def verify_movie_tmdb(
 ) -> dict[str, Any]:
     """Verify movie metadata (poster, director, runtime, official YouTube trailer) via TMDB."""
     fallback_url = google_search_url("movie", title, director)
-    fallback_trailer = youtube_trailer_search_url(title, year)
     try:
         search_params: dict[str, Any] = {"query": title, "include_adult": "false", "language": "en-US"}
         if year:
@@ -171,7 +220,7 @@ def verify_movie_tmdb(
             search_data = _tmdb_request(tmdb_key, "/search/movie", search_params, timeout=timeout)
             results = (search_data or {}).get("results") or []
         if not results:
-            return {"verified": False, "lookup_url": fallback_url, "trailer_url": fallback_trailer}
+            return {"verified": False, "lookup_url": fallback_url, "trailer_url": ""}
 
         # Pick best candidate (prefer matching release year if provided)
         chosen = results[0]
@@ -212,8 +261,8 @@ def verify_movie_tmdb(
         if directors:
             matched_director = ", ".join(directors[:2])
 
-        # Extract official YouTube trailer
-        trailer_url = fallback_trailer
+        # Extract official YouTube trailer (empty string when none found; UI renders search fallback ephemerally)
+        trailer_url = ""
         videos = ((src.get("videos") or {}).get("results")) or []
         yt_trailers = [
             v
@@ -247,7 +296,7 @@ def verify_movie_tmdb(
         }
     except (requests.RequestException, ValueError) as exc:
         logger.debug("TMDB verification failed for %r: %s", title, exc)
-        return {"verified": False, "lookup_url": fallback_url, "trailer_url": fallback_trailer}
+        return {"verified": False, "lookup_url": fallback_url, "trailer_url": ""}
 
 
 def verify_movie_fallback(
@@ -260,7 +309,7 @@ def verify_movie_fallback(
 ) -> dict[str, Any]:
     """Zero-TMDB fallback: checks Wikipedia for film page/poster + optional YouTube trailer lookup."""
     lookup_url = google_search_url("movie", title, director)
-    trailer_url = youtube_trailer_search_url(title, year)
+    trailer_url = ""
     cover_url = ""
     overview = ""
     verified = False
@@ -302,26 +351,7 @@ def verify_movie_fallback(
         pass
 
     if youtube_key.strip():
-        try:
-            q_yt = f"{title} {year or ''} official trailer".strip()
-            yt_resp = requests.get(
-                f"{YOUTUBE_API_BASE}/search",
-                params={
-                    "part": "snippet",
-                    "type": "video",
-                    "q": q_yt,
-                    "maxResults": 1,
-                    "key": youtube_key.strip(),
-                },
-                timeout=timeout,
-            )
-            if yt_resp.status_code == 200:
-                items = (yt_resp.json() or {}).get("items") or []
-                vid = str(((items[0].get("id") or {}).get("videoId")) or "") if items else ""
-                if vid:
-                    trailer_url = f"https://www.youtube.com/watch?v={vid}"
-        except (requests.RequestException, ValueError):
-            pass
+        trailer_url = _lookup_youtube_trailer(title, year, youtube_key=youtube_key, timeout=timeout)
 
     return {
         "verified": verified,
@@ -352,7 +382,7 @@ def verify_candidate(
     enriched = dict(candidate)
     enriched["lookup_url"] = google_search_url(medium, title, creator)
     if medium == "movie":
-        enriched.setdefault("trailer_url", youtube_trailer_search_url(title, year_int))
+        enriched["trailer_url"] = persisted_trailer_url(enriched.get("trailer_url"))
 
     if not verify_external or not title:
         enriched.setdefault("verified", False)
@@ -362,6 +392,40 @@ def verify_candidate(
         info = verify_book_open_library(title, creator, include_overview=include_overview)
     elif settings.tmdb_api_key.strip():
         info = verify_movie_tmdb(title, creator, year_int, tmdb_key=settings.tmdb_api_key)
+        if not info.get("verified"):
+            info = verify_movie_fallback(
+                title,
+                creator,
+                year_int,
+                youtube_key=settings.youtube_api_key,
+            )
+        else:
+            matched_title = str(info.get("title") or title)
+            matched_creator = str(info.get("creator") or creator)
+            matched_year = info.get("release_year") or year_int
+            needs_wiki = not info.get("cover_url") or (include_overview and not info.get("overview"))
+            needs_trailer = not persisted_trailer_url(info.get("trailer_url"))
+            if needs_wiki:
+                fb = verify_movie_fallback(
+                    matched_title,
+                    matched_creator,
+                    matched_year,
+                    youtube_key=settings.youtube_api_key if needs_trailer else "",
+                )
+                if not info.get("cover_url") and fb.get("cover_url"):
+                    info["cover_url"] = fb["cover_url"]
+                if not info.get("overview") and fb.get("overview"):
+                    info["overview"] = fb["overview"]
+                if needs_trailer and persisted_trailer_url(fb.get("trailer_url")):
+                    info["trailer_url"] = fb["trailer_url"]
+            elif needs_trailer and settings.youtube_api_key.strip():
+                yt_url = _lookup_youtube_trailer(
+                    matched_title,
+                    matched_year,
+                    youtube_key=settings.youtube_api_key,
+                )
+                if yt_url:
+                    info["trailer_url"] = yt_url
     else:
         info = verify_movie_fallback(title, creator, year_int, youtube_key=settings.youtube_api_key)
 
@@ -371,8 +435,9 @@ def verify_candidate(
         enriched["cover_url"] = info["cover_url"]
     if info.get("lookup_url"):
         enriched["lookup_url"] = info["lookup_url"]
-    if info.get("trailer_url"):
-        enriched["trailer_url"] = info["trailer_url"]
+    real_trailer = persisted_trailer_url(info.get("trailer_url"))
+    if real_trailer:
+        enriched["trailer_url"] = real_trailer
     if info.get("overview") and not str(enriched.get("description") or "").strip():
         enriched["description"] = str(info["overview"]).strip()
     if info.get("runtime_or_pages") and not enriched.get("runtime_or_pages"):

@@ -637,10 +637,6 @@ export function renderOrgDossier(org) {
   renderOrgDocumentsList($("dossier-docs-list"), merged, {
     onAfterDelete: async () => {
       await loadAndRenderOrgDossier(merged.id);
-      if ($("org-modal").open && state.activeOrgId === merged.id) {
-        const refreshed = await apiFetch(`/api/orgs/${merged.id}`);
-        appHooks.populateOrgModal(refreshed);
-      }
     },
   });
 }
@@ -660,6 +656,9 @@ export function wireDossierEvents() {
   $("dossier-next-btn").addEventListener("click", () => stepOrgDossier(1));
   $("dossier-org-jump").addEventListener("change", (e) => {
     if (e.target.value) openOrgDossier(e.target.value, { pushHistory: true });
+  });
+  $("dossier-edit-profile-btn").addEventListener("click", () => {
+    if (state.selectedOrgId) appHooks.openOrgModal(state.selectedOrgId, { tab: "profile" });
   });
   $("dossier-ai-audit-btn").addEventListener("click", () => {
     const org =

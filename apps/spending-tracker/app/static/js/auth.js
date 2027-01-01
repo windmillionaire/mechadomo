@@ -121,7 +121,7 @@ export async function handleLogout() {
 export function wireAuthEvents() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      await api("/api/auth/dev-login", { method: "POST", body: { email: BOOT.dev_bypass_email } });
+      await api("/api/auth/dev", { method: "POST", body: { email: BOOT.dev_bypass_email } });
       await bootAuthenticated();
     } catch (err) {
       showAuthGate(err.message);

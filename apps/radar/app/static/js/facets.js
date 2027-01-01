@@ -108,10 +108,13 @@ export function renderFacetSelects() {
     }
   }
 
-  // Place rating pills inside collapsible Filters drawer (Matches Picks)
+  // Place rating pills inside collapsible Filters drawer (always available in Neighborhoods)
   const pRatingWrap = $("places-rating-pills");
   if (pRatingWrap) {
-    const showRating = state.placeFilters.status === "visited" || state.placeFilters.status === "all";
+    const showRating =
+      state.placesView === "neighborhoods" ||
+      state.placeFilters.status === "visited" ||
+      state.placeFilters.status === "all";
     if (!showRating && state.placeFilters.rating) state.placeFilters.rating = "";
     pRatingWrap.hidden = !showRating;
     pRatingWrap.replaceChildren();

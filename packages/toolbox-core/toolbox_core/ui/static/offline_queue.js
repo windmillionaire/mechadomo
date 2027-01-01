@@ -285,8 +285,7 @@ export async function checkServerAwake(timeoutMs = 2500) {
 }
 
 /**
- * @typedef {object} RegisterServiceWorkerOptions
- * @property {string} [scope]
+ * @typedef {object} WatchServiceWorkerOptions
  * @property {((worker: ServiceWorker, applyUpdate: () => void, registration: ServiceWorkerRegistration) => void) | null} [onUpdateReady]
  * @property {string} [updateMessage]
  * @property {string} [reloadLabel]
@@ -351,7 +350,7 @@ function _ensureSwControllerState(swContainer, reloadFn = null) {
 /**
  * @param {ServiceWorkerRegistration} reg
  * @param {ServiceWorkerContainer} swContainer
- * @param {RegisterServiceWorkerOptions} [options={}]
+ * @param {WatchServiceWorkerOptions} [options={}]
  * @returns {void}
  */
 function _watchSwRegistration(reg, swContainer, options = {}) {
@@ -426,7 +425,7 @@ function _watchSwRegistration(reg, swContainer, options = {}) {
  * Passively watch an existing Service Worker registration for waiting updates and
  * surface a non-intrusive "App updated — Reload" toast without interrupting open tabs.
  *
- * @param {RegisterServiceWorkerOptions} [options]
+ * @param {WatchServiceWorkerOptions} [options]
  * @returns {void}
  */
 export function watchToolboxServiceWorkerUpdates(options = {}) {
@@ -451,33 +450,6 @@ export function watchToolboxServiceWorkerUpdates(options = {}) {
         if (reg) _watchSwRegistration(reg, sw, options);
       })
       .catch(() => undefined);
-  }
-}
-
-/**
- * Register a Personal Toolbox Service Worker with safe update lifecycle handling:
- * never forces skipWaiting mid-session; surfaces a non-intrusive "App updated" + "Reload"
- * toast when a waiting worker is installed, posting SKIP_WAITING on click and reloading
- * cleanly once on controllerchange.
- *
- * @param {string} [swUrl="/sw.js"]
- * @param {RegisterServiceWorkerOptions} [options]
- * @returns {Promise<ServiceWorkerRegistration | null>}
- */
-export async function registerToolboxServiceWorker(swUrl = "/sw.js", options = {}) {
-  if (typeof navigator === "undefined" || !navigator || !("serviceWorker" in navigator)) {
-    return null;
-  }
-  const sw = navigator.serviceWorker;
-  if (!sw || typeof sw.register !== "function") return null;
-
-  _ensureSwControllerState(sw, options.reload || null);
-  try {
-    const reg = await sw.register(swUrl, { scope: options.scope || "/" });
-    _watchSwRegistration(reg, sw, options);
-    return reg;
-  } catch {
-    return null;
   }
 }
 

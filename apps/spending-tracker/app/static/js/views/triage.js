@@ -294,18 +294,28 @@ function _renderTriageCardBody() {
   const allTriageItems = triage.items || [];
   const visibleTriageItems = allTriageItems.slice(0, state.triageVisibleCount);
   for (const tx of visibleTriageItems) {
+    const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
+    const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
+
     const row = document.createElement("div");
-    row.className = "triage-row";
+    row.className = isSplit ? "triage-row triage-row-split" : "triage-row";
 
     const info = document.createElement("div");
     const top = document.createElement("div");
     top.className = "row-inline";
     const strong = document.createElement("strong");
     strong.textContent = tx.merchant_name || tx.raw_description;
+    top.append(strong);
+    if (isSplit) {
+      const splitBadge = document.createElement("span");
+      splitBadge.className = "pill pill-accent";
+      splitBadge.textContent = `Split · ${txSplits.length}`;
+      top.append(splitBadge);
+    }
     const reason = document.createElement("span");
     reason.className = "pill pill-warm";
     reason.textContent = tx.triage_reason === "opaque_large" ? "Opaque" : "Uncategorized";
-    top.append(strong, reason);
+    top.append(reason);
     const sub = document.createElement("div");
     sub.className = "tx-raw";
     sub.textContent = `${tx.tx_date} · ${tx.account_name} · ${tx.raw_description}`;
@@ -314,6 +324,54 @@ function _renderTriageCardBody() {
     const amt = document.createElement("div");
     amt.className = "num strong";
     amt.textContent = fmtExactUsd(tx.amount_usd);
+
+    if (isSplit) {
+      const uncatLegs = txSplits.filter((s) => {
+        const fk = s.flow_kind || "expense";
+        return (fk === "expense" || fk === "refund") && !s.category_id;
+      }).length;
+      const splitNote = document.createElement("div");
+      splitNote.className = "triage-split-note";
+      splitNote.textContent = uncatLegs > 0
+        ? `${uncatLegs} uncategorized split leg${uncatLegs === 1 ? "" : "s"} — categorize in Split modal`
+        : `Split across ${txSplits.length} allocation lines`;
+
+      const rowActions = document.createElement("div");
+      rowActions.className = "row-inline";
+      const editSplitBtn = document.createElement("button");
+      editSplitBtn.type = "button";
+      editSplitBtn.className = "btn btn-primary btn-sm";
+      editSplitBtn.textContent = "Edit Split";
+      editSplitBtn.addEventListener("click", () => actions.openSplitDialog(tx));
+      rowActions.append(editSplitBtn);
+
+      if (uncatLegs === 0) {
+        const dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.className = "btn btn-ghost btn-sm";
+        dismissBtn.textContent = "OK";
+        dismissBtn.title = "Mark reviewed";
+        dismissBtn.addEventListener("click", async () => {
+          try {
+            await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: [tx.id] } });
+            await actions.refreshAll();
+            showToast("Marked item reviewed.", {
+              onUndo: async () => {
+                await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { triage_reviewed: false } });
+                await actions.refreshAll();
+              },
+            });
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        });
+        rowActions.append(dismissBtn);
+      }
+
+      row.append(info, amt, splitNote, rowActions);
+      list.append(row);
+      continue;
+    }
 
     const catPicker = createCategoryPicker({
       options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
@@ -435,23 +493,6 @@ function _renderTriageCardBody() {
   }
 }
 
-export async function runMatchTransfers() {
-  try {
-    const res = await api("/api/transfers/reconcile", { method: "POST" });
-    if (res.pairs_newly_matched > 0 || res.reclassified_count > 0) {
-      const parts = [];
-      if (res.pairs_newly_matched > 0) parts.push(`matched ${res.pairs_newly_matched} cross-account pair(s)`);
-      if (res.reclassified_count > 0) parts.push(`reclassified ${res.reclassified_count} brokerage/transfer row(s)`);
-      showToast(`Updated: ${parts.join(" & ")}.`);
-      await actions.refreshAll();
-    } else {
-      showToast(`All ${res.total_pairs_found} cross-account transfer pair(s) are already matched.`);
-    }
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
 export async function runRescreenDuplicates() {
   const btn = $("rescreen-duplicates-btn");
   if (btn?.dataset.loading === "true") return;
@@ -501,6 +542,5 @@ export function wireTriageEvents() {
     await actions.refreshAll();
   });
   $("rescreen-duplicates-btn")?.addEventListener("click", runRescreenDuplicates);
-  $("match-transfers-btn").addEventListener("click", runMatchTransfers);
   $("run-ai-categorize-btn").addEventListener("click", () => actions.launchInlineCategorizer({ autoStart: false }));
 }

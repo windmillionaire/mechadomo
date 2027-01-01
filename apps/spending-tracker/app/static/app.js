@@ -86,6 +86,14 @@ async function refreshAll({ preserveTxScroll = false } = {}) {
   state.imports = impRes.imports || [];
   state.swarmSuggestions = ov.ai_suggestions || [];
 
+  if (state.scope !== "combined" && state.txFilters.account_id) {
+    const allAccts = [...state.accounts, ...state.archivedAccounts];
+    const selAcct = allAccts.find((a) => a.id === state.txFilters.account_id);
+    if (!selAcct || selAcct.entity_scope !== state.scope) {
+      state.txFilters.account_id = "";
+    }
+  }
+
   syncTimeframeControls();
   syncEntityLabels();
   renderOverview();
@@ -357,11 +365,13 @@ function wireEvents() {
   });
   $("custom-from-input").addEventListener("change", async (e) => {
     state.customFrom = e.target.value;
+    state.txFilters.month = "";
     persistViewState({ replace: true });
     if (state.timeframe === "custom") await refreshAll();
   });
   $("custom-to-input").addEventListener("change", async (e) => {
     state.customTo = e.target.value;
+    state.txFilters.month = "";
     persistViewState({ replace: true });
     if (state.timeframe === "custom") await refreshAll();
   });

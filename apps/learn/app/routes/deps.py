@@ -30,21 +30,6 @@ from toolbox_core.uploads import parse_multipart_or_json
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
-ADMIN_MODELS: tuple[tuple[str, str], ...] = (
-    ("auto", "Auto (Role Default)"),
-    ("gemini-4-neon-low", "Deep (Low)"),
-    ("gemini-4-neon-medium", "Deep (Medium)"),
-    ("gemini-4-neon-high", "Deep (High)"),
-    ("gemini-helium-medium", "Fast (Medium)"),
-    ("gemini-helium-high", "Fast (High)"),
-)
-MEMBER_MODELS: tuple[tuple[str, str], ...] = (
-    ("auto", "Auto (Role Default)"),
-    ("gemini-helium-medium", "Fast (Medium)"),
-    ("gemini-helium-high", "Fast (High)"),
-    ("gemini-4-neon-low", "Deep (Low)"),
-)
-
 
 def get_settings(request: Request) -> Settings:
     return request.app.state.settings
@@ -81,7 +66,6 @@ def public_config_payload(cfg: Settings, *, request: Request | None = None) -> d
         "dev_bypass_enabled": dev_bypass,
         "dev_bypass_active": dev_bypass,
         "artifact_origin": cfg.artifact_origin,
-        "youtube_enabled": bool(cfg.youtube_api_key),
         "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
         "sentry_environment": cfg.sentry_environment,
         "sentry_release": cfg.sentry_release,
@@ -241,7 +225,6 @@ def create_lesson_sync(
     parent_lesson_id: str | None = None,
     parent_section_id: str = "",
     deep: bool = False,
-    fast_mode: bool | None = None,
     force_new: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     if not force_new:
@@ -257,7 +240,7 @@ def create_lesson_sync(
                 return enrich_lesson_response(cfg, signer, user["id"], existing_bundle), True
 
     check_usage_caps(cfg, db, user)
-    all_domains, prefs = user_domains(cfg, db, user["id"])
+    all_domains, _prefs = user_domains(cfg, db, user["id"])
     d_key = (domain_key or "general").strip().lower()
     d_match = next((d for d in all_domains if d["key"] == d_key), None)
     d_name = domain_name.strip() or (d_match["name"] if d_match else d_key.replace("_", " ").title())
@@ -268,7 +251,6 @@ def create_lesson_sync(
         if parent_row:
             parent_ctx = str(parent_row["title"])
 
-    use_fast = prefs["fast_mode"] if fast_mode is None else bool(fast_mode)
     use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
     generated, usage, model_used, auth_mode = learn_ai.generate_lesson(
         cfg,
@@ -277,7 +259,6 @@ def create_lesson_sync(
         domain_name=d_name,
         parent_context=parent_ctx,
         deep=deep,
-        fast_mode=use_fast,
         use_admin_subscription=use_admin_sub,
         user_id=user["id"],
     )

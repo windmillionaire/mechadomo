@@ -14,12 +14,8 @@ from app.config import Settings, get_suite_apps_for_user
 from app.db import Database
 from app.portfolio_bridge import fetch_portfolio_context
 from toolbox_core.app_routes import check_usage_budget
-from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner, is_dev_bypass_allowed
-from toolbox_core.bootstrap import build_bootstrap_payload
-from toolbox_core.bridges import BridgeHub
-from toolbox_core.config import touch_activity
+from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, is_dev_bypass_allowed
 from toolbox_core.preferences import SuitePrefsDB, default_finance_defaults, effective_suite_tz
-from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
@@ -39,22 +35,6 @@ def get_settings(request: Request) -> Settings:
 
 def get_db(request: Request) -> Database:
     return request.app.state.db
-
-
-def get_runner(request: Request) -> Any:
-    return request.app.state.runner
-
-
-def get_signer(request: Request) -> TokenSigner:
-    return request.app.state.signer
-
-
-def get_proposal_registry(request: Request) -> ProposalRegistry:
-    return request.app.state.proposal_registry
-
-
-def get_bridge_hub(request: Request) -> BridgeHub:
-    return request.app.state.bridge_hub
 
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:
@@ -112,10 +92,6 @@ def resolve_effective_user_settings(
     return effective, fin
 
 
-def touch_app_activity(cfg: Settings) -> None:
-    touch_activity(cfg.activity_touch_path, data_dir=cfg.data_dir)
-
-
 def public_boot_config(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
     dev_bypass = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
     return {
@@ -131,11 +107,6 @@ def public_boot_config(cfg: Settings, *, request: Request | None = None) -> dict
         "sentry_environment": cfg.sentry_environment,
         "sentry_release": cfg.sentry_release,
     }
-
-
-def set_session_cookie(response: Response, signer: TokenSigner, cfg: Settings, user: dict[str, Any]) -> None:
-    token = signer.sign_session(user["id"], user["email"], user["role"])
-    signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
 
 
 def suite_for_user(cfg: Settings, user: dict[str, Any]) -> dict[str, Any]:
@@ -175,20 +146,6 @@ def user_bootstrap_extra(
         "usage": db.get_monthly_usage(user["id"]),
         "limits": cfg.effective_limits(),
     }
-
-
-def bootstrap_for_user(cfg: Settings, db: Database, user: dict[str, Any]) -> dict[str, Any]:
-    return build_bootstrap_payload(
-        "giving",
-        user["email"],
-        is_admin=(str(user.get("role") or "") == "admin"),
-        user_name=str(user.get("name") or ""),
-        user_role=str(user.get("role") or "member"),
-        user_extra={"id": user["id"], "picture": user.get("picture", "")},
-        suite=suite_for_user(cfg, user),
-        capabilities=user_capabilities(cfg, user),
-        extra=user_bootstrap_extra(cfg, db, user),
-    )
 
 
 def build_user_overview(

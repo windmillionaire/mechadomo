@@ -2,7 +2,7 @@ import { createQueryEpoch, scrollIntoViewSafe, showToast, showUndoToast, swapPan
 import { apiJson } from "../api.js";
 import { cancelRecording, evaluateAudioBlob, renderFeedbackCard, toggleRecording } from "../audio.js";
 import { $, formatDuration, setBtnLoading } from "../dom.js";
-import { actions, getDeckProfile, state } from "../state.js";
+import { actions, getActiveProfile, state } from "../state.js";
 
 // ── TAB 2: WATCH (Curated YouTube Immersion & A-B Loop Shadowing) ────────────
 
@@ -339,6 +339,22 @@ export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
   }
 }
 
+export function syncWatchCurateVisibility(configured = state.youtubeSearchConfigured) {
+  const isConfigured = Boolean(configured);
+  state.youtubeSearchConfigured = isConfigured;
+  const curateRow = $("video-curate-row");
+  if (curateRow) curateRow.hidden = !isConfigured;
+  const mobileCurateBtn = $("watch-open-curate-btn");
+  if (mobileCurateBtn) mobileCurateBtn.hidden = !isConfigured;
+  const mobileTriggers = $("watch-mobile-triggers");
+  if (mobileTriggers) mobileTriggers.classList.toggle("no-curate", !isConfigured);
+  const curateHint = $("watch-curate-hint");
+  if (curateHint) curateHint.hidden = isConfigured;
+  if (!isConfigured && $("watch-curate-dialog")?.open) {
+    actions.closeDialogById?.("watch-curate-dialog");
+  }
+}
+
 export async function loadVideos({ profileId = "" } = {}) {
   const token = videosEpoch.next();
   const pid = profileId || state.profile?.id || "";
@@ -350,8 +366,10 @@ export async function loadVideos({ profileId = "" } = {}) {
     if (!token.isCurrent()) return;
     state.videos = data.videos || [];
     state.suggestedQueries = data.suggested_queries || [];
+    const configured = Boolean(data.youtube_search_configured);
+    syncWatchCurateVisibility(configured);
     const pill = $("yt-status-pill");
-    if (data.youtube_search_configured) {
+    if (configured) {
       pill.textContent = "YouTube Search Active";
       pill.title = "YOUTUBE_API_KEY configured — curated search & paste-URL ready";
       pill.className = "pill pill-ok";
@@ -409,9 +427,11 @@ function syncTheaterMobileTabs() {
 }
 
 export function renderWatchTab() {
+  syncWatchCurateVisibility(state.youtubeSearchConfigured);
   const renderCurateChips = (host, { closeSheet = false } = {}) => {
     if (!host) return;
     host.replaceChildren();
+    if (!state.youtubeSearchConfigured) return;
     for (const q of state.suggestedQueries) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -442,7 +462,9 @@ export function renderWatchTab() {
     h.textContent = "No videos in your immersion queue yet";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Pick a topic above or paste a YouTube URL to add a clip.";
+    p.textContent = state.youtubeSearchConfigured
+      ? "Pick a topic above or paste a YouTube URL to add a clip."
+      : "Paste a YouTube URL above to add a study clip.";
     empty.append(h, p);
     grid.append(empty);
     return;
@@ -584,7 +606,7 @@ export async function jumpToSourceClip(card) {
     end_sec: Math.max(0, Number(card.clip_end_sec || 0)),
     phrase: card.example || card.back || card.front || "",
   };
-  const pid = String(card.profile_id || getDeckProfile()?.id || state.profile?.id || "");
+  const pid = String(card.profile_id || getActiveProfile()?.id || "");
   actions.switchTab?.("watch");
   await loadVideos({ profileId: pid });
 
@@ -777,6 +799,7 @@ export function renderTheaterHeaderAndSheet() {
               promptText: `Shadow phrase from YouTube video (${v.title}): ${kp.meaning}`,
               targetText: kp.phrase,
               videoId: targetVideoId,
+              profileId: v.profile_id || state.profile?.id || "",
             });
             if (mySeq !== state.shadowEvalSeq || state.activeVideo?.id !== targetVideoId) return;
             renderFeedbackCard($("shadow-feedback-host"), res, {

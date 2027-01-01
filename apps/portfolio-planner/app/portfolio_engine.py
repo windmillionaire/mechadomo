@@ -1265,17 +1265,21 @@ def analyze_whatif_scenario(
     if not cand_sym:
         raise ValueError("Ticker is required for What-If analysis.")
 
-    whatif_basis = str(policy.get("whatif_basis") or "core")
-    if whatif_basis not in {"core", "total"}:
-        whatif_basis = "core"
+    legacy_mode = str(overview.get("legacy_handling_mode") or policy.get("legacy_handling_mode") or "carve_out")
+    if legacy_mode not in {"carve_out", "include_no_sell"}:
+        legacy_mode = "carve_out"
     total_net_worth = float(overview["total_value_usd"] or 0.0)
     raw_core = overview.get("core_value_usd")
     core_value = float(raw_core) if raw_core is not None else total_net_worth
     legacy_value = float(overview.get("legacy_value_usd") or 0.0)
-    use_core_basis = (whatif_basis == "core") and (core_value > 0)
+    use_core_basis = legacy_mode == "carve_out"
     current_total = core_value if use_core_basis else total_net_worth
     holdings = overview["holdings"]
-    basis_holdings = [h for h in holdings if h.get("rebalance_policy") != "attrition_only"] if use_core_basis else holdings
+    basis_holdings = (
+        [h for h in holdings if h.get("rebalance_policy") != "attrition_only"]
+        if use_core_basis
+        else holdings
+    )
     accounts = overview["accounts"]
     leaf_allocs = overview["leaf_allocations"]
     flyer_b = _flyer_bucket(target_buckets) or (leaf_allocs[-1] if leaf_allocs else None)
@@ -1309,8 +1313,8 @@ def analyze_whatif_scenario(
         else:
             trade_usd = round(current_total * (val / 100.0), 2)
 
-    # Funding source details & taxable trim estimate
-    trim_holding = next((h for h in holdings if h["id"] == trim_holding_id), None) if funding_source == "trim_holding" else None
+    # Funding source details & taxable trim estimate (scoped strictly to basis_holdings)
+    trim_holding = next((h for h in basis_holdings if h["id"] == trim_holding_id), None) if funding_source == "trim_holding" else None
     target_account = next((a for a in accounts if a["id"] == target_account_id), None)
     if target_account is None and trim_holding is not None:
         target_account = next((a for a in accounts if a["id"] == trim_holding["account_id"]), None)
@@ -1325,7 +1329,11 @@ def analyze_whatif_scenario(
         funding_note = f"Funded with ${trade_usd:,.0f} new cash into {target_account['name'] if target_account else 'selected account'} ($0 tax impact)."
     elif funding_source == "account_cash":
         post_total = current_total
-        acct_cash = sum(h["effective_value_usd"] for h in holdings if h.get("is_cash") and (not target_account or h["account_id"] == target_account["id"]))
+        acct_cash = sum(
+            h["effective_value_usd"]
+            for h in basis_holdings
+            if h.get("is_cash") and (not target_account or h["account_id"] == target_account["id"])
+        )
         funding_note = (
             f"Funded from existing cash (${acct_cash:,.0f} available in {target_account['name'] if target_account else 'portfolio'})."
         )
@@ -1389,13 +1397,13 @@ def analyze_whatif_scenario(
             }
         )
 
-    # Direct + Indirect ETF Overlap for this exact ticker & its sector!
+    # Direct + Indirect ETF Overlap for this exact ticker & its sector (scoped to basis_holdings)
     direct_existing_usd = round(
-        sum(float(h["effective_value_usd"]) for h in holdings if (h.get("ticker") or "").upper() == cand_sym), 2
+        sum(float(h["effective_value_usd"]) for h in basis_holdings if (h.get("ticker") or "").upper() == cand_sym), 2
     )
     indirect_sources: list[dict[str, Any]] = []
     indirect_total_usd = 0.0
-    for h in holdings:
+    for h in basis_holdings:
         h_sym = (h.get("ticker") or "").upper()
         if not h_sym or h_sym == cand_sym:
             continue
@@ -1421,11 +1429,24 @@ def analyze_whatif_scenario(
     direct_after_usd = round(direct_existing_usd + trade_usd, 2)
     direct_after_pct = round((direct_after_usd / post_total * 100.0), 2) if post_total > 0 else 0.0
 
-    # Sector exposure before vs after
+    # Sector exposure before vs after (matching legacy_handling_mode basis)
     sector_before_entry = next((s for s in overview["sector_exposure"] if s["sector"].lower() == cand_sector.lower()), None) if cand_sector else None
     sector_before_usd = float(sector_before_entry["value_usd"]) if sector_before_entry else 0.0
     sector_before_pct = float(sector_before_entry["pct"]) if sector_before_entry else 0.0
-    sector_after_usd = round(sector_before_usd + trade_usd, 2)
+    trimmed_sector_usd = 0.0
+    if funding_source == "trim_holding" and trim_holding and cand_sector:
+        trim_sym = (trim_holding.get("ticker") or "").strip().upper()
+        trim_sw = _effective_sector_weights(
+            trim_sym,
+            str(trim_holding.get("asset_kind") or ""),
+            {"sector": trim_holding.get("sector") or ""},
+            market_cache.get(trim_sym),
+        )
+        for sec_n, sec_p in trim_sw.items():
+            if sec_n.lower() == cand_sector.lower():
+                trimmed_sector_usd = trade_usd * (float(sec_p) / 100.0)
+                break
+    sector_after_usd = round(max(0.0, sector_before_usd - trimmed_sector_usd + trade_usd), 2)
     sector_after_pct = round((sector_after_usd / post_total * 100.0), 2) if post_total > 0 else 0.0
 
     # Flyer sleeve before vs after

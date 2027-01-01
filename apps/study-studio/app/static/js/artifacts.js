@@ -28,7 +28,7 @@ import {
   syncUrlHash,
 } from "./state.js";
 import { loadTopicMistakes } from "./mistakes.js";
-import { getPinnedTurns, renderStudySheetView } from "./study_sheet.js";
+import { getOpenMistakeRules, getPinnedTurns, renderStudySheetView } from "./study_sheet.js";
 
 /** @type {Record<string, (...args: any[]) => any>} */
 const artifactsHandlers = {
@@ -180,7 +180,7 @@ function getActiveToolDisplayTitle() {
   const p = state.activePreviewPath || "";
   if (!p) return "Study Tools";
   if (p === ERROR_LOG_PATH) return "Error Log";
-  if (p === STUDY_SHEET_PATH) return "Pinned Study Sheet";
+  if (p === STUDY_SHEET_PATH) return "Study Sheet";
   if (p.startsWith("uploads/")) return p.slice("uploads/".length);
   const art = state.artifacts.find((a) => a.path === p);
   return art?.title || "Study Tool";
@@ -189,10 +189,11 @@ function getActiveToolDisplayTitle() {
 export function syncArtifactMobileHeader() {
   const p = state.activePreviewPath || "";
   const pinnedCount = getPinnedTurns().length;
+  const openRulesCount = getOpenMistakeRules().length;
   const totalMistakes = Number(state.mistakesSummary?.total || 0);
   const toolCount = state.artifacts.length
     + (totalMistakes > 0 || p === ERROR_LOG_PATH ? 1 : 0)
-    + (pinnedCount > 0 || p === STUDY_SHEET_PATH ? 1 : 0)
+    + (pinnedCount > 0 || openRulesCount > 0 || p === STUDY_SHEET_PATH ? 1 : 0)
     + (p.startsWith("uploads/") ? 1 : 0);
 
   if (els.artifactSwitcherLabel) {
@@ -228,7 +229,7 @@ export function syncArtifactMobileHeader() {
     }
   }
   if (els.artifactMorePrint) {
-    els.artifactMorePrint.hidden = !(isStudySheet || isGenericHtmlArtifact);
+    els.artifactMorePrint.hidden = !(isStudySheet || isErrorLog || isGenericHtmlArtifact);
   }
   if (els.artifactMorePrintWorksheet) {
     els.artifactMorePrintWorksheet.hidden = !testSlug;
@@ -240,7 +241,7 @@ export function syncArtifactMobileHeader() {
     els.artifactMorePrintGraded.hidden = !(testSlug && isGradedTest);
   }
   if (els.artifactMoreExportPinned) {
-    els.artifactMoreExportPinned.hidden = !(isStudySheet && pinnedCount > 0);
+    els.artifactMoreExportPinned.hidden = !(isStudySheet && (pinnedCount > 0 || openRulesCount > 0));
   }
   if (els.artifactMoreReload) {
     els.artifactMoreReload.hidden = !p || isStudySheet;
@@ -263,10 +264,11 @@ export function renderArtifactPickerDialog() {
   const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
   const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
   const pinnedCount = getPinnedTurns().length;
+  const openRulesCount = getOpenMistakeRules().length;
   const totalMistakes = Number(state.mistakesSummary?.total || 0);
   const openMistakes = Number(state.mistakesSummary?.open_count || 0);
   const showErrorLog = totalMistakes > 0 || state.activePreviewPath === ERROR_LOG_PATH;
-  const showStudySheet = pinnedCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
+  const showStudySheet = pinnedCount > 0 || openRulesCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
   const hasActiveUpload = Boolean(state.activePreviewPath && state.activePreviewPath.startsWith("uploads/"));
   const totalCount = state.artifacts.length
     + (showErrorLog ? 1 : 0)
@@ -343,13 +345,16 @@ export function renderArtifactPickerDialog() {
       }));
     }
     if (showStudySheet) {
+      const sheetBadge = pinnedCount > 0
+        ? `${pinnedCount} pinned`
+        : `${openRulesCount} rule${openRulesCount === 1 ? "" : "s"}`;
       list.append(makeRow({
-        title: "Pinned Cornell Study Sheet",
-        subtitle: "Cue-and-cover active recall",
-        badgeText: `${pinnedCount} pinned`,
+        title: "Cornell Study Sheet",
+        subtitle: openRulesCount > 0 ? "Pinned notes, recall & Error Log rules" : "Cue-and-cover active recall",
+        badgeText: sheetBadge,
         badgeCls: "tb-badge tb-badge-warm num",
         active: state.activePreviewPath === STUDY_SHEET_PATH,
-        onSelect: () => openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet"),
+        onSelect: () => openPreview(STUDY_SHEET_PATH, "Study Sheet"),
       }));
     }
     body.append(sec);
@@ -442,9 +447,8 @@ function syncActivePreviewTabClasses(relPath) {
   for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
   }
-  const errTrigger = els.sidebarTestMastery?.querySelector(".error-log-trigger");
-  if (errTrigger) {
-    errTrigger.classList.toggle("active", relPath === ERROR_LOG_PATH);
+  for (const trigger of els.sidebarReviewList?.querySelectorAll(".review-trigger") || []) {
+    trigger.classList.toggle("active", trigger.dataset.reviewPath === relPath);
   }
 }
 
@@ -467,13 +471,13 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
 
   if (relPath === ERROR_LOG_PATH) {
     state.pendingJumpQid = "";
-    state.artifactContext = "Viewing Topic Error Log (Mistake Notebook)";
+    state.artifactContext = "Viewing Topic Error Log";
     setArtifactPaneCollapsed(false);
     els.artifactEmpty.hidden = true;
     els.artifactFrame.hidden = true;
     if (els.studySheetView) els.studySheetView.hidden = true;
     if (els.errorLogView) els.errorLogView.hidden = false;
-    if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
+    if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = false;
     els.artifactExpandBtn.hidden = false;
     els.artifactReloadBtn.hidden = false;
     syncUploadPreviewActions();
@@ -486,7 +490,7 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
 
   if (relPath === STUDY_SHEET_PATH) {
     state.pendingJumpQid = "";
-    state.artifactContext = "Viewing Cornell Pinned Study Sheet";
+    state.artifactContext = "Viewing Cornell Study Sheet";
     setArtifactPaneCollapsed(false);
     els.artifactEmpty.hidden = true;
     els.artifactFrame.hidden = true;
@@ -500,6 +504,9 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
     renderStudySheetView();
     syncActivePreviewTabClasses(relPath);
     if (!skipHash) syncUrlHash({ replace: true });
+    if (Number(state.mistakesSummary?.open_count || 0) > 0 && state.mistakes.length === 0) {
+      void loadTopicMistakes(state.activeTopicId);
+    }
     return true;
   }
 
@@ -557,9 +564,7 @@ export async function deleteArtifactOrTest(art) {
     danger: true,
   });
   if (!ok) return;
-  const endpoint = isTest
-    ? `/api/topics/${state.activeTopicId}/practice-tests/${encodeURIComponent(art.slug)}`
-    : `/api/topics/${state.activeTopicId}/artifacts/${encodeURIComponent(art.slug)}`;
+  const endpoint = `/api/topics/${state.activeTopicId}/artifacts/${encodeURIComponent(art.slug)}`;
   try {
     const res = await api(endpoint, { method: "DELETE" });
     if (isTest) {
@@ -719,64 +724,38 @@ export function renderTestMasteryStrip(practiceTests) {
   }
   container.append(svg);
 
-  const fallbackMissed = graded.reduce(
-    (sum, a) => sum + Math.max(0, Number(a.test_meta?.missed_count || 0)),
-    0,
-  );
-  const openMistakes = state.mistakesSummary
-    ? Number(state.mistakesSummary.open_count || 0)
-    : fallbackMissed;
-  const totalMistakes = state.mistakesSummary
-    ? Number(state.mistakesSummary.total || 0)
-    : fallbackMissed;
-
-  const errorLogBtn = document.createElement("button");
-  errorLogBtn.type = "button";
-  errorLogBtn.className = "error-log-trigger" + (state.activePreviewPath === ERROR_LOG_PATH ? " active" : "");
-  const errLbl = document.createElement("span");
-  errLbl.textContent = "Error Log";
-  const errBadge = document.createElement("span");
-  if (openMistakes > 0) {
-    errBadge.className = "tb-badge tb-badge-warm num";
-    errBadge.textContent = `${openMistakes} open`;
-  } else if (totalMistakes > 0) {
-    errBadge.className = "tb-badge tb-badge-ok";
-    errBadge.textContent = "All cleared";
-  } else {
-    errBadge.className = "tb-badge num";
-    errBadge.textContent = "0 open";
-  }
-  errorLogBtn.append(errLbl, errBadge);
-  errorLogBtn.addEventListener("click", async () => {
-    const opened = await openPreview(ERROR_LOG_PATH, "Error Log", Date.now());
-    if (opened) {
-      setDrawerOpen(false);
-      setMobileView("artifact");
-    }
-  });
-  container.append(errorLogBtn);
-
   const weakCounts = new Map();
   const weakLabels = new Map();
-  for (const art of graded) {
-    const tm = art.test_meta || {};
-    const mTags = tm.missed_tags && typeof tm.missed_tags === "object" ? tm.missed_tags : {};
-    const seenInTest = new Set();
-    for (const [rawTag, rawCount] of Object.entries(mTags)) {
+  if (state.mistakesSummary && state.mistakesSummary.open_tag_counts && typeof state.mistakesSummary.open_tag_counts === "object") {
+    for (const [rawTag, rawCount] of Object.entries(state.mistakesSummary.open_tag_counts)) {
       const label = String(rawTag || "").trim();
-      if (!label) continue;
+      const count = Math.max(0, Number(rawCount || 0));
+      if (!label || count <= 0) continue;
       const key = label.toLowerCase();
       if (!weakLabels.has(key)) weakLabels.set(key, label);
-      weakCounts.set(key, (weakCounts.get(key) || 0) + Math.max(1, Number(rawCount || 1)));
-      seenInTest.add(key);
+      weakCounts.set(key, (weakCounts.get(key) || 0) + count);
     }
-    for (const rawFocus of Array.isArray(tm.focus_areas) ? tm.focus_areas : []) {
-      const label = String(rawFocus || "").trim();
-      if (!label) continue;
-      const key = label.toLowerCase();
-      if (seenInTest.has(key)) continue;
-      if (!weakLabels.has(key)) weakLabels.set(key, label);
-      weakCounts.set(key, (weakCounts.get(key) || 0) + 1);
+  } else if (!state.mistakesSummary) {
+    for (const art of graded) {
+      const tm = art.test_meta || {};
+      const mTags = tm.missed_tags && typeof tm.missed_tags === "object" ? tm.missed_tags : {};
+      const seenInTest = new Set();
+      for (const [rawTag, rawCount] of Object.entries(mTags)) {
+        const label = String(rawTag || "").trim();
+        if (!label) continue;
+        const key = label.toLowerCase();
+        if (!weakLabels.has(key)) weakLabels.set(key, label);
+        weakCounts.set(key, (weakCounts.get(key) || 0) + Math.max(1, Number(rawCount || 1)));
+        seenInTest.add(key);
+      }
+      for (const rawFocus of Array.isArray(tm.focus_areas) ? tm.focus_areas : []) {
+        const label = String(rawFocus || "").trim();
+        if (!label) continue;
+        const key = label.toLowerCase();
+        if (seenInTest.has(key)) continue;
+        if (!weakLabels.has(key)) weakLabels.set(key, label);
+        weakCounts.set(key, (weakCounts.get(key) || 0) + 1);
+      }
     }
   }
 
@@ -789,7 +768,7 @@ export function renderTestMasteryStrip(practiceTests) {
     weakWrap.className = "mastery-weak-wrap";
     const weakLbl = document.createElement("span");
     weakLbl.className = "mastery-weak-label";
-    weakLbl.textContent = "Drill weak areas";
+    weakLbl.textContent = "New test · weak areas";
     const chips = document.createElement("div");
     chips.className = "mastery-weak-chips";
     for (const [key, count] of topWeak) {
@@ -797,7 +776,7 @@ export function renderTestMasteryStrip(practiceTests) {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "weak-concept-chip";
-      chip.title = `Generate a practice test focusing on "${label}"`;
+      chip.title = `Generate a new AI practice test targeting "${label}"`;
       const txt = document.createElement("span");
       txt.className = "weak-chip-text";
       txt.textContent = label;
@@ -821,6 +800,99 @@ export function renderTestMasteryStrip(practiceTests) {
   container.hidden = false;
 }
 
+function renderSidebarReviewSection(practiceTests) {
+  const section = els.sidebarReviewSection;
+  const list = els.sidebarReviewList;
+  if (!section || !list) return;
+  list.replaceChildren();
+
+  const graded = (practiceTests || []).filter(
+    (a) => a.test_meta?.status === "graded",
+  );
+  const fallbackMissed = graded.reduce(
+    (sum, a) => sum + Math.max(0, Number(a.test_meta?.missed_count || 0)),
+    0,
+  );
+  const openMistakes = state.mistakesSummary
+    ? Number(state.mistakesSummary.open_count || 0)
+    : fallbackMissed;
+  const totalMistakes = state.mistakesSummary
+    ? Number(state.mistakesSummary.total || 0)
+    : fallbackMissed;
+  const pinnedCount = getPinnedTurns().length;
+  const openRulesCount = getOpenMistakeRules().length;
+
+  const showErrorLog = graded.length > 0 || totalMistakes > 0 || state.activePreviewPath === ERROR_LOG_PATH;
+  const showStudySheet = pinnedCount > 0 || openRulesCount > 0 || graded.length > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
+
+  if (!state.activeTopicId || (!showErrorLog && !showStudySheet)) {
+    section.hidden = true;
+    return;
+  }
+
+  if (showErrorLog) {
+    const errorLogBtn = document.createElement("button");
+    errorLogBtn.type = "button";
+    errorLogBtn.className = "error-log-trigger review-trigger"
+      + (state.activePreviewPath === ERROR_LOG_PATH ? " active" : "");
+    errorLogBtn.dataset.reviewPath = ERROR_LOG_PATH;
+    const errLbl = document.createElement("span");
+    errLbl.textContent = "Error Log";
+    const errBadge = document.createElement("span");
+    if (openMistakes > 0) {
+      errBadge.className = "tb-badge tb-badge-warm num";
+      errBadge.textContent = `${openMistakes} open`;
+    } else if (totalMistakes > 0) {
+      errBadge.className = "tb-badge tb-badge-ok";
+      errBadge.textContent = "All cleared";
+    } else {
+      errBadge.className = "tb-badge num";
+      errBadge.textContent = "0 open";
+    }
+    errorLogBtn.append(errLbl, errBadge);
+    errorLogBtn.addEventListener("click", async () => {
+      const opened = await openPreview(ERROR_LOG_PATH, "Error Log", Date.now());
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
+    });
+    list.append(errorLogBtn);
+  }
+
+  if (showStudySheet) {
+    const sheetBtn = document.createElement("button");
+    sheetBtn.type = "button";
+    sheetBtn.className = "study-sheet-trigger review-trigger"
+      + (state.activePreviewPath === STUDY_SHEET_PATH ? " active" : "");
+    sheetBtn.dataset.reviewPath = STUDY_SHEET_PATH;
+    const sheetLbl = document.createElement("span");
+    sheetLbl.textContent = "Study Sheet";
+    const sheetBadge = document.createElement("span");
+    if (pinnedCount > 0) {
+      sheetBadge.className = "tb-badge tb-badge-warm num";
+      sheetBadge.textContent = `${pinnedCount} pinned`;
+    } else if (openRulesCount > 0) {
+      sheetBadge.className = "tb-badge tb-badge-warm num";
+      sheetBadge.textContent = `${openRulesCount} rule${openRulesCount === 1 ? "" : "s"}`;
+    } else {
+      sheetBadge.className = "tb-badge num";
+      sheetBadge.textContent = "0 pinned";
+    }
+    sheetBtn.append(sheetLbl, sheetBadge);
+    sheetBtn.addEventListener("click", async () => {
+      const opened = await openPreview(STUDY_SHEET_PATH, "Study Sheet");
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
+    });
+    list.append(sheetBtn);
+  }
+
+  section.hidden = false;
+}
+
 export function renderArtifacts() {
   preserveViewportState(els.sidebar, () => {
     els.artifactTabs.replaceChildren();
@@ -833,12 +905,14 @@ export function renderArtifacts() {
     const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
     const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
     const pinnedCount = getPinnedTurns().length;
+    const openRulesCount = getOpenMistakeRules().length;
     const totalMistakes = Number(state.mistakesSummary?.total || 0);
     const openMistakes = Number(state.mistakesSummary?.open_count || 0);
     const showErrorLogTab = totalMistakes > 0 || state.activePreviewPath === ERROR_LOG_PATH;
-    const showStudySheetTab = pinnedCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
+    const showStudySheetTab = pinnedCount > 0 || openRulesCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
     const nativeCount = (showErrorLogTab ? 1 : 0) + (showStudySheetTab ? 1 : 0);
     setCountBadge(els.mobileArtifactCount, state.artifacts.length + nativeCount);
+    renderSidebarReviewSection(practiceTests);
     renderTestMasteryStrip(practiceTests);
 
     if (practiceTests.length === 0) {
@@ -947,13 +1021,13 @@ export function renderArtifacts() {
       sheetTab.className = "artifact-tab" + (state.activePreviewPath === STUDY_SHEET_PATH ? " active" : "");
       sheetTab.dataset.artifactPath = STUDY_SHEET_PATH;
       const sheetText = document.createElement("span");
-      sheetText.textContent = "Pinned";
+      sheetText.textContent = "Study Sheet";
       const sheetCount = document.createElement("span");
       sheetCount.className = "tb-badge tb-badge-warm num artifact-tab-badge";
-      sheetCount.textContent = String(pinnedCount);
+      sheetCount.textContent = String(pinnedCount + openRulesCount);
       sheetTab.append(tbIcon("pin", "sm"), sheetText, sheetCount);
-      sheetTab.title = `Cornell Study Sheet (${pinnedCount} pinned)`;
-      sheetTab.addEventListener("click", () => { openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet"); });
+      sheetTab.title = `Cornell Study Sheet (${pinnedCount} pinned, ${openRulesCount} open rule${openRulesCount === 1 ? "" : "s"})`;
+      sheetTab.addEventListener("click", () => { openPreview(STUDY_SHEET_PATH, "Study Sheet"); });
       els.artifactTabs.append(sheetTab);
     }
 

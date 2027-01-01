@@ -213,6 +213,7 @@ export function computeLabIntervalChanges(olderDate, newerDate, meds = [], inter
   }
 
   for (const iv of interventions || []) {
+    if (!iv.regimen_id) continue;
     const st = String(iv.status || "");
     if (!["testing", "playbook", "archived"].includes(st)) continue;
     const ivStart = String(iv.start_date || "").slice(0, 10);
@@ -220,7 +221,7 @@ export function computeLabIntervalChanges(olderDate, newerDate, meds = [], inter
     if (ivStart && ivStart > start && ivStart <= end) {
       events.push(`${iv.title} started ${fmtShortMonthDay(ivStart)}`);
     } else if (st === "playbook" && gradDt && gradDt > start && gradDt <= end) {
-      events.push(`${iv.title} graduated ${fmtShortMonthDay(gradDt)}`);
+      events.push(`${iv.title} proven ${fmtShortMonthDay(gradDt)}`);
     }
   }
   return events;
@@ -747,7 +748,7 @@ export function renderLabsTable() {
           desc.className = intervalEvents.length ? "lab-interval-text" : "muted lab-interval-text";
           desc.textContent = intervalEvents.length
             ? intervalEvents.slice(0, 4).join(" · ")
-            : "No regimen or habit changes logged during this interval";
+            : "No regimen or trial changes logged during this interval";
           chip.append(spanBadge, desc);
           histBox.append(chip);
         }

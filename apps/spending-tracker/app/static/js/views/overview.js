@@ -9,7 +9,7 @@ import {
 } from "../../charts.js";
 import { downloadExport, resolveActiveTaxYear } from "../api.js";
 import { $, formatMonthLabel, llcLabel, scopeLabel } from "../dom.js";
-import { actions, controllers, state } from "../state.js";
+import { actions, controllers, persistViewState, state } from "../state.js";
 
 const SUPPORTS_POPOVER =
   typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
@@ -38,7 +38,15 @@ const TAX_TYPE_LABELS = {
 export function syncTimeframeControls() {
   const ov = state.overview;
   if (!ov) return;
-  const years = ov.available_years || [];
+  const years = [...(ov.available_years || [])];
+  if (
+    state.year &&
+    (state.timeframe === "full_year" || state.timeframe === "ytd") &&
+    !years.includes(state.year)
+  ) {
+    years.push(state.year);
+    years.sort((a, b) => b - a);
+  }
   const months = ov.available_months || [];
 
   const yearSel = $("year-select");
@@ -165,10 +173,10 @@ function _renderOverviewBody() {
         : "Federal/state taxes excluded from living spend",
     },
     {
-      label: "Net Brokerage Draw",
+      label: state.scope === "combined" ? "Net Brokerage Draw" : `Net Brokerage Draw (${scopeLabel(state.scope)})`,
       value: fmtUsd(k.net_schwab_draw_usd, true),
       sub: (() => {
-        if ((k.schwab_draws_llc_usd || 0) > 0) {
+        if (state.scope === "combined" && (k.schwab_draws_llc_usd || 0) > 0) {
           const parts = [
             `Personal ${fmtUsd(k.schwab_draws_personal_usd || 0)}`,
             `${lbl} ${fmtUsd(k.schwab_draws_llc_usd || 0)}`,
@@ -178,10 +186,15 @@ function _renderOverviewBody() {
           }
           return parts.join(" · ");
         }
+        if (state.scope === "llc") {
+          return `Direct to ${lbl} ${fmtUsd(k.schwab_draws_usd)} · Back ${fmtUsd(k.schwab_contributions_usd)}`;
+        }
         return `From brokerage ${fmtUsd(k.schwab_draws_usd)} · Back ${fmtUsd(k.schwab_contributions_usd)}`;
       })(),
     },
-    {
+  ];
+  if (state.scope !== "personal") {
+    cards.push({
       label: `Net ${lbl} Funding`,
       value: fmtUsd(k.net_llc_funding_usd, true),
       sub: (() => {
@@ -194,8 +207,8 @@ function _renderOverviewBody() {
         }
         return parts.length ? parts.join(" · ") : `Brokerage & Personal transfers into ${lbl}`;
       })(),
-    },
-  ];
+    });
+  }
 
   for (const c of cards) {
     const el = document.createElement("div");
@@ -352,7 +365,9 @@ export function renderTaxSchedulePopover(ov, fallbackYear = resolveActiveTaxYear
   const title = document.createElement("h3");
   title.id = "tax-schedule-title";
   title.className = "tax-sched-title";
-  title.textContent = `Tax Year ${yr} Schedule`;
+  title.textContent = state.scope === "combined"
+    ? `Tax Year ${yr} Schedule`
+    : `Tax Year ${yr} Schedule (${scopeLabel(state.scope)})`;
   const netPill = document.createElement("span");
   netPill.className = "pill pill-accent num";
   netPill.textContent = `${fmtUsd(netUsd)} Net`;
@@ -509,17 +524,16 @@ export function renderTaxSchedulePopover(ov, fallbackYear = resolveActiveTaxYear
   viewBtn.append(viewLbl, tbIcon("arrow-right", "sm"));
   viewBtn.addEventListener("click", async () => {
     closeTaxSchedulePopover();
+    state.timeframe = "full_year";
+    state.year = yr;
     state.txFilters.month = "";
-    state.txFilters.date_from = `${yr}-01-01`;
-    state.txFilters.date_to = `${yr}-12-31`;
-    if ($("tx-date-from")) $("tx-date-from").value = state.txFilters.date_from;
-    if ($("tx-date-to")) $("tx-date-to").value = state.txFilters.date_to;
     state.txFilters.flow_kind = "tax";
     if ($("tx-flow-filter")) $("tx-flow-filter").value = "tax";
     state.txFilters.category_id = "";
     controllers.txCategoryFilterPicker?.setValue("");
+    persistViewState({ replace: true });
     actions.switchTab("transactions");
-    await actions.refreshTransactions();
+    await actions.refreshAll();
   });
 
   const exportBtn = document.createElement("button");
@@ -546,7 +560,7 @@ export function renderPortfolioRunwayStrip() {
   const ov = state.overview;
   const hasData = (ov?.total_all_transactions || 0) > 0;
   const totInv = Number(p?.total_investable_usd || 0);
-  if (!p?.found || !hasData || totInv <= 0) {
+  if (!p?.found || !hasData || totInv <= 0 || state.scope === "llc") {
     strip.hidden = true;
     grid.replaceChildren();
     return;
@@ -566,12 +580,12 @@ export function renderPortfolioRunwayStrip() {
   const lbl = llcLabel();
 
   const annPersonalBase = (Number(pSplit.baseline_usd || 0) / activeM) * 12;
-  const annLlcTotal = (Number(lSplit.total_usd || 0) / activeM) * 12;
-  const annCombinedBase = annPersonalBase + annLlcTotal;
+  const annLlcBase = (Number(lSplit.baseline_usd || 0) / activeM) * 12;
+  const annCombinedBase = annPersonalBase + annLlcBase;
   const annActiveBase = Number(k.annualized_baseline_usd || 0);
   const annActiveTotal = Number(k.annualized_total_usd || 0);
 
-  // Active view withdrawal rate & runway (mirrors app/prompts.py:131-166)
+  // Active view withdrawal rate & runway (mirrors app/prompts.py)
   const netDrawActive = Math.max(0, annActiveBase - otherInc);
   const netDrawExLlc = Math.max(0, annPersonalBase - otherInc);
   const netDrawWithLlc = Math.max(0, annCombinedBase - otherInc);
@@ -591,7 +605,7 @@ export function renderPortfolioRunwayStrip() {
   const samplePill = $("portfolio-runway-sample-pill");
   if (samplePill) samplePill.hidden = !p.is_sample_portfolio;
 
-  const showLlcDelta = state.scope === "combined" && annLlcTotal > 0;
+  const showLlcDelta = state.scope === "combined" && annLlcBase > 0;
   const wrTone = wrActiveTot > 5.0 ? "text-danger" : (wrActiveTot > 4.0 ? "text-warm" : "text-ok");
 
   const stats = [
@@ -605,7 +619,7 @@ export function renderPortfolioRunwayStrip() {
         const parts = [`${wrActiveCore.toFixed(2)}% of Core`];
         if (showLlcDelta) {
           parts.push(`ex-${lbl}: ${wrExLlcTot.toFixed(2)}%`);
-        } else if (state.scope === "personal" && annLlcTotal > 0) {
+        } else if (state.scope === "personal" && annLlcBase > 0) {
           parts.push(`w/ ${lbl}: ${wrWithLlcTot.toFixed(2)}%`);
         }
         if (otherInc > 0) parts.push(`net of ${fmtUsd(otherInc)}/yr income`);
@@ -852,10 +866,6 @@ export function renderRecurringCharges(ov, lbl) {
 export async function jumpToMonthTransactions(ym, categoryId = "") {
   // Keep Overview's global timeframe (e.g. Trailing 12M) intact; apply month locally to Transactions!
   state.txFilters.month = ym;
-  state.txFilters.date_from = "";
-  state.txFilters.date_to = "";
-  if ($("tx-date-from")) $("tx-date-from").value = "";
-  if ($("tx-date-to")) $("tx-date-to").value = "";
   state.txFilters.category_id = categoryId;
   controllers.txCategoryFilterPicker?.setValue(categoryId);
   state.txFilters.flow_kind = "expense";
@@ -883,7 +893,14 @@ export function renderMonthlyTrendSection() {
     b.setAttribute("aria-pressed", String(b.dataset.trendView === state.trendView));
   });
 
-  if (stackToggle) stackToggle.hidden = isSheet;
+  if (state.scope !== "combined" && state.trendMode !== "baseline") {
+    state.trendMode = "baseline";
+  }
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-trend-mode]")).forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.trendMode === state.trendMode));
+  });
+
+  if (stackToggle) stackToggle.hidden = isSheet || state.scope !== "combined";
   if (chartWrap) chartWrap.hidden = isSheet;
   if (sheetSec) sheetSec.hidden = !isSheet;
 
@@ -1351,12 +1368,6 @@ function renderMonthlyLedgerSheet(ov, series, lbl) {
     }
   }
 
-  // Mobile card view (<= 640px)
-  const mobPager = $("ledger-mobile-pager");
-  if (mobPager) {
-    mobPager.hidden = true;
-  }
-
   // Keep selectedCell only if its month is visible
   if (
     state.ledgerSelectedCell &&
@@ -1527,21 +1538,6 @@ export function wireOverviewEvents() {
   });
   $("ledger-win-all")?.addEventListener("click", () => {
     state.ledgerShowAllMonths = !state.ledgerShowAllMonths;
-    renderMonthlyTrendSection();
-  });
-
-  $("ledger-mob-prev")?.addEventListener("click", () => {
-    const n = (state.overview?.monthly_trend || []).length;
-    const maxStart = Math.max(0, n - 3);
-    const cur = state.ledgerMobOffset < 0 ? maxStart : state.ledgerMobOffset;
-    state.ledgerMobOffset = Math.max(0, cur - 3);
-    renderMonthlyTrendSection();
-  });
-  $("ledger-mob-next")?.addEventListener("click", () => {
-    const n = (state.overview?.monthly_trend || []).length;
-    const maxStart = Math.max(0, n - 3);
-    const cur = state.ledgerMobOffset < 0 ? maxStart : state.ledgerMobOffset;
-    state.ledgerMobOffset = Math.min(maxStart, cur + 3);
     renderMonthlyTrendSection();
   });
 

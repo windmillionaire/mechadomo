@@ -1,4 +1,4 @@
-"""Practice test generation, retake, submission/grading, and deletion routes."""
+"""Practice test generation, retake, submission/grading, and Error Log routes."""
 
 from __future__ import annotations
 
@@ -34,10 +34,10 @@ from app.prompts import (
     DEFAULT_TUTOR_MODE,
     ensure_topic_workspace,
     normalize_study_level,
+    write_topic_study_state,
 )
 from app.routes.deps import (
     check_member_budget,
-    delete_topic_artifact,
     get_artifact_signer,
     get_current_user,
     get_db,
@@ -57,39 +57,6 @@ from app.routes.turns import stream_topic_turn
 from app.uploads import discover_artifacts
 
 router = APIRouter()
-
-
-@router.delete("/api/topics/{topic_id}/practice-tests/{slug}")
-def delete_practice_test(
-    request: Request,
-    topic_id: str,
-    slug: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    topic = db.get_topic(topic_id, user["id"])
-    if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found.")
-    topic_dir = ensure_topic_workspace(
-        cfg.users_dir,
-        user["id"],
-        topic_id,
-        topic_title=topic["title"],
-        topic_description=topic["description"],
-        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
-        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
-    )
-    if not delete_topic_artifact(topic_dir, slug, require_practice_test=True):
-        raise HTTPException(status_code=404, detail="Practice test not found.")
-    db.delete_mistake_notes_for_test(topic_id, slug)
-    mistakes_summary = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))["summary"]
-    return {
-        "ok": True,
-        "slug": slug,
-        "artifacts": discover_artifacts(topic_dir),
-        "mistakes_summary": mistakes_summary,
-    }
 
 
 @router.post("/api/topics/{topic_id}/tests/generate")
@@ -127,6 +94,22 @@ async def generate_practice_test(
             topic_level=topic_level,
             topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
         )
+        mistakes_data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+        study_snapshot = write_topic_study_state(
+            topic_dir,
+            mistakes_data=mistakes_data,
+            turns=db.list_turns(topic_id),
+        )
+        ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic_level,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+            study_snapshot=study_snapshot,
+        )
 
         slug, test_number = next_practice_test_slug(topic_dir)
         test_dir = topic_dir / "artifacts" / slug
@@ -149,6 +132,9 @@ async def generate_practice_test(
             is_first_turn=is_first_turn,
             prior_slugs=prior_slugs,
             upload_filenames=upload_filenames,
+            open_mistakes=study_snapshot["open_mistakes"],
+            cleared_mistake_count=study_snapshot["summary"]["cleared_count"],
+            pinned_turns=study_snapshot["pinned_turns"],
         )
         return (
             topic,
@@ -396,6 +382,21 @@ async def submit_practice_test(
             cleared_sources = extract_cleared_mistake_sources(topic_dir, slug)
             if cleared_sources:
                 db.auto_clear_mistakes(topic_id, cleared_sources, cleared_by_slug=slug)
+            snapshot = write_topic_study_state(
+                topic_dir,
+                mistakes_data=collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id)),
+                turns=db.list_turns(topic_id),
+            )
+            ensure_topic_workspace(
+                cfg.users_dir,
+                user["id"],
+                topic_id,
+                topic_title=topic["title"],
+                topic_description=topic["description"],
+                topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+                topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+                study_snapshot=snapshot,
+            )
         return f"artifacts/{slug}/index.html" if meta is not None else None
 
     return await stream_topic_turn(
@@ -498,6 +499,21 @@ def patch_topic_mistake(
         status=clean_status,
     )
     data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id))
+    snapshot = write_topic_study_state(
+        topic_dir,
+        mistakes_data=data,
+        turns=db.list_turns(topic_id),
+    )
+    ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+        study_snapshot=snapshot,
+    )
     matched = next(
         (m for m in data["mistakes"] if m["test_slug"] == slug and m["question_id"] == clean_qid),
         None,

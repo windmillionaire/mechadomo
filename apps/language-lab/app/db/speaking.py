@@ -9,6 +9,16 @@ from typing import Any
 from app.db.base import DatabaseBase
 from app.db.schema import _json_loads, _new_id, utc_now
 
+_ATTEMPT_SELECT_COLUMNS = """
+    sa.*,
+    CASE WHEN sa.video_id != '' THEN COALESCE(
+        (SELECT v.title FROM videos v
+         WHERE v.user_id = sa.user_id AND v.profile_id = sa.profile_id
+           AND (v.id = sa.video_id OR v.youtube_id = sa.video_id)
+         LIMIT 1), ''
+    ) ELSE '' END AS video_title
+"""
+
 
 class SpeakingMixin(DatabaseBase):
     """CRUD for speaking drills, recorded accent attempts, and recurring trouble spots."""
@@ -28,6 +38,16 @@ class SpeakingMixin(DatabaseBase):
     ) -> dict[str, Any]:
         did = _new_id("drl")
         now = utc_now()
+        clean_sounds: list[str] = []
+        seen_sounds: set[str] = set()
+        for s in focus_sounds or []:
+            tag = str(s or "").strip()[:60]
+            key = tag.lower()
+            if tag and key not in seen_sounds:
+                seen_sounds.add(key)
+                clean_sounds.append(tag)
+            if len(clean_sounds) >= 10:
+                break
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO speak_drills (
@@ -44,7 +64,7 @@ class SpeakingMixin(DatabaseBase):
                     difficulty.strip()[:20] or "A2",
                     prompt.strip()[:800],
                     target_phrase.strip()[:500],
-                    json.dumps(focus_sounds or [], ensure_ascii=False),
+                    json.dumps(clean_sounds, ensure_ascii=False),
                     source.strip()[:24],
                     now,
                 ),
@@ -198,7 +218,10 @@ class SpeakingMixin(DatabaseBase):
                         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?)""",
                         (_new_id("trb"), user_id, profile_id, tag_key, cat, label, example, tip, now),
                     )
-            row = conn.execute("SELECT * FROM speaking_attempts WHERE id = ?", (aid,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_ATTEMPT_SELECT_COLUMNS} FROM speaking_attempts sa WHERE sa.id = ?",
+                (aid,),
+            ).fetchone()
             assert row is not None
             return self._hydrate_attempt(row)
 
@@ -209,6 +232,7 @@ class SpeakingMixin(DatabaseBase):
         raw_spans = _json_loads(d.pop("ambiguous_spans_json", "[]"), [])
         d["ambiguous_spans"] = [str(s).strip() for s in raw_spans if str(s).strip()] if isinstance(raw_spans, list) else []
         d["first_listen_clarity"] = str(d.get("first_listen_clarity") or "")
+        d["video_title"] = str(d.get("video_title") or "")
         return d
 
     def list_speaking_attempts(
@@ -220,9 +244,10 @@ class SpeakingMixin(DatabaseBase):
     ) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                """SELECT * FROM speaking_attempts
-                   WHERE user_id = ? AND profile_id = ?
-                   ORDER BY created_at DESC LIMIT ?""",
+                f"""SELECT {_ATTEMPT_SELECT_COLUMNS}
+                    FROM speaking_attempts sa
+                    WHERE sa.user_id = ? AND sa.profile_id = ?
+                    ORDER BY sa.created_at DESC LIMIT ?""",
                 (user_id, profile_id, limit),
             ).fetchall()
             return [self._hydrate_attempt(r) for r in rows]

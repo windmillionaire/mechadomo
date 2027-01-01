@@ -82,7 +82,11 @@ def resolve_timeframe(
     return start.isoformat(), anchor.isoformat(), "Trailing 12 Months"
 
 
-def _compute_deduped_transfer_flows(txs: list[dict[str, Any]]) -> dict[str, float]:
+def _compute_deduped_transfer_flows(
+    txs: list[dict[str, Any]],
+    *,
+    scope: str = "combined",
+) -> dict[str, float]:
     """
     Compute Net Brokerage Draws and Net LLC Funding without double-counting when both sides
     of an internal transfer (e.g., Schwab CSV + Chase CSV) are imported.
@@ -141,6 +145,7 @@ def _compute_deduped_transfer_flows(txs: list[dict[str, Any]]) -> dict[str, floa
     schwab_in_llc = sum(amt for is_in, amt, is_llc in schwab_moves if is_in and is_llc)
     schwab_out_llc = sum(amt for is_in, amt, is_llc in schwab_moves if (not is_in) and is_llc)
     schwab_in_personal = schwab_in - schwab_in_llc
+    schwab_out_personal = schwab_out - schwab_out_llc
 
     llc_personal_moves = _dedupe_moves(llc_personal_legs, {"llc_funding"})
     llc_pers_in = sum(amt for is_in, amt, _ in llc_personal_moves if is_in)
@@ -151,12 +156,26 @@ def _compute_deduped_transfer_flows(txs: list[dict[str, Any]]) -> dict[str, floa
     llc_total_in = llc_pers_in + schwab_in_llc
     llc_total_out = llc_pers_out + schwab_out_llc
 
+    if scope == "personal":
+        scoped_schwab_in = schwab_in_personal
+        scoped_schwab_out = schwab_out_personal
+    elif scope == "llc":
+        scoped_schwab_in = schwab_in_llc
+        scoped_schwab_out = schwab_out_llc
+    else:
+        scoped_schwab_in = schwab_in
+        scoped_schwab_out = schwab_out
+
     return {
-        "schwab_draws_usd": round(schwab_in, 2),
+        "schwab_draws_usd": round(scoped_schwab_in, 2),
         "schwab_draws_personal_usd": round(schwab_in_personal, 2),
+        "schwab_contributions_personal_usd": round(schwab_out_personal, 2),
+        "net_schwab_draw_personal_usd": round(schwab_in_personal - schwab_out_personal, 2),
         "schwab_draws_llc_usd": round(schwab_in_llc, 2),
-        "schwab_contributions_usd": round(schwab_out, 2),
-        "net_schwab_draw_usd": round(schwab_in - schwab_out, 2),
+        "schwab_contributions_llc_usd": round(schwab_out_llc, 2),
+        "net_schwab_draw_llc_usd": round(schwab_in_llc - schwab_out_llc, 2),
+        "schwab_contributions_usd": round(scoped_schwab_out, 2),
+        "net_schwab_draw_usd": round(scoped_schwab_in - scoped_schwab_out, 2),
         "llc_funding_in_usd": round(llc_total_in, 2),
         "llc_draws_out_usd": round(llc_total_out, 2),
         "llc_from_brokerage_usd": round(llc_from_brokerage, 2),
@@ -309,7 +328,7 @@ def _detect_recurring_charges(
     anchor: date,
 ) -> dict[str, Any]:
     """Detect recurring monthly, quarterly, and annual expenses plus price creep."""
-    groups: dict[tuple[str, str], list[tuple[date, float, dict[str, Any]]]] = defaultdict(list)
+    groups: dict[tuple[str, str, str], dict[str, tuple[date, float, dict[str, Any]]]] = defaultdict(dict)
     for t in all_transactions:
         if scope in {"personal", "llc"} and t.get("entity_scope") != scope:
             continue
@@ -327,10 +346,18 @@ def _detect_recurring_charges(
         if d is None:
             continue
         escope = "llc" if t.get("entity_scope") == "llc" else "personal"
-        groups[(mkey, escope)].append((d, round(abs(amt), 2), t))
+        cat_key = str(t.get("category_id") or "") if t.get("is_split_child") else ""
+        occ_key = str(t.get("parent_tx_id") or t.get("id") or f"{d.isoformat()}:{amt}")
+        g = groups[(mkey, escope, cat_key)]
+        if occ_key in g:
+            prev_d, prev_amt, prev_tx = g[occ_key]
+            g[occ_key] = (prev_d, round(prev_amt + abs(amt), 2), prev_tx)
+        else:
+            g[occ_key] = (d, round(abs(amt), 2), t)
 
     items: list[dict[str, Any]] = []
-    for (mkey, escope), entries in groups.items():
+    for (mkey, escope, _cat_key), occ_map in groups.items():
+        entries = list(occ_map.values())
         if len(entries) < 2:
             continue
         entries.sort(key=lambda e: e[0])
@@ -857,6 +884,8 @@ def is_property_tax_slice(tx: dict[str, Any], cat_slug: str, cat_name: str, hays
 def compute_tax_payment_schedule(
     expanded_txs: list[dict[str, Any]],
     tax_year: int,
+    *,
+    scope: str = "combined",
 ) -> dict[str, Any]:
     """Build the IRS/CA/NY Q1-Q4 + property/extension/refund schedule for a given tax year.
 
@@ -866,6 +895,7 @@ def compute_tax_payment_schedule(
     yr = int(tax_year)
     yr_prefix = f"{yr}-"
     next_yr_prefix = f"{yr + 1}-"
+    scope_norm = scope if scope in {"combined", "personal", "llc"} else "combined"
 
     tax_payments: list[dict[str, Any]] = []
     tax_paid_usd = 0.0
@@ -873,12 +903,14 @@ def compute_tax_payment_schedule(
     property_tax_usd = 0.0
 
     for t in expanded_txs:
+        tx_scope = "llc" if str(t.get("entity_scope") or "personal") == "llc" else "personal"
+        if scope_norm in {"personal", "llc"} and tx_scope != scope_norm:
+            continue
         tx_dt = str(t.get("tx_date") or "")
         if not (tx_dt.startswith(yr_prefix) or tx_dt.startswith(next_yr_prefix)):
             continue
         amt = float(t.get("amount_usd") or 0.0)
         flow = str(t.get("flow_kind") or "expense")
-        scope = str(t.get("entity_scope") or "personal")
         cat_slug = str(t.get("category_slug") or "").lower()
         cat_name = str(t.get("category_name") or "").lower()
         merchant = scrub_text(str(t.get("merchant_name") or t.get("raw_description") or ""))[:120]
@@ -916,7 +948,7 @@ def compute_tax_payment_schedule(
                 "inferred_payment_type": inferred_type,
                 "inferred_tax_year": assigned_yr,
                 "merchant_name": merchant,
-                "entity_scope": scope,
+                "entity_scope": tx_scope,
             }
         )
 
@@ -990,6 +1022,7 @@ def compute_tax_payment_schedule(
     chronological = sorted(tax_payments, key=lambda x: (x["tx_date"], x["merchant_name"]))
     return {
         "tax_year": yr,
+        "scope": scope_norm,
         "paid_usd": round(tax_paid_usd, 2),
         "refunds_usd": round(tax_refunds_usd, 2),
         "net_usd": round(tax_paid_usd - tax_refunds_usd, 2),
@@ -1543,13 +1576,13 @@ def compute_overview(
     if anchor_date is None:
         anchor_date = ref_today
     recurring_summary = _detect_recurring_charges(
-        all_transactions=all_transactions,
+        all_transactions=expanded_all,
         cat_by_id=cat_by_id,
         scope=scope,
         anchor=anchor_date,
     )
 
-    transfer_flows = _compute_deduped_transfer_flows(in_window_all)
+    transfer_flows = _compute_deduped_transfer_flows(in_window_all, scope=scope)
     available_years = sorted({int(d[:4]) for d in all_dates if len(d) >= 4}, reverse=True)
     available_months = sorted({d[:7] for d in all_dates if len(d) >= 7}, reverse=True)
 
@@ -1559,18 +1592,18 @@ def compute_overview(
     tf_norm = (timeframe or "12m").strip().lower()
     if tf_norm in {"full_year", "ytd"} and year is not None:
         active_tax_year = int(year)
-        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year)
+        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year, scope=scope)
     elif tf_norm == "month" and len(month) >= 4 and month[:4].isdigit():
         active_tax_year = int(month[:4])
-        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year)
+        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year, scope=scope)
     elif tf_norm == "custom" and len(end_iso) >= 4 and end_iso[:4].isdigit():
         active_tax_year = int(end_iso[:4])
-        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year)
+        tax_schedule = compute_tax_payment_schedule(expanded_all, active_tax_year, scope=scope)
     else:
         candidate_yr = int(end_iso[:4]) if (len(end_iso) >= 4 and end_iso[:4].isdigit()) else ref_today.year
-        tax_schedule = compute_tax_payment_schedule(expanded_all, candidate_yr)
+        tax_schedule = compute_tax_payment_schedule(expanded_all, candidate_yr, scope=scope)
         if tax_schedule["payment_count"] == 0:
-            prior_sched = compute_tax_payment_schedule(expanded_all, candidate_yr - 1)
+            prior_sched = compute_tax_payment_schedule(expanded_all, candidate_yr - 1, scope=scope)
             if prior_sched["payment_count"] > 0:
                 tax_schedule = prior_sched
     tax_schedule_public = {k: v for k, v in tax_schedule.items() if k != "raw_payments"}

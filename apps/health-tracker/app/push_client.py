@@ -24,11 +24,11 @@ HEALTH_PUSH_SLOTS: tuple[PushReminderSlot, ...] = (
     PushReminderSlot(
         id="evening",
         label="Evening Check-In",
-        description="Today's rundown and energy rating (1–5)",
+        description="Today's rundown and quick wrap-up",
         default_enabled=True,
         default_time="@suite.evening",
         title="Evening Health Check-In",
-        body="Tap for today's rundown, rate your energy (1–5), and catch anything you missed.",
+        body="Tap for today's rundown, due meds, and anything you missed.",
         url="/#tab=today&checkin=1",
         tag="health-evening-checkin",
         icon="/_toolbox/ui/push-icons/health-evening.png",

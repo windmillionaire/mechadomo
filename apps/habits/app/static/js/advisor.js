@@ -7,13 +7,13 @@ import {
 } from "toolbox-ui";
 import { $, showToast } from "./dom.js";
 import {
-  FACET_SLOTS,
   effortDisplay,
   formatReminderSchedule,
   localDateIso,
+  prettyShortDate,
   tzHeaders,
 } from "./format.js";
-import { actions, facetSpec, metricByKey, refs, state, tagLabelFor } from "./state.js";
+import { actions, metricByKey, refs, state, tagLabelFor } from "./state.js";
 
 /** @type {ReturnType<typeof createAdvisorController> | null} */
 let _advisorCtrl = null;
@@ -70,27 +70,6 @@ function buildProposalPreview(pr) {
         .join(", ");
       rows.push(["Metrics", names]);
     }
-  } else if (action === "update_facets") {
-    const fObj = p.facets && typeof p.facets === "object" ? p.facets : p;
-    for (const slot of FACET_SLOTS) {
-      const patch = fObj?.[slot];
-      if (!patch || typeof patch !== "object") continue;
-      const cur = facetSpec(slot);
-      const nextLbl = patch.label || cur.label;
-      let optsList = [];
-      if (Array.isArray(patch.options) && patch.options.length === 3) {
-        optsList = patch.options;
-      } else if (patch.options && typeof patch.options === "object") {
-        optsList = ["1", "2", "3"].map((k) => patch.options[k] ?? patch.options[Number(k)] ?? cur.options[k]);
-      } else {
-        optsList = ["1", "2", "3"].map((k) => cur.options[k]);
-      }
-      const visText = patch.enabled === false ? " (hidden)" : "";
-      rows.push([
-        cur.label === nextLbl ? nextLbl : `${cur.label} → ${nextLbl}`,
-        `${optsList.join(" / ")}${visText}`,
-      ]);
-    }
   } else if (action === "manage_tags") {
     const addList = (Array.isArray(p.add) ? p.add : Array.isArray(p.tags) ? p.tags : [])
       .map((i) => (typeof i === "string" ? i : i?.label || i?.tag || i?.slug || ""))
@@ -122,11 +101,32 @@ function buildProposalPreview(pr) {
       .map((item) => (typeof item === "string" ? item : item.label || item.tag || item.slug || pr.title))
       .filter(Boolean);
     if (labels.length) rows.push(["Tags", labels.join(", ")]);
-  } else if (
-    action === "add_catalog_idea" ||
-    action === "start_experiment" ||
-    action === "pause_and_start_experiment"
-  ) {
+  } else if (action === "update_experiment") {
+    const targetExp = (state.dashboard?.analytics?.experiments || []).find(
+      (e) => e.id === p.experiment_id,
+    );
+    rows.push(["Experiment", targetExp ? targetExp.title : p.title || p.experiment_id || pr.title]);
+    if (p.start_date) {
+      const sd = String(p.start_date).slice(0, 10);
+      rows.push(["Start date", /^\d{4}-\d{2}-\d{2}$/.test(sd) ? `${prettyShortDate(sd)} (${sd})` : sd]);
+    }
+    if (p.target_days) rows.push(["Trial length", `${p.target_days} days`]);
+    if (p.rule_text) rows.push(["Rule", String(p.rule_text)]);
+    const vcfg = p.variable_config || p.variable || null;
+    if (vcfg && typeof vcfg === "object") {
+      const vSrc = vcfg.source === "health" ? "Health" : "Manual";
+      rows.push(["Variable", `${vcfg.label || p.title || "Input"} (${vSrc})`]);
+    }
+    const outObj = p.outcome_config || p.outcome || null;
+    const tm =
+      outObj?.label ||
+      (p.target_metric ? metricByKey(p.target_metric)?.label || p.target_metric : "");
+    if (tm) {
+      const lagTxt = Number(outObj?.lag_days || 0) >= 1 ? " (+1d)" : "";
+      const outSrc = outObj?.source === "health" ? " · Health" : "";
+      rows.push(["Outcome", `${tm}${lagTxt}${outSrc}`]);
+    }
+  } else if (action === "start_experiment" || action === "pause_and_start_experiment") {
     if (action === "pause_and_start_experiment" && p.pause_experiment_id) {
       const pausedExp = (state.dashboard?.analytics?.experiments || []).find(
         (e) => e.id === p.pause_experiment_id,
@@ -155,8 +155,10 @@ function buildProposalPreview(pr) {
     }
     if (p.rule_text) rows.push(["Rule", p.rule_text]);
     const cadLbl = p.cadence === "session" ? "Per-session" : "Daily";
+    const sd = p.start_date ? String(p.start_date).slice(0, 10) : "";
     const meta = [
       cadLbl,
+      sd ? `Start ${sd}` : "",
       p.effort || p.lift ? effortDisplay(p.effort || p.lift) : "",
       p.target_days ? `${p.target_days}d trial` : "7d trial",
       p.reminder_time ? `Remind ${p.reminder_time}` : "",
@@ -242,10 +244,9 @@ function buildProposalPreview(pr) {
 /** @param {string} actionType @returns {string} */
 function proposalActionLabel(actionType, payload = null) {
   if (actionType === "update_metrics") return "Update metrics";
-  if (actionType === "update_facets") return "Update buttons";
   if (actionType === "manage_tags") return "Update tags";
   if (actionType === "add_context_tag") return "Add tag";
-  if (actionType === "add_catalog_idea") return "Save idea";
+  if (actionType === "update_experiment") return "Update trial";
   if (actionType === "start_experiment") {
     if (payload?.status === "queued") return "Queue trial";
     if (payload?.status === "playbook") return "Add habit";

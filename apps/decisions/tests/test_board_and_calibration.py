@@ -10,24 +10,51 @@ from pathlib import Path
 
 from conftest import client_authed
 
-from app.analytics import build_calibration_summary, compute_pairwise_weights, evaluate_decision
+from app.analytics import (
+    build_calibration_summary,
+    compute_pairwise_weights,
+    evaluate_decision,
+    render_decision_markdown,
+)
 from app.main import STATIC_DIR
 
 
-def test_manual_mode_template_legacy_alias_and_export(tmp_path: Path) -> None:
+def test_manual_mode_legacy_alias_no_template_hydration_and_export(tmp_path: Path) -> None:
     client = client_authed(tmp_path)
 
-    tpls = client.get("/api/templates")
-    assert tpls.status_code == 200
-    assert len(tpls.json()["templates"]) >= 6
+    # Starter templates endpoint retired; template_key is ignored without hydrating options/criteria
+    assert client.get("/api/templates").status_code == 404
+    no_tpl = client.post(
+        "/api/decisions",
+        json={
+            "title": "Blank decision ignoring legacy template_key",
+            "mode": "quick",
+            "template_key": "keep_or_drop",
+        },
+    )
+    assert no_tpl.status_code == 200
+    no_tpl_dec = no_tpl.json()["decision"]
+    assert no_tpl_dec["mode"] == "manual"
+    assert no_tpl_dec["options"] == []
+    assert no_tpl_dec["criteria"] == []
+    assert client.delete(f"/api/decisions/{no_tpl_dec['id']}").status_code == 200
 
     created = client.post(
         "/api/decisions",
         json={
             "title": "Keep weekly committee meeting?",
             "mode": "quick",
-            "template_key": "keep_or_drop",
             "brain_dump": "It drains two hours every Tuesday and rarely changes outcomes.",
+            "options": [
+                {"title": "Keep as-is"},
+                {"title": "Shrink or pause 30 days"},
+                {"title": "Drop cleanly"},
+            ],
+            "criteria": [
+                {"name": "Return on Energy", "weight": 4},
+                {"name": "Mental Relief", "weight": 4},
+                {"name": "Cost to Re-enter", "weight": 2},
+            ],
         },
     )
     assert created.status_code == 200
@@ -79,7 +106,21 @@ def test_manual_mode_template_legacy_alias_and_export(tmp_path: Path) -> None:
     md = client.get(f"/api/export?format=md&decision_id={dec['id']}")
     assert md.status_code == 200
     assert "Keep weekly committee meeting?" in md.text
+    assert "- **Mode:** Manual Decision" in md.text
     assert md.headers.get("cache-control") == "no-store"
+
+    # Markdown fallback never emits legacy "Quick Choice" and preserves legacy 10/10/10 DB JSON in exports
+    fallback_md = render_decision_markdown(
+        {
+            "title": "Legacy export check",
+            "mode": "unknown_legacy",
+            "stress_test": {"ten_days": "Calm", "ten_months": "Steady", "ten_years": "Minor"},
+        },
+        {"rankings": []},
+    )
+    assert "Quick Choice" not in fallback_md
+    assert "- **Mode:** Manual Decision" in fallback_md
+    assert "10 / 10 / 10" in fallback_md
 
     # Export full JSON
     full_json = client.get("/api/export?format=json")
@@ -186,7 +227,8 @@ def test_deep_mode_pairwise_dealbreakers_parked_and_calibration(tmp_path: Path) 
     assert committed.status_code == 200
     assert committed.json()["decision"]["status"] == "decided"
 
-    cal_before = client.get("/api/calibration").json()["calibration"]
+    assert client.get("/api/calibration").status_code == 404
+    cal_before = client.get("/api/decisions").json()["calibration"]
     assert cal_before["counts"]["revisit_due"] == 1
 
     # Log 30-second outcome check-in
@@ -482,7 +524,7 @@ def test_confidence_buckets_archive_unarchive_and_markdown_export(tmp_path: Path
     assert "Confidence:** 3 / 5" in md_resp.text
 
     # Verify calibration metrics & confidence buckets (including archived decision!)
-    cal = client.get("/api/calibration").json()["calibration"]
+    cal = client.get("/api/decisions").json()["calibration"]
     assert cal["counts"]["reviewed"] == 5
     assert cal["counts"]["archived"] == 1
     assert cal["metrics"]["avg_confidence"] == 3.5
@@ -682,6 +724,42 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
     assert "tb-stacked-seg" in scoring_js
     assert "tb-delta" in scoring_js
     assert "tb-series-" in scoring_js
+    # DECISIONS-1 & DECISIONS-5: no duplicate Step 4 Stress-Tests, no 10/10/10 UI, no dead quickScale/autoDraft
+    assert "_saveStressTimer" not in scoring_js
+    assert "Stress-Tests" not in scoring_js
+    assert "ten_days" not in scoring_js and "ten_months" not in scoring_js and "ten_years" not in scoring_js
+    assert "quickScale" not in scoring_js and "autoDraft" not in scoring_js
+
+    # DECISIONS-1: Pre-Commit Safeguards in commit.js places pivField consistently in both Guided & Manual
+    commit_js = (STATIC_DIR / "js" / "views" / "commit.js").read_text(encoding="utf-8")
+    workbench_js = (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
+    assert "export async function flushCommitSafeguards" in commit_js
+    assert "flushCommitSafeguards(dec)" in workbench_js
+    assert "body.append(pmField, mitField, pivField, infoField);" in commit_js
+    assert "safeguardsStack.append(pmField, mitField, pivField, infoField);" in commit_js
+    assert "ten_days" not in commit_js
+
+    # DECISIONS-3: uneditable core_question header pin retired cleanly
+    assert 'id="dec-pinned-question"' not in html
+    assert 'id="dec-brief-btn"' not in html
+    assert 'id="dec-brief-popover"' not in html
+    assert "dec-pinned-question" not in workbench_js
+    assert "dec-brief-btn" not in workbench_js
+
+    # DECISIONS-5: unused state removed
+    state_js = (STATIC_DIR / "js" / "state.js").read_text(encoding="utf-8")
+    api_js_text = (STATIC_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    auth_js_text = (STATIC_DIR / "js" / "auth.js").read_text(encoding="utf-8")
+    for dead_key in (
+        "worriesJarFilter",
+        "autoGenOptionsTried",
+        "autoGenPrioritiesTried",
+        "autoGenScoresTried",
+        "autoGenCommitTried",
+    ):
+        assert dead_key not in state_js
+        assert dead_key not in api_js_text
+        assert dead_key not in auth_js_text
 
     list_js = (STATIC_DIR / "js" / "views" / "list_calibration.js").read_text(encoding="utf-8")
     assert "decision-title-btn" in list_js
@@ -689,6 +767,10 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
     assert "Top Worry Didn't Happen" not in list_js
 
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    assert ".pinned-question" not in css
+    assert ".dec-brief-btn" not in css
+    assert ".dec-brief-popover" not in css
+    assert ".score-seg-3" not in css
     mobile_actions_rule = re.search(
         r"@media\s*\(max-width:\s*680px\)\s*\{.*?\.decision-row-actions\s*\{([^}]*)\}",
         css,

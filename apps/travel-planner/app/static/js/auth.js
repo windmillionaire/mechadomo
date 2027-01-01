@@ -21,11 +21,10 @@ import {
   memberQuotaDetail,
   memberQuotaFill,
   memberQuotaPct,
-  modelSelect,
   newTripBtn,
   suiteMenu,
 } from "./dom.js";
-import { BOOT, MODEL_STORAGE_KEY, formatCompactTokens, state } from "./state.js";
+import { BOOT, formatCompactTokens, state } from "./state.js";
 
 let shortcutsCtrl = null;
 let googleSignInCtrl = null;
@@ -161,28 +160,6 @@ export async function logout() {
   showAuthView();
 }
 
-export function populateModels() {
-  const models = state.me?.available_models || [];
-  modelSelect.replaceChildren(new Option("Auto (by task)", ""));
-  for (const m of models) {
-    modelSelect.append(new Option(m.label, m.id));
-  }
-  const validIds = new Set(["", ...models.map((m) => m.id)]);
-  try {
-    const saved = localStorage.getItem(MODEL_STORAGE_KEY);
-    if (saved !== null && validIds.has(saved)) {
-      state.selectedModel = saved;
-      modelSelect.value = saved;
-    } else if (state.selectedModel !== null && validIds.has(state.selectedModel)) {
-      modelSelect.value = state.selectedModel;
-    }
-  } catch {
-    if (state.selectedModel !== null && validIds.has(state.selectedModel)) {
-      modelSelect.value = state.selectedModel;
-    }
-  }
-}
-
 export function renderMemberQuota() {
   if (!memberQuotaCard) return;
   const me = state.me;
@@ -232,7 +209,7 @@ export async function refreshMemberQuota() {
 }
 
 export async function bootstrapApp() {
-  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me"] });
+  const boot = await fetchBootstrap();
   if (!boot.authenticated || !boot.raw) {
     showAuthView();
     return;
@@ -257,7 +234,6 @@ export async function bootstrapApp() {
 
   renderSuiteMenu();
   renderMemberQuota();
-  populateModels();
   await authHandlers.loadTrips();
 
   if ("serviceWorker" in navigator) {

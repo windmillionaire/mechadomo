@@ -13,46 +13,77 @@ from app.main import create_health_app
 
 
 def test_advisor_streaming_and_one_click_proposal_apply(tmp_path: Path) -> None:
-    advisor_reply = (
-        "Based on your logs, cutting late dinners looks promising.\n\n"
-        "```health-proposal\n"
-        '{"action":"start_experiment","title":"Try finishing dinner before 7:30 PM",'
-        '"summary":"14-day sleep experiment",'
-        '"payload":{"title":"Dinner before 7:30 PM","rule_text":"Finish dinner by 7:30 PM",'
-        '"target_metric":"sleep_hours","target_direction":"higher",'
-        '"auto_detect_rule":"dinner_before_1930","duration_days":14}}\n'
-        "```\n"
-        "```health-proposal\n"
-        '{"action":"add_doctor_question","title":"Ask about ApoB lab",'
-        '"summary":"Follow up on LDL 128 mg/dL",'
-        '"payload":{"question":"Should we check ApoB alongside my next lipid panel?"}}\n'
-        "```"
-    )
-    runner = FakeRunner(advisor_text=advisor_reply)
+    runner = FakeRunner(advisor_text="")
     app = create_health_app(make_settings(tmp_path), runner=runner)
     client = TestClient(app)
     _login(client)
 
+    med = client.post(
+        "/api/meds",
+        json={"name": "Magnesium Glycinate", "kind": "supplement", "dose": "400 mg", "schedule_slot": "bedtime"},
+    ).json()
+
+    advisor_reply = (
+        "Based on your logs, tracking Magnesium Glycinate against sleep looks promising.\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "start_experiment",
+                "title": "Start Magnesium 400 mg sleep trial",
+                "summary": "14-day regimen-linked sleep trial",
+                "payload": {
+                    "regimen_id": med["id"],
+                    "title": "Magnesium 400 mg sleep trial",
+                    "rule_text": "Take Magnesium Glycinate 400 mg at bedtime",
+                    "target_metric": "sleep_hours",
+                    "target_direction": "higher",
+                    "outcome_lag_days": 1,
+                    "duration_days": 14,
+                },
+            }
+        )
+        + "\n```\n"
+        "```health-proposal\n"
+        '{"action":"add_doctor_question","title":"Ask about ApoB lab",'
+        '"summary":"Follow up on LDL 128 mg/dL",'
+        '"payload":{"question":"Should we check ApoB alongside my next lipid panel?"}}\n'
+        "```\n"
+        "```health-proposal\n"
+        '{"action":"start_experiment","title":"Unlinked habit should fail",'
+        '"summary":"Missing regimen_id",'
+        '"payload":{"title":"Unlinked Walk","rule_text":"Walk 20 min","target_metric":"sleep_hours","target_direction":"higher","duration_days":14}}\n'
+        "```"
+    )
+    app.state.runner = FakeRunner(advisor_text=advisor_reply)
+
     th = client.post("/api/advisor/threads", json={"title": "Sleep chat"}).json()
-    resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "How can I sleep better?"})
+    resp = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "How can I sleep better?"})
     assert resp.status_code == 200
     assert "data:" in resp.text
 
     detail = client.get(f"/api/advisor/threads/{th['id']}").json()
-    assert len(detail["proposals"]) == 2
+    assert len(detail["proposals"]) == 3
     assert "health-proposal" not in detail["messages"][-1]["content"]
 
-    # Apply both 1-click proposals
-    for p in detail["proposals"]:
-        ap = client.post(f"/api/advisor/proposals/{p['id']}/apply")
-        assert ap.status_code == 200
+    p_linked, p_doc, p_unlinked = detail["proposals"]
+    # Apply the two valid clinical proposals
+    for p in (p_linked, p_doc):
+        ap = client.post("/api/advisor/proposals/apply", json={"proposal_id": p["id"]})
+        assert ap.status_code == 200, ap.text
         assert ap.json()["proposal"]["status"] == "applied"
 
-    # Verify both took effect
-    ints = client.get("/api/interventions").json()["interventions"]
-    assert any(i["title"] == "Dinner before 7:30 PM" for i in ints)
-    prof = client.get("/api/profile").json()
-    assert any("ApoB" in q for q in prof["doctor_questions"])
+    # Unlinked start_experiment without regimen_id is rejected with 400 (HEALTH-1)
+    ap_bad = client.post("/api/advisor/proposals/apply", json={"proposal_id": p_unlinked["id"]})
+    assert ap_bad.status_code == 400
+    assert "regimen_id" in ap_bad.json()["detail"]
+
+    # Verify both valid proposals took effect via /api/dashboard
+    dash = client.get("/api/dashboard?days=30").json()
+    assert any(
+        i["title"] == "Magnesium 400 mg sleep trial" and i["regimen_id"] == med["id"]
+        for i in dash["interventions"]
+    )
+    assert any("ApoB" in q for q in dash["profile"]["doctor_questions"])
 
 
 def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
@@ -162,7 +193,7 @@ def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
 
     # Advisor chat SSE
     th = client.post("/api/advisor/threads", json={"title": "Zero leak test"}).json()
-    chat_resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Sleep tips?"})
+    chat_resp = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Sleep tips?"})
     assert chat_resp.status_code == 200
     chat_events = _parse_sse(chat_resp.text)
     chat_deltas = [e for e in chat_events if e.get("type") == "delta"]
@@ -239,11 +270,7 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
                             "time_of_day": "pm",
                         }
                     ],
-                    "checkin": {"energy": 4, "mood": 5, "stress": 2, "notes": "Felt steady"},
-                    "med_stacks": ["bedtime"],
-                    "intervention_checkins": [
-                        {"title": "30-min evening walk", "status": "done", "notes": "Walked after dinner"}
-                    ],
+                    "med_stacks": ["evening"],
                 },
             }
         )
@@ -283,8 +310,13 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     _login(client)
     hdrs = {"X-Timezone": "America/Los_Angeles"}
 
-    # Seed sample data (gives 14-day routine baseline!) + add bedtime med, 0-min workout, & habit
+    # Seed sample data (gives 14-day routine baseline!) + add untaken evening med, 0-min workout, & unlinked legacy habit
     assert client.post("/api/sample/seed", headers=hdrs).status_code == 200
+    client.post(
+        "/api/meds",
+        headers=hdrs,
+        json={"name": "Omega-3 Fish Oil", "kind": "supplement", "dose": "1000 mg", "schedule_slot": "evening"},
+    )
     workout = client.post(
         "/api/entries",
         headers=hdrs,
@@ -308,16 +340,17 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
         },
     )
 
-    # Dashboard at 8:15 PM surfaces evening check-in nudge + routine baseline
+    # Dashboard at 8:15 PM surfaces evening check-in nudge + named due med nudge (no standalone habits!)
     dash = client.get("/api/dashboard?days=30", headers=hdrs).json()
     assert dash["evening_checkin"]["is_evening"] is True
     assert dash["evening_checkin"]["completed"] is False
     nudge_ids = [n["id"] for n in dash["nudges"]]
     assert "evening_checkin" in nudge_ids
     assert "subjective_checkin" not in nudge_ids
+    assert any(n["label"] == "Omega-3 Fish Oil due" for n in dash["nudges"])
     assert dash["routine_baseline"]["bp_days"] >= 3
 
-    # 1. Start Daily Check-In -> instant deterministic overview table + Turn-1 Yes/No cards (ZERO LLM calls!)
+    # 1. Start Daily Check-In -> instant deterministic overview table + Turn-1 Yes/No cards for due meds ONLY (ZERO LLM calls!)
     res1 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
     assert res1.status_code == 200
     events1 = [
@@ -331,8 +364,11 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     assert "Pull Day (Fitbod)" in overview_md
     assert "_Open:_" not in overview_md
     turn1_props = done1["proposals"]
-    assert turn1_props, "Instant check-in should emit Turn-1 Yes/No proposal cards for due meds/habits"
+    assert turn1_props, "Instant check-in should emit Turn-1 Yes/No proposal cards for due meds"
     assert all(p.get("meta", {}).get("confirm_style") == "yes_no" for p in turn1_props)
+    assert any("Omega-3 Fish Oil" in p["title"] for p in turn1_props)
+    # Standalone habits must NOT leak into Evening Check-In Yes/No cards (HEALTH-1)
+    assert not any("30-min evening walk" in p["title"] for p in turn1_props)
     thread_id = next(e["thread"]["id"] for e in events1 if e.get("type") == "thread")
 
     # Completing check-in via Done endpoint marks it completed cleanly
@@ -349,9 +385,9 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
 
     # 3. User sends follow-up in check-in thread -> prompt includes Today's Check-In Context + entry IDs
     res3 = client.post(
-        f"/api/advisor/threads/{thread_id}/chat",
+        "/api/advisor/stream",
         headers=hdrs,
-        json={"message": "BP 122/78, salmon & broccoli at 6:45, bedtime meds, energy 4 mood 5 stress 2"},
+        json={"thread_id": thread_id, "message": "BP 122/78, salmon & broccoli at 6:45, took Omega-3 Fish Oil"},
     )
     assert res3.status_code == 200
     assert len(runner.turn_calls) == 1
@@ -364,17 +400,17 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     )
     nudge_prop = next(p for p in detail["proposals"] if p["action"] == "set_nudge")
 
-    # 4. Apply log_checkin_items -> logs meal, PM BP, checkin, bedtime med, habit & marks evening done
-    ap = client.post(f"/api/advisor/proposals/{followup_log_prop['id']}/apply", headers=hdrs)
+    # 4. Apply log_checkin_items -> logs meal, PM BP, evening med & marks evening done (no checkin/habit rows)
+    ap = client.post("/api/advisor/proposals/apply", json={"proposal_id": followup_log_prop["id"]}, headers=hdrs)
     assert ap.status_code == 200, ap.text
     logged = ap.json()["result"]["logged"]
     assert len(logged["entries"]) == 1
     assert logged["entries"][0]["title"] == "Grilled salmon & broccoli"
     assert len(logged["vitals"]) == 1
     assert logged["vitals"][0]["systolic"] == 122
-    assert logged["checkin"]["mood"] == 5
     assert len(logged["med_stack_events"]) >= 1
-    assert len(logged["intervention_checkins"]) == 1
+    assert "checkin" not in logged
+    assert "intervention_checkins" not in logged
 
     # 5. Verify entry_updates patches existing workout in place (preserving active_kcal) + 10s Undo reverts it
     upd_prop_msg = app.state.db.append_message(
@@ -396,21 +432,21 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
         auto_title=False,
     )
     upd_prop_id = upd_prop_msg["proposals"][0]["id"]
-    ap_upd = client.post(f"/api/advisor/proposals/{upd_prop_id}/apply", headers=hdrs)
+    ap_upd = client.post("/api/advisor/proposals/apply", json={"proposal_id": upd_prop_id}, headers=hdrs)
     assert ap_upd.status_code == 200, ap_upd.text
     patched_w = app.state.db.get_entry(detail["thread"]["user_id"], workout["id"])
     assert patched_w is not None
     assert patched_w["metrics"]["duration_min"] == 45
     assert patched_w["metrics"]["active_kcal"] == 210
 
-    undo_upd = client.post(f"/api/advisor/proposals/{upd_prop_id}/undo", headers=hdrs)
+    undo_upd = client.post("/api/advisor/proposals/undo", json={"proposal_id": upd_prop_id}, headers=hdrs)
     assert undo_upd.status_code == 200, undo_upd.text
     reverted_w = app.state.db.get_entry(detail["thread"]["user_id"], workout["id"])
     assert reverted_w is not None
     assert reverted_w["metrics"]["duration_min"] == 0
 
     # Apply set_nudge -> shows up in dashboard nudges and can be deleted via DELETE /api/nudges/{id}
-    ap_nudge = client.post(f"/api/advisor/proposals/{nudge_prop['id']}/apply", headers=hdrs)
+    ap_nudge = client.post("/api/advisor/proposals/apply", json={"proposal_id": nudge_prop["id"]}, headers=hdrs)
     assert ap_nudge.status_code == 200
     nudge_id = ap_nudge.json()["result"]["nudge"]["id"]
 
@@ -587,8 +623,8 @@ def test_custom_prompt_override_and_sandbox_isolation(tmp_path: Path, monkeypatc
 
     th = client.post("/api/advisor/threads", json={"title": "Custom prompt test"}).json()
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "What should I focus on?", "active_tab": "trends"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "What should I focus on?", "active_tab": "trends"},
     )
     assert resp.status_code == 200
     assert runner.turn_calls
@@ -625,22 +661,55 @@ def test_custom_prompt_override_and_sandbox_isolation(tmp_path: Path, monkeypatc
 
 
 def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None:
-    from app.analytics import build_evening_push_rundown
-    from app.prompts import build_daily_checkin_prompt
+    import app.prompts as prompts_mod
+    from app.analytics import build_evening_push_rundown, format_due_med_names
+    from app.push_client import HEALTH_PUSH_SLOTS
     from toolbox_core.ui import UI_STATIC_DIR
 
-    prompt_no_energy = build_daily_checkin_prompt(
-        profile={"goals_text": "Stay steady", "health_notes": ""},
-        dashboard={
-            "today": "2026-12-26",
-            "kpis": {},
-            "today_summary": {"meal_count": 2, "kcal_est": 1400, "energy": None},
-            "routine_baseline": {"window_days": 14, "logged_days": 5},
-        },
-        current_time_str="20:30",
+    # Unused build_daily_checkin_prompt removed (HEALTH-1), and push copy removes 'energy rating (1-5)' (HEALTH-5)
+    assert not hasattr(prompts_mod, "build_daily_checkin_prompt")
+    evening_slot = next(s for s in HEALTH_PUSH_SLOTS if s.id == "evening")
+    assert "energy" not in evening_slot.description.lower()
+    assert "energy" not in evening_slot.body.lower()
+
+    # HEALTH-2: due-med suggestion formatter names untaken meds instead of 'Weekly — Friday'
+    _, disp_fri, nudge_fri = format_due_med_names(
+        {
+            "slot": "weekly",
+            "schedule_day": "friday",
+            "label": "Weekly — Friday",
+            "overdue": False,
+            "meds": [{"name": "Vitamin D2", "taken": False}],
+        }
     )
-    assert "Today's Rundown" in prompt_no_energy
-    assert "not** ask for Energy, Mood, or Stress" in prompt_no_energy
+    assert disp_fri == "Vitamin D2"
+    assert nudge_fri == "Vitamin D2 due"
+
+    _, disp_overdue, nudge_overdue = format_due_med_names(
+        {
+            "slot": "weekly",
+            "schedule_day": "friday",
+            "label": "Weekly — Friday",
+            "overdue": True,
+            "meds": [{"name": "Vitamin D2", "taken": False}],
+        }
+    )
+    assert disp_overdue == "Vitamin D2 (Fri)"
+    assert nudge_overdue == "Vitamin D2 due (Fri)"
+
+    _, disp_multi, nudge_multi = format_due_med_names(
+        {
+            "slot": "morning",
+            "label": "Morning Medications",
+            "meds": [
+                {"name": "Amlodipine", "taken": False},
+                {"name": "Vitamin D3", "taken": False},
+                {"name": "Fish Oil", "taken": True},
+            ],
+        }
+    )
+    assert disp_multi == "Amlodipine +1"
+    assert nudge_multi == "Amlodipine +1 due"
 
     empty_msg = build_evening_push_rundown({"today_summary": {}, "routine_baseline": {}})
     assert "Nothing logged yet today." in empty_msg
@@ -658,8 +727,17 @@ def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None
                 "sleep_hours": 7.4,
                 "weight_lb": 200.2,
                 "has_dinner": False,
-                "energy": None,
-                "due_med_stacks": [{"slot": "evening", "label": "Evening Medications", "remaining": 1}],
+                "due_med_stacks": [
+                    {
+                        "slot": "weekly",
+                        "schedule_day": "friday",
+                        "label": "Weekly — Friday",
+                        "med_names": ["Vitamin D2"],
+                        "display_name": "Vitamin D2 (Fri)",
+                        "overdue": True,
+                        "remaining": 1,
+                    }
+                ],
             },
             "routine_baseline": {"bp_pm_days": 5},
         }
@@ -669,22 +747,22 @@ def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None
     assert "BP 124/79" in busy_msg
     assert "7.4h sleep" in busy_msg
     assert "energy (1–5)" not in busy_msg.lower()
-    assert "evening meds" in busy_msg.lower()
+    assert "Vitamin D2 (Fri)" in busy_msg
+    assert "Weekly — Friday" not in busy_msg
     assert len(busy_msg) <= 250
 
-    done_energy_msg = build_evening_push_rundown(
+    done_msg = build_evening_push_rundown(
         {
             "today_summary": {
                 "meal_count": 3,
                 "kcal_est": 1900,
                 "has_dinner": True,
-                "energy": 4,
             },
             "routine_baseline": {},
         }
     )
-    assert "How was your energy" not in done_energy_msg
-    assert "3 meals" in done_energy_msg
+    assert "How was your energy" not in done_msg
+    assert "3 meals" in done_msg
 
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     sw_js = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner())).get("/sw.js").text
@@ -797,14 +875,20 @@ def test_health_app_lifespan_shuts_down_push_dispatcher_cleanly(tmp_path: Path) 
         r = client.post(
             "/api/vitals",
             headers={"X-Timezone": "America/Los_Angeles"},
-            json={"vital_type": "checkin", "energy": 4, "local_date": "2026-12-24"},
+            json={
+                "vital_type": "bp",
+                "systolic": 122,
+                "diastolic": 78,
+                "time_of_day": "am",
+                "local_date": "2026-12-24",
+            },
         )
         assert r.status_code == 200
         assert dispatcher.is_shutdown is False
 
     # Lifespan shutdown waits for pending mark_done task and closes the bounded executor.
     assert dispatcher.is_shutdown is True
-    assert any(item["slot"] == "evening" and item["local_date"] == "2026-12-24" for item in fake_push.marked_done)
+    assert any(item["slot"] == "morning" and item["local_date"] == "2026-12-24" for item in fake_push.marked_done)
 
 
 def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path: Path) -> None:
@@ -848,7 +932,10 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
     )
     assert notes_res.status_code == 200, notes_res.text
     assert notes_res.json()["ai_notes"] == "Sensitive to late caffeine; prefer low-sodium dinners."
-    assert client.get("/api/profile").json()["health_notes"] == "Sensitive to late caffeine; prefer low-sodium dinners."
+    assert (
+        client.get("/api/dashboard?days=30").json()["profile"]["health_notes"]
+        == "Sensitive to late caffeine; prefer low-sodium dinners."
+    )
 
     # 4. Subscribe push device, then PATCH /api/suite/settings -> syncs units, TZ, quiet hours, and resyncs push
     sub = client.post(
@@ -881,7 +968,7 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
     assert fake_push.synced[-1]["quiet_hours_start"] == "22:30"
     assert fake_push.synced[-1]["quiet_hours_end"] == "07:00"
 
-    prof_after = client.get("/api/profile", headers={"X-Timezone": "Asia/Tokyo"}).json()
+    prof_after = client.get("/api/dashboard?days=30", headers={"X-Timezone": "Asia/Tokyo"}).json()["profile"]
     assert prof_after["units"] == "metric"
     assert prof_after["effective_timezone"] == "America/New_York"
 
@@ -893,7 +980,7 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
 
     # Advisor prompt inherits suite_ai_notes
     th = client.post("/api/advisor/threads", json={"title": "Suite notes check"}).json()
-    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Check my week"})
+    chat_res = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Check my week"})
     assert chat_res.status_code == 200
     assert "Always give concise bullet points." in runner.turn_calls[-1]["prompt"]
 
@@ -999,41 +1086,45 @@ def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Pat
     client = TestClient(app)
     _login(client)
 
+    med = client.post(
+        "/api/meds",
+        json={"name": "Magnesium Glycinate", "kind": "supplement", "dose": "200 mg", "schedule_slot": "bedtime"},
+    ).json()
+
     orig = client.post(
         "/api/interventions",
         json={
-            "title": "Walk 20 min",
-            "rule_text": "Walk 20 min after lunch",
+            "title": "Magnesium 200 mg trial",
+            "rule_text": "Take 200 mg at bedtime",
             "hypothesis": "Initial hypothesis",
             "status": "testing",
             "target_metric": "sleep_hours",
             "target_direction": "higher",
-            "auto_detect_rule": "walk_30m",
             "outcome_lag_days": 0,
             "start_date": "2026-03-01",
             "duration_days": 14,
             "baseline_days": 14,
+            "regimen_id": med["id"],
         },
     ).json()
     iv_id = orig["id"]
 
     update_reply = (
-        "I refined the experiment target, duration, and rule.\n\n"
+        "I refined the linked trial target, duration, and rule.\n\n"
         "```health-proposal\n"
         + json.dumps(
             {
                 "action": "update_intervention",
-                "title": "Refine evening walk experiment",
-                "summary": "Switch to brisk post-dinner walk targeting awakenings for 21 days",
+                "title": "Refine Magnesium linked trial",
+                "summary": "Target awakenings for 21 days at 400 mg bedtime dose",
                 "payload": {
                     "intervention_id": iv_id,
-                    "title": "Post-dinner 30m walk",
-                    "rule_text": "Walk 30 min within 45 min after dinner",
-                    "hypothesis": "Lowers post-prandial glucose and cuts awakenings",
+                    "title": "Magnesium 400 mg sleep trial",
+                    "rule_text": "Take Magnesium Glycinate 400 mg 45 min before bed",
+                    "hypothesis": "Cuts middle-of-the-night awakenings",
                     "status": "testing",
                     "target_metric": "awakenings",
                     "target_direction": "lower",
-                    "auto_detect_rule": "activity_30m",
                     "outcome_lag_days": 1,
                     "start_date": "2026-03-05",
                     "duration_days": 21,
@@ -1049,21 +1140,20 @@ def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Pat
     )
     app.state.runner = FakeRunner(advisor_text=update_reply)
     th = client.post("/api/advisor/threads", json={"title": "Refine trial"}).json()
-    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Refine my walk trial"})
+    chat_res = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Refine my magnesium trial"})
     assert chat_res.status_code == 200
     detail = client.get(f"/api/advisor/threads/{th['id']}").json()
     assert len(detail["proposals"]) == 1
     prop_id = detail["proposals"][0]["id"]
 
-    ap = client.post(f"/api/advisor/proposals/{prop_id}/apply")
+    ap = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop_id})
     assert ap.status_code == 200, ap.text
-    after = next(i for i in client.get("/api/interventions").json()["interventions"] if i["id"] == iv_id)
-    assert after["title"] == "Post-dinner 30m walk"
-    assert after["rule_text"] == "Walk 30 min within 45 min after dinner"
-    assert after["hypothesis"] == "Lowers post-prandial glucose and cuts awakenings"
+    after = next(i for i in client.get("/api/dashboard?days=30").json()["interventions"] if i["id"] == iv_id)
+    assert after["title"] == "Magnesium 400 mg sleep trial"
+    assert after["rule_text"] == "Take Magnesium Glycinate 400 mg 45 min before bed"
+    assert after["hypothesis"] == "Cuts middle-of-the-night awakenings"
     assert after["target_metric"] == "awakenings"
     assert after["target_direction"] == "lower"
-    assert after["auto_detect_rule"] == "activity_30m"
     assert after["outcome_lag_days"] == 1
     assert after["start_date"] == "2026-03-05"
     assert after["planned_end_date"] == "2026-03-26"
@@ -1073,9 +1163,9 @@ def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Pat
     assert after["outcome_notes"] == "Refined during week 1 check-in"
 
     # 10s compensating Undo restores every single field cleanly!
-    un = client.post(f"/api/advisor/proposals/{prop_id}/undo")
+    un = client.post("/api/advisor/proposals/undo", json={"proposal_id": prop_id})
     assert un.status_code == 200, un.text
-    reverted = next(i for i in client.get("/api/interventions").json()["interventions"] if i["id"] == iv_id)
+    reverted = next(i for i in client.get("/api/dashboard?days=30").json()["interventions"] if i["id"] == iv_id)
     for k in (
         "title",
         "rule_text",
@@ -1083,7 +1173,6 @@ def test_health3_update_intervention_field_contract_apply_and_undo(tmp_path: Pat
         "status",
         "target_metric",
         "target_direction",
-        "auto_detect_rule",
         "outcome_lag_days",
         "start_date",
         "planned_end_date",
@@ -1168,13 +1257,13 @@ def test_polish_health3_update_med_regimen_field_contract_apply_undo_and_bridge(
     )
     app.state.runner = FakeRunner(advisor_text=titrate_reply)
     th = client.post("/api/advisor/threads", json={"title": "Magnesium titration"}).json()
-    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Log my Mg increase to 400 mg"})
+    chat_res = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Log my Mg increase to 400 mg"})
     assert chat_res.status_code == 200
     detail = client.get(f"/api/advisor/threads/{th['id']}").json()
     assert len(detail["proposals"]) == 1
     prop_id = detail["proposals"][0]["id"]
 
-    ap = client.post(f"/api/advisor/proposals/{prop_id}/apply")
+    ap = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop_id})
     assert ap.status_code == 200, ap.text
     assert ap.json()["undoable"] is True
 
@@ -1210,7 +1299,7 @@ def test_polish_health3_update_med_regimen_field_contract_apply_undo_and_bridge(
     ]
 
     # 10s compensating Undo restores EVERY field AND removes the appended med_dose_history step!
-    un = client.post(f"/api/advisor/proposals/{prop_id}/undo")
+    un = client.post("/api/advisor/proposals/undo", json={"proposal_id": prop_id})
     assert un.status_code == 200, un.text
     meds_reverted = client.get("/api/meds").json()["meds"]
     reverted = next(m for m in meds_reverted if m["id"] == med_id)
@@ -1250,12 +1339,12 @@ def test_polish_health3_update_med_regimen_field_contract_apply_undo_and_bridge(
         + "\n```"
     )
     app.state.runner = FakeRunner(advisor_text=stop_reply)
-    chat_stop = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Stop Magnesium Glycinate"})
+    chat_stop = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Stop Magnesium Glycinate"})
     assert chat_stop.status_code == 200
     detail2 = client.get(f"/api/advisor/threads/{th['id']}").json()
     stop_prop = next(p for p in detail2["proposals"] if p["title"] == "Stop Magnesium Glycinate")
 
-    ap_stop = client.post(f"/api/advisor/proposals/{stop_prop['id']}/apply")
+    ap_stop = client.post("/api/advisor/proposals/apply", json={"proposal_id": stop_prop["id"]})
     assert ap_stop.status_code == 200, ap_stop.text
     stopped = next(m for m in client.get("/api/meds").json()["meds"] if m["id"] == med_id)
     assert stopped["active"] is False
@@ -1272,7 +1361,7 @@ def test_polish_health3_update_med_regimen_field_contract_apply_undo_and_bridge(
     assert ctx_stopped.json()["data"]["med_regimen"] == []
 
     # Undo restores active=True, ended_on="", and /internal/context entry
-    un_stop = client.post(f"/api/advisor/proposals/{stop_prop['id']}/undo")
+    un_stop = client.post("/api/advisor/proposals/undo", json={"proposal_id": stop_prop["id"]})
     assert un_stop.status_code == 200, un_stop.text
     restored_active = next(m for m in client.get("/api/meds").json()["meds"] if m["id"] == med_id)
     assert restored_active["active"] is True

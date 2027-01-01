@@ -302,21 +302,22 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
   return box;
 }
 
-function buildMapPointsForArtifact(artifact) {
+export function buildMapPointsForArtifact(artifact, optionsOverride = null) {
   const tpl = artifact.template_type;
   const data = artifact.data || {};
+  const opts = Array.isArray(optionsOverride) ? optionsOverride : (data.options || []);
   const points = [];
   const polylines = [];
 
   if (tpl === "destination_comparison") {
-    for (const o of data.options || []) {
+    for (const o of opts) {
       if (typeof o.lat === "number" && typeof o.lng === "number") {
         points.push({ lat: o.lat, lng: o.lng, label: o.name, subtitle: o.tagline, kind: "destination" });
       }
     }
   } else if (tpl === "route_options") {
     const palette = ["#a84624", "#1e4e79", "#1b6e3c", "#7d2e5c"];
-    (data.options || []).forEach((route, idx) => {
+    opts.forEach((route, idx) => {
       const coords = [];
       for (const leg of route.legs || []) {
         if (typeof leg.lat === "number" && typeof leg.lng === "number") {
@@ -335,7 +336,7 @@ function buildMapPointsForArtifact(artifact) {
       }
     });
   } else if (tpl === "stay_comparison") {
-    for (const o of data.options || []) {
+    for (const o of opts) {
       if (typeof o.lat === "number" && typeof o.lng === "number") {
         points.push({
           lat: o.lat,
@@ -348,7 +349,7 @@ function buildMapPointsForArtifact(artifact) {
       }
     }
   } else if (tpl === "activity_food_shortlist") {
-    for (const o of data.options || []) {
+    for (const o of opts) {
       if (typeof o.lat === "number" && typeof o.lng === "number") {
         points.push({
           lat: o.lat,
@@ -380,6 +381,57 @@ function buildMapPointsForArtifact(artifact) {
     }
   }
   return { points, polylines };
+}
+
+export function partitionBoardOptions(
+  artifact,
+  {
+    approvalsByOpt = new Map(),
+    scheduleItems = [],
+    boardSort = "default",
+    boardSortDir = "descending",
+    boardHideNo = false,
+  } = {},
+) {
+  const tpl = artifact?.template_type || "";
+  const allOptions = artifact?.data?.options || [];
+  const activeOptions = [];
+  const handledShortlist = [];
+  if (tpl === "activity_food_shortlist") {
+    for (const opt of allOptions) {
+      const linked = findLinkedScheduleItem(artifact.id, opt, scheduleItems);
+      if (linked) handledShortlist.push({ opt, item: linked });
+      else activeOptions.push(opt);
+    }
+  } else {
+    activeOptions.push(...allOptions);
+  }
+  const getApprovals = (id) =>
+    approvalsByOpt instanceof Map ? (approvalsByOpt.get(id) || []) : (approvalsByOpt?.[id] || []);
+  const leaderOpt = findConsensusLeader(activeOptions, approvalsByOpt, tpl);
+  const leaderVotes = leaderOpt ? summarizeOptionVotes(getApprovals(leaderOpt.id)) : null;
+  const noVetoCount = activeOptions.filter(
+    (o) => summarizeOptionVotes(getApprovals(o.id)).noCount > 0,
+  ).length;
+  const sortedActive = sortBoardOptions(activeOptions, {
+    tpl,
+    approvalsByOpt,
+    sortKey: boardSort,
+    sortDir: boardSortDir,
+  });
+  const visibleOptions = boardHideNo
+    ? sortedActive.filter((o) => summarizeOptionVotes(getApprovals(o.id)).noCount === 0)
+    : sortedActive;
+  return {
+    allOptions,
+    activeOptions,
+    handledShortlist,
+    leaderOpt,
+    leaderVotes,
+    noVetoCount,
+    sortedActive,
+    visibleOptions,
+  };
 }
 
 export function findLinkedScheduleItem(artifactId, opt, scheduleItems = []) {
@@ -953,15 +1005,19 @@ export function renderArtifactDetail(
         title: "Refine board with AI",
         onClick: () => callbacks.openGenerateArtifact({ artifact }),
       }, makeRobotIcon(), el("span", { textContent: "Refine" })),
-      el("button", {
-        type: "button",
-        className: "btn btn-ai btn-sm",
-        title: "Have the AI refine this board based on everyone's votes and comments",
-        onClick: () => callbacks.sendQuickPrompt(
-          `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`,
-          { artifact },
-        ),
-      }, makeRobotIcon(), el("span", { textContent: "Apply Votes" })),
+      tpl !== "prep_checklist"
+        ? el("button", {
+            type: "button",
+            className: "btn btn-ai btn-sm",
+            title: "Have the AI refine this board based on everyone's votes and comments",
+            onClick: () => callbacks.sendQuickPrompt(
+              tpl === "day_plan_proposal"
+                ? `Update the day plan "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" stops with better alternatives, address questions raised in comments, and preserve the existing block IDs for stops you keep.`
+                : `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`,
+              { artifact },
+            ),
+          }, makeRobotIcon(), el("span", { textContent: "Apply Votes" }))
+        : null,
       tpl !== "day_plan_proposal"
         ? el("button", {
             type: "button",
@@ -983,14 +1039,6 @@ export function renderArtifactDetail(
   );
   container.append(toolbar);
 
-  // Map view if toggled
-  if (hasMap && effectiveViewMode === "map") {
-    const mapPanel = el("div", { className: "map-panel" });
-    container.append(mapPanel);
-    const { points, polylines } = buildMapPointsForArtifact(artifact);
-    renderLeafletMap(mapPanel, points, { polylines });
-  }
-
   // Group comments & approvals by option_id
   const commentsByOpt = new Map();
   for (const cm of artifact.comments || []) {
@@ -1008,6 +1056,14 @@ export function renderArtifactDetail(
   const decidedOptionIds = new Set(
     (decisions || []).filter((d) => d.artifact_id === artifact.id && d.option_id).map((d) => d.option_id),
   );
+
+  // Day-plan proposal map (options-based boards filter options first before rendering map)
+  if (tpl === "day_plan_proposal" && hasMap && effectiveViewMode === "map") {
+    const mapPanel = el("div", { className: "map-panel" });
+    container.append(mapPanel);
+    const { points, polylines } = buildMapPointsForArtifact(artifact);
+    renderLeafletMap(mapPanel, points, { polylines });
+  }
 
   // Render template body
   if (tpl === "prep_checklist") {
@@ -1140,7 +1196,7 @@ export function renderArtifactDetail(
         type: "button",
         className: "btn btn-primary btn-sm",
         textContent: "Apply All Days to Schedule (Keep Booked)",
-        onClick: () => callbacks.applyProposal(artifact.id, "", false),
+        onClick: () => callbacks.applyProposal(artifact.id, "", true),
       }),
     );
     container.append(applyAllRow);
@@ -1219,18 +1275,21 @@ export function renderArtifactDetail(
     }
   } else {
     // Options-based boards (destination_comparison, route_options, flight_transit_matrix, stay_comparison, activity_food_shortlist)
-    const allOptions = data.options || [];
-    const activeOptions = [];
-    const handledShortlist = [];
-    if (tpl === "activity_food_shortlist") {
-      for (const opt of allOptions) {
-        const linked = findLinkedScheduleItem(artifact.id, opt, scheduleItems);
-        if (linked) handledShortlist.push({ opt, item: linked });
-        else activeOptions.push(opt);
-      }
-    } else {
-      activeOptions.push(...allOptions);
-    }
+    const {
+      allOptions,
+      activeOptions,
+      handledShortlist,
+      leaderOpt,
+      leaderVotes,
+      noVetoCount,
+      visibleOptions,
+    } = partitionBoardOptions(artifact, {
+      approvalsByOpt,
+      scheduleItems,
+      boardSort,
+      boardSortDir,
+      boardHideNo,
+    });
 
     if (tpl === "activity_food_shortlist" && !activeOptions.length && handledShortlist.length) {
       container.append(
@@ -1252,22 +1311,6 @@ export function renderArtifactDetail(
         ),
       );
     }
-
-    const leaderOpt = findConsensusLeader(activeOptions, approvalsByOpt, tpl);
-    const leaderVotes = leaderOpt ? summarizeOptionVotes(approvalsByOpt.get(leaderOpt.id) || []) : null;
-    const noVetoCount = activeOptions.filter(
-      (o) => summarizeOptionVotes(approvalsByOpt.get(o.id) || []).noCount > 0,
-    ).length;
-
-    const sortedActive = sortBoardOptions(activeOptions, {
-      tpl,
-      approvalsByOpt,
-      sortKey: boardSort,
-      sortDir: boardSortDir,
-    });
-    const visibleOptions = boardHideNo
-      ? sortedActive.filter((o) => summarizeOptionVotes(approvalsByOpt.get(o.id) || []).noCount === 0)
-      : sortedActive;
 
     let matrixSortSelect = null;
     let matrixController = null;
@@ -1341,6 +1384,19 @@ export function renderArtifactDetail(
           leaderBadge ? el("div", { className: "board-compare-toolbar-group" }, leaderBadge) : null,
         ),
       );
+    }
+
+    if (hasMap && effectiveViewMode === "map") {
+      const mapPanel = el("div", { className: "map-panel" });
+      container.append(mapPanel);
+      const { points, polylines } = buildMapPointsForArtifact(artifact, visibleOptions);
+      let emptyText = "";
+      if (boardHideNo && activeOptions.length > 0 && !visibleOptions.length) {
+        emptyText = 'No map pins shown — all options are hidden by Hide "No".';
+      } else if (tpl === "activity_food_shortlist" && allOptions.length > 0 && !activeOptions.length) {
+        emptyText = "All shortlist places are already scheduled or in the Ideas Pool.";
+      }
+      renderLeafletMap(mapPanel, points, { polylines, emptyText });
     }
 
     if (boardHideNo && activeOptions.length > 0 && !visibleOptions.length) {

@@ -1,4 +1,4 @@
-"""Cross-test Mistake Notebook aggregation, zero-token drills, and auto-clear tracking."""
+"""Cross-test Error Log aggregation, zero-token drills, and auto-clear tracking."""
 
 from __future__ import annotations
 
@@ -84,6 +84,7 @@ def collect_topic_mistakes(
     graded_dirs = _iter_graded_test_dirs(topic_dir)
     entries: list[dict[str, Any]] = []
     seen_canonical: set[tuple[str, str]] = set()
+    focus_areas_by_slug: dict[str, list[str]] = {}
     graded_test_count = 0
 
     for test_number, slug, test_dir in graded_dirs:
@@ -92,6 +93,11 @@ def collect_topic_mistakes(
             continue
         graded_test_count += 1
         test_data, results, submission = bundle
+        focus_areas_by_slug[slug] = [
+            str(area).strip()
+            for area in (results.get("focus_areas") or [])
+            if str(area).strip()
+        ]
         questions = list(test_data.get("questions") or [])
         res_by_id = {str(r["id"]): r for r in (results.get("questions") or []) if isinstance(r, dict)}
         answers_map = submission.get("answers") if isinstance(submission.get("answers"), dict) else {}
@@ -159,6 +165,54 @@ def collect_topic_mistakes(
             counts[c if c in MISTAKE_CAUSE_LABELS else "unclassified"] += 1
         return counts
 
+    open_tag_counts: dict[str, int] = {}
+    canonical_tag_label: dict[str, str] = {}
+    open_tags_by_slug: dict[str, set[str]] = {}
+    untagged_open_slugs: set[str] = set()
+
+    for it in open_items:
+        slug_key = str(it["test_slug"])
+        raw_tag = str(it.get("topic_tag") or "").strip()
+        if raw_tag:
+            tkey = raw_tag.lower()
+            label = canonical_tag_label.setdefault(tkey, raw_tag)
+            open_tag_counts[label] = open_tag_counts.get(label, 0) + 1
+            open_tags_by_slug.setdefault(slug_key, set()).add(tkey)
+        else:
+            untagged_open_slugs.add(slug_key)
+
+    # Fall back to graded test focus_areas only while at least one untagged mistake on that test remains open
+    for slug_key in sorted(untagged_open_slugs):
+        seen_for_slug = open_tags_by_slug.get(slug_key, set())
+        for raw_focus in focus_areas_by_slug.get(slug_key, ()):
+            clean_focus = raw_focus.strip()
+            if not clean_focus:
+                continue
+            fkey = clean_focus.lower()
+            if fkey in seen_for_slug:
+                continue
+            seen_for_slug.add(fkey)
+            label = canonical_tag_label.setdefault(fkey, clean_focus)
+            open_tag_counts[label] = open_tag_counts.get(label, 0) + 1
+
+    sorted_open_tag_counts = dict(
+        sorted(open_tag_counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    )
+
+    open_rules = [
+        {
+            "test_slug": str(it["test_slug"]),
+            "test_number": int(it["test_number"]),
+            "question_id": str(it["question_id"]),
+            "question_number": int(it["question_number"]),
+            "topic_tag": str(it.get("topic_tag") or ""),
+            "cause": str(it.get("cause") or ""),
+            "prevention_note": str(it.get("prevention_note") or "").strip(),
+        }
+        for it in open_items
+        if str(it.get("prevention_note") or "").strip()
+    ]
+
     return {
         "mistakes": entries,
         "summary": {
@@ -168,6 +222,8 @@ def collect_topic_mistakes(
             "graded_test_count": graded_test_count,
             "open_cause_counts": _count_causes(open_items),
             "cleared_cause_counts": _count_causes(cleared_items),
+            "open_tag_counts": sorted_open_tag_counts,
+            "open_rules": open_rules,
         },
     }
 

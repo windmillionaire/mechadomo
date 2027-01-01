@@ -120,7 +120,6 @@ export async function bootstrapAuthenticated() {
 export async function checkAuthAndBoot() {
   syncTimezoneCookie();
   const boot = await fetchBootstrap({
-    urls: ["/api/bootstrap", "/api/me", "/api/auth/me"],
     headers: tzHeaders(),
   });
   if (boot.authenticated && boot.user) {
@@ -184,7 +183,7 @@ export async function handleLogout() {
 export function wireAuthEvents() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      const res = await apiJson("/api/auth/dev-login", { method: "POST" });
+      const res = await apiJson("/api/auth/dev", { method: "POST" });
       state.user = res.user;
       actions.syncUserScope();
       state.suite = res.suite || null;

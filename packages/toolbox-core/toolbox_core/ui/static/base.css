@@ -669,7 +669,6 @@
     }
 
     .topbar,
-    .tb-topbar,
     .advisor-pane,
     #advisor-pane,
     .pane-resizer,
@@ -679,7 +678,6 @@
     .tabs-bar-wrap,
     .tb-tabs-wrap,
     .suite-popover,
-    .tb-suite-popover,
     .tb-toast-host,
     .tb-mobile-bottom-nav,
     .tb-kbd-hint,
@@ -795,8 +793,7 @@
 }
 
 @layer toolbox.utilities {
-  .visually-hidden,
-  .sr-only {
+  .visually-hidden {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
@@ -825,25 +822,5 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     text-box: normal;
-  }
-
-  /* Containment & Rendering Optimization Helpers */
-  .tb-contain-layout {
-    contain: layout style;
-  }
-
-  .tb-contain-paint {
-    contain: layout style paint;
-  }
-
-  .tb-cv-auto {
-    contain: layout style paint;
-  }
-
-  @supports (content-visibility: auto) {
-    .tb-cv-auto {
-      content-visibility: auto;
-      contain-intrinsic-size: auto 72px;
-    }
   }
 }

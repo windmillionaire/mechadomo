@@ -1226,9 +1226,18 @@
     min-inline-size: 0;
   }
 
+  .triage-split-note {
+    grid-column: span 2;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+
   @media (max-width: 960px) {
     .triage-row {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .triage-split-note {
+      grid-column: auto;
     }
     .triage-row .cat-picker {
       max-width: none;
@@ -3084,25 +3093,12 @@
     gap: 0.35rem;
   }
 
-  .ledger-window-pager[hidden],
-  .ledger-mob-pager[hidden] {
+  .ledger-window-pager[hidden] {
     display: none;
   }
 
   .ledger-mobile-view {
     display: none;
-  }
-
-  .ledger-mob-pager {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0.4rem 0.55rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    font-size: 0.8rem;
   }
 
   .sheet-wrap {
@@ -3753,10 +3749,17 @@
     font-size: 0.74rem;
   }
 
-  /* ── POLISH-SPENDING-1: Statement Coverage Strip & Archived Accounts ────── */
+  /* ── Unified Accounts & Statement Coverage + Import History Disclosure ──── */
 
   .statement-coverage-card {
     gap: 0.75rem;
+  }
+
+  .coverage-header-right {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
   }
 
   .coverage-legend {
@@ -3765,6 +3768,41 @@
     flex-wrap: wrap;
     gap: 0.65rem;
     font-size: 0.75rem;
+  }
+
+  .coverage-legend[hidden] {
+    display: none;
+  }
+
+  .import-history-disclosure {
+    margin-top: 0.25rem;
+    background: var(--surface-2);
+  }
+
+  .import-history-disclosure[hidden] {
+    display: none;
+  }
+
+  .import-history-summary {
+    font-size: 0.83rem;
+    gap: 0.45rem;
+  }
+
+  .import-history-title {
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .import-history-latest {
+    font-size: 0.78rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-inline-size: 0;
+  }
+
+  .import-history-body {
+    padding: 0 0.7rem 0.7rem;
   }
 
   .coverage-legend-item {

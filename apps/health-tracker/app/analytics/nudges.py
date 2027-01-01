@@ -2,9 +2,49 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from app.analytics.series import _hour_of
+
+_WEEKDAY_SHORT: dict[str, str] = {
+    "monday": "Mon",
+    "tuesday": "Tue",
+    "wednesday": "Wed",
+    "thursday": "Thu",
+    "friday": "Fri",
+    "saturday": "Sat",
+    "sunday": "Sun",
+}
+
+
+def format_due_med_names(st: Mapping[str, Any]) -> tuple[list[str], str, str]:
+    """Derive untaken medication name(s), short display name, and Today nudge label for a due stack."""
+    raw_meds = st.get("meds") or []
+    untaken = [
+        str(m.get("name") or "").strip()
+        for m in raw_meds
+        if isinstance(m, Mapping) and not m.get("taken") and str(m.get("name") or "").strip()
+    ]
+    if not untaken and isinstance(st.get("med_names"), list):
+        untaken = [str(n).strip() for n in st["med_names"] if str(n).strip()]
+
+    slot = str(st.get("slot") or "").strip().lower()
+    sched_day = str(st.get("schedule_day") or "").strip().lower()
+    short_day = _WEEKDAY_SHORT.get(sched_day, sched_day[:3].capitalize() if sched_day else "")
+    overdue = bool(st.get("overdue"))
+
+    if untaken:
+        base_name = untaken[0] if len(untaken) == 1 else f"{untaken[0]} +{len(untaken) - 1}"
+        if slot == "weekly" and overdue and short_day:
+            return untaken, f"{base_name} ({short_day})", f"{base_name} due ({short_day})"
+        return untaken, base_name, f"{base_name} due"
+
+    fallback_raw = str(st.get("display_name") or st.get("label") or f"{slot.replace('_', ' ').title()} meds").strip()
+    short_lbl = fallback_raw.replace(" Medications", " meds")
+    if slot == "weekly" and overdue and short_day and short_day not in short_lbl:
+        return [], f"{short_lbl} ({short_day})", f"{short_lbl} due ({short_day})"
+    return [], short_lbl, f"{short_lbl} due"
 
 
 def compute_routine_and_nudges(
@@ -65,18 +105,6 @@ def compute_routine_and_nudges(
         if (st.get("due_today") or st.get("overdue"))
         and int(st.get("taken_count") or 0) < int(st.get("total_count") or 0)
     ]
-    pending_habits = [
-        iv
-        for iv in eval_interventions
-        if iv.get("status") in {"playbook", "testing"}
-        and iv.get("today_status") in {"pending", "none", None}
-    ]
-    checkin_habits = [
-        iv
-        for iv in eval_interventions
-        if iv.get("status") in {"playbook", "testing"}
-        and iv.get("today_status") in {"pending", "none", "on_track", None}
-    ]
 
     evening_checkin_completed = bool(
         checkin_thread and str(checkin_thread.get("checkin_completed_at") or "").strip()
@@ -89,6 +117,22 @@ def compute_routine_and_nudges(
         for m in (st.get("meds") or [])
         if m.get("taken")
     ]
+
+    due_med_summary_rows: list[dict[str, Any]] = []
+    for st in due_med_stacks:
+        untaken_names, display_name, nudge_label = format_due_med_names(st)
+        due_med_summary_rows.append(
+            {
+                "slot": st["slot"],
+                "schedule_day": st.get("schedule_day") or "",
+                "label": st["label"],
+                "med_names": untaken_names,
+                "display_name": display_name,
+                "nudge_label": nudge_label,
+                "overdue": bool(st.get("overdue")),
+                "remaining": int(st["total_count"]) - int(st["taken_count"]),
+            }
+        )
 
     today_summary = {
         "date": today_str,
@@ -138,29 +182,7 @@ def compute_routine_and_nudges(
             }
             for v in today_vitals[:20]
         ],
-        "due_med_stacks": [
-            {
-                "slot": st["slot"],
-                "schedule_day": st.get("schedule_day") or "",
-                "label": st["label"],
-                "remaining": int(st["total_count"]) - int(st["taken_count"]),
-            }
-            for st in due_med_stacks
-        ],
-        "pending_habits": [
-            {"id": iv["id"], "title": iv["title"], "status": iv["status"], "rule_text": iv.get("rule_text") or ""}
-            for iv in pending_habits[:10]
-        ],
-        "checkin_habits": [
-            {
-                "id": iv["id"],
-                "title": iv["title"],
-                "status": iv["status"],
-                "today_status": iv.get("today_status") or "pending",
-                "rule_text": iv.get("rule_text") or "",
-            }
-            for iv in checkin_habits[:10]
-        ],
+        "due_med_stacks": due_med_summary_rows,
     }
 
     # Build up to 4 quiet, personalized Omni-Log nudges
@@ -225,17 +247,19 @@ def compute_routine_and_nudges(
             or (slot == "weekly")
         )
         if is_relevant_slot:
-            short_lbl = st["label"].replace(" Medications", " meds")
+            sched_day = str(st.get("schedule_day") or "").strip().lower()
+            _names, _disp, nudge_label = format_due_med_names(st)
+            dismiss_suffix = f":{sched_day}" if sched_day else ""
             _add_nudge(
                 {
-                    "id": f"med:{slot}:{st.get('schedule_day') or ''}",
-                    "label": f"{short_lbl} due",
+                    "id": f"med:{slot}:{sched_day}",
+                    "label": nudge_label,
                     "action": "log_med_stack",
                     "med_slot": slot,
-                    "med_schedule_day": st.get("schedule_day") or "",
+                    "med_schedule_day": sched_day,
                     "tone": "warm" if st.get("overdue") else "neutral",
                     "source": "routine",
-                    "dismiss_key": f"{today_str}:med:{slot}",
+                    "dismiss_key": f"{today_str}:med:{slot}{dismiss_suffix}",
                 }
             )
             break
@@ -294,29 +318,6 @@ def compute_routine_and_nudges(
             }
         )
 
-    # 6. Active movement experiment/habit in afternoon/evening
-    if local_hour >= 14 and int(today_rec.get("active_min") or 0) < 25:
-        walk_iv = next(
-            (
-                iv
-                for iv in pending_habits
-                if iv.get("auto_detect_rule") in {"walk_30m", "activity_30m"}
-            ),
-            None,
-        )
-        if walk_iv:
-            _add_nudge(
-                {
-                    "id": "walk_habit",
-                    "label": "Log walk",
-                    "action": "prefill_omni",
-                    "prefill_text": "30m walk",
-                    "tone": "neutral",
-                    "source": "routine",
-                    "dismiss_key": f"{today_str}:walk_habit",
-                }
-            )
-
     return {
         "routine_baseline": routine_baseline,
         "today_summary": today_summary,
@@ -368,7 +369,12 @@ def build_evening_push_rundown(dashboard: dict[str, Any]) -> str:
     due_meds = ts.get("due_med_stacks") or []
     evening_meds = [m for m in due_meds if m.get("slot") in {"evening", "bedtime", "weekly"}]
     if evening_meds:
-        asks.append(evening_meds[0]["label"].replace(" Medications", " meds").lower())
+        m0 = evening_meds[0]
+        med_names, display_name, _ = format_due_med_names(m0)
+        if med_names or m0.get("display_name"):
+            asks.append(display_name)
+        else:
+            asks.append(display_name.lower())
     if meals > 0 and not ts.get("has_dinner"):
         asks.append("dinner")
     if int(rb.get("bp_pm_days") or 0) >= 3 and not ts.get("has_bp_pm"):

@@ -30,7 +30,7 @@ import {
   state,
   stepsForMode,
 } from "../state.js";
-import { renderCommitStep } from "./commit.js";
+import { flushCommitSafeguards, renderCommitStep } from "./commit.js";
 import {
   busyReasonForDecision,
   checkQuestionsComplete,
@@ -432,6 +432,9 @@ export async function goToStep(
     if (dec.mode === "guided" && curStep === 4 && target !== 4 && runtime.pendingRankSave) {
       await runtime.pendingRankSave;
     }
+    if (curStep === maxStep && target !== maxStep) {
+      await flushCommitSafeguards(dec);
+    }
 
     // Guided: the Rank step's forced choices set the priority order, so ask before moving past it
     if (
@@ -559,10 +562,6 @@ export function renderWorkbench() {
         }
 
         $("dec-title-heading").textContent = dec.title;
-        const pinnedText = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
-        const pinnedEl = $("dec-pinned-question");
-        pinnedEl.textContent = pinnedText;
-        pinnedEl.hidden = !pinnedText;
 
         const mobileMetaEl = $("dec-mobile-meta");
         if (mobileMetaEl) {
@@ -579,19 +578,6 @@ export function renderWorkbench() {
           ].filter(Boolean);
           mobileMetaEl.textContent = metaBits.join(" · ");
           mobileMetaEl.hidden = metaBits.length === 0;
-        }
-
-        const briefBtn = $("dec-brief-btn");
-        const briefText = $("dec-brief-popover-text");
-        const briefPop = $("dec-brief-popover");
-        if (briefBtn) briefBtn.hidden = !pinnedText;
-        if (briefText) briefText.textContent = pinnedText;
-        if (!pinnedText && briefPop?.matches?.(":popover-open")) {
-          try {
-            briefPop.hidePopover();
-          } catch {
-            // ignore
-          }
         }
 
         // Sticky Top Step Bar (only rebuild DOM when decision/mode/step/reached changes so the bar never blinks)
@@ -679,7 +665,7 @@ export function renderWorkbench() {
   commitTransition(commitWorkbenchDom, { label: "decisions:workbench" });
 }
 
-// ── Step 1: Frame & Context (Quick & Deep — mirrors Guided Step 1 cleanly) ──
+// ── Step 1: Frame & Context (Manual — mirrors Guided Step 1 cleanly) ────────
 
 export function renderStepFrame(container, dec) {
   const card = document.createElement("div");

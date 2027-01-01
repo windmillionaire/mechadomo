@@ -18,6 +18,19 @@ __all__ = [
 _VALID_ACTIONS = frozenset(build_proposal_registry().actions())
 
 
+def _chunk_context_suffix(task: dict[str, Any]) -> str:
+    parts: list[str] = []
+    ps = task.get("parent_summary")
+    if isinstance(ps, dict) and ps.get("title"):
+        pid = str(ps.get("id") or "").strip()
+        ref = f"[{pid}] {ps['title']}" if pid else str(ps["title"])
+        parts.append(f"part of {ref} ({int(ps.get('done') or 0)}/{int(ps.get('total') or 0)} done)")
+    cp = task.get("chunk_progress")
+    if isinstance(cp, dict) and int(cp.get("total") or 0) > 0:
+        parts.append(f"parent: {int(cp.get('done') or 0)}/{int(cp.get('total') or 0)} chunks done")
+    return (", " + ", ".join(parts)) if parts else ""
+
+
 def build_advisor_prompt(
     *,
     user_message: str,
@@ -30,10 +43,16 @@ def build_advisor_prompt(
     is_followup: bool = False,
     custom_prompt: str = "",
 ) -> str:
+    raw_buffer = (
+        active_preset.get("buffer_pct")
+        if active_preset and active_preset.get("buffer_pct") is not None
+        else profile.get("buffer_pct", 20)
+    )
+    buffer_pct = int(raw_buffer if raw_buffer is not None else 20)
     summary_lines = [
         f"Today: {today_iso}",
         f"Active routine preset: {(active_preset or {}).get('name', 'Default')} "
-        f"(default buffer: {profile.get('buffer_pct', 20)}%)",
+        f"(buffer: {buffer_pct}%)",
         f"User tags: {', '.join(profile.get('tags') or [])}",
     ]
     if profile.get("notes"):
@@ -46,6 +65,7 @@ def build_advisor_prompt(
                 f"  - [{t['id']}] {t['title']} ({t['tier']}, {t['est_minutes']}m, was {t['scheduled_date']}"
                 + (f", due {t['due_date']}" if t.get("due_date") else "")
                 + (f", rolled {t['rollover_count']}x" if t.get("rollover_count") else "")
+                + _chunk_context_suffix(t)
                 + ")"
             )
 
@@ -72,6 +92,7 @@ def build_advisor_prompt(
                     + (f", tag={t['tag']}" if t.get("tag") else "")
                     + (f", due {t['due_date']}" if t.get("due_date") else "")
                     + (f", rolled {t['rollover_count']}x" if t.get("rollover_count") else "")
+                    + _chunk_context_suffix(t)
                     + ")"
                 )
         else:
@@ -83,6 +104,7 @@ def build_advisor_prompt(
             summary_lines.append(
                 f"  - [{t['id']}] {t['title']} ({t['tier']}, {t['est_minutes']}m, {t['effort']}"
                 + (f", due {t['due_date']}" if t.get("due_date") else "")
+                + _chunk_context_suffix(t)
                 + ")"
             )
 
@@ -135,15 +157,16 @@ Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whene
 ```
 
 2) Break a large or stuck task into smaller chunks (`break_down_task`):
+Default to `"replace_original": false` so chunks link to the parent parked in Backlog for progress rollups; only set `"replace_original": true` if the user explicitly asks to drop the original task.
 ```schedule-proposal
 {
   "title": "Split History Essay into 3 sessions",
   "action": "break_down_task",
-  "summary": "Replaces the 2h block with a 15m starter outline today plus two 45m sessions.",
+  "summary": "Parks the parent in Backlog for progress tracking and schedules a 15m starter outline today plus two 45m sessions.",
   "payload": {
     "task_id": "tsk_...",
     "task_title": "Write History Essay",
-    "replace_original": true,
+    "replace_original": false,
     "chunks": [
       {"title": "History Essay: thesis + 3 bullet outline", "est_minutes": 15, "effort": "light", "scheduled_date": "2026-12-27", "time_slot": "afternoon"},
       {"title": "History Essay: draft body paragraphs", "est_minutes": 45, "effort": "deep", "scheduled_date": "2026-12-28", "time_slot": "morning"},

@@ -159,30 +159,42 @@
         </div>
 
         <div class="main-inner">
+          <!-- Shared Active Language Profile Switcher (shown across Review, Watch, Speak when 2+ profiles exist) -->
+          <div id="workspace-profile-bar" class="workspace-profile-bar no-print" hidden>
+            <span class="workspace-profile-label muted tiny">Profile</span>
+            <div id="workspace-profile-chips" class="tb-chip-bar" role="group" aria-label="Switch active language profile"></div>
+            <button
+              type="button"
+              id="profile-picker-btn"
+              class="workspace-profile-picker-btn"
+              aria-haspopup="dialog"
+              aria-label="Switch active language profile"
+            >
+              <span class="workspace-profile-picker-copy">
+                <span class="workspace-profile-picker-kicker muted tiny">Profile</span>
+                <span id="profile-picker-label" class="truncate">Language Profile</span>
+              </span>
+              <span class="row-inline">
+                <span id="profile-picker-due" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                <tb-icon name="chevron-down" size="sm"></tb-icon>
+              </span>
+            </button>
+          </div>
+
           <!-- TAB 1: REVIEW & DECK (FSRS Daily Queue + Scoped Deck Cards) -->
           <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="tab-panel">
-            <div class="card deck-context-card">
+            <div id="deck-context-card" class="card deck-context-card">
               <div class="section-head deck-context-head">
                 <div class="min-w-0 deck-context-desktop-copy">
                   <div class="row-inline wrap">
-                    <h2 id="deck-profile-name" class="deck-profile-title">Language Deck</h2>
-                    <span id="profile-chip" class="badge badge-quiet" title="Active deck language"></span>
+                    <h2 id="deck-profile-name" class="deck-profile-title">Language Profile</h2>
+                    <span id="profile-chip" class="badge badge-quiet" title="Active profile language"></span>
                     <span id="countdown-chip" class="pill pill-accent" hidden></span>
                   </div>
                   <p id="deck-profile-dialects" class="muted small-copy"></p>
                 </div>
-                <button
-                  type="button"
-                  id="deck-picker-btn"
-                  class="deck-picker-btn"
-                  aria-haspopup="dialog"
-                  aria-label="Switch language deck"
-                >
-                  <span id="deck-picker-label" class="truncate">Language Deck</span>
-                  <tb-icon name="chevron-down" size="sm"></tb-icon>
-                </button>
                 <div class="row-inline wrap deck-context-controls">
-                  <div id="deck-view-toggle" class="tb-segmented" role="group" aria-label="Deck view mode">
+                  <div id="deck-view-toggle" class="tb-segmented" role="group" aria-label="Review view mode">
                     <button type="button" data-deck-view="study" aria-pressed="true">
                       <span>Study</span>
                     </button>
@@ -191,16 +203,7 @@
                       <span id="deck-cards-count-badge" class="tb-count"><span>0</span></span>
                     </button>
                   </div>
-                  <a href="#tab=profile" id="deck-profiles-link" class="btn btn-ghost btn-sm">
-                    <tb-icon name="arrow-left" size="sm"></tb-icon>
-                    <span>Profiles</span>
-                  </a>
                 </div>
-              </div>
-
-              <div id="review-profile-chips-wrap" class="deck-profile-bar" hidden>
-                <span class="muted tiny deck-profile-bar-label">Decks</span>
-                <div id="review-profile-chips" class="tb-chip-bar" role="group" aria-label="Switch profile deck"></div>
               </div>
             </div>
 
@@ -252,7 +255,7 @@
                   <button type="button" id="review-empty-browse-cards-btn" class="btn btn-secondary"><span>Manage Cards</span></button>
                   <button type="button" class="btn btn-secondary" data-jump-tab="watch"><span>Open Watch</span></button>
                   <button type="button" class="btn btn-secondary" data-jump-tab="speak"><span>Practice Speaking</span></button>
-                  <button type="button" id="review-practice-more-btn" class="btn btn-ghost"><span>All Sub-Decks</span></button>
+                  <button type="button" id="review-practice-more-btn" class="btn btn-ghost"><span>All Decks</span></button>
                 </div>
               </div>
             </div>
@@ -299,15 +302,15 @@
                       class="btn-icon cards-filter-toggle-btn"
                       aria-expanded="false"
                       aria-controls="cards-filter-selects"
-                      aria-label="Filter by sub-deck and type"
-                      title="Filter by sub-deck and type"
+                      aria-label="Filter by deck and type"
+                      title="Filter by deck and type"
                     >
                       <tb-icon name="filter"></tb-icon>
                     </button>
                   </div>
                   <div id="cards-filter-selects" class="filter-bar-selects">
-                    <select id="cards-deck-filter" class="tb-select" aria-label="Filter by sub-deck">
-                      <option value="">All sub-decks</option>
+                    <select id="cards-deck-filter" class="tb-select" aria-label="Filter by deck">
+                      <option value="">All decks</option>
                     </select>
                     <select id="cards-type-filter" class="tb-select" aria-label="Filter by card type">
                       <option value="">All types</option>
@@ -357,12 +360,12 @@
 
           <!-- TAB 2: WATCH (Curated YouTube Immersion) -->
           <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="tab-panel" hidden>
-            <div class="watch-mobile-triggers">
+            <div id="watch-mobile-triggers" class="watch-mobile-triggers no-curate">
               <button type="button" id="watch-open-add-btn" class="btn btn-primary">
                 <tb-icon name="plus" size="sm"></tb-icon>
                 <span>Add URL</span>
               </button>
-              <button type="button" id="watch-open-curate-btn" class="btn btn-ai">
+              <button type="button" id="watch-open-curate-btn" class="btn btn-ai" hidden>
                 <tb-icon name="robot"></tb-icon>
                 <span>Curate</span>
               </button>
@@ -400,7 +403,7 @@
                 </button>
               </form>
 
-              <div id="video-curate-row" class="curate-row">
+              <div id="video-curate-row" class="curate-row" hidden>
                 <div id="video-curate-chips" class="tb-chip-bar"></div>
                 <form id="video-search-form" class="inline-form compact-form" autocomplete="off">
                   <label for="video-search-input" class="visually-hidden">Search curated YouTube videos</label>
@@ -425,6 +428,9 @@
                 </form>
               </div>
             </div>
+            <p id="watch-curate-hint" class="muted tiny watch-curate-hint" hidden>
+              Configure <code>YOUTUBE_API_KEY</code> to enable topic search.
+            </p>
 
             <!-- Active Video Theater & Timestamped Study Sheet -->
             <div id="video-theater" class="card video-theater tb-panel-swap" data-mobile-tab="phrases" hidden>
@@ -683,14 +689,6 @@
                     <tb-icon name="robot"></tb-icon>
                     <span>3-Min Placement Check</span>
                   </button>
-                  <a id="profile-export-json-link" href="/api/export?format=json" class="btn btn-ghost btn-sm" download>
-                    <tb-icon name="download" size="sm"></tb-icon>
-                    <span>Export JSON</span>
-                  </a>
-                  <a id="profile-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>
-                    <tb-icon name="download" size="sm"></tb-icon>
-                    <span>Export CSV</span>
-                  </a>
                 </div>
               </div>
               <p id="profile-detail-notes" class="small-copy profile-notes"></p>
@@ -1026,6 +1024,26 @@
             <span>Reference Phrase (optional)</span>
             <textarea id="drill-target-input" class="tb-textarea" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           </label>
+          <label class="tb-field" for="drill-focus-sounds-input">
+            <span>Focus Sounds (optional)</span>
+            <input
+              id="drill-focus-sounds-input"
+              class="tb-input"
+              type="text"
+              placeholder="e.g. single_tap_r, vowels"
+              aria-describedby="drill-focus-sounds-hint"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+            <span id="drill-focus-sounds-hint" class="muted tiny">Comma-separated tags for Accent Trouble Log filtering.</span>
+          </label>
+          <div id="drill-trouble-tags-wrap" class="drill-trouble-tags-wrap" hidden>
+            <span class="muted tiny">Trouble spots:</span>
+            <div id="drill-trouble-tags" class="tb-chip-bar" role="group" aria-label="Toggle focus sounds from trouble log"></div>
+          </div>
         </div>
       </div>
       <div class="tb-dialog-foot">
@@ -1117,23 +1135,23 @@
     </div>
   </dialog>
 
-  <!-- Mobile Deck Picker Sheet -->
-  <dialog id="deck-picker-dialog" class="tb-dialog" closedby="any" aria-labelledby="deck-picker-dialog-title">
+  <!-- Mobile Language Profile Picker Sheet -->
+  <dialog id="profile-picker-dialog" class="tb-dialog" closedby="any" aria-labelledby="profile-picker-dialog-title">
     <div class="tb-dialog-shell">
       <div class="tb-dialog-head">
-        <h2 id="deck-picker-dialog-title" class="tb-dialog-title">Switch Language Deck</h2>
-        <button type="button" class="btn-icon" commandfor="deck-picker-dialog" command="close" aria-label="Close deck picker">
+        <h2 id="profile-picker-dialog-title" class="tb-dialog-title">Switch Language Profile</h2>
+        <button type="button" class="btn-icon" commandfor="profile-picker-dialog" command="close" aria-label="Close profile picker">
           <tb-icon name="close"></tb-icon>
         </button>
       </div>
       <div class="tb-dialog-body">
-        <div id="deck-picker-list" class="stack-list"></div>
+        <div id="profile-picker-list" class="stack-list"></div>
       </div>
       <div class="tb-dialog-foot">
-        <button type="button" id="deck-picker-manage-btn" class="btn btn-secondary">
+        <button type="button" id="profile-picker-manage-btn" class="btn btn-secondary">
           <span>Manage Profiles</span>
         </button>
-        <button type="button" class="btn btn-ghost" commandfor="deck-picker-dialog" command="close">
+        <button type="button" class="btn btn-ghost" commandfor="profile-picker-dialog" command="close">
           <span>Done</span>
         </button>
       </div>

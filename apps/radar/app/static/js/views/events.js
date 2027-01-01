@@ -9,7 +9,7 @@ import {
   parsePlainDate,
 } from "../dates.js";
 import { $, formatDistanceShort, formatShortCost, safeExternalEventUrl } from "../dom.js";
-import { appHooks, state } from "../state.js";
+import { ARCHIVE_EVENT_STATUSES, appHooks, state } from "../state.js";
 
 function _hasCoords(ev) {
   return (
@@ -68,6 +68,12 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
     gPill.className = "badge pill-ok";
     gPill.textContent = "Going";
     titleMain.append(gPill);
+  } else if (ARCHIVE_EVENT_STATUSES.has(ev.status)) {
+    const sPill = document.createElement("span");
+    sPill.className = "badge badge-quiet";
+    sPill.textContent =
+      ev.status === "attended" ? "Attended" : ev.status === "missed" ? "Missed" : "Passed";
+    titleMain.append(sPill);
   }
   const shortCost = formatShortCost(ev.cost_note);
   if (shortCost) {
@@ -264,7 +270,8 @@ export function renderEventsTimeline() {
         state.eventFilters.window === "archive" ||
         state.eventFilters.month ||
         state.eventFilters.rating ||
-        state.eventFilters.recommended_by
+        state.eventFilters.recommended_by ||
+        ARCHIVE_EVENT_STATUSES.has(state.eventFilters.status)
       ) {
         const list = document.createElement("div");
         list.className = "shelf-list";

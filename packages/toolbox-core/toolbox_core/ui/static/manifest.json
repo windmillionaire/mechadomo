@@ -21,7 +21,7 @@
     "accent": ["--accent-light", "--accent-dark", "--accent-fg-light", "--accent-fg-dark", "--accent", "--accent-fg", "--accent-soft", "--accent-tint", "--accent-border"],
     "semantic": ["--ok", "--ok-fg", "--ok-tint", "--ok-border", "--warm", "--warm-fg", "--warm-tint", "--warm-border", "--danger", "--danger-fg", "--danger-tint", "--danger-border"],
     "viz": ["--tb-series-1", "--tb-series-2", "--tb-series-3", "--tb-series-4", "--tb-series-5", "--tb-series-6", "--tb-viz-done", "--tb-viz-track"],
-    "elevation": ["--shadow-none", "--shadow-card", "--shadow-overlay"],
+    "elevation": ["--shadow-overlay"],
     "radii": ["--radius-xs", "--radius-sm", "--radius", "--radius-lg", "--radius-pill"],
     "spacing": ["--space-1", "--space-2", "--space-3", "--space-4", "--space-5", "--space-6", "--space-8"],
     "motion": ["--dur-fast", "--dur-exit", "--dur-med", "--dur-reduced", "--ease-out", "--ease-standard", "--ease-exit", "--ease-spring"],
@@ -29,18 +29,18 @@
     "z_index": ["--z-tabs", "--z-resizer", "--z-topbar", "--z-scrim", "--z-drawer", "--z-toast"]
   },
   "atom_classes": {
-    "surfaces": [".card", ".tb-card", ".card-well", ".tb-well"],
+    "surfaces": [".card", ".tb-card", ".card-well"],
     "buttons": [".btn", ".btn-sm", ".btn-primary", ".btn-secondary", ".btn-ghost", ".btn-danger", ".btn-danger-ghost", ".btn-ai", ".btn-loadable", ".btn[data-loading=\"true\"]", "progress.tb-spinner"],
     "icons": [".ui-icon", ".ui-icon-sm", ".ui-icon-md", ".ui-icon-lg", ".robot-icon", ".btn-icon", ".btn-icon-ghost", ".btn-icon-danger", ".btn-chip-close"],
     "toggles": ["input[type=\"checkbox\"][role=\"switch\"]", ".tb-switch", ".tb-switch-row", ".tb-segmented"],
-    "navigation_and_badges": [".tabs-bar-wrap", ".tabs-bar", ".tab-btn", ".tb-chip-bar", ".tb-chip", ".badge", ".tb-badge", ".pill", ".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent", ".badge-quiet", ".badge-dot", ".tb-dot-diamond", ".tb-dot-square", ".tb-count", ".tab-badge", ".count-pill", ".tb-count-accent"],
+    "navigation_and_badges": [".tabs-bar-wrap", ".tabs-bar", ".tab-btn", ".tb-chip-bar", ".tb-chip", ".badge", ".pill", ".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent", ".badge-quiet", ".badge-dot", ".tb-dot-diamond", ".tb-dot-square", ".tb-count", ".tab-badge", ".tb-count-accent"],
     "topbar_and_suite": [".topbar", ".topbar-left", ".topbar-right", ".brand-name", ".advisor-toggle-btn", ".suite-popover", ".suite-grid", ".suite-tile", ".suite-dot", ".suite-row", ".suite-email", ".suite-logout"],
-    "dialogs_and_autofill": ["dialog.tb-dialog", "dialog.tb-dialog-sm", "dialog.tb-dialog-lg", "dialog.tb-dialog-xl", "dialog.tb-dialog-full", ".modal-shell", ".modal-head", ".modal-body", ".modal-foot", ".autofill-dropzone", ".autofill-preview-chip", ".autofill-status", ".tb-autofilled"],
+    "dialogs_and_autofill": ["dialog.tb-dialog", "dialog.tb-dialog-sm", "dialog.tb-dialog-lg", "dialog.tb-dialog-xl", "dialog.tb-dialog-full", ".tb-dialog-shell", ".tb-dialog-head", ".tb-dialog-body", ".tb-dialog-foot", ".autofill-dropzone", ".autofill-preview-chip", ".autofill-status", ".tb-autofilled"],
     "settings": [".tb-settings-dialog", ".tb-settings-section", ".tb-settings-row", ".tb-settings-deeplink", ".tb-quota-bar"],
-    "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-contain-layout", ".tb-contain-paint", ".tb-cv-auto", ".tb-autogrow"],
+    "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-autogrow"],
     "toasts": [".tb-toast-host", ".tb-toast", ".tb-toast-msg", ".tb-toast-ico", ".tb-toast-actions", ".tb-toast-undo", ".tb-toast-timer"],
     "advisor": [".app-shell", ".workspace-layout", ".workspace-layout.advisor-collapsed", ".workspace", ".pane-resizer", ".drawer-scrim", ".advisor-pane", ".chat-messages", ".chat-msg", ".chat-live-activity", ".chat-msg-actions", ".chat-model-pill", "details.tb-tool-trace", ".tb-proposal", ".tb-proposal-batch", "details.proposal-malformed", ".chat-composer", ".chat-input"],
-    "tables_and_states": [".table-wrapper.stackable", ".tb-table-wrapper.stackable", ".tb-sort-btn", ".tb-skeleton[aria-busy=\"true\"]", ".empty-state", ".swatch-label", ".swatch", ".banner", ".chart-tooltip"],
+    "tables_and_states": [".tb-table-wrapper.stackable", ".tb-sort-btn", ".tb-skeleton[aria-busy=\"true\"]", ".empty-state", ".swatch-label", ".swatch", ".banner", ".chart-tooltip"],
     "print": [".tb-print-sheet", ".tb-print-only", ".tb-no-print", ".tb-print-keep", ".tb-print-header", ".tb-print-cols-2", ".tb-print-cols-2-fold"],
     "micro_viz_and_utilities": [".tb-delta", ".tb-delta-pos", ".tb-delta-neg", ".tb-delta-flat", ".tb-stacked-bar", ".tb-stacked-seg", ".tb-stacked-legend", ".tb-compare-matrix", ".tb-compare-pair-bar", ".tb-copy-chip", ".tb-copy-status", ".tb-kbd-hint"]
   },
@@ -68,12 +68,6 @@
       "dom": "light",
       "methods": ["show(message, opts)", "showUndo(message, opts)", "getHostElement()"],
       "module": "toast.js"
-    },
-    "tb-autofill-modal": {
-      "dom": "light",
-      "attributes": ["modal-title", "endpoint", "placeholder", "save-label"],
-      "methods": ["configure(opts)", "open(opts)", "close()", "setMode(mode)"],
-      "module": "autofill.js"
     },
     "tb-sample-banner": {
       "dom": "light",
@@ -128,7 +122,7 @@
     "suite.js": ["initSuiteSwitcher", "TbSuiteMenuElement", "registerSuiteMenuElement"],
     "dialog.js": ["openDialog", "closeDialog", "confirmDialog", "attachBackdropDismiss", "initShortcutsDialog", "installCommandPolyfill"],
     "toast.js": ["showToast", "showUndoToast", "flushPendingUndoCommits", "ariaNotify", "TbToastHostElement", "registerToastHostElement"],
-    "autofill.js": ["AUTOFILL_ACCEPT", "disableAutofill", "applyAutofillGuards", "flashAutofilled", "attachAutofillPane", "TbAutofillModalElement", "registerAutofillModalElement"],
+    "autofill.js": ["AUTOFILL_ACCEPT", "disableAutofill", "flashAutofilled", "attachAutofillPane"],
     "advisor.js": ["formatModelLabel", "initPaneResizer", "initAdvisorDrawer", "sanitizeStreamingProposals", "syncPendingProposalPlaceholder", "renderProposalCard", "renderProposalBatchBar", "htmlTableToMarkdown", "initChatComposer", "initChatAutoScroll", "renderLiveActivity", "renderTurnFooter", "readSSEStream", "createAdvisorController"],
     "tz.js": ["detectBrowserTimezone", "getEffectiveTimezone", "syncTimezoneCookie", "getTimezoneHeaders", "initToolboxTimezone", "isValidIanaTimezone"],
     "push.js": ["renderPushSettingsSection", "syncPushSubscriptionOnLoad", "disablePushOnThisDevice", "detectDeviceLabel", "isIosBrowser", "isStandalonePwa", "getCurrentBrowserPushSubscription", "subIdForEndpoint", "urlBase64ToUint8Array"],
@@ -138,7 +132,7 @@
     "url.js": ["safeHttpUrl"],
     "auth.js": ["initGoogleSignIn", "isIosStandalonePwa", "fetchBootstrap"],
     "sample_banner.js": ["TbSampleBannerElement", "registerSampleBannerElement", "syncSampleBanner", "enterSampleWorkspace", "getSampleWorkspaceState"],
-    "offline_queue.js": ["createOfflineQueue", "checkServerAwake", "purgeOnSignOut"],
+    "offline_queue.js": ["createOfflineQueue", "checkServerAwake", "watchToolboxServiceWorkerUpdates", "purgeOnSignOut"],
     "sw-runtime.js": ["self.toolboxSw.init", "self.toolboxSw.fetchWithTimeout", "self.toolboxSw.isOriginUnavailable", "self.toolboxSw.clearUserCaches"]
   },
   "locked_rules": {
@@ -148,13 +142,13 @@
     "D4": "Tactile pill input[type=checkbox][role=switch] + CSS Anchor-Positioned gliding .tb-segmented with @supports not fallback.",
     "D5": "3-way grammar: gliding hairline underline tabs + 6px .tb-chip filters + quiet dot badges + optically dead-center .tb-count (inline-grid 1.25rem + inner span text-box trim).",
     "D6": "54px frosted top bar + 332px 2-column Editorial Jewel tile grid Suite Switcher with trigger-corner @starting-style spring.",
-    "D7": "<dialog closedby=any> with pinned .modal-foot, mobile bottom-sheet morph <=640px, Safari pointerdown/pointerup backdrop dismiss, and shared <tb-autofill-modal> (Autofill | Manual).",
+    "D7": "<dialog class=tb-dialog closedby=any> with pinned .tb-dialog-foot, mobile bottom-sheet morph <=640px, Safari pointerdown/pointerup backdrop dismiss, and attachAutofillPane() (Autofill | Manual).",
     "D8": "Fingernail-free clean contrast toast card (zero left accent stripe, 1px border, overlay shadow, 14px semantic icon, flush 2px bottom countdown bar pausing on hover/focus, ariaNotify).",
     "D9": "Unified split-pane Advisor shell + 1px hairline resizer (touch-action: none) + zero-leak sanitizeStreamingProposals + 5-state proposals with 10s compensating Undo + animated tool traces + Copy/Retry/Model pill.",
-    "D10": "Scoped thead th + .table-wrapper.stackable container query cards, universal @media (pointer: fine) iOS anti-zoom guard, semantic [aria-busy=true] skeletons, Wake-Portal-aware sw-runtime.js.",
+    "D10": "Scoped thead th + .tb-table-wrapper.stackable container query cards, universal @media (pointer: fine) iOS anti-zoom guard, semantic [aria-busy=true] skeletons, Wake-Portal-aware sw-runtime.js.",
     "D11": "Pragmatic Hybrid: @layer toolbox.* CSS for tokens/atoms + Light-DOM Custom Elements/controllers (zero Shadow DOM).",
     "D12": "Mounted at /_toolbox/ui/v/<ui_hash>/... (collision-safe with /_toolbox/push/*), immutable caching, sw_response() auto-invalidation.",
     "D13": "Canonical Proposal Envelope v1, ToolboxAgentRunner, GET /api/bootstrap + strict 401 /api/me, register_extract_endpoint, BridgeHub.",
-    "D14": "Machine-readable manifest.json, slim toolbox-ux/SKILL.md, live /_toolbox/lab showcase, 13-point assert_toolbox_app_contract(), multi-template scaffold."
+    "D14": "Machine-readable manifest.json, slim toolbox-ux/SKILL.md, live /_toolbox/lab showcase, 20-point assert_toolbox_app_contract(), multi-template scaffold."
   }
 }

@@ -59,8 +59,6 @@ class TripCreateRequest(BaseModel):
     home_origin: str = ""
     budget_notes: str = ""
     current_stage: str = "destinations"
-    model: str = ""
-    effort: str = ""
     member_emails: list[str] = []
     legs: list[LegInput] = []
 
@@ -71,8 +69,6 @@ class TripUpdateRequest(BaseModel):
     home_origin: str | None = None
     budget_notes: str | None = None
     current_stage: str | None = None
-    model: str | None = None
-    effort: str | None = None
     member_emails: list[str] | None = None
 
 
@@ -82,7 +78,6 @@ class TurnCreateRequest(BaseModel):
     stage_context: str = ""
     viewing_context: str = ""
     model: str | None = None
-    effort: str | None = None
 
 
 class ArtifactGenerateRequest(BaseModel):
@@ -93,7 +88,6 @@ class ArtifactGenerateRequest(BaseModel):
     option_count: int = 4
     focus: str = ""
     model: str | None = None
-    effort: str | None = None
 
 
 class ArtifactManualCreateRequest(BaseModel):

@@ -1,12 +1,11 @@
 /* Health Tracker — Trends Tab Charts, Flowsheet Band Strip, Correlations & Weekly Reviews */
 
-import { flashAutofilled, openDialog, renderMarkdown, tbIcon } from "toolbox-ui";
+import { renderMarkdown, tbIcon } from "toolbox-ui";
 import { renderBarChart, renderLineChart, syncChartsScrubDate } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
-import { $, localIsoDate, setButtonText } from "../dom.js";
-import { formatStatusLabel, formatWeight, inferOutcomeLagDaysClient, isMetric, lbToDisplay } from "../format.js";
-import { entryAutofillControllers } from "../modals/editors.js";
-import { CORRELATION_EXPERIMENT_PRESETS, LB_PER_KG, LOWER_IS_BETTER_METRICS, appHooks, state } from "../state.js";
+import { $ } from "../dom.js";
+import { formatStatusLabel, formatWeight, isMetric, lbToDisplay } from "../format.js";
+import { LB_PER_KG, appHooks, state } from "../state.js";
 
 function makeInlineArrow() {
   const wrap = document.createElement("span");
@@ -300,12 +299,12 @@ export function renderFlowsheetBandStrip(dash) {
     subEl.className = "flowsheet-band-sub num";
     const segs = sp.segments || [];
     const originPrefix = sp.started_before_window ? `Since ${fmtShortDate(sp.started_on)}` : `Started ${fmtShortDate(sp.started_on)}`;
-    if (sp.kind === "med" && segs.length > 1) {
+    if (segs.length > 1) {
       const doses = segs.map((s) => s.dose).filter(Boolean);
       subEl.append(document.createTextNode(doses.length ? `${originPrefix} · ` : originPrefix));
       appendArrowParts(subEl, doses);
     } else {
-      const doseTrail = sp.dose || (sp.kind === "habit" ? "Proven habit" : "Active trial");
+      const doseTrail = sp.dose || "";
       subEl.textContent = doseTrail ? `${originPrefix} · ${doseTrail}` : originPrefix;
     }
     metaBtn.append(nameEl, subEl);
@@ -316,17 +315,10 @@ export function renderFlowsheetBandStrip(dash) {
       const leftPct = pctForDate(seg.start_date);
       const rightPct = pctForDate(seg.end_date);
       const widthPct = Math.max(4, rightPct - leftPct);
-      const isStepBtn = sp.kind === "med" && Boolean(seg.is_step_change && sp.source_id);
+      const isStepBtn = Boolean(seg.is_step_change && sp.source_id);
       const segEl = document.createElement("button");
       segEl.type = "button";
-      const kindCls =
-        sp.kind === "med"
-          ? seg.is_step_change
-            ? "kind-med-step"
-            : "kind-med"
-          : sp.kind === "habit"
-            ? "kind-habit"
-            : "kind-exp";
+      const kindCls = seg.is_step_change ? "kind-med-step" : "kind-med";
       segEl.className = `flowsheet-band-span ${kindCls}${seg.started_before_window ? " is-continued-left" : ""}`;
       segEl.style.left = `${leftPct.toFixed(2)}%`;
       segEl.style.width = `${Math.min(100 - leftPct, widthPct).toFixed(2)}%`;
@@ -423,54 +415,6 @@ export function renderFlowsheetBandStrip(dash) {
 
   updateBandScrubLines(dash, state.scrubDate);
   updateTrendsScrubStrip(dash, state.scrubDate);
-}
-
-export function openPrefilledInterventionDialog(corr) {
-  const base = CORRELATION_EXPERIMENT_PRESETS[corr?.id] || {
-    title: `Test: ${corr?.factor || "New habit"}`,
-    rule_text: `Adjust ${corr?.factor || "daily routine"} consistently`,
-    target_metric: corr?.outcome_key || "sleep_hours",
-    target_direction: LOWER_IS_BETTER_METRICS.has(corr?.outcome_key) ? "lower" : "higher",
-    auto_detect_rule: "",
-    duration_days: 14,
-  };
-  $("intervention-form").reset();
-  $("int-dialog-title").textContent = "Start Experiment";
-  setButtonText($("if-submit-btn"), "Start Experiment");
-  $("if-id").value = "";
-  if ($("if-regimen-id")) $("if-regimen-id").value = "";
-  if ($("if-target-biomarker")) $("if-target-biomarker").value = "";
-  if ($("if-linked-meta")) $("if-linked-meta").hidden = true;
-  $("if-title").value = base.title;
-  $("if-rule").value = base.rule_text;
-  $("if-status").value = "testing";
-  $("if-metric").value = base.target_metric;
-  $("if-dir").value = base.target_direction;
-  $("if-auto").value = base.auto_detect_rule || "";
-  $("if-lag").value = String(
-    corr?.lag_days
-      ? Math.min(1, Number(corr.lag_days))
-      : inferOutcomeLagDaysClient({
-          target_metric: base.target_metric,
-          auto_detect_rule: base.auto_detect_rule || "",
-          title: base.title,
-          rule_text: base.rule_text,
-        }),
-  );
-  $("if-days").value = String(base.duration_days || 14);
-  if ($("if-start-date")) $("if-start-date").value = localIsoDate();
-  if ($("if-baseline-days")) $("if-baseline-days").value = "14";
-  $("if-days-wrap").hidden = false;
-  $("if-edit-extras").hidden = true;
-  $("if-hyp").value = corr?.summary
-    ? `Based on 90d correlation (${corr.factor} → ${corr.outcome_label}): ${corr.summary}`
-    : "";
-  entryAutofillControllers.intervention?.reset({
-    mode: "manual",
-    bannerText: "Prefilled from 90-day correlation — review & start.",
-  });
-  openDialog($("intervention-dialog"), { initialFocus: $("if-title") });
-  flashAutofilled([$("if-title"), $("if-rule"), $("if-metric"), $("if-auto"), $("if-hyp")]);
 }
 
 export function renderBpChart(dash) {
@@ -590,6 +534,9 @@ export function renderTrendsTab(dash) {
       "Requires at least 4 observations per group across varied days.";
     corrsEl.append(p);
   } else {
+    const habitsApp = (state.suite?.suite_apps || []).find(
+      (a) => a && a.key === "habits" && typeof a.url === "string" && /^https?:\/\//i.test(a.url.trim()),
+    );
     for (const c of corrs) {
       const card = document.createElement("div");
       card.className = "corr-card";
@@ -617,6 +564,17 @@ export function renderTrendsTab(dash) {
 
       const footActs = document.createElement("div");
       footActs.className = "row-inline";
+      if (habitsApp) {
+        const habitsLink = document.createElement("a");
+        habitsLink.className = "btn btn-ghost btn-sm";
+        habitsLink.href = habitsApp.url.trim();
+        habitsLink.target = "_blank";
+        habitsLink.rel = "noopener noreferrer";
+        const hLbl = document.createElement("span");
+        hLbl.textContent = "Test in Habits";
+        habitsLink.append(hLbl, tbIcon("arrow-right", "sm"));
+        footActs.append(habitsLink);
+      }
       const askBtn = document.createElement("button");
       askBtn.type = "button";
       askBtn.className = "btn btn-ai btn-sm";
@@ -691,7 +649,7 @@ export function renderTrendsTab(dash) {
   revList.hidden = !reviews.length;
   for (const rev of reviews) {
     const box = document.createElement("details");
-    box.className = "playbook-item";
+    box.className = "weekly-review-item";
     const sum = document.createElement("summary");
     sum.className = "strong";
     sum.style.cursor = "pointer";

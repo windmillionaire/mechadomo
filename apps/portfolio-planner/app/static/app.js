@@ -11,6 +11,7 @@ import {
   loadChatThread,
   openAdvisorWithPrompt,
   setAdvisorOpen,
+  syncAdvisorQuickPrompts,
   wireAdvisorSidebar,
 } from "./js/advisor.js";
 import { api, syncTimezoneCookie } from "./js/api.js";
@@ -73,7 +74,6 @@ function renderAllFromOverview() {
   if (!ov) return;
   preserveViewportState($("workspace-main"), () => {
     $("sample-banner").hidden = !ov.is_sample_portfolio || Boolean(state.user?.is_sample_workspace);
-    $("reset-all-data-btn").hidden = !ov.accounts || ov.accounts.length === 0;
 
     renderOverviewTab();
     renderHoldingsBucketFilterOptions();
@@ -90,6 +90,13 @@ function renderAllFromOverview() {
       void refreshRebalanceWorksheet();
     } else {
       renderRebalanceWorksheet();
+    }
+    state.whatifResult = null;
+    syncAdvisorQuickPrompts();
+    if (state.activeTab === "whatif" && ov.accounts?.length) {
+      void runWhatIfAnalysis(false);
+    } else {
+      $("whatif-results-area")?.replaceChildren();
     }
     setSectionDirty("targets", false);
     setSectionDirty("policy", false);
@@ -111,9 +118,7 @@ async function enterApp() {
     refreshWhatIfScenarios(),
     loadChatThread(),
   ]);
-  if (state.activeTab === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
-    runWhatIfAnalysis(false);
-  }
+  syncAdvisorQuickPrompts();
 }
 
 Object.assign(actions, {
@@ -124,6 +129,7 @@ Object.assign(actions, {
   setActiveTab,
   openAdvisorWithPrompt,
   setAdvisorOpen,
+  syncAdvisorQuickPrompts,
   jumpToHoldingsFiltered,
   refreshImports,
   refreshRebalancePlans,
@@ -220,7 +226,7 @@ async function bootstrap() {
     }
   }
 
-  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me"] });
+  const boot = await fetchBootstrap();
   if (boot.authenticated && boot.user) {
     state.user = boot.user;
     state.suitePrefs = boot.raw?.suite_prefs || null;

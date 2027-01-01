@@ -20,6 +20,7 @@ from app.privacy import (
     suggest_classification,
 )
 from app.prompts import build_statement_extraction_prompt, extract_statement_json
+from app.routes.accounts import extract_and_optionally_stage_holdings
 from app.routes.deps import (
     MAX_UPLOAD_BYTES,
     HoldingPayload,
@@ -34,6 +35,8 @@ from app.routes.deps import (
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
+
+_IMAGE_STATEMENT_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif"})
 
 
 class StagedImportUpdateRequest(BaseModel):
@@ -133,22 +136,6 @@ def stage_quick_paste_rows(
     return {"import": staged}
 
 
-@router.get("/api/imports/{import_id}")
-def get_import(
-    request: Request,
-    import_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    cfg = request.app.state.settings
-    db = request.app.state.db
-    runner = request.app.state.runner
-    imp = db.get_staged_import(user["id"], import_id)
-    if not imp:
-        raise HTTPException(status_code=404, detail="Staged import not found.")
-    check_usage_limits(cfg, db, user, auth_mode=runner.auth_mode_for_role(user["role"]))
-    return {"import": imp}
-
-
 @router.post("/api/imports/upload")
 async def upload_statement(
     request: Request,
@@ -158,9 +145,10 @@ async def upload_statement(
     db = request.app.state.db
     fields, uploaded_file = await parse_upload_request(request, allow_json=False)
     delete_raw_on_commit = parse_bool_flag(fields.get("delete_raw_on_commit"), default=True)
+    existing_account_id = (fields.get("existing_account_id") or "").strip()
     if uploaded_file is None:
         raise HTTPException(status_code=400, detail="Uploaded file is required.")
-    raw_bytes, raw_filename, _raw_mime = uploaded_file
+    raw_bytes, raw_filename, raw_mime = uploaded_file
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
@@ -168,6 +156,27 @@ async def upload_statement(
 
     orig_name = safe_filename(raw_filename or "statement")
     ext = Path(orig_name).suffix.lower()
+
+    if ext not in {".csv", ".pdf"} and ext not in _IMAGE_STATEMENT_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported statement format. Upload a brokerage CSV, PDF, or screenshot image (PNG/JPG/WEBP/HEIC).",
+        )
+
+    # Canonical fast screenshot extraction: in-memory GeminiHoldingExtractor with zero raw-file disk persistence.
+    # Falls back to the pending_ai sandbox path ONLY when GEMINI_API_KEY is unset.
+    if ext in _IMAGE_STATEMENT_EXTS and bool(cfg.gemini_api_key):
+        return await extract_and_optionally_stage_holdings(
+            request,
+            user,
+            raw_bytes=raw_bytes,
+            raw_filename=orig_name,
+            raw_content_type=raw_mime,
+            mode="table",
+            stage=True,
+            existing_account_id=existing_account_id,
+            allow_auto_match=not bool(existing_account_id),
+        )
 
     def _process_upload() -> dict[str, Any]:
         stmt_dir = cfg.user_statements_dir(user["id"])
@@ -244,28 +253,21 @@ async def upload_statement(
             )
             return {"import": staged}
 
-        # 3. Screenshot / image statement (PNG, JPG, WEBP, HEIC)
-        if ext in {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"}:
-            staged = db.create_staged_import(
-                user["id"],
-                filename=orig_name,
-                source_type="screenshot",
-                raw_file_path=str(stored_path),
-                status="pending_ai",
-                parsed_payload={
-                    "parser_mode": "image_vision",
-                    "is_scanned": True,
-                    "accounts": [],
-                },
-                delete_raw_on_commit=delete_raw_on_commit,
-            )
-            return {"import": staged}
-
-        delete_disk_file_safely(str(stored_path), stmt_dir)
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported statement format. Upload a brokerage CSV, PDF, or screenshot image (PNG/JPG/WEBP/HEIC).",
+        # 3. Fallback screenshot path when GEMINI_API_KEY is unset (sandboxed agy vision extraction)
+        staged = db.create_staged_import(
+            user["id"],
+            filename=orig_name,
+            source_type="screenshot",
+            raw_file_path=str(stored_path),
+            status="pending_ai",
+            parsed_payload={
+                "parser_mode": "image_vision",
+                "is_scanned": True,
+                "accounts": [],
+            },
+            delete_raw_on_commit=delete_raw_on_commit,
         )
+        return {"import": staged}
 
     return await asyncio.to_thread(_process_upload)
 
@@ -422,15 +424,12 @@ def _commit_ready_import(
     body: StagedImportCommitRequest,
     user: dict[str, Any],
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
-    cfg = request.app.state.settings
     db = request.app.state.db
-    runner = request.app.state.runner
     imp = db.get_staged_import(user["id"], import_id)
     if not imp:
         raise HTTPException(status_code=404, detail="Staged import not found.")
     if imp["status"] != "ready":
         raise HTTPException(status_code=409, detail=f"Cannot commit an import in state {imp['status']}.")
-    check_usage_limits(cfg, db, user, auth_mode=runner.auth_mode_for_role(user["role"]))
     payload = body.parsed_payload if body.parsed_payload is not None else imp.get("parsed_payload") or {}
     accounts_data = [a for a in (payload.get("accounts") or []) if a.get("include_in_import", True)]
     if not accounts_data:
@@ -562,14 +561,12 @@ def discard_staged_import(
 ) -> dict[str, bool]:
     cfg = request.app.state.settings
     db = request.app.state.db
-    runner = request.app.state.runner
     with db.transaction():
         imp = db.get_staged_import(user["id"], import_id)
         if not imp:
             raise HTTPException(status_code=404, detail="Staged import not found.")
         if imp["status"] == "committed":
             raise HTTPException(status_code=409, detail="This import has already been committed.")
-        check_usage_limits(cfg, db, user, auth_mode=runner.auth_mode_for_role(user["role"]))
         db.update_staged_import(user["id"], import_id, {"status": "discarded", "raw_file_path": ""})
     stmt_dir = cfg.user_statements_dir(user["id"])
     if imp.get("raw_file_path"):

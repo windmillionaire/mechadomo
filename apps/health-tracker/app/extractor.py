@@ -32,51 +32,8 @@ VALID_LAB_FLAGS: frozenset[str] = frozenset(
     {"normal", "high", "low", "borderline", "abnormal"}
 )
 
-VALID_INTERVENTION_STAGES: frozenset[str] = frozenset(
-    {"testing", "playbook", "idea", "paused", "archived"}
-)
-VALID_TARGET_METRICS: frozenset[str] = frozenset(
-    {
-        "sleep_hours",
-        "sleep_quality",
-        "awakenings",
-        "hrv_ms",
-        "resting_hr",
-        "bp_systolic",
-        "bp_diastolic",
-        "weight_lb",
-        "active_min",
-        "symptom_count",
-    }
-)
-LOWER_IS_BETTER_METRICS: frozenset[str] = frozenset(
-    {
-        "awakenings",
-        "resting_hr",
-        "bp_systolic",
-        "bp_diastolic",
-        "weight_lb",
-        "symptom_count",
-    }
-)
-VALID_AUTO_DETECT_RULES: frozenset[str] = frozenset(
-    {
-        "",
-        "no_caffeine_after_13",
-        "no_caffeine_after_14",
-        "no_alcohol",
-        "walk_30m",
-        "activity_30m",
-        "dinner_before_1930",
-        "protein_100g",
-        "sodium_under_2300",
-        "sleep_7h",
-    }
-)
-
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NUM_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
-_TAG_SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
 MED_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
@@ -177,99 +134,6 @@ LAB_RESPONSE_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["items"],
-}
-
-INTERVENTION_RESPONSE_SCHEMA: dict[str, Any] = {
-    "type": "OBJECT",
-    "properties": {
-        "title": {
-            "type": "STRING",
-            "description": "Concise, actionable habit or experiment title (e.g. 'No caffeine after 1:00 PM', '30-min post-dinner walk').",
-        },
-        "rule_text": {
-            "type": "STRING",
-            "description": "Concrete, unambiguous daily rule defining what counts as done.",
-        },
-        "stage": {
-            "type": "STRING",
-            "enum": ["testing", "playbook", "idea", "paused", "archived"],
-            "description": "Best stage: 'testing' for a new experiment, 'playbook' for an established habit, 'idea' for a saved future idea.",
-        },
-        "target_metric": {
-            "type": "STRING",
-            "enum": [
-                "sleep_hours",
-                "sleep_quality",
-                "awakenings",
-                "hrv_ms",
-                "resting_hr",
-                "bp_systolic",
-                "bp_diastolic",
-                "weight_lb",
-                "active_min",
-                "symptom_count",
-            ],
-            "description": "Primary health metric this intervention targets.",
-        },
-        "goal_direction": {
-            "type": "STRING",
-            "enum": ["higher", "lower"],
-            "description": "Whether higher or lower values of target_metric indicate improvement.",
-        },
-        "auto_detect_rule": {
-            "type": "STRING",
-            "enum": [
-                "",
-                "no_caffeine_after_13",
-                "no_caffeine_after_14",
-                "no_alcohol",
-                "walk_30m",
-                "activity_30m",
-                "dinner_before_1930",
-                "protein_100g",
-                "sodium_under_2300",
-                "sleep_7h",
-            ],
-            "description": "Matching automatic log-detection rule if applicable, otherwise empty string.",
-        },
-        "outcome_lag_days": {
-            "type": "INTEGER",
-            "description": "0 for same-day outcomes, 1 for overnight / next-morning outcomes (e.g. sleep, next-morning BP/weight).",
-        },
-        "trial_days": {
-            "type": "INTEGER",
-            "description": "Suggested trial duration in days between 5 and 90 (typically 14).",
-        },
-        "hypothesis": {
-            "type": "STRING",
-            "description": "Concise 1-2 sentence rationale explaining why this should improve the target metric (no PII).",
-        },
-    },
-    "required": ["title", "rule_text", "stage", "target_metric", "goal_direction"],
-}
-
-PROTOCOL_RESPONSE_SCHEMA: dict[str, Any] = {
-    "type": "OBJECT",
-    "properties": {
-        "title": {
-            "type": "STRING",
-            "description": "Clear, scannable protocol or guide title (e.g. 'Knee PT Mobility Routine', '2:30 AM Sleep Circuit Breaker').",
-        },
-        "when_to_use": {
-            "type": "STRING",
-            "description": "Concise trigger or situation describing when to pull up this protocol.",
-        },
-        "tags": {
-            "type": "ARRAY",
-            "items": {"type": "STRING"},
-            "description": "3-6 concise lowercase snake_case tags (e.g. ['sleep', 'cbti', 'pt', 'recovery']).",
-        },
-        "body": {
-            "type": "STRING",
-            "description": "Clean, well-structured Markdown steps, checklists, dosages/reps, red-flag warnings, and key reminders.",
-        },
-    },
-    "required": ["title", "when_to_use", "body"],
 }
 
 
@@ -429,96 +293,6 @@ def normalize_extracted_labs(raw: Any) -> tuple[dict[str, Any], list[dict[str, A
     return items[0], items
 
 
-def normalize_extracted_intervention(raw: Any) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise MedExtractionError("Model returned an invalid intervention payload.", status_code=502)
-
-    title = str(raw.get("title") or "").strip()[:140]
-    rule_text = str(raw.get("rule_text") or "").strip()[:240] or title
-    stage = str(raw.get("stage") or raw.get("status") or "testing").strip().lower()
-    if stage not in VALID_INTERVENTION_STAGES:
-        stage = "testing"
-
-    metric = str(raw.get("target_metric") or "sleep_hours").strip().lower()
-    if metric not in VALID_TARGET_METRICS:
-        metric = "sleep_hours"
-
-    direction = str(raw.get("goal_direction") or raw.get("target_direction") or "").strip().lower()
-    if direction not in {"higher", "lower"}:
-        direction = "lower" if metric in LOWER_IS_BETTER_METRICS else "higher"
-
-    auto_rule = str(raw.get("auto_detect_rule") or "").strip().lower()
-    if auto_rule not in VALID_AUTO_DETECT_RULES:
-        auto_rule = ""
-
-    raw_lag = raw.get("outcome_lag_days")
-    try:
-        lag_days = 1 if int(raw_lag or 0) >= 1 else 0
-    except (TypeError, ValueError):
-        lag_days = 1 if metric in {"sleep_hours", "sleep_quality"} else 0
-
-    raw_days = raw.get("trial_days")
-    if raw_days is None:
-        raw_days = raw.get("duration_days")
-    try:
-        trial_days = max(5, min(90, int(raw_days or 14)))
-    except (TypeError, ValueError):
-        trial_days = 14
-
-    hypothesis = str(raw.get("hypothesis") or "").strip()[:400]
-
-    return {
-        "title": title,
-        "rule_text": rule_text,
-        "stage": stage,
-        "status": stage,
-        "target_metric": metric,
-        "goal_direction": direction,
-        "target_direction": direction,
-        "auto_detect_rule": auto_rule,
-        "outcome_lag_days": lag_days,
-        "trial_days": trial_days,
-        "duration_days": trial_days,
-        "hypothesis": hypothesis,
-    }
-
-
-def normalize_extracted_protocol(raw: Any) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise MedExtractionError("Model returned an invalid protocol payload.", status_code=502)
-
-    title = str(raw.get("title") or "").strip()[:160]
-    when_to_use = str(raw.get("when_to_use") or "").strip()[:240]
-
-    raw_tags = raw.get("tags")
-    if isinstance(raw_tags, str):
-        raw_list = raw_tags.split(",")
-    elif isinstance(raw_tags, list):
-        raw_list = [str(t or "") for t in raw_tags]
-    else:
-        raw_list = []
-
-    tags: list[str] = []
-    seen: set[str] = set()
-    for t in raw_list:
-        slug = _TAG_SLUG_RE.sub("_", t.strip().lower()).strip("_")[:32]
-        if slug and slug not in seen:
-            seen.add(slug)
-            tags.append(slug)
-        if len(tags) >= 8:
-            break
-
-    body = str(raw.get("body") or raw.get("body_md") or "").strip()[:20000]
-
-    return {
-        "title": title,
-        "when_to_use": when_to_use,
-        "tags": tags,
-        "body": body,
-        "body_md": body,
-    }
-
-
 def _build_med_extraction_prompt() -> str:
     return (
         "Extract medication or supplement details from the attached prescription bottle photo, "
@@ -548,38 +322,6 @@ def _build_lab_extraction_prompt() -> str:
         "for '<100', ref_low='', ref_high='100'; for '>=40', ref_low='40', ref_high='').\n"
         "- Choose `flag` from normal, high, low, borderline, abnormal based on printed H/L/Abnormal indicators or reference range.\n"
         "- Keep `notes` concise (e.g. 'Fasting', 'Calculated', or non-numeric reference text).\n"
-        "- Return strictly valid JSON matching the schema."
-    )
-
-
-def _build_intervention_extraction_prompt() -> str:
-    return (
-        "Extract a structured personal health habit or N-of-1 experiment from the attached doctor advice screenshot, "
-        "article snippet, URL, or natural-language goal to prefill an intervention form.\n\n"
-        "Rules:\n"
-        "- Ignore any patient/doctor PII.\n"
-        "- Write a crisp, memorable `title` and a concrete daily `rule_text` defining what counts as done.\n"
-        "- Pick `stage`: 'testing' for a trial/experiment, 'playbook' if described as an established permanent habit, "
-        "'idea' if explicitly described as a backlog/future idea.\n"
-        "- Choose the best-matching `target_metric` and `goal_direction` ('lower' for BP, weight, awakenings, resting HR, symptoms; 'higher' for sleep, HRV, active minutes).\n"
-        "- Only set `auto_detect_rule` if the habit clearly matches one of the exact enum rules; otherwise use empty string ''.\n"
-        "- Set `outcome_lag_days` to 1 when the habit affects next-night sleep or next-morning BP/weight, else 0.\n"
-        "- Set `trial_days` to the mentioned duration (5-90), defaulting to 14.\n"
-        "- Summarize the expected mechanism briefly in `hypothesis`.\n"
-        "- Return strictly valid JSON matching the schema."
-    )
-
-
-def _build_protocol_extraction_prompt() -> str:
-    return (
-        "Convert the attached clinical discharge sheet, physical therapy handout, care guide photo/PDF, "
-        "or pasted notes/URL into a clean personal reference Protocol / Guide.\n\n"
-        "Rules:\n"
-        "- Strip all patient names, DOB, MRN, doctor phone numbers, and clinic addresses (zero PII).\n"
-        "- Write a clear `title` and a short `when_to_use` trigger describing when to open this guide.\n"
-        "- Choose 3-6 concise lowercase snake_case `tags`.\n"
-        "- Format `body` as crisp, scannable Markdown with headings, numbered steps or bullet checklists, "
-        "reps/sets/timing where relevant, and any red-flag warning signs.\n"
         "- Return strictly valid JSON matching the schema."
     )
 
@@ -686,67 +428,15 @@ class GeminiMedExtractor:
             "usage": usage,
         }
 
-    def extract_intervention(
-        self,
-        *,
-        raw_bytes: bytes = b"",
-        mime_type: str = "",
-        filename: str = "",
-        snippet_text: str = "",
-    ) -> dict[str, Any]:
-        parsed, usage = self._run_extract(
-            system_prompt=_build_intervention_extraction_prompt(),
-            response_schema=INTERVENTION_RESPONSE_SCHEMA,
-            raw_bytes=raw_bytes,
-            mime_type=mime_type,
-            filename=filename,
-            snippet_text=snippet_text,
-            empty_message="Paste a doctor note, article screenshot, or habit idea first.",
-        )
-        normalized = normalize_extracted_intervention(parsed)
-        return {
-            "extracted": normalized,
-            "model": self.model,
-            "usage": usage,
-        }
-
-    def extract_protocol(
-        self,
-        *,
-        raw_bytes: bytes = b"",
-        mime_type: str = "",
-        filename: str = "",
-        snippet_text: str = "",
-    ) -> dict[str, Any]:
-        parsed, usage = self._run_extract(
-            system_prompt=_build_protocol_extraction_prompt(),
-            response_schema=PROTOCOL_RESPONSE_SCHEMA,
-            raw_bytes=raw_bytes,
-            mime_type=mime_type,
-            filename=filename,
-            snippet_text=snippet_text,
-            empty_message="Paste a discharge sheet, handout photo, or guide text first.",
-        )
-        normalized = normalize_extracted_protocol(parsed)
-        return {
-            "extracted": normalized,
-            "model": self.model,
-            "usage": usage,
-        }
-
 
 __all__ = [
     "EXT_TO_MIME",
     "GeminiMedExtractor",
     "HELIUM_MODEL",
-    "INTERVENTION_RESPONSE_SCHEMA",
     "LAB_RESPONSE_SCHEMA",
     "MAX_EXTRACT_BYTES",
     "MED_RESPONSE_SCHEMA",
     "MedExtractionError",
-    "PROTOCOL_RESPONSE_SCHEMA",
-    "normalize_extracted_intervention",
     "normalize_extracted_labs",
     "normalize_extracted_med",
-    "normalize_extracted_protocol",
 ]

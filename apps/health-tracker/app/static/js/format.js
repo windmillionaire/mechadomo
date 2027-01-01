@@ -1,13 +1,8 @@
 /* Health Tracker — Pure Formatters, Unit Conversions, Badges & Quick-Fill Parsers */
 
 import {
-  AUTO_RULE_LABELS,
-  BP_LAG_AUTO_RULES,
   KM_PER_MI,
   LB_PER_KG,
-  LOWER_IS_BETTER_METRICS,
-  METRIC_LABELS,
-  SLEEP_LAG_AUTO_RULES,
   WEEKDAY_MAP,
   state,
 } from "./state.js";
@@ -94,7 +89,6 @@ export const TIMELINE_TYPE_LABELS = Object.freeze({
   bp: "BP",
   sleep: "Sleep",
   weight: "Weight",
-  checkin: "Check-in",
   meal: "Meal",
   activity: "Activity",
   caffeine: "Caffeine",
@@ -208,14 +202,6 @@ export function formatSleepSummary(v) {
   if (v.hrv_ms !== null && v.hrv_ms !== undefined && v.hrv_ms !== "") bits.push(`HRV ${v.hrv_ms} ms`);
   if (v.resting_hr !== null && v.resting_hr !== undefined && v.resting_hr !== "") bits.push(`RHR ${v.resting_hr}`);
   return bits.length ? bits.join(" · ") : "Incomplete sleep log — click Edit";
-}
-
-export function formatCheckinSummary(v) {
-  const bits = [];
-  if (v?.energy !== null && v?.energy !== undefined && v?.energy !== "") bits.push(`Energy ${v.energy}/5`);
-  if (v?.mood !== null && v?.mood !== undefined && v?.mood !== "") bits.push(`Mood ${v.mood}/5`);
-  if (v?.stress !== null && v?.stress !== undefined && v?.stress !== "") bits.push(`Stress ${v.stress}/5`);
-  return bits.length ? bits.join(" · ") : "Incomplete check-in — click Edit";
 }
 
 export const MED_SCHEDULE_LABELS = Object.freeze({
@@ -376,19 +362,17 @@ export function computeLabDeltaMagnitude(latest, prev) {
 export function formatStatusLabel(rawStatus) {
   const key = String(rawStatus || "").trim().toLowerCase();
   if (!key) return "";
-  if (key === "playbook") return "Habit";
+  if (key === "playbook") return "Proven";
   return key.replaceAll("_", " ").replace(/\s+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function inferOutcomeLagDaysClient({
   target_metric = "",
-  auto_detect_rule = "",
   title = "",
   rule_text = "",
   hypothesis = "",
 } = {}) {
   const m = String(target_metric || "").trim().toLowerCase();
-  const r = String(auto_detect_rule || "").trim().toLowerCase();
   if (
     m === "sleep_hours" ||
     m === "sleep_quality" ||
@@ -396,109 +380,15 @@ export function inferOutcomeLagDaysClient({
     m === "hrv_ms" ||
     m === "resting_hr"
   ) {
-    if (SLEEP_LAG_AUTO_RULES.has(r)) return 1;
     if (
-      /\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|caffeine|coffee|dinner|wind[- ]?down|brain\s*dump)\b/i.test(
+      /\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|caffeine|coffee|dinner|wind[- ]?down)\b/i.test(
         `${title} ${rule_text} ${hypothesis}`,
       )
     ) {
       return 1;
     }
   }
-  if ((m === "bp_systolic" || m === "bp_diastolic") && BP_LAG_AUTO_RULES.has(r)) {
-    return 1;
-  }
   return 0;
-}
-
-export function formatHabitTimingLine(iv) {
-  const rule = String(iv?.auto_detect_rule || "").trim();
-  const hasLinkedMed = Boolean(iv?.regimen_id);
-  const slotLabel = iv?.linked_med_slot ? formatMedScheduleLabel(iv.linked_med_slot) : "";
-  const autoPart = hasLinkedMed
-    ? `Auto: Today's ${slotLabel ? `${slotLabel} ` : ""}med log`
-    : rule && Object.hasOwn(AUTO_RULE_LABELS, rule)
-      ? `Auto: ${AUTO_RULE_LABELS[rule]}`
-      : "Manual check-off";
-  if (iv?.target_biomarker) {
-    return `${autoPart} · Linked to Lab Results (${iv.target_biomarker})`;
-  }
-  const lag = Number(iv?.outcome_lag_days || 0);
-  const metric = String(iv?.target_metric || "").toLowerCase();
-  let timingPart = "Same-day metric";
-  if (lag >= 1) {
-    if (
-      metric === "sleep_hours" ||
-      metric === "sleep_quality" ||
-      metric === "awakenings" ||
-      metric === "hrv_ms" ||
-      metric === "resting_hr"
-    ) {
-      const textBlob = `${iv?.title || ""} ${iv?.rule_text || ""} ${rule}`;
-      const isEvening =
-        /\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|dinner|wind[- ]?down|brain\s*dump|no_alcohol|dinner_before_1930)\b/i.test(
-          textBlob,
-        );
-      const metricWord =
-        metric === "awakenings"
-          ? "awakenings"
-          : metric === "hrv_ms"
-            ? "HRV"
-            : metric === "resting_hr"
-              ? "resting HR"
-              : "sleep";
-      timingPart = `${isEvening ? "Tonight" : "Today"} → tomorrow's ${metricWord} (+${lag}d lag)`;
-    } else if (metric === "bp_systolic" || metric === "bp_diastolic") {
-      timingPart = `Today → next-morning BP (+${lag}d lag)`;
-    } else {
-      const mLbl = (iv?.metric_label || METRIC_LABELS[metric] || "metric").replace(/\s*\([^)]*\)/g, "").toLowerCase();
-      timingPart = `Today → next-day ${mLbl} (+${lag}d lag)`;
-    }
-  }
-  return `${autoPart} · ${timingPart}`;
-}
-
-export function extractDefaultTitleFromMarkdown(rawText, fallback = "Saved Note") {
-  const src = String(rawText || "").trim();
-  if (!src) return fallback;
-  const headingMatch = src.match(/^#{1,6}\s+(.+)$/m);
-  let candidate = headingMatch ? headingMatch[1] : "";
-  if (!candidate) {
-    for (const line of src.split(/\r?\n/)) {
-      const cleaned = line.trim();
-      if (cleaned && !/^[-*_]{3,}$/.test(cleaned)) {
-        candidate = cleaned;
-        break;
-      }
-    }
-  }
-  candidate = candidate
-    .replace(/^[-*•]\s+/, "")
-    .replace(/^\d+[.)]\s+/, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[:;.\s]+$/, "")
-    .trim();
-  if (!candidate) return fallback;
-  return candidate.length > 88 ? `${candidate.slice(0, 85).trimEnd()}…` : candidate;
-}
-
-export function getBubbleSelectedText(bodyEl) {
-  try {
-    const sel = window.getSelection?.();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return "";
-    const txt = sel.toString().trim();
-    if (!txt) return "";
-    const range = sel.getRangeAt(0);
-    if (bodyEl && (bodyEl.contains(range.commonAncestorContainer) || range.intersectsNode(bodyEl))) {
-      return txt;
-    }
-  } catch {
-    /* ignore */
-  }
-  return "";
 }
 
 const SUPPLEMENT_KEYWORDS_RE =
@@ -608,138 +498,5 @@ export function parseMedQuickFill(rawText) {
     schedule_slot,
     schedule_day,
     notes: notesParts.join(" · ").slice(0, 400),
-  };
-}
-
-export function parseInterventionQuickFill(rawText) {
-  const src = String(rawText || "").trim();
-  if (!src) return null;
-
-  let work = src;
-  let duration_days = null;
-
-  // 1. Duration (e.g., "14 days", "for 21 days", "3 weeks", "30d", "1 month")
-  const durDaysMatch = work.match(/\b(?:for\s+)?(\d{1,3})\s*(?:days?|d)\b/i);
-  const durWeeksMatch = work.match(/\b(?:for\s+)?(\d{1,2})\s*(?:weeks?|wks?)\b/i);
-  const durMonthMatch = work.match(/\b(?:for\s+)?(\d)\s*(?:months?|mos?)\b/i);
-  if (durDaysMatch) {
-    duration_days = Math.max(5, Math.min(90, Number(durDaysMatch[1])));
-    work = work.replace(durDaysMatch[0], " ");
-  } else if (durWeeksMatch) {
-    duration_days = Math.max(5, Math.min(90, Number(durWeeksMatch[1]) * 7));
-    work = work.replace(durWeeksMatch[0], " ");
-  } else if (durMonthMatch) {
-    duration_days = Math.max(5, Math.min(90, Number(durMonthMatch[1]) * 30));
-    work = work.replace(durMonthMatch[0], " ");
-  }
-
-  // 2. Target metric & hypothesis extraction
-  let target_metric = "";
-  let target_direction = "";
-  let hypothesis = "";
-
-  const targetClause = work.match(
-    /(?:[,;]\s*|\s+)(?:target(?:ing)?|goal|(?:to\s+)?(?:improve|lower|reduce|decrease|drop|raise|increase|boost|stabilize)|for)\s+([^,;]+)$/i,
-  );
-  const metricText = targetClause ? targetClause[1] : src;
-  const dirText = targetClause ? targetClause[0] : src;
-  if (targetClause) {
-    const rawClause = targetClause[0].replace(/^[,;\s]+/, "").trim();
-    hypothesis = rawClause.charAt(0).toUpperCase() + rawClause.slice(1);
-    work = work.slice(0, targetClause.index).trim();
-  }
-
-  const pickMetric = (txt) => {
-    const t = txt.toLowerCase();
-    if (/\b(awakenings?|wake\s*ups?|3\s*am|middle\s+of\s+(?:the\s+)?night)\b/.test(t)) return "awakenings";
-    if (/\bhrv\b/.test(t)) return "hrv_ms";
-    if (/\b(resting\s+hr|resting\s+heart|rhr)\b/.test(t)) return "resting_hr";
-    if (/\b(symptoms?|headaches?|reflux|migraine)\b/.test(t)) return "symptom_count";
-    if (/\b(sleep\s+quality|deep\s+sleep|restful)\b/.test(t)) return "sleep_quality";
-    if (/\b(sleep|insomnia|rem)\b/.test(t)) return "sleep_hours";
-    if (/\bdiastolic\b/.test(t)) return "bp_diastolic";
-    if (/\b(bp|blood\s+pressure|systolic|hypertension)\b/.test(t)) return "bp_systolic";
-    if (/\b(weight|lbs?|kg|body\s+fat)\b/.test(t)) return "weight_lb";
-    if (/\b(active|steps|cardio|fitness|activity)\b/.test(t)) return "active_min";
-    return "";
-  };
-
-  target_metric = pickMetric(metricText) || pickMetric(src) || "sleep_hours";
-  if (/\b(lower|reduce|decrease|drop|cut|less)\b/i.test(dirText)) {
-    target_direction = "lower";
-  } else if (/\b(higher|increase|boost|raise|more)\b/i.test(dirText)) {
-    target_direction = "higher";
-  } else {
-    target_direction = LOWER_IS_BETTER_METRICS.has(target_metric) ? "lower" : "higher";
-  }
-
-  // 3. Auto-detect rule inference
-  const low = src.toLowerCase();
-  let auto_detect_rule = "";
-  if (/\bno\s+caffeine\b/.test(low) && /\b(1(?::00)?\s*pm|13(?::00)?)\b/.test(low)) {
-    auto_detect_rule = "no_caffeine_after_13";
-  } else if (/\bno\s+caffeine\b/.test(low) && /\b(2(?::00)?\s*pm|14(?::00)?)\b/.test(low)) {
-    auto_detect_rule = "no_caffeine_after_14";
-  } else if (/\b(no\s+alcohol|alcohol[\s-]free|dry\s+|zero\s+alcohol)\b/.test(low)) {
-    auto_detect_rule = "no_alcohol";
-  } else if (
-    /\bwalk(?:ing)?\b/.test(low) &&
-    (/\b(2[5-9]|[3-9]\d)\s*(?:m|min|mins|minutes?)\b/.test(low) || /\bhalf\s*(?:an?\s*)?hour\b/.test(low))
-  ) {
-    auto_detect_rule = "walk_30m";
-  } else if (
-    /\b(workout|exercise|run|jog|bike|cycling|active|cardio)\b/.test(low) &&
-    /\b(2[5-9]|[3-9]\d)\s*(?:m|min|mins|minutes?)\b/.test(low)
-  ) {
-    auto_detect_rule = "activity_30m";
-  } else if (/\bdinner\s+before\s+(?:7(?::30)?|19(?::30)?)\b/.test(low)) {
-    auto_detect_rule = "dinner_before_1930";
-  } else if (/\b1\d{2}\s*g\+?\s*protein\b|\bprotein\s*(?:>=?|over|at\s+least)?\s*1\d{2}\s*g\b/.test(low)) {
-    auto_detect_rule = "protein_100g";
-  } else if (/\bsodium\b/.test(low) && /\b(under|below|less|<|low)\b/.test(low)) {
-    auto_detect_rule = "sodium_under_2300";
-  } else if (/\b(7\+?\s*(?:h|hrs?|hours?)\s+sleep|sleep\s+(?:7|8)\+?\s*(?:h|hrs?|hours?))\b/.test(low)) {
-    auto_detect_rule = "sleep_7h";
-  }
-
-  // 4. Clean title & rule text
-  const status = /\b(proven|playbook|already\s+works)\b/i.test(low)
-    ? "playbook"
-    : /\b(idea|backlog|up\s+next|later)\b/i.test(low)
-      ? "idea"
-      : "testing";
-  const cleanedCore = work
-    .replace(/\b(proven\s+habit|playbook|experiment|trial|idea|backlog)\b/gi, " ")
-    .replace(/^[\s,;:\-–—]+/g, "")
-    .replace(/[\s,;:\-–—]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  const title = (cleanedCore || src).slice(0, 140);
-  const formattedTitle = title.charAt(0).toUpperCase() + title.slice(1);
-  const rule_text = formattedTitle;
-
-  if (!hypothesis && target_metric && METRIC_LABELS[target_metric]) {
-    hypothesis = `Target: ${target_direction} ${METRIC_LABELS[target_metric]}`;
-  }
-
-  const outcome_lag_days = inferOutcomeLagDaysClient({
-    target_metric,
-    auto_detect_rule,
-    title: formattedTitle,
-    rule_text,
-    hypothesis,
-  });
-
-  return {
-    title: formattedTitle,
-    rule_text,
-    status,
-    target_metric,
-    target_direction,
-    auto_detect_rule,
-    outcome_lag_days,
-    duration_days: duration_days ?? 14,
-    hypothesis,
   };
 }

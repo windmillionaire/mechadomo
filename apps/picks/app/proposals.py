@@ -10,6 +10,7 @@ from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalR
 from toolbox_core.sample_workspace import is_sample_email
 
 from app.db import VALID_MEDIA, VALID_RATINGS, PicksDB
+from app.media_verify import persisted_trailer_url
 from app.sync_hooks import ExternalSyncManager
 
 PROPOSAL_FENCE_TAG = "picks-proposal"
@@ -86,7 +87,7 @@ def _apply_library_mutation(
             subgenre=payload.subgenre,
             description=payload.description,
             cover_url=payload.cover_url,
-            trailer_url=payload.trailer_url,
+            trailer_url=persisted_trailer_url(payload.trailer_url) if medium == "movie" else "",
             runtime_or_pages=payload.runtime_or_pages,
             status=status,
             rating=rating,

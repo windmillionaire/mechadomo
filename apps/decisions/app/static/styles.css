@@ -356,57 +356,9 @@
     margin: 0;
   }
 
-  .pinned-question {
-    font-size: 0.88rem;
-    margin: 0;
-  }
-
   .decision-mobile-meta {
     display: none;
     margin: 0;
-  }
-
-  .dec-brief-btn {
-    display: none;
-  }
-
-  .dec-brief-popover {
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-overlay);
-    padding: 0.7rem 0.85rem;
-    max-inline-size: min(320px, calc(100vw - 1.5rem));
-  }
-
-  .dec-brief-popover:is(:popover-open, .\:popover-open) {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .dec-brief-popover p {
-    margin: 0;
-    line-height: 1.45;
-  }
-
-  @supports (position-area: block-end) {
-    .dec-brief-popover {
-      inset: auto;
-      margin: 0.35rem 0 0;
-      position-area: block-end span-inline-start;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    }
-  }
-
-  @supports not (position-area: block-end) {
-    .dec-brief-popover {
-      position: fixed;
-      inset: auto 0.75rem 0.75rem 0.75rem;
-      margin: 0;
-      max-inline-size: none;
-    }
   }
 
   .decision-header-actions {
@@ -2299,7 +2251,6 @@
       font-size: 0.76rem;
     }
 
-    .decision-header .pinned-question,
     .decision-header .decision-meta-row {
       display: none;
     }
@@ -2309,12 +2260,6 @@
       grid-row: 1;
       flex-wrap: nowrap;
       gap: 0.3rem;
-    }
-
-    .dec-brief-btn:not([hidden]) {
-      display: inline-grid;
-      min-inline-size: 44px;
-      min-block-size: 44px;
     }
 
     .dec-action-label {
@@ -2428,10 +2373,6 @@
 
     .score-seg-5 {
       grid-template-columns: repeat(5, minmax(0, 1fr));
-    }
-
-    .score-seg-3 {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 
     .score-seg > button {

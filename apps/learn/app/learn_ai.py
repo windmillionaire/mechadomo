@@ -625,12 +625,11 @@ def generate_lesson(
     domain_name: str = "General",
     parent_context: str = "",
     deep: bool = False,
-    fast_mode: bool = False,
     use_admin_subscription: bool = False,
     user_id: str = "",
 ) -> tuple[dict[str, Any], dict[str, int], str, str]:
     """Generate a structured, topic-adaptive adult lesson (with optional inline SVG & Wikimedia cues)."""
-    model = settings.fast_model if fast_mode else settings.lesson_model
+    model = settings.lesson_model
     thinking = "MEDIUM"
     depth_instruction = (
         "Go noticeably deeper than an overview: include key mechanisms, historiography or competing schools of thought, concrete primary examples, and subtle edge cases."
@@ -795,12 +794,11 @@ def deepen_lesson(
     settings: Settings,
     *,
     lesson_bundle: dict[str, Any],
-    fast_mode: bool = False,
     use_admin_subscription: bool = False,
     user_id: str = "",
 ) -> tuple[dict[str, Any], dict[str, int], str, str]:
     """Generate 2-3 additional rigorous sections for '+ More in depth'."""
-    model = settings.fast_model if fast_mode else settings.lesson_model
+    model = settings.lesson_model
     existing_headings = [s["heading"] for s in lesson_bundle.get("sections", [])]
     summary_text = "\n".join(
         f"- {s['heading']}: {s['body_md'][:260]}" for s in lesson_bundle.get("sections", [])[:8]
@@ -912,10 +910,9 @@ def expand_section(
     lesson_bundle: dict[str, Any],
     section: dict[str, Any],
     focus: str = "",
-    fast_mode: bool = False,
 ) -> tuple[dict[str, Any], dict[str, int], str]:
     """Inline 'Expand on this' zoom-in on a specific lesson section."""
-    model = settings.fast_model if fast_mode else settings.lesson_model
+    model = settings.lesson_model
     existing_threads = [t.get("title", "") for t in section.get("threads", []) if t.get("title")]
     avoid_threads = (
         f"\nAlready listed as related topics for this section (suggest different ones): {', '.join(existing_threads)}"

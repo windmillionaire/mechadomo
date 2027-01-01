@@ -99,6 +99,7 @@ export const els = {
   lessonArtifactsBox: $("lesson-artifacts-box"),
   lessonArtifactsList: $("lesson-artifacts-list"),
   lessonSynthesis: $("lesson-synthesis"),
+  lessonSavedCuesPanel: $("lesson-saved-cues-panel"),
   lessonConnectionsWrap: $("lesson-connections-wrap"),
   lessonConnectionsBody: $("lesson-connections-body"),
   lessonTakeawaysWrap: $("lesson-takeaways-wrap"),
@@ -171,7 +172,6 @@ export const els = {
   atlasDomainRecBtn: $("atlas-domain-rec-btn"),
   atlasDomainRecPanel: $("atlas-domain-rec-panel"),
   atlasTrailsView: $("atlas-trails-view"),
-  atlasTopicDetail: $("atlas-topic-detail"),
   atlasShelfView: $("atlas-shelf-view"),
   atlasSearchInput: $("atlas-search-input"),
   atlasTopicsList: $("atlas-topics-list"),
@@ -284,6 +284,10 @@ export const els = {
   cardFrontInput: $("card-front-input"),
   cardBackInput: $("card-back-input"),
   cardHintInput: $("card-hint-input"),
+  cardVisualWrap: $("card-visual-wrap"),
+  cardVisualPreview: $("card-visual-preview"),
+  cardRemoveVisualBtn: $("card-remove-visual-btn"),
+  cardVisualRemovedNote: $("card-visual-removed-note"),
 };
 
 // ── KaTeX Math Rendering Post-Hook on Shared Markdown ───────────────────────

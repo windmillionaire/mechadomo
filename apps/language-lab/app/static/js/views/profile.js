@@ -124,6 +124,10 @@ export function resetTransientProfileViews() {
   actions.stopVideoLoop?.();
   actions.clearLastReviewUndo?.();
   state.reviewDeckFilter = "";
+  state.reviewQueue = null;
+  state.reviewIndex = 0;
+  state.cardRevealed = false;
+  state.cardSpeakResult = null;
   state.listenTranscriptPeeked = false;
   state.activeVideo = null;
   state.pendingAutoLoop = null;
@@ -157,9 +161,6 @@ export async function loadProfiles() {
     state.profiles = data.profiles || [];
     state.profile = data.active_profile || state.profiles[0] || null;
     if (data.presets) state.presets = data.presets;
-    if (!state.viewedProfileId || !state.profiles.some((p) => p.id === state.viewedProfileId)) {
-      state.viewedProfileId = state.profile?.id || "";
-    }
     actions.syncProfileChrome?.();
     renderProfilesTab();
   } catch (err) {
@@ -176,7 +177,6 @@ export async function activateProfileById(profileId, { silent = false, reloadRev
     });
     state.profile = res.active_profile || res.profile || state.profile;
     state.profiles = res.profiles || state.profiles;
-    state.viewedProfileId = state.profile?.id || profileId;
     actions.syncProfileChrome?.();
     renderProfilesTab();
     if (refs.advisorDrawer?.isOpen()) {
@@ -206,16 +206,14 @@ async function confirmDeleteProfile(prof) {
   if (!ok) return;
   flushPendingUndoCommits({ keepalive: true });
   try {
-    const wasViewed = state.viewedProfileId === prof.id;
     const wasActive = state.profile?.id === prof.id;
     const res = await apiJson(`/api/profiles/${encodeURIComponent(prof.id)}`, {
       method: "DELETE",
     });
     state.profile = res.active_profile || null;
     state.profiles = res.profiles || [];
-    if (wasViewed || wasActive || !state.profiles.some((p) => p.id === state.viewedProfileId)) {
+    if (wasActive) {
       resetTransientProfileViews();
-      state.viewedProfileId = state.profile?.id || "";
     }
     actions.syncProfileChrome?.();
     renderProfilesTab();
@@ -408,7 +406,7 @@ export function renderProfilesTab() {
       }
     }
 
-    // Active profile notes & export summary card
+    // Active profile notes summary card
     const active = state.profile;
     if (active) {
       $("profile-active-heading").textContent = active.name;
@@ -421,9 +419,6 @@ export function renderProfilesTab() {
       if (active.secondary_lang) parts.push(`Survival: ${String(active.secondary_lang).toUpperCase()}`);
       $("profile-active-dialects").textContent = parts.join(" · ");
       $("profile-detail-notes").textContent = active.notes || "No background notes yet.";
-      const qs = `profile_id=${encodeURIComponent(active.id)}`;
-      $("profile-export-json-link").setAttribute("href", `/api/export?format=json&${qs}`);
-      $("profile-export-csv-link").setAttribute("href", `/api/export?format=csv&${qs}`);
 
       const interestsHost = $("profile-interests-list");
       if (interestsHost) {

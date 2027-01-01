@@ -77,7 +77,7 @@ function createStayDivIcon(L, color) {
   });
 }
 
-export function renderLeafletMap(container, points, { polylines = [] } = {}) {
+export function renderLeafletMap(container, points, { polylines = [], emptyText = "" } = {}) {
   destroyMap();
   container.replaceChildren();
 
@@ -88,7 +88,7 @@ export function renderLeafletMap(container, points, { polylines = [] } = {}) {
   if (!valid.length) {
     const empty = document.createElement("div");
     empty.className = "map-empty";
-    empty.textContent = "No map coordinates on these items yet.";
+    empty.textContent = emptyText || "No map coordinates on these items yet.";
     container.append(empty);
     return;
   }

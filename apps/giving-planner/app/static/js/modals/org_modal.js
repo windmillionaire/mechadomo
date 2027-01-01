@@ -1,27 +1,11 @@
-/* Giving Planner — Organization Add/Edit/Audit Modal & ProPublica 990 Picker */
+/* Giving Planner — Organization Profile, ProPublica 990 Picker & Effectiveness Audit Modal */
 
 import { attachAutofillPane, closeDialog, flashAutofilled, getEffectiveTimezone, swapPanel, tbIcon } from "toolbox-ui";
-import { fmtCompactUsd, renderOrg990MiniChart } from "../../charts.js";
 import { apiFetch } from "../api.js";
-import {
-  $,
-  applyNoAutofill,
-  confirmAction,
-  isModifiedLinkClick,
-  openModal,
-  resetAutofillCtrl,
-  safeExternalUrl,
-  showToast,
-} from "../dom.js";
-import { orgDossierUrl, switchTab } from "../routing.js";
-import { appHooks, EXTERNAL_RATING_LABELS, state } from "../state.js";
-import {
-  enrichSingleOrg,
-  renderAuditEntryCard,
-  renderOrgDocumentsList,
-  renderScorecardBlock,
-  uploadOrgDocument,
-} from "../views/org_shared.js";
+import { $, applyNoAutofill, confirmAction, openModal, resetAutofillCtrl, showToast } from "../dom.js";
+import { switchTab } from "../routing.js";
+import { EXTERNAL_RATING_LABELS, appHooks, state } from "../state.js";
+import { enrichSingleOrg } from "../views/org_shared.js";
 
 let orgAutofillCtrl = null;
 
@@ -202,13 +186,9 @@ function collectAuditExternalRatings() {
 
 export function setOrgModalEditChromeVisible(isEdit) {
   $("org-modal-tabs").hidden = !isEdit;
-  $("org-modal-ai-audit-btn").hidden = !isEdit;
   $("org-modal-delete-btn").hidden = !isEdit;
-  $("org-990-card").hidden = !isEdit;
-  $("org-docs-card").hidden = !isEdit;
   $("org-ed-enrich-btn").hidden = !isEdit;
   if (!isEdit) {
-    $("org-modal-open-page-link").hidden = true;
     const saveAuditBtn = $("org-modal-save-audit-btn");
     if (saveAuditBtn) saveAuditBtn.hidden = true;
   }
@@ -217,22 +197,19 @@ export function setOrgModalEditChromeVisible(isEdit) {
 }
 
 export function switchOrgModalTab(tabKey) {
-  state.orgModalTab = tabKey;
+  const nextTab = tabKey === "scorecard" ? "scorecard" : "profile";
+  state.orgModalTab = nextTab;
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#org-modal-tabs .modal-tab-btn")).forEach((btn) => {
-    const active = btn.dataset.modalTab === tabKey;
+    const active = btn.dataset.modalTab === nextTab;
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
   const saveAuditBtn = $("org-modal-save-audit-btn");
   if (saveAuditBtn) {
-    saveAuditBtn.hidden = tabKey !== "scorecard" || !state.activeOrgId;
-  }
-  const doneBtn = $("org-modal-done-btn");
-  if (doneBtn) {
-    doneBtn.hidden = tabKey === "scorecard" && Boolean(state.activeOrgId);
+    saveAuditBtn.hidden = nextTab !== "scorecard" || !state.activeOrgId;
   }
   swapPanel($("org-modal"), () => {
-    ["analysis", "scorecard", "profile"].forEach((k) => {
-      $(`org-modal-pane-${k}`).hidden = k !== tabKey;
+    ["profile", "scorecard"].forEach((k) => {
+      $(`org-modal-pane-${k}`).hidden = k !== nextTab;
     });
   });
 }
@@ -256,15 +233,14 @@ export function openAddOrgModal() {
   openModal($("org-modal"), { initialFocus: $("org-autofill-text") });
 }
 
-export async function openOrgModal(orgId, { tab = null } = {}) {
+export async function openOrgModal(orgId, { tab = "profile" } = {}) {
   state.activeOrgId = orgId;
   state.pendingOrgNotes = "";
   setOrgModalEditChromeVisible(true);
   const org = await apiFetch(`/api/orgs/${orgId}`);
   populateOrgModal(org);
   resetAutofillCtrl(orgAutofillCtrl, { mode: "manual" });
-  const defaultTab = tab || ((org.audits || []).length ? "analysis" : "profile");
-  switchOrgModalTab(defaultTab);
+  switchOrgModalTab(tab === "scorecard" ? "scorecard" : "profile");
   openModal($("org-modal"));
 }
 
@@ -281,43 +257,12 @@ export function populateOrgModal(org) {
     .filter(Boolean)
     .join(" · ");
 
-  const openPageLink = $("org-modal-open-page-link");
-  openPageLink.href = orgDossierUrl(org.id);
-  openPageLink.hidden = state.selectedOrgId === org.id;
-
   $("org-ed-name").value = org.name || "";
   $("org-ed-ein").value = org.ein_formatted || org.ein || "";
   $("org-ed-cause").value = org.cause_bucket_id || "";
   $("org-ed-status").value = org.status || "active";
   $("org-ed-website").value = org.website || "";
   $("propublica-picker").hidden = true;
-
-  // 990 summary & mini chart
-  const latest = org.latest_990;
-  const pdfLink = $("org-990-pdf-link");
-  if (latest) {
-    const parts = [
-      `FY${latest.tax_year} Form ${latest.form_type}`,
-      `Rev ${fmtCompactUsd(latest.total_revenue_usd)}`,
-      `Exp ${fmtCompactUsd(latest.total_expenses_usd)}`,
-      `Net Assets ${fmtCompactUsd(latest.net_assets_end_usd)}`,
-    ];
-    if (latest.months_reserves !== null && latest.months_reserves !== undefined) {
-      parts.push(`${latest.months_reserves} mo reserves`);
-    }
-    $("org-990-summary").textContent = parts.join(" · ");
-    const pdfHref = safeExternalUrl(latest.pdf_url);
-    if (pdfHref) {
-      pdfLink.href = pdfHref;
-      pdfLink.hidden = false;
-    } else {
-      pdfLink.hidden = true;
-    }
-  } else {
-    $("org-990-summary").textContent = "Not synced yet. Search ProPublica or enter an EIN to fetch 990 data.";
-    pdfLink.hidden = true;
-  }
-  renderOrg990MiniChart($("org-990-chart-host"), org.filings_990 || []);
 
   // Pre-fill latest audit values if present
   const la = org.latest_audit || {};
@@ -340,49 +285,6 @@ export function populateOrgModal(org) {
     for (const [k, v] of entries) {
       appendAuditRatingRow(ratingsHost, k, v);
     }
-  }
-
-  // Uploaded PDFs
-  renderOrgDocumentsList($("org-docs-list"), org, {
-    onAfterDelete: async () => {
-      const refreshed = await apiFetch(`/api/orgs/${org.id}`);
-      populateOrgModal(refreshed);
-      if (state.selectedOrgId === org.id) appHooks.renderOrgDossier(refreshed);
-    },
-  });
-
-  // Modal Analysis & Audits pane (rendered Markdown + 5-axis scorecard!)
-  const modalScHost = $("org-modal-scorecard-host");
-  renderScorecardBlock(modalScHost, org.latest_audit);
-
-  const histHost = $("org-audit-history");
-  histHost.replaceChildren();
-  const audits = org.audits || [];
-  if (!audits.length) {
-    const empty = document.createElement("div");
-    empty.className = "audit-empty-callout";
-    const msg = document.createElement("div");
-    const msgTitle = document.createElement("strong");
-    msgTitle.textContent = "No audits recorded yet";
-    const msgSub = document.createElement("div");
-    msgSub.className = "meta-inline";
-    msgSub.textContent = "Run an AI audit or record a 5-axis scorecard manually.";
-    msg.append(msgTitle, msgSub);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-sm";
-    btn.textContent = "Record Audit";
-    btn.addEventListener("click", () => switchOrgModalTab("scorecard"));
-    empty.append(msg, btn);
-    histHost.append(empty);
-  } else {
-    const stack = document.createElement("div");
-    stack.className = "audit-history-stack";
-    stack.style.marginTop = "0";
-    audits.forEach((a, idx) => {
-      stack.append(renderAuditEntryCard(a, { showScores: idx > 0 }));
-    });
-    histHost.append(stack);
   }
 }
 
@@ -431,19 +333,8 @@ export function wireOrgModalEvents() {
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#org-modal-tabs .modal-tab-btn")).forEach((btn) => {
     btn.addEventListener("click", () => switchOrgModalTab(btn.dataset.modalTab));
   });
-  $("org-modal-open-page-link").addEventListener("click", (e) => {
-    if (isModifiedLinkClick(e)) return;
-    e.preventDefault();
-    const oid = state.activeOrgId;
-    closeDialog($("org-modal"));
-    if (oid) appHooks.openOrgDossier(oid, { pushHistory: true });
-  });
   $("org-modal-close-btn").addEventListener("click", () => closeDialog($("org-modal")));
   $("org-modal-done-btn").addEventListener("click", () => closeDialog($("org-modal")));
-  $("org-modal-ai-audit-btn").addEventListener("click", () => {
-    const org = (state.overview?.organizations || []).find((o) => o.id === state.activeOrgId);
-    if (org) appHooks.promptOrgAiAudit(org);
-  });
   $("org-profile-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const payload = {
@@ -481,10 +372,9 @@ export function wireOrgModalEvents() {
       method: "PATCH",
       body: payload,
     });
+    closeDialog($("org-modal"));
     showToast({ message: "Saved organization profile." });
     await appHooks.refreshAll();
-    const refreshed = await apiFetch(`/api/orgs/${state.activeOrgId}`);
-    populateOrgModal(refreshed);
   });
   $("org-ed-enrich-btn").addEventListener("click", () => {
     if (!state.activeOrgId) return;
@@ -595,19 +485,9 @@ export function wireOrgModalEvents() {
         rationale_md: $("audit-rationale").value.trim(),
       },
     });
+    closeDialog($("org-modal"));
     showToast({ message: "Saved effectiveness audit scorecard." });
     await appHooks.refreshAll();
-    const refreshed = await apiFetch(`/api/orgs/${state.activeOrgId}`);
-    populateOrgModal(refreshed);
-    switchOrgModalTab("analysis");
-  });
-
-  $("org-doc-file-input").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (file && state.activeOrgId) {
-      await uploadOrgDocument(state.activeOrgId, file);
-    }
-    e.target.value = "";
   });
 
   $("org-modal-delete-btn").addEventListener("click", async () => {

@@ -55,11 +55,6 @@ def build_categorize_router(deps: AppDeps) -> APIRouter:
             "model": cfg.categorize_model,
         }
 
-    @router.get("/api/categorize/suggestions")
-    def list_categorize_suggestions(user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        db.prune_resolved_ai_suggestions(user["id"])
-        return {"suggestions": db.list_ai_suggestions(user["id"])}
-
     @router.delete("/api/categorize/suggestions/{suggestion_id}")
     def delete_categorize_suggestion(
         suggestion_id: str,
@@ -89,7 +84,10 @@ def build_categorize_router(deps: AppDeps) -> APIRouter:
 
         groups, categories = await asyncio.to_thread(_prepare_swarm)
         cat_by_slug = {c["slug"]: c for c in categories}
-        group_by_key = {g["merchant_key"]: g for g in groups}
+        group_by_key = {(g["merchant_key"], g["entity_scope"]): g for g in groups}
+        groups_by_mkey: dict[str, list[dict[str, Any]]] = {}
+        for g in groups:
+            groups_by_mkey.setdefault(g["merchant_key"], []).append(g)
         job_id = new_id("catjob")
 
         def _persist_swarm_done(
@@ -122,17 +120,41 @@ def build_categorize_router(deps: AppDeps) -> APIRouter:
             ):
                 if ev["type"] == "done":
                     enriched: list[dict[str, Any]] = []
-                    seen_keys: set[str] = set()
+                    seen_keys: set[tuple[str, str]] = set()
                     for item in ev.get("suggestions") or []:
                         mkey = str(item.get("merchant_key") or "").strip()
-                        if not mkey or mkey in seen_keys:
+                        if not mkey:
                             continue
-                        seen_keys.add(mkey)
-                        meta = group_by_key.get(mkey)
-                        if not meta:
-                            continue
+                        raw_scope = str(item.get("entity_scope") or "").strip().lower()
                         slug = str(item.get("category_slug") or "").strip()
                         cat = cat_by_slug.get(slug)
+                        meta: dict[str, Any] | None = None
+                        if raw_scope in {"personal", "llc"}:
+                            meta = group_by_key.get((mkey, raw_scope))
+                        if meta is None:
+                            candidates = groups_by_mkey.get(mkey) or []
+                            cat_scope = str(cat.get("entity_scope") or "") if cat else ""
+                            if cat_scope in {"personal", "llc"}:
+                                meta = next(
+                                    (
+                                        g
+                                        for g in candidates
+                                        if g["entity_scope"] == cat_scope
+                                        and (mkey, g["entity_scope"]) not in seen_keys
+                                    ),
+                                    None,
+                                )
+                            if meta is None:
+                                meta = next(
+                                    (g for g in candidates if (mkey, g["entity_scope"]) not in seen_keys),
+                                    None,
+                                )
+                        if not meta:
+                            continue
+                        dedup_key = (mkey, meta["entity_scope"])
+                        if dedup_key in seen_keys:
+                            continue
+                        seen_keys.add(dedup_key)
                         fkind = str(item.get("flow_kind") or "expense").strip()
                         if fkind not in {"expense", "tax", "transfer", "income", "refund"}:
                             fkind = "expense"

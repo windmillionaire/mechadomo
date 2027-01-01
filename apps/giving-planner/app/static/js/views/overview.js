@@ -5,7 +5,6 @@ import {
   fmtExactUsd,
   fmtUsd,
   renderCauseAllocationBars,
-  renderCauseDonut,
   renderMonthlyFlowChart,
 } from "../../charts.js";
 import { $ } from "../dom.js";
@@ -55,32 +54,96 @@ export function renderOverview() {
   const grid = $("kpi-grid");
   grid.replaceChildren();
 
-  const targetNote =
-    kpis.annual_target_usd > 0
-      ? `Annualized ${fmtUsd(kpis.annualized_granted_usd)} vs ${fmtUsd(kpis.annual_target_usd)} target`
-      : `${kpis.org_count_granted || 0} orgs · ${kpis.grant_count || 0} grants · top-3 ${kpis.top3_concentration_pct || 0}%`;
+  const hasDaf =
+    ov.has_daf_activity !== undefined
+      ? Boolean(ov.has_daf_activity)
+      : kpis.has_daf_activity !== undefined
+        ? Boolean(kpis.has_daf_activity)
+        : Boolean(
+            Number(kpis.total_contributed_usd || 0) > 0 ||
+              Number(kpis.daf_granted_usd || 0) > 0 ||
+              kpis.daf_balance_usd != null ||
+              (kpis.daf_holdings || []).length > 0,
+          );
 
-  const taxSub =
-    kpis.avoided_gain_usd > 0
-      ? `Est. tax leverage ${fmtUsd(kpis.est_total_tax_leverage_usd)} (${fmtUsd(kpis.avoided_gain_usd)} gain avoided)`
-      : `Est. deduction value ${fmtUsd(kpis.est_deduction_savings_usd)} · ${kpis.contrib_count || 0} transfer(s)`;
+  const dafGranted = Number(kpis.daf_granted_usd || 0);
+  const directGranted = Number(kpis.direct_granted_usd || 0);
+  const matchGranted = Number(kpis.employer_match_granted_usd || 0);
+  const channelParts = [];
+  if (dafGranted > 0) channelParts.push(`${fmtUsd(dafGranted)} DAF`);
+  if (directGranted > 0) channelParts.push(`${fmtUsd(directGranted)} Direct`);
+  if (matchGranted > 0) channelParts.push(`${fmtUsd(matchGranted)} Match`);
 
-  const dafVal =
-    kpis.daf_balance_usd !== null && kpis.daf_balance_usd !== undefined ? fmtUsd(kpis.daf_balance_usd) : "—";
-  const payoutStr =
-    kpis.payout_ratio_pct !== null && kpis.payout_ratio_pct !== undefined
-      ? `Payout ratio ${kpis.payout_ratio_pct.toFixed(0)}%`
-      : "Import Positions CSV or log balance";
-  const dafSub = kpis.daf_balance_as_of ? `As of ${kpis.daf_balance_as_of} · ${payoutStr}` : payoutStr;
+  let grantedSub = "";
+  if (channelParts.length >= 2) {
+    grantedSub =
+      kpis.annual_target_usd > 0
+        ? `${channelParts.join(" · ")} · target ${fmtUsd(kpis.annual_target_usd)}/yr`
+        : `${channelParts.join(" · ")} · ${kpis.org_count_granted || 0} orgs`;
+  } else {
+    grantedSub =
+      kpis.annual_target_usd > 0
+        ? `Annualized ${fmtUsd(kpis.annualized_granted_usd)} vs ${fmtUsd(kpis.annual_target_usd)} target`
+        : `${kpis.org_count_granted || 0} orgs · ${kpis.grant_count || 0} grants · top-3 ${kpis.top3_concentration_pct || 0}%`;
+  }
 
   const auditTotal = Number(kpis.total_active_orgs || 0);
   const auditFresh = Number(kpis.reviewed_active_count || 0);
   const auditDue = Number(kpis.overdue_orgs_count || 0) + Number(kpis.unreviewed_active_count || 0);
 
+  let middleCards = [];
+  if (hasDaf) {
+    const taxSub =
+      kpis.avoided_gain_usd > 0
+        ? `Est. tax leverage ${fmtUsd(kpis.est_total_tax_leverage_usd)} (${fmtUsd(kpis.avoided_gain_usd)} gain avoided)`
+        : `Est. deduction value ${fmtUsd(kpis.est_deduction_savings_usd)} · ${kpis.contrib_count || 0} transfer(s)`;
+
+    const dafVal =
+      kpis.daf_balance_usd !== null && kpis.daf_balance_usd !== undefined ? fmtUsd(kpis.daf_balance_usd) : "—";
+    const holdingsCount = (kpis.daf_holdings || []).length;
+    const dafSubParts = [];
+    if (kpis.daf_balance_as_of) dafSubParts.push(`As of ${kpis.daf_balance_as_of}`);
+    if (kpis.daf_cash_usd !== null && kpis.daf_cash_usd !== undefined) {
+      dafSubParts.push(`Cash ${fmtUsd(kpis.daf_cash_usd)}`);
+    } else if (holdingsCount > 0) {
+      dafSubParts.push(`${holdingsCount} holding${holdingsCount === 1 ? "" : "s"}`);
+    } else if (!kpis.daf_balance_as_of && kpis.daf_balance_source === "estimated_net_flows") {
+      dafSubParts.push("Estimated net DAF flows");
+    }
+    const dafSub = dafSubParts.join(" · ") || "Import Positions CSV or log balance";
+
+    middleCards = [
+      { label: "DAF Contributed (FMV)", value: fmtUsd(kpis.total_contributed_usd), sub: taxSub },
+      { label: "DAF Balance", value: dafVal, sub: dafSub },
+    ];
+  } else {
+    const directDed = Number(kpis.direct_deductible_usd ?? directGranted);
+    const directSav = Number(kpis.direct_est_deduction_savings_usd ?? 0);
+    const dedSub =
+      matchGranted > 0
+        ? `Est. tax savings ${fmtUsd(directSav)} · ${fmtUsd(matchGranted)} match (non-deductible)`
+        : `Est. tax savings ${fmtUsd(directSav)} · Schedule A direct gifts`;
+
+    const cwaReq = Number(kpis.direct_cwa_required_count || 0);
+    const cwaConf = Number(kpis.direct_cwa_confirmed_count || 0);
+    const cwaMiss = Number(kpis.direct_cwa_missing_count || 0);
+    const cwaVal = cwaReq > 0 ? `${cwaConf} / ${cwaReq} Confirmed` : "None Required";
+    const cwaSub =
+      cwaMiss > 0
+        ? `${cwaMiss} direct gift${cwaMiss === 1 ? "" : "s"} ≥$250 missing receipt`
+        : cwaReq > 0
+          ? "All ≥$250 gifts substantiated"
+          : "No direct gifts ≥$250 in window";
+
+    middleCards = [
+      { label: "Deductible Giving", value: fmtUsd(directDed), sub: dedSub },
+      { label: "Receipts / CWA (≥$250)", value: cwaVal, sub: cwaSub },
+    ];
+  }
+
   const cards = [
-    { label: `Granted (${ov.timeframe_label})`, value: fmtUsd(kpis.total_granted_usd), sub: targetNote },
-    { label: "DAF Contributed (FMV)", value: fmtUsd(kpis.total_contributed_usd), sub: taxSub },
-    { label: "DAF Balance & Pacing", value: dafVal, sub: dafSub },
+    { label: `Granted (${ov.timeframe_label})`, value: fmtUsd(kpis.total_granted_usd), sub: grantedSub },
+    ...middleCards,
     {
       label: "Audit Freshness",
       value: auditTotal ? `${auditFresh} / ${auditTotal} Fresh` : "No Orgs",
@@ -104,7 +167,7 @@ export function renderOverview() {
     grid.append(el);
   }
 
-  _renderPacingRunwayStrip(ov, kpis, hasAny);
+  _renderPacingRunwayStrip(ov, kpis, hasAny, hasDaf);
 
   const draftTotal = Number(kpis.draft_slate_total_usd || 0);
   const pfToggle = $("overview-proforma-toggle");
@@ -185,15 +248,26 @@ export function renderOverview() {
     proFormaOpts,
   );
 
-  renderCauseDonut($("cause-donut-host"), ov.cause_allocation);
-
-  // Latest DAF holdings from Schwab Positions CSV
-  const holdings = kpis.daf_holdings || [];
+  // Latest DAF holdings from Schwab Positions CSV (auto-hidden for direct-only or empty holdings)
+  const holdings = hasDaf ? kpis.daf_holdings || [] : [];
+  const showHoldings = holdings.length > 0;
   const hSection = $("daf-holdings-section");
+  const hSub = $("daf-holdings-sub");
   const hList = $("daf-holdings-list");
   hList.replaceChildren();
-  if (holdings.length) {
+  if (showHoldings) {
     hSection.hidden = false;
+    if (hSub) {
+      const subParts = [];
+      if (kpis.daf_balance_as_of) subParts.push(`As of ${kpis.daf_balance_as_of}`);
+      if (kpis.daf_balance_usd !== null && kpis.daf_balance_usd !== undefined) {
+        subParts.push(`Total ${fmtUsd(kpis.daf_balance_usd)}`);
+      }
+      if (kpis.daf_cash_usd !== null && kpis.daf_cash_usd !== undefined) {
+        subParts.push(`Cash ${fmtUsd(kpis.daf_cash_usd)}`);
+      }
+      hSub.textContent = subParts.join(" · ");
+    }
     for (const h of holdings) {
       const row = document.createElement("div");
       row.className = "holding-row";
@@ -213,11 +287,34 @@ export function renderOverview() {
     }
   } else {
     hSection.hidden = true;
+    if (hSub) hSub.textContent = "";
+  }
+
+  // Keep Overview grid balanced in both 4-card (with DAF holdings) and 3-card (without) modes
+  const cardsGrid = $("overview-cards-grid");
+  const causeCard = $("overview-cause-card");
+  const monthlyCard = $("overview-monthly-card");
+  const radarCard = $("overview-radar-card");
+  if (cardsGrid) {
+    cardsGrid.classList?.toggle?.("no-daf-holdings", !showHoldings);
+    if (causeCard && hSection && monthlyCard && radarCard) {
+      if (showHoldings) {
+        cardsGrid.append(causeCard, hSection, monthlyCard, radarCard);
+      } else {
+        cardsGrid.append(causeCard, radarCard, monthlyCard, hSection);
+      }
+    }
+  }
+
+  const monthlyTitle = $("monthly-flow-title");
+  if (monthlyTitle) {
+    monthlyTitle.textContent = hasDaf ? "Monthly DAF Inflows vs. Grants" : "Monthly Grants";
   }
 
   renderMonthlyFlowChart($("monthly-flow-host"), ov.monthly_trend, {
-    undatedCount: kpis.estimated_date_contribs,
-    undatedUsd: kpis.estimated_date_contribs_usd,
+    hasDaf,
+    undatedCount: hasDaf ? kpis.estimated_date_contribs : 0,
+    undatedUsd: hasDaf ? kpis.estimated_date_contribs_usd : 0,
     onFixDates: () => {
       switchTab("ledger");
       switchLedgerSubview("contributions");
@@ -335,7 +432,7 @@ function _syncPacingDisclosureOpen() {
   disc.open = !_pacingCompactMedia?.matches;
 }
 
-function _renderPacingRunwayStrip(ov, kpis, hasAny) {
+function _renderPacingRunwayStrip(ov, kpis, hasAny, hasDaf = true) {
   const host = $("pacing-runway-strip");
   const disc = $("pacing-disclosure");
   if (!host) return;
@@ -346,6 +443,7 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
     return;
   }
   host.hidden = false;
+  host.classList?.toggle?.("pacing-strip-direct", !hasDaf);
   if (disc) {
     disc.hidden = false;
     _syncPacingDisclosureOpen();
@@ -355,6 +453,7 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
   const pbConnected = Boolean(pb.found);
   const targetPct = Number(kpis.target_pct_of_portfolio ?? ov.settings?.target_pct_of_portfolio ?? 0);
   const annualTarget = Number(kpis.annual_target_usd || 0);
+  const activeMonths = Math.max(1, Number(ov.active_months || 12));
 
   // 1. Portfolio & Spending Benchmark
   let pValue = "Portfolio unavailable";
@@ -426,6 +525,68 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
     }
   }
 
+  const portfolioCard = _makePacingCard({
+    label: "Portfolio Pace",
+    badgeText: pBadgeText,
+    badgeClass: pBadgeClass,
+    value: pValue,
+    progress: pProgress,
+    subs: pSubs,
+  });
+
+  const sumTextEl = $("pacing-summary-text");
+  const sumBadgeEl = $("pacing-summary-badge");
+
+  if (!hasDaf) {
+    const directDed = Number(kpis.direct_deductible_usd ?? kpis.direct_granted_usd ?? 0);
+    const annPace = Number(kpis.annualized_granted_usd || 0);
+    const avgMonthlyDirect = directDed / activeMonths;
+    let dBadgeText = `${kpis.org_count_granted || 0} orgs`;
+    let dBadgeClass = "tb-badge";
+    let dProgress = null;
+    if (annualTarget > 0) {
+      dProgress = annPace / annualTarget;
+      const ratio = annPace / annualTarget;
+      if (ratio >= 0.95) {
+        dBadgeText = "On pace";
+        dBadgeClass = "tb-badge tb-badge-ok";
+      } else {
+        dBadgeText = `${Math.round(ratio * 100)}% of target`;
+        dBadgeClass = "tb-badge";
+      }
+    }
+    const dSubs = [
+      annualTarget > 0
+        ? `Target ${fmtUsd(annualTarget)}/yr · ${fmtUsd(avgMonthlyDirect)}/mo direct avg`
+        : `${fmtUsd(avgMonthlyDirect)}/mo direct avg · ${kpis.grant_count || 0} gifts in window`,
+      kpis.direct_cwa_missing_count > 0
+        ? `${kpis.direct_cwa_missing_count} receipt(s) ≥$250 pending confirmation`
+        : "Direct Schedule A gifts — no DAF account required",
+    ];
+    host.append(
+      portfolioCard,
+      _makePacingCard({
+        label: `Direct Giving Pace (${ov.timeframe_label})`,
+        badgeText: dBadgeText,
+        badgeClass: dBadgeClass,
+        value: `${fmtUsd(annPace)}/yr`,
+        progress: dProgress,
+        subs: dSubs,
+      }),
+    );
+
+    if (sumTextEl) {
+      sumTextEl.textContent = `Giving Pace ${fmtCompactUsd(annPace)}/yr`;
+    }
+    if (sumBadgeEl) {
+      const sbText = dBadgeText || (pBadgeText !== "Bridge offline" ? pBadgeText : "");
+      sumBadgeEl.hidden = !sbText;
+      sumBadgeEl.className = dBadgeClass;
+      sumBadgeEl.textContent = sbText;
+    }
+    return;
+  }
+
   // 2. Net DAF Accumulation
   const netAccum = Number(kpis.net_daf_accumulation_usd || 0);
   const totalContrib = Number(kpis.total_contributed_usd || 0);
@@ -469,7 +630,6 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
       : dafCash !== null && dafCash !== undefined && recMonthly > 0
         ? Number(dafCash) / recMonthly
         : null;
-  const activeMonths = Math.max(1, Number(ov.active_months || 12));
   const avgMonthlyDaf = dafGranted > 0 ? dafGranted / activeMonths : 0;
   const avgRunwayMo =
     totalRunwayMo === null && dafBal !== null && dafBal !== undefined && avgMonthlyDaf > 0
@@ -519,14 +679,7 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
   }
 
   host.append(
-    _makePacingCard({
-      label: "Portfolio Pace",
-      badgeText: pBadgeText,
-      badgeClass: pBadgeClass,
-      value: pValue,
-      progress: pProgress,
-      subs: pSubs,
-    }),
+    portfolioCard,
     _makePacingCard({
       label: `Net DAF Flow (${ov.timeframe_label})`,
       badgeText: accumBadge,
@@ -544,8 +697,6 @@ function _renderPacingRunwayStrip(ov, kpis, hasAny) {
   );
 
   // Compact 1-line summary for narrow-viewport disclosure bar
-  const sumTextEl = $("pacing-summary-text");
-  const sumBadgeEl = $("pacing-summary-badge");
   if (sumTextEl) {
     const parts = [];
     if (totalRunwayMo !== null) parts.push(`Runway ${totalRunwayMo.toFixed(1)} mo`);

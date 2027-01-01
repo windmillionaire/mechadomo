@@ -124,15 +124,15 @@ export function buildTransactionFilterParams({ includePaging = true, append = fa
     params.set("offset", append ? String(state.transactions.length) : "0");
   }
   const localMonth = monthDateBounds(state.txFilters.month);
-  if (state.txFilters.date_from || state.txFilters.date_to) {
-    if (state.txFilters.date_from) params.set("date_from", state.txFilters.date_from);
-    if (state.txFilters.date_to) params.set("date_to", state.txFilters.date_to);
-  } else if (localMonth) {
+  if (localMonth) {
     params.set("date_from", localMonth.date_from);
     params.set("date_to", localMonth.date_to);
   } else if (state.overview?.date_from && state.timeframe !== "all") {
     params.set("date_from", state.overview.date_from);
     params.set("date_to", state.overview.date_to);
+  } else if (state.timeframe === "custom") {
+    if (state.customFrom) params.set("date_from", state.customFrom);
+    if (state.customTo) params.set("date_to", state.customTo);
   }
   if (smart.text) params.set("search", smart.text);
   if (state.txFilters.account_id) params.set("account_id", state.txFilters.account_id);

@@ -66,7 +66,7 @@ def test_spending_sample_workspace_launch_scenarios_role_switch_and_isolation(tm
     client = TestClient(app, base_url="http://127.0.0.1:8110", follow_redirects=False)
 
     # Create a real account in alice's own workspace first
-    assert client.post("/api/auth/dev-login", json={"email": "alice@example.com"}).status_code == 200
+    assert client.post("/api/auth/dev", json={"email": "alice@example.com"}).status_code == 200
     real_acct = client.post(
         "/api/accounts",
         json={
@@ -115,7 +115,7 @@ def test_spending_sample_workspace_launch_scenarios_role_switch_and_isolation(tm
     proposals = thread_detail["proposals"]
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
     rules = client.get("/api/rules").json()["rules"]
     assert any(r["pattern"] == "NORTHSTAR LABS" for r in rules)

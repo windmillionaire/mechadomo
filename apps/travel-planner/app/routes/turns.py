@@ -390,8 +390,8 @@ async def create_turn_stream(
         known_files = {u["filename"] for u in db.list_uploads(trip_id)}
         attachments = [name for name in body.attachments if name in known_files]
         stage = body.stage_context if body.stage_context in STAGES else trip["current_stage"]
-        model = resolve_model(cfg, user, body.model, trip["model"], "chat", tier=ai_tier)
-        effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
+        model = resolve_model(cfg, user, body.model, "", "chat", tier=ai_tier)
+        effort = (cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort) or "high"
 
         session = db.get_agent_session(trip_id, user["id"])
         last_seq = session["last_synced_seq"] if session else 0
@@ -510,8 +510,8 @@ async def generate_artifact_stream(
         )
 
         workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")
-        model = resolve_model(cfg, user, body.model, trip["model"], workflow, tier=ai_tier)
-        effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
+        model = resolve_model(cfg, user, body.model, "", workflow, tier=ai_tier)
+        effort = (cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort) or "high"
         return trip, stage, display_prompt, effective_prompt, model, effort, slug, leg_id, user_suite_notes
 
     (

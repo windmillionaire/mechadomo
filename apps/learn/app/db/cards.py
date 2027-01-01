@@ -98,6 +98,7 @@ class CardsMixin(BaseDatabase):
         back: str | None = None,
         hint: str | None = None,
         suspended: bool | None = None,
+        clear_visual: bool = False,
     ) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
@@ -110,11 +111,24 @@ class CardsMixin(BaseDatabase):
             n_back = row["back"] if back is None else back.strip()[:1600]
             n_hint = row["hint"] if hint is None else hint.strip()[:300]
             n_susp = row["suspended"] if suspended is None else (1 if suspended else 0)
+            n_media_id = "" if clear_visual else row["media_id"]
+            n_svg_markup = "" if clear_visual else row["svg_markup"]
             conn.execute(
                 """UPDATE flashcards
-                   SET front = ?, back = ?, hint = ?, suspended = ?, updated_at = ?
+                   SET front = ?, back = ?, hint = ?, suspended = ?,
+                       media_id = ?, svg_markup = ?, updated_at = ?
                    WHERE id = ? AND user_id = ?""",
-                (n_front, n_back, n_hint, n_susp, utc_now_iso(), card_id, user_id),
+                (
+                    n_front,
+                    n_back,
+                    n_hint,
+                    n_susp,
+                    n_media_id,
+                    n_svg_markup,
+                    utc_now_iso(),
+                    card_id,
+                    user_id,
+                ),
             )
             updated = conn.execute("SELECT * FROM flashcards WHERE id = ?", (card_id,)).fetchone()
         return self._serialize_card(updated)
@@ -172,11 +186,12 @@ class CardsMixin(BaseDatabase):
             today_start_iso = day_start_utc.isoformat().replace("+00:00", "Z")
         else:
             today_start_iso = now_iso[:10] + "T00:00:00Z"
+        clean_domain = domain_key.strip().lower()
         clauses = ["user_id = ?", "suspended = 0"]
         params: list[Any] = [user_id]
-        if domain_key:
+        if clean_domain:
             clauses.append("domain_key = ?")
-            params.append(domain_key.strip().lower())
+            params.append(clean_domain)
         base_where = " AND ".join(clauses)
 
         with self.connect() as conn:
@@ -192,6 +207,23 @@ class CardsMixin(BaseDatabase):
                     params,
                 ).fetchone()[0]
             )
+            if clean_domain:
+                global_due_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM flashcards WHERE user_id = ? AND suspended = 0 AND due_at <= ?",
+                        (user_id, now_iso),
+                    ).fetchone()[0]
+                )
+                global_total_cards = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM flashcards WHERE user_id = ? AND suspended = 0",
+                        (user_id,),
+                    ).fetchone()[0]
+                )
+            else:
+                global_due_count = due_count
+                global_total_cards = total_active
+
             if include_upcoming:
                 rows = conn.execute(
                     f"SELECT * FROM flashcards WHERE {base_where} ORDER BY due_at ASC LIMIT ?",
@@ -202,15 +234,28 @@ class CardsMixin(BaseDatabase):
                     f"SELECT * FROM flashcards WHERE {base_where} AND due_at <= ? ORDER BY due_at ASC LIMIT ?",
                     (*params, now_iso, limit),
                 ).fetchall()
-            reviewed_today = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM review_logs WHERE user_id = ? AND reviewed_at >= ?",
-                    (user_id, today_start_iso),
-                ).fetchone()[0]
-            )
+            if clean_domain:
+                reviewed_today = int(
+                    conn.execute(
+                        """SELECT COUNT(*)
+                           FROM review_logs r
+                           JOIN flashcards f ON f.id = r.card_id
+                           WHERE r.user_id = ? AND f.domain_key = ? AND r.reviewed_at >= ?""",
+                        (user_id, clean_domain, today_start_iso),
+                    ).fetchone()[0]
+                )
+            else:
+                reviewed_today = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM review_logs WHERE user_id = ? AND reviewed_at >= ?",
+                        (user_id, today_start_iso),
+                    ).fetchone()[0]
+                )
         return {
             "due_count": due_count,
             "total_cards": total_active,
+            "global_due_count": global_due_count,
+            "global_total_cards": global_total_cards,
             "reviewed_today": reviewed_today,
             "cards": [self._serialize_card(r, include_previews=True) for r in rows],
         }

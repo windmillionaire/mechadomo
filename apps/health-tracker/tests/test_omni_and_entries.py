@@ -133,10 +133,11 @@ def test_clear_sample_data_preserves_real_user_data(tmp_path: Path) -> None:
     labs = client.get("/api/labs").json()["labs"]
     assert {lb["id"] for lb in labs} == {real_lab["id"]}
 
-    ints = client.get("/api/interventions").json()["interventions"]
+    dash = client.get("/api/dashboard?days=30").json()
+    ints = dash["interventions"]
     assert {i["id"] for i in ints} == {real_int["id"]}
 
-    prof = client.get("/api/profile").json()
+    prof = dash["profile"]
     assert prof["sample_seeded"] is False
     assert prof["health_notes"] == "My real personal health note."
     assert prof["doctor_questions"] == ["My real clinician question?"]
@@ -202,20 +203,20 @@ def test_stage2_patch_edits_filters_and_dom_id_integrity(tmp_path: Path) -> None
 
     iv = client.post(
         "/api/interventions",
-        json={"title": "Walk 20m", "rule_text": "Walk 20m daily", "status": "testing"},
+        json={"title": "Magnesium 400 mg", "rule_text": "Take 400 mg at bedtime", "status": "testing", "regimen_id": med["id"]},
     ).json()
     iv_upd = client.patch(
         f"/api/interventions/{iv['id']}",
-        json={"title": "Walk 30m", "rule_text": "Walk 30m after dinner", "outcome_notes": "Feeling steady"},
+        json={"title": "Magnesium 400 mg sleep trial", "rule_text": "Take 400 mg 30m before bed", "outcome_notes": "Feeling steady"},
     ).json()
-    assert iv_upd["title"] == "Walk 30m" and iv_upd["outcome_notes"] == "Feeling steady"
+    assert iv_upd["title"] == "Magnesium 400 mg sleep trial" and iv_upd["outcome_notes"] == "Feeling steady"
 
-    # Historical habit dot check-in backfill
+    # Retired standalone check-in endpoint returns 404 (HEALTH-3)
     hist_chk = client.post(
         f"/api/interventions/{iv['id']}/checkin",
         json={"local_date": "2026-02-27", "status": "done"},
     )
-    assert hist_chk.status_code == 200 and hist_chk.json()["checkin"]["local_date"] == "2026-02-27"
+    assert hist_chk.status_code == 404
 
     # Timeline search + date filter + 1-click Approve needs_review
     e1 = client.post(
@@ -570,23 +571,23 @@ def test_health_retry_rolls_back_before_receipt(tmp_path: Path, monkeypatch) -> 
 def test_health_sample_profile_restores_only_seeded_values(tmp_path: Path) -> None:
     client = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner()))
     _login(client)
-    initial = client.get("/api/profile").json()
+    initial = client.get("/api/dashboard?days=30").json()["profile"]
     for edits in ({}, {"age": 44, "target_weight_lb": 152}):
         if edits:
             client.put("/api/profile", json={"height_in": 70})
         assert client.post("/api/sample/seed").status_code == 200
-        assert client.get("/api/profile").json()["age"] == 41
+        assert client.get("/api/dashboard?days=30").json()["profile"]["age"] == 41
         if edits:
             assert client.put("/api/profile", json=edits).status_code == 200
         assert client.post("/api/sample/clear").status_code == 200
-        profile = client.get("/api/profile").json()
+        profile = client.get("/api/dashboard?days=30").json()["profile"]
         expected = initial if not edits else {**initial, **edits, "height_in": 70}
         for key in ("sample_seeded", "age", "sex", "height_in", "target_weight_lb", "doctor_questions"):
             assert profile[key] == expected[key]
 
 
 def test_polish_health1_and_2_vitals_bedtime_checkin_edit_and_entry_fiber(tmp_path: Path) -> None:
-    """POLISH-HEALTH-1 & POLISH-HEALTH-2: sleep bedtime/wake_time edit+clear, checkin PATCH+clear, and entry fiber_g edit."""
+    """POLISH-HEALTH-1, POLISH-HEALTH-2 & HEALTH-5: sleep bedtime/wake_time edit+clear, checkin retirement + lossless export, and entry fiber_g edit."""
     from toolbox_core.tz import today_in_tz
 
     app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
@@ -627,31 +628,34 @@ def test_polish_health1_and_2_vitals_bedtime_checkin_edit_and_entry_fiber(tmp_pa
     assert cleared_times.json()["bedtime"] == ""
     assert cleared_times.json()["wake_time"] == ""
 
-    # 2. Check-in vital editable (including clearing optional mood/stress to None) & range-validated (1-5)
-    chk = client.post(
+    # 2. HEALTH-5: vital_type='checkin' rejected on POST /api/vitals & parser, while legacy rows stay readable in /api/export
+    bad_chk = client.post(
         "/api/vitals",
         json={
+            "vital_type": "checkin",
+            "local_date": today_s,
+            "recorded_at": f"{today_s}T20:30",
+        },
+    )
+    assert bad_chk.status_code == 400
+
+    # Simulate legacy pre-decoupling checkin row in SQLite and verify /api/export preserves energy/mood/stress
+    uid = app.state.db.upsert_user(email="admin@example.com", name="admin", picture="", role="admin")["id"]
+    app.state.db.create_vital(
+        uid,
+        {
             "vital_type": "checkin",
             "local_date": today_s,
             "recorded_at": f"{today_s}T20:30",
             "energy": 4,
             "mood": 5,
             "stress": 2,
-            "notes": "Steady day",
+            "notes": "Legacy pre-decoupling rating",
         },
-    ).json()
-    upd_chk = client.patch(
-        f"/api/vitals/{chk['id']}",
-        json={"energy": 3, "mood": None, "stress": 4, "notes": "Late afternoon slump"},
     )
-    assert upd_chk.status_code == 200, upd_chk.text
-    uc = upd_chk.json()
-    assert uc["energy"] == 3
-    assert uc["mood"] is None
-    assert uc["stress"] == 4
-    assert uc["notes"] == "Late afternoon slump"
-
-    assert client.patch(f"/api/vitals/{chk['id']}", json={"energy": 6}).status_code == 422
+    exp = client.get("/api/export?format=json").json()
+    legacy_chk = next(v for v in exp["data"]["vitals"] if v["vital_type"] == "checkin")
+    assert legacy_chk["energy"] == 4 and legacy_chk["mood"] == 5 and legacy_chk["stress"] == 2
 
     # BP PATCH still guards against clearing systolic/diastolic to null
     bp_v = client.post(

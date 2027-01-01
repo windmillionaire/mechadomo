@@ -28,6 +28,10 @@ class _SourceBucket:
     events_count: int = 0
     want_count: int = 0
     passed_count: int = 0
+    places_want: int = 0
+    events_want: int = 0
+    places_passed: int = 0
+    events_passed: int = 0
     great_count: int = 0
     good_count: int = 0
     meh_count: int = 0
@@ -41,6 +45,8 @@ class _SourceBucket:
     events_meh: int = 0
     events_bad: int = 0
     hit_samples: list[tuple[int, str]] = field(default_factory=list)
+    places_hit_samples: list[tuple[int, str]] = field(default_factory=list)
+    events_hit_samples: list[tuple[int, str]] = field(default_factory=list)
 
 
 class AnalyticsMixin(EventsMixin):
@@ -231,17 +237,21 @@ class AnalyticsMixin(EventsMixin):
             b.places_count += 1
             if p.get("status") == "want":
                 b.want_count += 1
+                b.places_want += 1
             elif p.get("status") == "passed":
                 b.passed_count += 1
+                b.places_passed += 1
             rating = str(p.get("rating") or "")
             if rating == "Great":
                 b.great_count += 1
                 b.places_great += 1
                 b.hit_samples.append((0, str(p.get("name") or "")))
+                b.places_hit_samples.append((0, str(p.get("name") or "")))
             elif rating == "Good":
                 b.good_count += 1
                 b.places_good += 1
                 b.hit_samples.append((1, str(p.get("name") or "")))
+                b.places_hit_samples.append((1, str(p.get("name") or "")))
             elif rating == "Meh":
                 b.meh_count += 1
                 b.places_meh += 1
@@ -257,23 +267,40 @@ class AnalyticsMixin(EventsMixin):
             b.events_count += 1
             if ev.get("status") in {"want", "ticketed"} and not ev.get("is_past"):
                 b.want_count += 1
+                b.events_want += 1
             elif ev.get("status") == "passed":
                 b.passed_count += 1
+                b.events_passed += 1
             rating = str(ev.get("rating") or "")
             if rating == "Great":
                 b.great_count += 1
                 b.events_great += 1
                 b.hit_samples.append((0, str(ev.get("title") or "")))
+                b.events_hit_samples.append((0, str(ev.get("title") or "")))
             elif rating == "Good":
                 b.good_count += 1
                 b.events_good += 1
                 b.hit_samples.append((1, str(ev.get("title") or "")))
+                b.events_hit_samples.append((1, str(ev.get("title") or "")))
             elif rating == "Meh":
                 b.meh_count += 1
                 b.events_meh += 1
             elif rating == "Bad":
                 b.bad_count += 1
                 b.events_bad += 1
+
+        def _top_samples(samples: list[tuple[int, str]], limit: int = 3) -> list[str]:
+            seen_samples: set[str] = set()
+            out: list[str] = []
+            for _rank, title in sorted(samples, key=lambda t: (t[0], t[1].casefold())):
+                clean_t = str(title or "").strip()
+                t_key = clean_t.casefold()
+                if clean_t and t_key not in seen_samples:
+                    seen_samples.add(t_key)
+                    out.append(clean_t)
+                    if len(out) >= limit:
+                        break
+            return out
 
         rows: list[dict[str, Any]] = []
         for b in buckets.values():
@@ -288,16 +315,9 @@ class AnalyticsMixin(EventsMixin):
             hit_rate_pct = round((hit_count / rated_count) * 100) if rated_count > 0 else None
             great_rate_pct = round((b.great_count / rated_count) * 100) if rated_count > 0 else None
 
-            seen_samples: set[str] = set()
-            sample_hits: list[str] = []
-            for _rank, title in sorted(b.hit_samples, key=lambda t: (t[0], t[1].casefold())):
-                clean_t = str(title or "").strip()
-                t_key = clean_t.casefold()
-                if clean_t and t_key not in seen_samples:
-                    seen_samples.add(t_key)
-                    sample_hits.append(clean_t)
-                    if len(sample_hits) >= 3:
-                        break
+            sample_hits = _top_samples(b.hit_samples)
+            places_sample_hits = _top_samples(b.places_hit_samples)
+            events_sample_hits = _top_samples(b.events_hit_samples)
 
             rows.append(
                 {
@@ -308,6 +328,10 @@ class AnalyticsMixin(EventsMixin):
                     "events_count": b.events_count,
                     "want_count": b.want_count,
                     "passed_count": b.passed_count,
+                    "places_want": b.places_want,
+                    "events_want": b.events_want,
+                    "places_passed": b.places_passed,
+                    "events_passed": b.events_passed,
                     "rated_count": rated_count,
                     "great_count": b.great_count,
                     "good_count": b.good_count,
@@ -317,6 +341,8 @@ class AnalyticsMixin(EventsMixin):
                     "hit_rate_pct": hit_rate_pct,
                     "great_rate_pct": great_rate_pct,
                     "sample_hits": sample_hits,
+                    "places_sample_hits": places_sample_hits,
+                    "events_sample_hits": events_sample_hits,
                     "places_rated": b.places_great + b.places_good + b.places_meh + b.places_bad,
                     "places_great": b.places_great,
                     "places_good": b.places_good,

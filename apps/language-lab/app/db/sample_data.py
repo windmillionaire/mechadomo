@@ -554,7 +554,7 @@ def _seed_spanish_profile(db: Database, uid: str, today: date, now_utc: datetime
         target_text=drill_pairs["target_phrase"],
         duration_sec=4.4,
         blind_heard="Pero el perro caro corre rápido por el parque",
-        intelligibility="native_like",
+        intelligibility="clear_natural",
         headline="Clean contrast between tap-R and rolled-RR across the full sentence.",
         fixes=[],
         natural_alt="Pero el perro caro corre rápido por el parque.",
@@ -567,7 +567,7 @@ def _seed_spanish_profile(db: Database, uid: str, today: date, now_utc: datetime
             }
         ],
         ambiguous_spans=[],
-        first_listen_clarity="instant",
+        first_listen_clarity="immediate",
         model_used="gemini-4-neon",
         eval_mode="deep",
     )

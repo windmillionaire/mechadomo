@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.catalog import CATALOG_BY_KEY, normalize_effort
 from app.db import VALID_REMINDER_TARGET_TYPES, FocusDB, slugify_tag
+from app.db.experiments import _clean_start_date
 from app.presets import normalize_metric
 from toolbox_core.proposals import ProposalApplyResult, ProposalEnvelope, ProposalError, ProposalRegistry
 
@@ -21,14 +22,17 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _clean_date(raw: str | None, fallback: str) -> str:
-    val = (raw or "").strip()[:10]
-    if val and _DATE_RE.match(val):
-        try:
-            date.fromisoformat(val)
-            return val
-        except ValueError:
-            pass
-    return fallback
+    val = (raw or "").strip()
+    if not val:
+        return fallback
+    try:
+        ref_today = date.fromisoformat(fallback[:10])
+    except ValueError:
+        ref_today = date.today()
+    try:
+        return _clean_start_date(val, today_date=ref_today)
+    except ValueError as exc:
+        raise ProposalError(str(exc), status_code=400) from exc
 
 
 @dataclass
@@ -104,29 +108,24 @@ class ManageTagsPayload(BaseModel):
     remove: list[Any] = Field(default_factory=list)
 
 
-class UpdateFacetsPayload(BaseModel):
+class UpdateExperimentPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    facets: dict[str, Any] = Field(default_factory=dict)
-    show_meds: bool | None = None
-    continuity: str = "mapped"
-    value_maps: dict[str, Any] | None = None
-
-
-class AddCatalogIdeaPayload(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    key: str = ""
-    title: str = ""
-    rule_text: str = ""
-    why_it_helps: str = ""
-    goal: str = "custom"
-    effort: str = ""
-    lift: str = ""
-    kind: str = "lever"
-    target_metric: str = ""
-    track_time: bool = False
-    target_days: int = 7
+    experiment_id: str = Field(min_length=1)
+    title: str | None = None
+    rule_text: str | None = None
+    why_it_helps: str | None = None
+    start_date: str | None = None
+    target_days: int | None = None
+    effort: str | None = None
+    lift: str | None = None
+    cadence: str | None = None
+    track_time: bool | None = None
+    variable_config: dict[str, Any] | None = None
+    variable: dict[str, Any] | None = None
+    outcome_config: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
+    target_metric: str | None = None
 
 
 class TransitionExperimentPayload(BaseModel):
@@ -172,10 +171,7 @@ def _apply_start_experiment(
 ) -> ProposalApplyResult:
     uid = ctx.user_id
     ckey = str(payload.catalog_key or "").strip()
-    tpl: dict[str, Any] = CATALOG_BY_KEY.get(ckey) or next(
-        (i for i in ctx.db.list_custom_ideas(uid) if i["key"] == ckey),
-        {},
-    )
+    tpl: dict[str, Any] = CATALOG_BY_KEY.get(ckey) or {}
     title = str(payload.title or tpl.get("title") or ctx.fallback_title).strip()
     if not title:
         raise ProposalError("Experiment title is required.", status_code=400)
@@ -263,7 +259,7 @@ def _apply_start_experiment(
         summary=summary_text,
         undo_payload=undo_data,
         data={"experiment": exp},
-        refresh_hints=["dashboard", "experiments", "catalog", "reminders"],
+        refresh_hints=["dashboard", "experiments", "reminders"],
     )
 
 
@@ -285,7 +281,7 @@ def _undo_start_experiment(
     return ProposalApplyResult(
         summary=f'Removed experiment "{title}".' if deleted else f'"{title}" was already removed.',
         data={"deleted": deleted, "experiment_id": eid},
-        refresh_hints=["dashboard", "experiments", "catalog", "reminders"],
+        refresh_hints=["dashboard", "experiments", "reminders"],
     )
 
 
@@ -317,7 +313,7 @@ def _apply_pause_and_start_experiment(
         summary=f'Paused "{prev_paused["title"]}" and started "{new_exp.get("title", payload.title)}".',
         undo_payload=undo_data,
         data={"paused": paused, "experiment": new_exp},
-        refresh_hints=["dashboard", "experiments", "catalog", "reminders"],
+        refresh_hints=["dashboard", "experiments", "reminders"],
     )
 
 
@@ -338,7 +334,93 @@ def _undo_pause_and_start_experiment(
             else "Undid experiment swap."
         ),
         data={"restored": restored},
-        refresh_hints=["dashboard", "experiments", "catalog", "reminders"],
+        refresh_hints=["dashboard", "experiments", "reminders"],
+    )
+
+
+def _apply_update_experiment(
+    payload: UpdateExperimentPayload,
+    ctx: FocusProposalContext,
+) -> ProposalApplyResult:
+    uid = ctx.user_id
+    eid = str(payload.experiment_id or "").strip()
+    previous = ctx.db.get_experiment(uid, eid)
+    if not previous:
+        raise ProposalError("Target experiment not found.", status_code=404)
+
+    updates: dict[str, Any] = {}
+    if payload.title is not None and payload.title.strip():
+        updates["title"] = payload.title.strip()
+    if payload.rule_text is not None and payload.rule_text.strip():
+        updates["rule_text"] = payload.rule_text.strip()
+    if payload.why_it_helps is not None:
+        updates["why_it_helps"] = payload.why_it_helps
+    if payload.start_date is not None and payload.start_date.strip():
+        updates["start_date"] = payload.start_date.strip()
+    if payload.target_days is not None:
+        updates["target_days"] = payload.target_days
+    if payload.effort is not None or payload.lift is not None:
+        updates["effort"] = normalize_effort(payload.effort or payload.lift)
+    if payload.cadence is not None:
+        updates["cadence"] = payload.cadence
+    if payload.track_time is not None:
+        updates["track_time"] = payload.track_time
+    raw_var = payload.variable_config if payload.variable_config is not None else payload.variable
+    if raw_var is not None:
+        updates["variable_config"] = raw_var
+
+    raw_outcome = payload.outcome_config if payload.outcome_config is not None else payload.outcome
+    norm_outcome, metrics_snapshot = _ensure_outcome_metric_in_profile(ctx, raw_outcome)
+    if norm_outcome is not None:
+        updates["outcome_config"] = norm_outcome
+        updates["target_metric"] = payload.target_metric or norm_outcome["key"]
+    elif payload.target_metric is not None:
+        updates["target_metric"] = payload.target_metric
+
+    if not updates:
+        raise ProposalError("No experiment updates provided in proposal.", status_code=400)
+
+    try:
+        ref_today = date.fromisoformat(ctx.today_str[:10])
+    except ValueError:
+        ref_today = date.today()
+    try:
+        updated = ctx.db.update_experiment(uid, eid, updates, today_date=ref_today)
+    except ValueError as exc:
+        if metrics_snapshot is not None:
+            ctx.db.restore_metrics_state(uid, metrics_snapshot)
+        raise ProposalError(str(exc), status_code=400) from exc
+    if not updated:
+        raise ProposalError("Target experiment not found.", status_code=404)
+
+    undo_data: dict[str, Any] = {"experiment_id": eid, "previous": previous}
+    if metrics_snapshot is not None:
+        undo_data["metrics_snapshot"] = metrics_snapshot
+    return ProposalApplyResult(
+        summary=f'Updated "{updated["title"]}".',
+        undo_payload=undo_data,
+        data={"experiment": updated},
+        refresh_hints=["dashboard", "experiments"],
+    )
+
+
+def _undo_update_experiment(
+    undo_payload: dict[str, Any],
+    ctx: FocusProposalContext,
+) -> ProposalApplyResult:
+    eid = str(undo_payload.get("experiment_id") or "").strip()
+    previous = undo_payload.get("previous")
+    if not eid or not isinstance(previous, dict):
+        raise ProposalError("Undo snapshot is missing previous experiment state.", status_code=400)
+    restored = ctx.db.restore_experiment_snapshot(ctx.user_id, eid, previous)
+    if isinstance(undo_payload.get("metrics_snapshot"), dict):
+        ctx.db.restore_metrics_state(ctx.user_id, undo_payload["metrics_snapshot"])
+    if not restored:
+        raise ProposalError("Could not restore previous experiment state.", status_code=404)
+    return ProposalApplyResult(
+        summary=f'Restored "{restored["title"]}" to previous settings.',
+        data={"experiment": restored},
+        refresh_hints=["dashboard", "experiments"],
     )
 
 
@@ -503,42 +585,6 @@ def _undo_tags_mutation(
     )
 
 
-def _apply_update_facets(
-    payload: UpdateFacetsPayload,
-    ctx: FocusProposalContext,
-) -> ProposalApplyResult:
-    raw = payload.model_dump(exclude_unset=True)
-    value_maps = payload.value_maps if isinstance(payload.value_maps, dict) else None
-    snapshot = ctx.db.snapshot_facets_state(ctx.user_id, include_entries=bool(value_maps))
-    updated_cfg = ctx.db.update_facet_config(
-        ctx.user_id,
-        raw,
-        continuity=str(payload.continuity or "mapped"),
-        value_maps=value_maps,
-    )
-    return ProposalApplyResult(
-        summary="Updated button bars.",
-        undo_payload={"snapshot": snapshot},
-        data={"facet_config": updated_cfg},
-        refresh_hints=["dashboard", "facets"],
-    )
-
-
-def _undo_update_facets(
-    undo_payload: dict[str, Any],
-    ctx: FocusProposalContext,
-) -> ProposalApplyResult:
-    snapshot = undo_payload.get("snapshot")
-    if not isinstance(snapshot, dict):
-        raise ProposalError("Undo snapshot is missing facets state.", status_code=400)
-    restored = ctx.db.restore_facets_state(ctx.user_id, snapshot)
-    return ProposalApplyResult(
-        summary="Restored previous button bars.",
-        data={"facet_config": restored},
-        refresh_hints=["dashboard", "facets"],
-    )
-
-
 def _apply_update_metrics(
     payload: UpdateMetricsPayload,
     ctx: FocusProposalContext,
@@ -555,7 +601,7 @@ def _apply_update_metrics(
         summary="Updated goal and tracked metrics.",
         undo_payload={"snapshot": snapshot},
         data={"goal_and_metrics": updated},
-        refresh_hints=["dashboard", "facets"],
+        refresh_hints=["dashboard"],
     )
 
 
@@ -570,76 +616,8 @@ def _undo_update_metrics(
     return ProposalApplyResult(
         summary="Restored previous goal and metrics.",
         data={"goal_and_metrics": restored},
-        refresh_hints=["dashboard", "facets"],
+        refresh_hints=["dashboard"],
     )
-
-
-def _apply_add_catalog_idea(
-    payload: AddCatalogIdeaPayload,
-    ctx: FocusProposalContext,
-) -> ProposalApplyResult:
-    uid = ctx.user_id
-    title = str(payload.title or ctx.fallback_title).strip()
-    if not title:
-        raise ProposalError("Idea title is required.", status_code=400)
-    lookup_key = str(payload.key or title)
-    previous = ctx.db.get_custom_idea_by_key(uid, lookup_key)
-    idea = ctx.db.create_custom_idea(
-        uid,
-        {
-            "key": str(payload.key or ""),
-            "title": title,
-            "rule_text": str(payload.rule_text or ctx.fallback_summary or title),
-            "why_it_helps": str(payload.why_it_helps or ""),
-            "goal": str(payload.goal or "custom"),
-            "effort": normalize_effort(payload.effort or payload.lift or "low"),
-            "kind": str(payload.kind or "lever"),
-            "target_metric": str(payload.target_metric or ""),
-            "track_time": bool(payload.track_time),
-            "target_days": int(payload.target_days or 7),
-            "source": "advisor",
-        },
-    )
-    undo_payload: dict[str, Any]
-    if previous is None:
-        undo_payload = {"mode": "delete", "idea_id": idea["id"], "title": idea["title"]}
-    else:
-        undo_payload = {"mode": "restore", "idea_id": previous["id"], "previous": previous}
-    return ProposalApplyResult(
-        summary=f'Saved idea "{idea["title"]}" to Lab deck.',
-        undo_payload=undo_payload,
-        data={"idea": idea},
-        refresh_hints=["catalog"],
-    )
-
-
-def _undo_add_catalog_idea(
-    undo_payload: dict[str, Any],
-    ctx: FocusProposalContext,
-) -> ProposalApplyResult:
-    mode = str(undo_payload.get("mode") or "").strip().lower()
-    if mode == "delete":
-        iid = str(undo_payload.get("idea_id") or "").strip()
-        deleted = ctx.db.delete_custom_idea(ctx.user_id, iid) if iid else False
-        title = str(undo_payload.get("title") or "idea")
-        return ProposalApplyResult(
-            summary=f'Removed idea "{title}".' if deleted else f'"{title}" was already removed.',
-            data={"deleted": deleted, "idea_id": iid},
-            refresh_hints=["catalog"],
-        )
-    if mode == "restore":
-        previous = undo_payload.get("previous")
-        if not isinstance(previous, dict):
-            raise ProposalError("Undo snapshot is missing previous idea state.", status_code=400)
-        restored = ctx.db.restore_custom_idea_snapshot(ctx.user_id, previous)
-        if not restored:
-            raise ProposalError("Could not restore previous Lab idea.", status_code=404)
-        return ProposalApplyResult(
-            summary=f'Restored idea "{restored["title"]}".',
-            data={"idea": restored},
-            refresh_hints=["catalog"],
-        )
-    raise ProposalError(f"Unsupported idea undo mode: {mode!r}", status_code=400)
 
 
 def _apply_transition_experiment(
@@ -701,9 +679,6 @@ def _apply_manage_reminders(
     exps = ctx.db.list_experiments(uid)
     exp_by_id = {str(e["id"]): e for e in exps}
     exp_by_title = {str(e.get("title") or "").strip().lower(): e for e in exps if e.get("title")}
-    meds = ctx.db.list_medications(uid)
-    med_by_id = {str(m["id"]): m for m in meds}
-    med_by_name = {str(m.get("name") or "").strip().lower(): m for m in meds if m.get("name")}
 
     items = raw.get("upsert") or raw.get("reminders") or []
     if not isinstance(items, list):
@@ -747,16 +722,6 @@ def _apply_manage_reminders(
                 if match is not None:
                     tid = str(match["id"])
                     ttype = "habit" if match.get("status") == "playbook" else "experiment"
-        elif ttype == "medication":
-            if tid and tid in med_by_id:
-                med = med_by_id[tid]
-                if not title:
-                    title = str(med.get("name") or "")
-            else:
-                tid = ""
-                match_m = med_by_name.get(title.lower()) if title else None
-                if match_m is not None:
-                    tid = str(match_m["id"])
         else:
             tid = ""
 
@@ -922,11 +887,11 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
     registry.register(
         "start_experiment",
         schema=StartExperimentPayload,
-        description="Start or queue a Variable -> Outcome experiment (or add a habit directly with status='playbook').",
+        description="Start or queue a Variable -> Outcome experiment (optional start_date YYYY-MM-DD; or status='playbook' to add a habit directly).",
         apply_fn=_apply_start_experiment,
         undo_fn=_undo_start_experiment,
         risk="low",
-        refresh_hints=("dashboard", "experiments", "catalog", "reminders"),
+        refresh_hints=("dashboard", "experiments", "reminders"),
     )
     registry.register(
         "pause_and_start_experiment",
@@ -935,7 +900,16 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
         apply_fn=_apply_pause_and_start_experiment,
         undo_fn=_undo_pause_and_start_experiment,
         risk="low",
-        refresh_hints=("dashboard", "experiments", "catalog", "reminders"),
+        refresh_hints=("dashboard", "experiments", "reminders"),
+    )
+    registry.register(
+        "update_experiment",
+        schema=UpdateExperimentPayload,
+        description="Update an existing experiment's start_date, target_days, rule_text, variable_config, or outcome_config.",
+        apply_fn=_apply_update_experiment,
+        undo_fn=_undo_update_experiment,
+        risk="low",
+        refresh_hints=("dashboard", "experiments"),
     )
     registry.register(
         "add_context_tag",
@@ -962,25 +936,7 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
         apply_fn=_apply_update_metrics,
         undo_fn=_undo_update_metrics,
         risk="low",
-        refresh_hints=("dashboard", "facets"),
-    )
-    registry.register(
-        "update_facets",
-        schema=UpdateFacetsPayload,
-        description="Customize the 1-3 button bars (labels, options, visibility, continuity).",
-        apply_fn=_apply_update_facets,
-        undo_fn=_undo_update_facets,
-        risk="low",
-        refresh_hints=("dashboard", "facets"),
-    )
-    registry.register(
-        "add_catalog_idea",
-        schema=AddCatalogIdeaPayload,
-        description="Save a custom experiment idea to the Lab deck for later.",
-        apply_fn=_apply_add_catalog_idea,
-        undo_fn=_undo_add_catalog_idea,
-        risk="low",
-        refresh_hints=("catalog",),
+        refresh_hints=("dashboard",),
     )
     registry.register(
         "graduate_experiment",
@@ -1018,7 +974,7 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
     registry.register(
         "manage_reminders",
         schema=ManageRemindersPayload,
-        description="Create, update, or remove scheduled push reminders for habits, experiments, meds, or custom cues.",
+        description="Create, update, or remove scheduled push reminders for habits, experiments, check-ins, or custom cues.",
         apply_fn=_apply_manage_reminders,
         undo_fn=_undo_manage_reminders,
         risk="low",

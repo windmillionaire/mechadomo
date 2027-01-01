@@ -167,15 +167,15 @@ def test_shared_chat_dual_billing_artifacts_approvals_decisions_and_schedule(
     )
 
     # Admin usage summary bills API key turns for Alice and $0 API cost for Admin subscription turns
-    usage_payload = admin.get("/api/admin/usage").json()
+    usage_payload = admin.get("/api/usage").json()
     usage_rows = {u["email"]: u for u in usage_payload["app"]["by_user"]}
     assert usage_rows["admin@example.com"]["cost_usd"] == 0.0
     assert usage_rows["alice@example.com"]["calls"] == 2
     assert usage_rows["alice@example.com"]["total_tokens"] == 1400
     assert usage_rows["alice@example.com"]["cost_usd"] > 0.0
-    # Canonical /api/usage and /api/usage/summary aliases match
-    assert admin.get("/api/usage").json()["app"]["total_tokens"] == usage_payload["app"]["total_tokens"]
-    assert admin.get("/api/usage/summary").json()["app"]["total_tokens"] == usage_payload["app"]["total_tokens"]
+    # Legacy usage aliases are removed
+    assert admin.get("/api/usage/summary").status_code == 404
+    assert admin.get("/api/admin/usage").status_code == 404
     # Member gets personal usage only (app=None) and 403 on CSV export
     alice_usage = alice.get("/api/usage")
     assert alice_usage.status_code == 200
@@ -734,3 +734,357 @@ def test_stage2_reorders_date_shift_checklist_sync_and_comment_delete(
     assert plan["cost_rollup"]["CHF"]["activities"] == 160.0
     assert plan["checklists"][0]["id"] == chk["id"]
     assert plan["checklists"][0]["groups"][0]["items"][0]["checked"] is True
+
+
+def test_travel1_trip_state_snapshot_includes_day_plan_feedback_and_schedule_comments(
+    make_settings, sign_in_client, fake_runner, csrf_headers
+) -> None:
+    from app.prompts import _build_trip_state_snapshot, ensure_trip_workspace
+
+    cfg = make_settings()
+    app = create_travel_app(cfg, runner=fake_runner)
+    admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+    alice = sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=csrf_headers,
+        json={"title": "Kyoto Plan Feedback", "member_emails": ["alice@example.com"]},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # Create a day_plan_proposal with block-level votes and 5 comments (capped to latest 4)
+    prop = admin.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=csrf_headers,
+        json={
+            "template_type": "day_plan_proposal",
+            "stage": "schedule",
+            "title": "Kyoto Draft Plan",
+            "data": {
+                "days": [
+                    {
+                        "id": "day-1",
+                        "day_date": "2027-04-10",
+                        "day_index": 1,
+                        "day_label": "Day 1 · Higashiyama",
+                        "leg_name": "Kyoto",
+                        "blocks": [
+                            {
+                                "id": "blk-1",
+                                "time_slot": "morning",
+                                "start_time": "08:30",
+                                "title": "Kiyomizu-dera",
+                            },
+                            {
+                                "id": "blk-2",
+                                "time_slot": "dinner",
+                                "start_time": "19:00",
+                                "title": "Pontocho Alley",
+                            },
+                        ],
+                    }
+                ]
+            },
+        },
+    ).json()["artifact"]
+
+    admin.post(
+        f"/api/trips/{tid}/artifacts/{prop['id']}/approvals/toggle",
+        headers=csrf_headers,
+        json={"option_id": "blk-1", "vote": "yes"},
+    )
+    alice.post(
+        f"/api/trips/{tid}/artifacts/{prop['id']}/approvals/toggle",
+        headers=csrf_headers,
+        json={"option_id": "blk-1", "vote": "no"},
+    )
+    alice.post(
+        f"/api/trips/{tid}/artifacts/{prop['id']}/approvals/toggle",
+        headers=csrf_headers,
+        json={"option_id": "blk-2", "vote": "maybe"},
+    )
+    for idx in range(1, 6):
+        alice.post(
+            f"/api/trips/{tid}/artifacts/{prop['id']}/comments",
+            headers=csrf_headers,
+            json={"option_id": "blk-1", "body": f"Block comment #{idx}"},
+        )
+
+    # Create a schedule item with 5 comments (capped to latest 4)
+    sched_item = alice.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=csrf_headers,
+        json={"title": "Nishiki Market", "day_date": "2027-04-10", "time_slot": "afternoon"},
+    ).json()["item"]
+    for idx in range(1, 6):
+        alice.post(
+            f"/api/trips/{tid}/schedule/items/{sched_item['id']}/comments",
+            headers=csrf_headers,
+            json={"body": f"Schedule note #{idx}"},
+        )
+
+    db = app.state.db
+    snapshot = _build_trip_state_snapshot(db, tid)
+    art_snap = next(a for a in snapshot["artifacts"] if a["slug"] == prop["slug"])
+    assert len(art_snap["days"]) == 1
+    day1 = art_snap["days"][0]
+    assert day1["id"] == "day-1"
+    assert day1["day_date"] == "2027-04-10"
+    blk1, blk2 = day1["blocks"]
+    assert blk1["id"] == "blk-1"
+    assert blk1["label"] == "Kiyomizu-dera"
+    assert blk1["votes"] == {"yes": ["Chris"], "maybe": [], "no": ["Alice"]}
+    assert blk1["comments"] == [
+        "Alice: Block comment #2",
+        "Alice: Block comment #3",
+        "Alice: Block comment #4",
+        "Alice: Block comment #5",
+    ]
+    assert blk2["votes"] == {"yes": [], "maybe": ["Alice"], "no": []}
+
+    sched_snap = next(it for it in snapshot["schedule_items"] if it["id"] == sched_item["id"])
+    assert sched_snap["comments"] == [
+        "Alice: Schedule note #2",
+        "Alice: Schedule note #3",
+        "Alice: Schedule note #4",
+        "Alice: Schedule note #5",
+    ]
+
+    # Workspace trip_state.json stays in sync on disk
+    trip_dir = ensure_trip_workspace(cfg.trips_dir, db, tid)
+    disk_state = json.loads((trip_dir / "trip_state.json").read_text(encoding="utf-8"))
+    assert disk_state["artifacts"][0]["days"][0]["blocks"][0]["votes"]["no"] == ["Alice"]
+    assert len(disk_state["schedule_items"][0]["comments"]) == 4
+
+
+def test_travel2_apply_day_plan_proposal_idempotent_upsert_and_booked_protection(
+    make_settings, sign_in_client, fake_runner, csrf_headers
+) -> None:
+    cfg = make_settings()
+    app = create_travel_app(cfg, runner=fake_runner)
+    admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+    alice = sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=csrf_headers,
+        json={
+            "title": "Rome 2-Day",
+            "member_emails": ["alice@example.com"],
+            "legs": [{"name": "Rome", "start_date": "2027-05-01", "end_date": "2027-05-03", "nights": 2}],
+        },
+    ).json()["trip"]
+    tid = trip["id"]
+
+    prop_data = {
+        "days": [
+            {
+                "id": "day-1",
+                "day_date": "2027-05-01",
+                "day_index": 1,
+                "leg_name": "Rome",
+                "blocks": [
+                    {"id": "b-colosseum", "time_slot": "morning", "start_time": "09:00", "title": "Colosseum Tour", "reservation_needed": True},
+                    {"id": "b-trastevere", "time_slot": "dinner", "start_time": "20:00", "title": "Trastevere Walk"},
+                ],
+            },
+            {
+                "id": "day-2",
+                "day_date": "2027-05-02",
+                "day_index": 2,
+                "leg_name": "Rome",
+                "blocks": [
+                    {"id": "b-vatican", "time_slot": "morning", "start_time": "08:30", "title": "Vatican Museums", "reservation_needed": True},
+                ],
+            },
+        ]
+    }
+    prop = admin.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=csrf_headers,
+        json={"template_type": "day_plan_proposal", "stage": "schedule", "title": "Rome Draft", "data": prop_data},
+    ).json()["artifact"]
+
+    # 1. Apply Day 1 only (append)
+    r1 = admin.post(
+        f"/api/trips/{tid}/schedule/apply-proposal",
+        headers=csrf_headers,
+        json={"artifact_id": prop["id"], "day_id": "day-1", "replace_unbooked": False},
+    ).json()
+    assert r1["added_count"] == 2
+    assert r1["updated_count"] == 0
+    assert len(r1["schedule_items"]) == 2
+
+    # 2. Refine Day 1 block title/time & re-apply Day 1 -> updates in place with ZERO duplicates
+    prop_data["days"][0]["blocks"][1]["title"] = "Trastevere Evening Food Crawl"
+    prop_data["days"][0]["blocks"][1]["start_time"] = "19:30"
+    admin.patch(
+        f"/api/trips/{tid}/artifacts/{prop['id']}",
+        headers=csrf_headers,
+        json={"data": prop_data},
+    )
+    r2 = admin.post(
+        f"/api/trips/{tid}/schedule/apply-proposal",
+        headers=csrf_headers,
+        json={"artifact_id": prop["id"], "day_id": "day-1", "replace_unbooked": False},
+    ).json()
+    assert r2["added_count"] == 0
+    assert r2["updated_count"] == 2
+    assert len(r2["schedule_items"]) == 2
+    trast = next(it for it in r2["schedule_items"] if it["source_option_id"] == "b-trastevere")
+    assert trast["title"] == "Trastevere Evening Food Crawl"
+    assert trast["start_time"] == "19:30"
+
+    # 3. Mark Colosseum Tour as booked with confirmation code; apply ALL days (append) -> skips booked, updates b-trastevere, adds b-vatican
+    col = next(it for it in r2["schedule_items"] if it["source_option_id"] == "b-colosseum")
+    admin.patch(
+        f"/api/trips/{tid}/schedule/items/{col['id']}",
+        headers=csrf_headers,
+        json={"booking_status": "booked", "confirmation_code": "ROM42", "notes": "Meet guide at Gate B"},
+    )
+    r3 = admin.post(
+        f"/api/trips/{tid}/schedule/apply-proposal",
+        headers=csrf_headers,
+        json={"artifact_id": prop["id"], "replace_unbooked": False},
+    ).json()
+    assert r3["added_count"] == 1
+    assert r3["updated_count"] == 1
+    assert r3["skipped_count"] == 1
+    assert len(r3["schedule_items"]) == 3
+    col_after = next(it for it in r3["schedule_items"] if it["source_option_id"] == "b-colosseum")
+    assert col_after["booking_status"] == "booked"
+    assert col_after["confirmation_code"] == "ROM42"
+    assert col_after["notes"] == "Meet guide at Gate B"
+
+    # 4. Member re-applying append does not overwrite or duplicate admin's items
+    r_member = alice.post(
+        f"/api/trips/{tid}/schedule/apply-proposal",
+        headers=csrf_headers,
+        json={"artifact_id": prop["id"], "replace_unbooked": False},
+    ).json()
+    assert r_member["added_count"] == 0
+    assert r_member["updated_count"] == 0
+    assert r_member["skipped_count"] == 3
+    assert len(r_member["schedule_items"]) == 3
+
+    # 5. Add a manual unbooked item on Day 1, then Apply All with replace_unbooked=True ->
+    #    clears manual unbooked item, preserves booked Colosseum WITHOUT duplicating it!
+    admin.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=csrf_headers,
+        json={"title": "Manual Gelato Stop", "day_date": "2027-05-01", "booking_status": "idea"},
+    )
+    r4 = admin.post(
+        f"/api/trips/{tid}/schedule/apply-proposal",
+        headers=csrf_headers,
+        json={"artifact_id": prop["id"], "replace_unbooked": True},
+    ).json()
+    assert r4["skipped_count"] == 1
+    assert r4["added_count"] == 2
+    assert len(r4["schedule_items"]) == 3
+    titles = {it["title"] for it in r4["schedule_items"]}
+    assert "Manual Gelato Stop" not in titles
+    assert titles == {"Colosseum Tour", "Trastevere Evening Food Crawl", "Vatican Museums"}
+
+
+def test_travel6_route_options_timezone_and_flight_schema_alignment(
+    make_settings, sign_in_client, fake_runner, csrf_headers
+) -> None:
+    from app.templates import TEMPLATE_CATALOG, normalize_artifact_payload
+
+    # 1. route_options normalization preserves valid IANA timezone and clears malformed ones
+    _, _, _, _, norm = normalize_artifact_payload({
+        "template_type": "route_options",
+        "stage": "destinations",
+        "title": "South Pacific Route",
+        "options": [
+            {
+                "id": "route-tahiti",
+                "title": "Tahiti + Bora Bora + Mystery Isle",
+                "total_days": 8,
+                "legs": [
+                    {"name": "Papeete", "country": "French Polynesia", "nights": 3, "timezone": "Pacific/Tahiti"},
+                    {"name": "Bora Bora", "country": "French Polynesia", "nights": 3, "timezone": "Not/A_Zone"},
+                    {"name": "Ponta Delgada", "country": "Portugal", "nights": 2, "timezone": "Atlantic/Azores"},
+                ],
+            }
+        ],
+    })
+    norm_legs = norm["options"][0]["legs"]
+    assert norm_legs[0]["timezone"] == "Pacific/Tahiti"
+    assert norm_legs[1]["timezone"] == ""
+    assert norm_legs[2]["timezone"] == "Atlantic/Azores"
+
+    # 2. Locking route_options with apply_legs=True carries timezone into trip_legs & /plan
+    cfg = make_settings()
+    app = create_travel_app(cfg, runner=fake_runner)
+    admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+    trip = admin.post("/api/trips", headers=csrf_headers, json={"title": "Polynesia"}).json()["trip"]
+    tid = trip["id"]
+
+    art = admin.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=csrf_headers,
+        json={"template_type": "route_options", "stage": "destinations", "title": "Pacific Routes", "data": norm},
+    ).json()["artifact"]
+    locked = admin.post(
+        f"/api/trips/{tid}/decisions",
+        headers=csrf_headers,
+        json={
+            "stage": "destinations",
+            "artifact_id": art["id"],
+            "option_id": "route-tahiti",
+            "apply_legs": True,
+            "trip_start_date": "2027-08-01",
+        },
+    ).json()
+    assert locked["legs"][0]["timezone"] == "Pacific/Tahiti"
+    assert locked["legs"][2]["timezone"] == "Atlantic/Azores"
+
+    plan = admin.get(f"/api/trips/{tid}/plan").json()
+    assert plan["days"][0]["leg_timezone"] == "Pacific/Tahiti"
+
+    # 3. flight_transit_matrix schema_hint no longer requests unused depart_tz / arrive_tz
+    flight_hint = TEMPLATE_CATALOG["flight_transit_matrix"]["schema_hint"]
+    assert "depart_tz" not in flight_hint
+    assert "arrive_tz" not in flight_hint
+
+
+def test_studio_parity_ai_tier_overrides_legacy_trip_model_and_drops_dead_effort_fields(
+    make_settings, sign_in_client, fake_runner, csrf_headers
+) -> None:
+    cfg = make_settings()
+    app = create_travel_app(cfg, runner=fake_runner)
+    admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+
+    # Bootstrap & HTML boot omit dead default_effort / default_model fields
+    boot = admin.get("/api/bootstrap").json()
+    assert "default_effort" not in boot
+    assert "default_model" not in boot
+    idx_html = admin.get("/").text
+    assert "memberDefaultEffort" not in idx_html
+    assert "adminDefaultEffort" not in idx_html
+
+    # Legacy SQLite trip with stale trips.model does NOT override Settings -> AI Quality (suite_prefs.ai_tier)
+    legacy_trip = app.state.db.create_trip(
+        title="Legacy Model Trip",
+        model="gemini-4-neon-xhigh",
+        effort="low",
+        created_by_email="admin@example.com",
+    )
+    assert (
+        admin.patch(
+            "/api/suite/settings",
+            headers=csrf_headers,
+            json={"ai_tier": "fast"},
+        ).status_code
+        == 200
+    )
+    turn_resp = admin.post(
+        f"/api/trips/{legacy_trip['id']}/turns",
+        headers=csrf_headers,
+        json={"prompt": "Suggest cafes"},
+    )
+    assert turn_resp.status_code == 200
+    assert fake_runner.calls[-1]["model"] == "gemini-helium-low"

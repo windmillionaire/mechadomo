@@ -45,6 +45,8 @@ export const RATING_TIERS = [
   { value: "Bad", label: "Bad", emoji: "😬", tier: "bad" },
 ];
 
+export const ARCHIVE_EVENT_STATUSES = new Set(["attended", "missed", "passed"]);
+
 export function readSavedMode() {
   try {
     return localStorage.getItem(LS.mode) === "event" ? "event" : "place";
@@ -109,6 +111,7 @@ export const state = {
   nowData: null,
   tasteSummary: null,
   places: [],
+  allPlaces: null,
   gazetteerPlaces: null,
   placesView: "list",
   mapUi: {
@@ -176,7 +179,6 @@ export const state = {
   advisorThreadId: "",
   advisorMessages: [],
   advisorStreaming: false,
-  homeCityAppliedOnce: false,
 };
 
 /**
@@ -189,9 +191,11 @@ export const appHooks = {
   setMode: () => {},
   setActiveTab: () => {},
   updateSavedCountBadge: () => {},
+  updateWrapupBadges: () => {},
   refreshAllData: async () => {},
   loadNowData: async () => {},
   loadPlaces: async () => {},
+  ensureAllPlacesLoaded: async () => [],
   loadGazetteerPlaces: async () => {},
   loadEvents: async () => {},
   renderNowTab: () => {},

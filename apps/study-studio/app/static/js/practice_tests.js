@@ -35,8 +35,6 @@ export async function generatePracticeTest({ questionCount, difficulty, question
       difficulty,
       question_mix: questionMix,
       focus,
-      model: els.modelSelect.value,
-      effort: els.effortSelect.value,
     },
     initialPrompt: `Generate Practice Test (${questionCount} questions · ${difficulty})`,
     badgeLabel: "Practice Test",
@@ -140,8 +138,6 @@ export async function submitPracticeTestFromIframe({ slug, answers = {}, photos 
     body: {
       answers: normalizedAnswers,
       retry: Boolean(retry),
-      model: els.modelSelect.value,
-      effort: els.effortSelect.value,
     },
     initialPrompt: retry ? `Retry grading for ${slug}` : `Submitted ${slug} for grading`,
     attachments: uploadedFilenames,

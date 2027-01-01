@@ -21,6 +21,7 @@ from app.routes.deps import (
     check_spending_usage_budget,
     parse_form_or_json_request,
     reapply_rules_to_user_transactions,
+    reconcile_user_transfers,
     request_tz,
 )
 from toolbox_core.csv_safe import sanitize_csv_row
@@ -185,6 +186,9 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
             memo=body.memo,
             raw_description=raw_desc,
         )
+        if fkind == "transfer":
+            reconcile_user_transfers(db, user["id"])
+            tx = db.get_transaction(user["id"], tx["id"]) or tx
         if dup_review_manager.enabled:
             dup_review_manager.schedule_screen(user)
         return {"transaction": tx}
@@ -349,9 +353,16 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         user: dict[str, Any] = user_dep,
     ) -> dict[str, int]:
         patch = body.model_dump(exclude={"tx_ids"}, exclude_unset=True)
-        updated = db.bulk_update_transactions(user["id"], body.tx_ids, patch, mark_manual=True)
+        unique_ids = list(dict.fromkeys(str(tid).strip() for tid in body.tx_ids if str(tid).strip()))
+        split_ids = db.get_split_transaction_ids(user["id"], unique_ids)
+        eligible_ids = [tid for tid in unique_ids if tid not in split_ids]
+        updated = (
+            db.bulk_update_transactions(user["id"], eligible_ids, patch, mark_manual=True)
+            if eligible_ids
+            else 0
+        )
         db.prune_resolved_ai_suggestions(user["id"])
-        return {"updated_count": updated}
+        return {"updated_count": updated, "skipped_split_count": len(split_ids)}
 
     @router.get("/api/export")
     def export_data(

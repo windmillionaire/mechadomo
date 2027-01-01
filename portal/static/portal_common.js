@@ -9,7 +9,6 @@ import {
   initGoogleSignIn,
   openDialog,
   purgeOnSignOut,
-  registerToolboxServiceWorker,
   scrollIntoViewSafe,
   showToast,
   tbIcon,
@@ -33,7 +32,9 @@ let _swRegistered = false;
 export function registerPortalServiceWorker() {
   if (_swRegistered) return;
   _swRegistered = true;
-  void registerToolboxServiceWorker("/sw.js", { scope: "/" });
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  }
 }
 
 export async function purgePortalCachesOnSignOut() {

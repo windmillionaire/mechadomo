@@ -350,8 +350,8 @@ class UsersPolicyMixin(BasePortfolioDB):
                     INSERT INTO target_buckets (
                         id, user_id, parent_id, slug, name, target_pct,
                         is_flyer_sleeve, preferred_tax_bucket, proxy_tickers_json,
-                        color, sort_order, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        color, sort_order, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         bid,
@@ -365,7 +365,6 @@ class UsersPolicyMixin(BasePortfolioDB):
                         json.dumps(list(b.get("proxy_tickers") or [])),
                         str(b.get("color") or "#1c6b5e").strip(),
                         int(b.get("sort_order", idx)),
-                        str(b.get("created_at") or now),
                         now,
                     ),
                 )

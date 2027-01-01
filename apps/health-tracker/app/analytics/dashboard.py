@@ -13,7 +13,7 @@ from app.analytics.interventions import (
     compute_timeline_spans,
     evaluate_interventions,
 )
-from app.analytics.nudges import compute_routine_and_nudges
+from app.analytics.nudges import compute_routine_and_nudges, format_due_med_names
 from app.analytics.series import (
     _hour_of,
     build_daily_series,
@@ -236,6 +236,9 @@ def compute_dashboard(
     today_rec = full_series[-1] if full_series else {}
     needs_review_count = sum(1 for e in entries if e.get("needs_review")) + sum(1 for v in vitals if v.get("needs_review"))
     med_stacks_list = list(stacks.values())
+    for st in med_stacks_list:
+        _names, disp_name, _nudge = format_due_med_names(st)
+        st["display_name"] = disp_name
     checkin_ctx = compute_routine_and_nudges(
         profile=profile,
         full_series=full_series,
@@ -454,12 +457,13 @@ def build_doctor_summary(
                 detail = f"{detail} — {reason}"
             recent_changes.append({"date": m_end, "kind": "med_stop", "title": m_name, "detail": detail})
 
-    for iv in eval_ints:
+    linked_eval_ints = [iv for iv in eval_ints if str(iv.get("regimen_id") or "").strip()]
+    for iv in linked_eval_ints:
         grad_dt = str(iv.get("graduated_at") or "")[:10]
         arch_dt = str(iv.get("archived_at") or "")[:10]
         if iv.get("status") == "playbook" and grad_dt and start_s <= grad_dt <= end_s:
-            eff_txt = str(iv.get("proven_effect_summary") or iv.get("outcome_notes") or "Graduated to proven habits").strip()
-            recent_changes.append({"date": grad_dt, "kind": "trial_graduated", "title": iv["title"], "detail": f"Kept as habit: {eff_txt}"})
+            eff_txt = str(iv.get("proven_effect_summary") or iv.get("outcome_notes") or "Marked as proven").strip()
+            recent_changes.append({"date": grad_dt, "kind": "trial_graduated", "title": iv["title"], "detail": f"Proven trial: {eff_txt}"})
         elif iv.get("status") == "archived" and arch_dt and start_s <= arch_dt <= end_s:
             note_txt = str(iv.get("outcome_notes") or iv.get("proven_effect_summary") or "Stopped after trial").strip()
             recent_changes.append({"date": arch_dt, "kind": "trial_archived", "title": iv["title"], "detail": f"Archived trial: {note_txt}"})
@@ -483,8 +487,8 @@ def build_doctor_summary(
     )
     top_symptoms = [{"symptom": k, "count": v} for k, v in sym_counts.most_common(8)]
 
-    playbook = [i for i in eval_ints if i["status"] == "playbook"]
-    testing = [i for i in eval_ints if i["status"] == "testing"]
+    playbook = [i for i in linked_eval_ints if i["status"] == "playbook"]
+    testing = [i for i in linked_eval_ints if i["status"] == "testing"]
 
     # ── Powsner–Tufte Visual Clinical Flowsheet Payload (HEALTH-3) ────────────
     def _short_med_abbrev(name: str) -> str:
@@ -924,9 +928,9 @@ def build_doctor_summary(
             lines.append(f"- {s['symptom']} ({s['count']}×)")
 
     if playbook or testing:
-        lines.extend(["", "## Lifestyle Habits & Experiments"])
+        lines.extend(["", "## Linked Medication & Supplement Trials"])
         for p in playbook:
-            lines.append(f"- **[Habit]** {p['title']} — {p['proven_effect_summary'] or 'Active habit'} (30d: {p['adherence_30d_done']}/{p['adherence_30d_total']})")
+            lines.append(f"- **[Proven Trial]** {p['title']} — {p['proven_effect_summary'] or 'Proven trial'} (30d: {p['adherence_30d_done']}/{p['adherence_30d_total']})")
         for t in testing:
             lines.append(f"- **[Testing since {t['start_date']}]** {t['title']}")
 

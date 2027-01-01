@@ -6,7 +6,12 @@ import re
 from pathlib import Path
 from typing import Any
 
-from app.prompts import DEFAULT_STUDY_LEVEL, study_level_guidance, study_level_label
+from app.prompts import (
+    DEFAULT_STUDY_LEVEL,
+    STUDY_STATE_FILENAME,
+    study_level_guidance,
+    study_level_label,
+)
 
 PRACTICE_TEST_KIND = "practice-test"
 PRACTICE_TEST_SLUG_RE = re.compile(r"^practice-test-(\d+)$")
@@ -75,6 +80,9 @@ def build_generate_test_prompts(
     is_first_turn: bool,
     prior_slugs: list[str],
     upload_filenames: list[str],
+    open_mistakes: list[dict[str, Any]] | None = None,
+    cleared_mistake_count: int = 0,
+    pinned_turns: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     diff_key = difficulty if difficulty in DIFFICULTY_LABELS else "match"
     mix_key = question_mix if question_mix in QUESTION_MIX_LABELS else "mixed"
@@ -102,8 +110,44 @@ def build_generate_test_prompts(
         paths = ", ".join(f"`artifacts/{s}/test.json` & `artifacts/{s}/results.json`" for s in prior_slugs[-5:])
         prior_note = (
             f"\n- Prior practice tests exist in this topic ({paths}). Inspect them so you do NOT repeat "
-            "previous questions and so you specifically reinforce any concepts the student previously missed."
+            f"previous questions; consult `{STUDY_STATE_FILENAME}` to see which mistakes are still OPEN vs. CLEARED."
         )
+
+    state_notes: list[str] = []
+    clean_open = [m for m in (open_mistakes or []) if isinstance(m, dict)]
+    if clean_open:
+        items_desc: list[str] = []
+        for m in clean_open[:8]:
+            ref = f"{m.get('test_slug')}/{m.get('question_id')}"
+            tag = f" [{m['topic_tag']}]" if m.get("topic_tag") else ""
+            cause = f" (cause: {m['cause']})" if m.get("cause") else ""
+            rule = f' — student rule: "{m["prevention_note"]}"' if m.get("prevention_note") else ""
+            items_desc.append(f"{ref}{tag}{cause}{rule}")
+        state_notes.append(
+            f"\n- Open Error Log items to prioritize ({len(clean_open)} open — full details in `{STUDY_STATE_FILENAME}`): "
+            + "; ".join(items_desc)
+        )
+    elif cleared_mistake_count > 0:
+        state_notes.append(
+            f"\n- Error Log status: all {cleared_mistake_count} prior mistake(s) are CLEARED in `{STUDY_STATE_FILENAME}`. "
+            "Do NOT re-drill already-cleared items; test fresh variations or deeper synthesis instead."
+        )
+    if cleared_mistake_count > 0 and clean_open:
+        state_notes.append(
+            f"\n- Note: {cleared_mistake_count} earlier mistake(s) are already CLEARED in `{STUDY_STATE_FILENAME}` — "
+            "focus reinforcement on the OPEN items above rather than cleared ones."
+        )
+
+    clean_pinned = [p for p in (pinned_turns or []) if isinstance(p, dict)]
+    if clean_pinned:
+        pin_desc = "; ".join(
+            f"Turn #{p.get('turn_number')}: {p.get('title')}"
+            for p in clean_pinned[:6]
+        )
+        state_notes.append(
+            f"\n- Pinned Study Sheet material ({len(clean_pinned)} pinned in `{STUDY_STATE_FILENAME}`): {pin_desc}."
+        )
+    study_state_note = "".join(state_notes)
 
     uploads_note = ""
     if upload_filenames:
@@ -121,7 +165,7 @@ Requirements:
 - Target student level: {lvl_label} ({lvl_guidance})
 - Question count: {question_count}
 - Difficulty: {DIFFICULTY_LABELS[diff_key]}
-- Question mix: {QUESTION_MIX_LABELS[mix_key]}{focus_line}{prior_note}{uploads_note}
+- Question mix: {QUESTION_MIX_LABELS[mix_key]}{focus_line}{prior_note}{study_state_note}{uploads_note}
 - For any math, numerical, algebraic, or quantitative questions, run Python to verify every calculation and answer key before writing the test.
 - Write ONLY the JSON file `artifacts/{slug}/test.json` (do NOT create `artifacts/{slug}/index.html` or `meta.json` — Study Studio generates the interactive test UI automatically from `test.json`).
 - Use `$...$` for inline LaTeX math and `$$...$$` for display math inside strings (remember to double-escape backslashes in JSON, e.g. `"$\\\\int x^2\\\\,dx$"`).

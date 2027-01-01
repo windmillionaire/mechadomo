@@ -28,13 +28,10 @@ export const state = {
   today: "",
   boardStart: "",
   boardSpan: 3,
-  upcomingView: "matrix",
   upcomingFilter: "all",
   upcomingSort: "due",
   upcomingFiltersOpen: false,
   expandedNoteTaskId: "",
-  mobileSelectedDate: "",
-  backlogOpen: true,
   carryoverExpanded: false,
   quickAddOptionsOpen: false,
   expandedTodayActionsTaskId: "",
@@ -83,8 +80,6 @@ export const state = {
   activeThreadMessages: [],
   // Modals & Drag
   movingTaskId: "",
-  dragTaskId: "",
-  dragSourceDate: "",
   todayDragTaskId: "",
   todayDragSourceSlot: "",
 };
@@ -120,7 +115,7 @@ export const appHooks = {
   loadRhythm: async () => {},
   openAdvisorWithPrompt: async () => {},
   ensureAdvisorThreadsLoaded: async () => {},
-  renderDaysView: () => {},
+  renderUpcomingView: () => {},
   refreshTaskTagSuggestions: () => {},
 };
 

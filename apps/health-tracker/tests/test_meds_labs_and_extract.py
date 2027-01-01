@@ -37,6 +37,10 @@ def test_weekly_med_weekday_checkin_upsert_and_no_autofill(tmp_path: Path) -> No
     assert len(weekly_stacks) == 1
     assert weekly_stacks[0]["schedule_day"] == "friday"
     assert weekly_stacks[0]["taken_count"] == 0
+    assert weekly_stacks[0]["display_name"].startswith("Vitamin D2")
+    # HEALTH-2: weekly nudge (when due/overdue) names Vitamin D2 rather than 'Weekly — Friday'
+    for n in dash["nudges"]:
+        assert "Weekly — Friday" not in n["label"]
 
     log_res = client.post(
         "/api/meds/log-stack",
@@ -49,13 +53,9 @@ def test_weekly_med_weekday_checkin_upsert_and_no_autofill(tmp_path: Path) -> No
     assert "Vitamin D2" in doc["markdown"]
     assert "weekly (Friday)" in doc["markdown"]
 
-    # Daily check-in pills upsert cleanly into a single row per day
-    client.post("/api/vitals", json={"vital_type": "checkin", "local_date": "2026-12-24", "energy": 4})
-    client.post("/api/vitals", json={"vital_type": "checkin", "local_date": "2026-12-24", "stress": 2})
-    checkins = client.get("/api/vitals?vital_type=checkin").json()["vitals"]
-    assert len(checkins) == 1
-    assert checkins[0]["energy"] == 4
-    assert checkins[0]["stress"] == 2
+    # HEALTH-5: retired subjective check-in vital_type='checkin' rejected with 400
+    bad_chk = client.post("/api/vitals", json={"vital_type": "checkin", "local_date": "2026-12-24"})
+    assert bad_chk.status_code == 400
 
     # Ensure index.html inputs/textareas disable autocomplete & 1Password
     html = client.get("/").text
@@ -465,10 +465,11 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
         }
         return m
 
-    # Unauth & empty validation across all 3 new endpoints
-    for route in ("/api/labs/extract", "/api/interventions/extract", "/api/protocols/extract"):
-        assert anon.post(route, data={"text": "sample"}).status_code == 401
-        assert client.post(route).status_code == 400
+    # Unauth & empty validation on /api/labs/extract; retired extract endpoints return 404 (HEALTH-3/4)
+    assert anon.post("/api/labs/extract", data={"text": "sample"}).status_code == 401
+    assert client.post("/api/labs/extract").status_code == 400
+    assert client.post("/api/interventions/extract", data={"text": "sample"}).status_code in (404, 405)
+    assert client.post("/api/protocols/extract", data={"text": "sample"}).status_code == 404
 
     # 1. POST /api/labs/extract (multi-biomarker MyChart screenshot -> extracted + items[])
     lab_payload = {
@@ -516,66 +517,15 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     assert lab_body["items"][1]["biomarker"] == "HDL Cholesterol"
     assert lab_body["items"][1]["ref_low"] == 40.0
 
-    # 2. POST /api/interventions/extract (text + screenshot -> 9 normalized fields; phantom glucose_mg_dl removed)
-    from app.extractor import normalize_extracted_intervention
+    # 2. Retired extract_intervention & extract_protocol removed from extractor module (HEALTH-3/4)
+    import app.extractor as extractor_mod
 
-    iv_payload = {
-        "title": "Walk 30 min after dinner",
-        "rule_text": "Take a brisk 30-minute walk within 30 minutes of finishing dinner.",
-        "stage": "testing",
-        "target_metric": "bp_systolic",
-        "goal_direction": "lower",
-        "auto_detect_rule": "walk_30m",
-        "outcome_lag_days": 1,
-        "trial_days": 21,
-        "hypothesis": "Post-prandial walking lowers next-morning blood pressure.",
-    }
-    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(iv_payload)):
-        r_iv = client.post(
-            "/api/interventions/extract",
-            data={"text": "Doctor suggested walking 30 min after dinner for 3 weeks to lower BP"},
-        )
-    assert r_iv.status_code == 200, r_iv.text
-    iv_body = r_iv.json()
-    assert iv_body["ok"] is True
-    assert iv_body["photo_purged"] is False
-    ex_iv = iv_body["extracted"]
-    assert ex_iv["title"] == "Walk 30 min after dinner"
-    assert ex_iv["stage"] == "testing"
-    assert ex_iv["target_metric"] == "bp_systolic"
-    assert ex_iv["goal_direction"] == "lower"
-    assert ex_iv["auto_detect_rule"] == "walk_30m"
-    assert ex_iv["outcome_lag_days"] == 1
-    assert ex_iv["trial_days"] == 21
-    assert "blood pressure" in ex_iv["hypothesis"]
+    assert not hasattr(extractor_mod, "normalize_extracted_intervention")
+    assert not hasattr(extractor_mod, "normalize_extracted_protocol")
+    assert not hasattr(GeminiMedExtractor, "extract_intervention")
+    assert not hasattr(GeminiMedExtractor, "extract_protocol")
 
-    # Legacy/phantom glucose_mg_dl normalizes safely to a populated daily metric
-    norm_legacy = normalize_extracted_intervention({"title": "Legacy", "target_metric": "glucose_mg_dl"})
-    assert norm_legacy["target_metric"] == "sleep_hours"
-
-    # 3. POST /api/protocols/extract (discharge / PT handout photo -> title, when_to_use, tags, markdown body)
-    proto_payload = {
-        "title": "Knee PT Mobility Routine",
-        "when_to_use": "Before runs or whenever knee stiffness flares up",
-        "tags": ["PT", "Knee Recovery", "Mobility"],
-        "body": "## Warmup\n- 10 heel slides\n- 2x15 quad sets\n",
-    }
-    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(proto_payload)):
-        r_proto = client.post(
-            "/api/protocols/extract",
-            data={"allow_raw_image": "true"},
-            files={"file": ("pt_sheet.png", png_bytes, "image/png")},
-        )
-    assert r_proto.status_code == 200, r_proto.text
-    p_body = r_proto.json()
-    assert p_body["ok"] is True
-    assert p_body["photo_purged"] is True
-    assert p_body["extracted"]["title"] == "Knee PT Mobility Routine"
-    assert p_body["extracted"]["when_to_use"].startswith("Before runs")
-    assert p_body["extracted"]["tags"] == ["pt", "knee_recovery", "mobility"]
-    assert "## Warmup" in p_body["extracted"]["body"]
-
-    # 4. Canonical close-button SVG audit & zero triple-class leftovers
+    # 3. Canonical close-button SVG audit & zero triple-class leftovers
     from toolbox_core.ui import UI_STATIC_DIR
 
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
@@ -620,13 +570,11 @@ def test_phase6_pii_gating_digital_pdf_scrub_and_ext_rejection(tmp_path: Path) -
 
     png_bytes = b"\x89PNG\r\n\x1a\nfake"
 
-    # 1. Raw screenshots rejected without allow_raw_image=true across Omni-Log & all 4 extract endpoints
+    # 1. Raw screenshots rejected without allow_raw_image=true across Omni-Log & live extract endpoints
     for route in (
         "/api/omni-log",
         "/api/meds/extract",
         "/api/labs/extract",
-        "/api/interventions/extract",
-        "/api/protocols/extract",
     ):
         r_no_consent = client.post(route, files={"file": ("shot.png", png_bytes, "image/png")})
         assert r_no_consent.status_code == 400, f"{route} should reject raw image without consent"

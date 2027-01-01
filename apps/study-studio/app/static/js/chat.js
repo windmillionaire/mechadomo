@@ -11,7 +11,6 @@ import { api, tzHeaders } from "./api.js";
 import { openPreview, renderArtifacts } from "./artifacts.js";
 import { refreshMemberQuota } from "./auth.js";
 import {
-  closePopover,
   els,
   previewUrl,
   setMobileView,
@@ -20,7 +19,7 @@ import {
   syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
-import { firstCleanLine, renderProseSafe, sanitizeDefensiveStream } from "./markdown.js";
+import { renderProseSafe, sanitizeDefensiveStream } from "./markdown.js";
 import { loadTopicMistakes } from "./mistakes.js";
 import {
   ERROR_LOG_PATH,
@@ -31,7 +30,11 @@ import {
   shortFilename,
   state,
 } from "./state.js";
-import { extractTurnProvenance, renderStudySheetView } from "./study_sheet.js";
+import {
+  extractTurnProvenance,
+  getOpenMistakeRules,
+  renderStudySheetView,
+} from "./study_sheet.js";
 import { renderPendingAttachments, renderUploads } from "./uploads.js";
 
 const chatHandlers = {
@@ -100,40 +103,17 @@ export function scrollToAndHighlightTurn(turnId) {
   }, 2200);
 }
 
-export function renderPinnedPopover() {
-  const btn = els.pinnedTurnsBtn;
+export function renderPinnedTrigger() {
+  const btn = els.openStudySheetBtn;
   const countEl = els.pinnedTurnsCount;
-  const list = els.pinnedTurnsList;
-  if (!btn || !countEl || !list) return;
-  list.replaceChildren();
-  const pinned = state.activeTopicId ? (state.turns || []).filter((t) => Boolean(t.is_pinned)) : [];
-  countEl.textContent = String(pinned.length);
-  btn.hidden = pinned.length === 0;
-  if (pinned.length === 0) {
-    closePopover(els.pinnedTurnsPopover);
-    return;
-  }
-  for (const t of pinned) {
-    const li = document.createElement("li");
-    const itemBtn = document.createElement("button");
-    itemBtn.type = "button";
-    itemBtn.className = "pinned-turn-item";
-    const title = document.createElement("span");
-    title.className = "pinned-turn-title";
-    title.textContent = String(t.user_prompt || "Pinned explanation").replace(/\s+/g, " ").trim().slice(0, 80);
-    const snippet = document.createElement("span");
-    snippet.className = "pinned-turn-snippet";
-    snippet.textContent = firstCleanLine(t.response_md || t.error || "");
-    itemBtn.append(title);
-    if (snippet.textContent) itemBtn.append(snippet);
-    itemBtn.addEventListener("click", () => {
-      closePopover(els.pinnedTurnsPopover);
-      setMobileView("chat");
-      scrollToAndHighlightTurn(t.id);
-    });
-    li.append(itemBtn);
-    list.append(li);
-  }
+  if (!btn || !countEl) return;
+  const pinnedCount = state.activeTopicId
+    ? (state.turns || []).filter((t) => Boolean(t.is_pinned)).length
+    : 0;
+  const openRulesCount = state.activeTopicId ? getOpenMistakeRules().length : 0;
+  const total = pinnedCount + openRulesCount;
+  countEl.textContent = String(total);
+  btn.hidden = total === 0;
 }
 
 export function renderTurnElement(turn) {
@@ -330,7 +310,7 @@ export function renderTurnElement(turn) {
       const stored = state.turns.find((x) => x.id === turn.id);
       if (stored) stored.is_pinned = updatedPinned;
       syncPinBtn(updatedPinned);
-      renderPinnedPopover();
+      renderPinnedTrigger();
       renderArtifacts();
       if (state.activePreviewPath === STUDY_SHEET_PATH) {
         renderStudySheetView();
@@ -467,7 +447,7 @@ export function renderTurns() {
     els.turnList.append(renderTurnElement(turnWithFlag).wrap);
   });
   syncRetryButtonsState();
-  renderPinnedPopover();
+  renderPinnedTrigger();
   syncTutorModeControls();
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
 }
@@ -543,7 +523,10 @@ export function startRunningTopicPoll(topicId, turns = []) {
         state.turns = polled.turns;
         state.uploads = polled.uploads;
         state.artifacts = polled.artifacts;
-        state.mistakesSummary = polled.mistakes_summary ?? state.mistakesSummary;
+        if (polled.mistakes_summary) {
+          state.mistakesSummary = polled.mistakes_summary;
+          state.mistakesNeedsRefresh = true;
+        }
         state.artifactToken = polled.artifact_token;
         state.artifactOrigin = polled.artifact_origin;
         renderTurns();
@@ -728,7 +711,7 @@ export async function streamTurnRequest({
       liveTurn.is_pinned = false;
       ui.wrap.dataset.turnId = payload.turn_id;
       liveTurn.status = payload.status;
-      liveTurn.model = payload.model || liveTurn.model || els.modelSelect.value;
+      liveTurn.model = payload.model || liveTurn.model || "";
       liveTurn.level = payload.level || liveTurn.level;
       liveTurn.tutor_mode = payload.tutor_mode || liveTurn.tutor_mode;
       stopLiveIndicators();
@@ -787,7 +770,7 @@ export async function streamTurnRequest({
         listed.updated_at = new Date().toISOString();
         renderTopicList();
       }
-      renderPinnedPopover();
+      renderPinnedTrigger();
       updateComposerPlaceholder();
       refreshMemberQuota();
     }
@@ -841,8 +824,6 @@ export async function sendPrompt(promptText, opts = {}) {
       prompt,
       attachments,
       artifact_context: state.artifactContext || "",
-      model: els.modelSelect.value,
-      effort: els.effortSelect.value,
     },
     initialPrompt: prompt,
     attachments,

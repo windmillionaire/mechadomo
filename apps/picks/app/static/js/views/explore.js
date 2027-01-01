@@ -7,7 +7,9 @@ import {
   buildCoverMonogramTile,
   formatShortTime,
   googleSearchUrl,
+  isSyntheticTrailerSearchUrl,
   setLabelWithRobotIcon,
+  youtubeTrailerSearchUrl,
 } from "../dom.js";
 import { RATING_TIERS, appHooks, saveMedium, state } from "../state.js";
 
@@ -124,19 +126,44 @@ function setExploreLoading(loading, title = "Curating 4 picks...", sub = "") {
   }
 }
 
-export async function startExploration({ genre = "", query = "", label = "", surprise = false } = {}) {
+export async function startExploration({
+  medium = "",
+  genre = "",
+  query = "",
+  label = "",
+  surprise = false,
+} = {}) {
+  const normalizedMedium = String(medium || "").trim().toLowerCase();
+  const targetMedium =
+    normalizedMedium === "book" || normalizedMedium === "movie" ? normalizedMedium : state.medium;
+  const mediumChanged = targetMedium !== state.medium;
+  if (mediumChanged) {
+    state.medium = targetMedium;
+    saveMedium(targetMedium);
+    state.shelfGenre = "";
+    state.shelfGenres = null;
+    state.stackItems = [];
+    state.unpinnedWantPool = [];
+    state.drawItemIds = [];
+    state.finishingItemId = "";
+    state.finishingRating = "";
+    state.finishingNote = "";
+    appHooks.applyMediumUi?.();
+    appHooks.renderAdvisorPrompts?.();
+  }
   const cleanLabel = label.trim();
-  const displayLabel = cleanLabel || genre || (surprise ? "a surprise direction" : query.trim() || state.medium);
+  const displayLabel =
+    cleanLabel || genre || (surprise ? "a surprise direction" : query.trim() || targetMedium);
   setExploreLoading(
     true,
-    `Curating 4 ${state.medium === "book" ? "books" : "movies"} for ${displayLabel}...`,
+    `Curating 4 ${targetMedium === "book" ? "books" : "movies"} for ${displayLabel}...`,
     "Matching your ratings and verifying metadata.",
   );
   try {
     const data = await apiJson("/api/explore/start", {
       method: "POST",
       body: JSON.stringify({
-        medium: state.medium,
+        medium: targetMedium,
         genre,
         query,
         label: cleanLabel,
@@ -146,12 +173,26 @@ export async function startExploration({ genre = "", query = "", label = "", sur
     });
     state.activeTrail = data.trail;
     state.activeStepId = data.active_step?.id || "";
-    const listData = await apiJson(`/api/trails?medium=${encodeURIComponent(state.medium)}`);
-    state.trails = listData.trails || state.trails;
+    if (mediumChanged) {
+      const tasteData = await apiJson(`/api/taste?medium=${encodeURIComponent(targetMedium)}`);
+      state.taste = tasteData.taste;
+      state.trails = tasteData.trails || state.trails;
+      state.sync = tasteData.sync || state.sync;
+      appHooks.renderSyncBadges?.();
+      appHooks.renderShelfFilterControls?.();
+      appHooks.updateCountsUi?.();
+    } else {
+      const listData = await apiJson(`/api/trails?medium=${encodeURIComponent(targetMedium)}`);
+      state.trails = listData.trails || state.trails;
+    }
     renderExploreView();
     appHooks.syncHash?.();
   } catch (err) {
-    renderExploreView();
+    if (mediumChanged) {
+      await refreshAllData();
+    } else {
+      renderExploreView();
+    }
     showToast(err.message || "Could not generate picks.", { tone: "danger" });
   }
 }
@@ -162,6 +203,7 @@ export async function refineExploration({
   anchorTitle = "",
   anchorCreator = "",
   reroll = false,
+  refiners = null,
 } = {}) {
   if (!state.activeTrail) return;
   const targetDesc = anchorTitle
@@ -171,18 +213,22 @@ export async function refineExploration({
       : label || steerPrompt || "refined picks";
   setExploreLoading(true, `Dealing ${targetDesc}...`, "Keeping your trail history so nothing repeats.");
   try {
+    /** @type {Record<string, any>} */
+    const payload = {
+      trail_id: state.activeTrail.id,
+      parent_step_id: state.activeStepId,
+      label,
+      steer_prompt: steerPrompt,
+      anchor_title: anchorTitle,
+      anchor_creator: anchorCreator,
+      reroll,
+    };
+    if (refiners && typeof refiners === "object") {
+      payload.refiners = refiners;
+    }
     const data = await apiJson("/api/explore/refine", {
       method: "POST",
-      body: JSON.stringify({
-        trail_id: state.activeTrail.id,
-        parent_step_id: state.activeStepId,
-        label,
-        steer_prompt: steerPrompt,
-        anchor_title: anchorTitle,
-        anchor_creator: anchorCreator,
-        reroll,
-        refiners: { ...state.refiners },
-      }),
+      body: JSON.stringify(payload),
     });
     state.activeTrail = data.trail;
     state.activeStepId = data.active_step?.id || "";
@@ -709,7 +755,10 @@ export function buildPickCard(pick) {
     card.append(vibes);
   }
 
-  const trailerUrl = !isBook ? safeHttpUrl(pick.trailer_url) : "";
+  const rawTrailerUrl = !isBook ? safeHttpUrl(pick.trailer_url) : "";
+  const realTrailerUrl =
+    rawTrailerUrl && !isSyntheticTrailerSearchUrl(rawTrailerUrl) ? rawTrailerUrl : "";
+  const trailerUrl = realTrailerUrl || (!isBook ? youtubeTrailerSearchUrl(pick) : "");
   const googleUrl = googleSearchUrl(pick);
   if (trailerUrl || googleUrl) {
     const links = document.createElement("div");
@@ -720,7 +769,7 @@ export function buildPickCard(pick) {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       const lbl = document.createElement("span");
-      lbl.textContent = "Trailer";
+      lbl.textContent = realTrailerUrl ? "Trailer" : "Search Trailer";
       a.append(lbl, tbIcon("external", "sm"));
       links.append(a);
     }
@@ -872,7 +921,10 @@ async function savePickAction(pick, status, rating = "", passReason = "") {
         subgenre: pick.subgenre || "",
         description: pick.description || "",
         cover_url: safeHttpUrl(pick.cover_url),
-        trailer_url: safeHttpUrl(pick.trailer_url),
+        trailer_url:
+          pick.medium === "movie" && !isSyntheticTrailerSearchUrl(pick.trailer_url)
+            ? safeHttpUrl(pick.trailer_url)
+            : "",
         runtime_or_pages: pick.runtime_or_pages || "",
         status,
         rating,

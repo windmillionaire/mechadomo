@@ -28,7 +28,7 @@ def test_tutor_streaming_zero_leak_and_proposal_apply_plus_placement_and_export(
     assert len(threads) == 1
     tid = threads[0]["id"]
 
-    with client.stream("POST", f"/api/tutor/threads/{tid}/stream", json={"message": "Add bakery cards"}) as resp:
+    with client.stream("POST", "/api/tutor/stream", json={"thread_id": tid, "message": "Add bakery cards"}) as resp:
         assert resp.status_code == 200
         raw_sse = "".join(resp.iter_text())
 
@@ -58,10 +58,10 @@ def test_tutor_streaming_zero_leak_and_proposal_apply_plus_placement_and_export(
     ).json()
     assert pl["profile"]["cefr_level"] == "B1"
 
-    # Export JSON & CSV + standardized Admin usage alias
+    # Export JSON & CSV + standardized usage endpoint
     assert client.get("/api/export?format=json").status_code == 200
     assert "deck,card_type,front" in client.get("/api/export?format=csv").text
-    usage = client.get("/api/admin/usage").json()
+    usage = client.get("/api/usage").json()
     assert usage["supported"] is True
     assert usage["me"]["calls"] >= 2
     assert sum(row["calls"] for row in usage["app"]["by_user"]) >= 2
@@ -78,10 +78,10 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
         proposal_undo_window_seconds=10.0,
     )
     client = TestClient(app)
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
 
     tid = client.get("/api/tutor/threads").json()["threads"][0]["id"]
-    with client.stream("POST", f"/api/tutor/threads/{tid}/stream", json={"message": "Build bundle"}) as resp:
+    with client.stream("POST", "/api/tutor/stream", json={"thread_id": tid, "message": "Build bundle"}) as resp:
         assert resp.status_code == 200
         _ = "".join(resp.iter_text())
 
@@ -102,12 +102,12 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
     assert any(d["title"] == "Undoable Tap-R Drill" for d in client.get("/api/speak/drills").json()["drills"])
 
     # Undo both applied proposals within the 10-second window
-    u0 = client.post(f"/api/tutor/proposals/{props[0]['id']}/undo")
+    u0 = client.post("/api/tutor/proposals/undo", json={"proposal_id": props[0]["id"]})
     assert u0.status_code == 200
     assert u0.json()["proposal"]["status"] == "undone"
     assert not any(c["deck"] == "Undo Test Deck" for c in client.get("/api/cards").json()["cards"])
 
-    u1 = client.post(f"/api/tutor/proposals/{props[1]['id']}/undo")
+    u1 = client.post("/api/tutor/proposals/undo", json={"proposal_id": props[1]["id"]})
     assert u1.status_code == 200
     assert u1.json()["proposal"]["status"] == "undone"
     assert not any(d["title"] == "Undoable Tap-R Drill" for d in client.get("/api/speak/drills").json()["drills"])
@@ -131,9 +131,9 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
         proposal_undo_window_seconds=0.01,
     )
     exp_client = TestClient(exp_app)
-    assert exp_client.post("/api/auth/dev-login").status_code == 200
+    assert exp_client.post("/api/auth/dev").status_code == 200
     exp_tid = exp_client.get("/api/tutor/threads").json()["threads"][0]["id"]
-    with exp_client.stream("POST", f"/api/tutor/threads/{exp_tid}/stream", json={"message": "Update"}) as resp:
+    with exp_client.stream("POST", "/api/tutor/stream", json={"thread_id": exp_tid, "message": "Update"}) as resp:
         assert resp.status_code == 200
         _ = "".join(resp.iter_text())
     exp_msg = next(
@@ -149,5 +149,5 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
     assert ap.status_code == 200
     assert exp_client.get("/api/bootstrap").json()["profile"]["cefr_level"] == "B2"
     time.sleep(0.05)
-    expired_undo = exp_client.post(f"/api/tutor/proposals/{upd_prop['id']}/undo")
+    expired_undo = exp_client.post("/api/tutor/proposals/undo", json={"proposal_id": upd_prop["id"]})
     assert expired_undo.status_code == 409

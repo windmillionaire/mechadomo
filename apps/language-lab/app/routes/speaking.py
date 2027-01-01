@@ -100,6 +100,12 @@ async def speak_evaluate(
                 card = rt.db.get_card(user["id"], card_id)
                 if not card or str(card["profile_id"]) != str(found["id"]):
                     raise HTTPException(status_code=404, detail="Card not found in this profile.")
+            if video_id:
+                video = rt.db.get_video(user["id"], video_id) or rt.db.get_video_by_youtube_id(
+                    user["id"], str(found["id"]), video_id
+                )
+                if not video or str(video["profile_id"]) != str(found["id"]):
+                    raise HTTPException(status_code=404, detail="Video not found in this profile.")
             return found
         if drill_id:
             drill = rt.db.get_speak_drill(user["id"], drill_id)
@@ -114,6 +120,13 @@ async def speak_evaluate(
                 card_prof = rt.db.get_profile(user["id"], str(card["profile_id"]))
                 if card_prof:
                     return card_prof
+        if video_id:
+            video = rt.db.get_video(user["id"], video_id)
+            if not video:
+                raise HTTPException(status_code=404, detail="Video not found.")
+            video_prof = rt.db.get_profile(user["id"], str(video["profile_id"]))
+            if video_prof:
+                return video_prof
         return rt.db.get_active_profile(user["id"])
 
     prof = await asyncio.to_thread(_resolve_speak_profile)

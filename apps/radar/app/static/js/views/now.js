@@ -156,6 +156,21 @@ export function buildUrgentDispatchEvents(data, todayIso = "") {
   });
 }
 
+export function updateWrapupBadges() {
+  const wrapCount = state.nowData?.counts?.needs_wrapup || 0;
+  const isEvent = state.mode === "event";
+  const nowBadge = $("count-wrapup");
+  if (nowBadge) {
+    setCountBadge(nowBadge, wrapCount);
+    nowBadge.hidden = wrapCount === 0 || !isEvent;
+  }
+  const modeBadge = $("mode-events-wrapup");
+  if (modeBadge) {
+    setCountBadge(modeBadge, wrapCount);
+    modeBadge.hidden = wrapCount === 0 || isEvent;
+  }
+}
+
 export function renderNowTab() {
   const data = state.nowData;
   if (!data) return;
@@ -192,9 +207,7 @@ export function renderNowTab() {
     eSub.textContent = `${activeEv} upcoming/ongoing event${activeEv === 1 ? "" : "s"}${goingEv ? ` (${goingEv} going)` : ""}`;
   }
 
-  const wrapCount = counts.needs_wrapup || 0;
-  setCountBadge($("count-wrapup"), wrapCount);
-  $("count-wrapup").hidden = wrapCount === 0;
+  updateWrapupBadges();
 
   // ── Now: Places View ──
   const hasLoc = state.nearMe.lat !== null && state.nearMe.lng !== null;

@@ -306,15 +306,15 @@ def test_makita_chassis_bootstrap_and_agent_kernel_contract(
     cfg = make_settings()
     app = create_travel_app(cfg, runner=fake_runner)
 
-    # 1. Strict 401 on /api/bootstrap, /api/me, /api/auth/me when unauthenticated
+    # 1. Strict 401 on /api/bootstrap and /api/me when unauthenticated
     anon = TestClient(app)
-    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for endpoint in ("/api/bootstrap", "/api/me"):
         r = anon.get(endpoint)
         assert r.status_code == 401, f"{endpoint} must return strict 401 when unauthenticated"
 
     # 2. Signed-in bootstrap payload includes canonical suite + Travel extras
     admin = sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
-    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+    for endpoint in ("/api/bootstrap", "/api/me"):
         r = admin.get(endpoint)
         assert r.status_code == 200
         body = r.json()

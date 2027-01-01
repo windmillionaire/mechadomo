@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 from toolbox_core.overrides import (
     DEFAULT_USER_NOTES_MARKER,
@@ -11,6 +13,7 @@ from toolbox_core.overrides import (
 DEFAULT_STUDY_LEVEL = "college"
 DEFAULT_TUTOR_MODE = "explain"
 MAX_TOPIC_USER_NOTES_CHARS = 8000
+STUDY_STATE_FILENAME = "_study_state.json"
 
 TUTOR_MODES: tuple[tuple[str, str], ...] = (
     ("explain", "Explain"),
@@ -81,18 +84,14 @@ def tutor_mode_label(mode: str | None) -> str:
     return TUTOR_MODE_MAP[key]
 
 
-TOPIC_AGENTS_MD = """# Study & Research Workspace Instructions
+TOPIC_AGENTS_MD = """# Study Studio Workspace Instructions
 
-You are working inside a dedicated topic workspace for a student or researcher. Match your vocabulary, pacing, depth, and examples to the topic's target level below.
+You are working inside a dedicated coursework and exam-prep topic workspace for a student. Match your vocabulary, pacing, depth, and examples to the topic's target level below.
 
 ## Tone and Rigor
 - Be direct, clear, and intellectually respectful. Avoid filler, excessive praise, or generic chatbot phrasing.
 - Show your reasoning clearly. When checking math, algebra, statistics, or data, run Python (`numpy`, `scipy`, `sympy`, `matplotlib`, `pandas`) to verify results instead of guessing.
-- When doing web research, cite concrete primary sources and distinguish verified facts from interpretation.
-
-## Guided Practice & Pacing
-- When walking a student through a practice problem, derivation, or check-for-understanding, ask **one** focused question at a time and stop to wait for their answer. Never stack a numbered multi-part questionnaire in a single turn.
-- Keep each coaching turn concise (a few sentences plus one clear prompt). Respond directly to what the student wrote; if they are stuck or off track, give a targeted hint instead of spoiling the answer, then move to the single next step.
+- When consulting external references, cite concrete primary sources and distinguish verified facts from interpretation.
 
 ## Reviewing Uploaded Photos, Graded Tests, and PDFs
 - Uploaded files live in `uploads/`. Always inspect newly attached files with `read_file` before answering.
@@ -101,10 +100,15 @@ You are working inside a dedicated topic workspace for a student or researcher. 
   2. Diagnose the underlying conceptual gap — explain *why* the mistake happened, not just the final answer.
   3. Walk through the clean derivation step by step, then offer targeted follow-up practice on the exact concepts missed.
 
+## Error Log & Pinned Notes
+- `_study_state.json` (when present in the workspace root) contains the live SQLite snapshot of the student's **open** Error Log mistakes (`test_slug`, `question_id`, `topic_tag`, `cause`, `prevention_note`), cleared mistake count, and **pinned** explanations (`turn_number`, `turn_id`, `title`).
+- Honor open vs. cleared status: prioritize open mistakes and reinforce the student's written Next-time rules; do not re-drill mistakes the student has already cleared unless asked.
+- When the student is viewing the Error Log or Study Sheet, or asks about pinned explanations or recurring errors, consult `_study_state.json` as needed.
+
 ## Interactive Study Artifacts
-- Whenever an interactive study helper will genuinely help understanding (e.g., graded-test error breakdown, worked-problem trainer, spaced-repetition flashcards, interactive concept visualizer, formula explorer, or printable review sheet), create a self-contained HTML/CSS/JS artifact at:
+- Whenever an interactive study helper will genuinely help understanding (e.g., graded-test error breakdown, worked-problem trainer, interactive concept visualizer, formula/cheat sheet, or printable study guide), create a self-contained HTML/CSS/JS artifact at:
   - `artifacts/<slug>/index.html`
-  - `artifacts/<slug>/meta.json` with `{"title": "Short Title", "summary": "One-sentence summary", "kind": "test-review|flashcards|visualizer|study-guide|practice"}`
+  - `artifacts/<slug>/meta.json` with `{"title": "Short Title", "summary": "One-sentence summary", "kind": "test-review|formula-sheet|visualizer|study-guide|practice"}`
 - Make artifacts responsive for both desktop and mobile screens, with clean readable typography and zero build steps required (you may load KaTeX from `https://cdn.jsdelivr.net` for math formatting; chat responses also render `$...$` and `$$...$$` LaTeX natively via KaTeX).
 - You may reference topic uploads inside an artifact using relative paths (`../../uploads/<filename>`), e.g. displaying an uploaded exam photo beside annotated explanations.
 - When introducing a new practice problem in chat while a visualizer is already open, clearly mention if it differs from the open graph (or give visualizers custom-input controls when helpful), and only rewrite the artifact HTML when an updated visual genuinely helps.
@@ -116,6 +120,157 @@ You are working inside a dedicated topic workspace for a student or researcher. 
 """
 
 
+def _summarize_turn_title(raw_prompt: str) -> str:
+    for line in str(raw_prompt or "").splitlines():
+        clean = " ".join(line.split()).strip()
+        if clean:
+            return clean[:120]
+    return "Pinned explanation"
+
+
+def build_study_state_snapshot(
+    *,
+    mistakes_data: dict[str, Any] | None = None,
+    turns: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a compact JSON-serializable snapshot of Error Log state and pinned turns."""
+    raw_mistakes = list((mistakes_data or {}).get("mistakes") or [])
+    raw_summary = (mistakes_data or {}).get("summary") or {}
+
+    open_mistakes: list[dict[str, Any]] = []
+    cleared_mistakes: list[dict[str, Any]] = []
+    for item in raw_mistakes:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "open") == "cleared":
+            cleared_mistakes.append({
+                "test_slug": str(item.get("test_slug") or ""),
+                "question_id": str(item.get("question_id") or ""),
+                "topic_tag": str(item.get("topic_tag") or ""),
+                "cleared_by_slug": str(item.get("cleared_by_slug") or ""),
+            })
+        else:
+            open_mistakes.append({
+                "test_slug": str(item.get("test_slug") or ""),
+                "test_number": int(item.get("test_number") or 0),
+                "question_id": str(item.get("question_id") or ""),
+                "question_number": int(item.get("question_number") or 0),
+                "topic_tag": str(item.get("topic_tag") or ""),
+                "result_status": str(item.get("result_status") or "incorrect"),
+                "cause": str(item.get("cause") or ""),
+                "prevention_note": str(item.get("prevention_note") or "").strip(),
+            })
+
+    pinned_turns: list[dict[str, Any]] = []
+    for idx, turn in enumerate(turns or [], start=1):
+        if isinstance(turn, dict) and turn.get("is_pinned"):
+            pinned_turns.append({
+                "turn_id": str(turn.get("id") or ""),
+                "turn_number": idx,
+                "title": _summarize_turn_title(str(turn.get("user_prompt") or "")),
+                "level": str(turn.get("level") or ""),
+                "created_at": str(turn.get("created_at") or ""),
+            })
+
+    open_tag_counts = raw_summary.get("open_tag_counts")
+    if not isinstance(open_tag_counts, dict):
+        open_tag_counts = {}
+
+    return {
+        "open_mistakes": open_mistakes,
+        "cleared_mistakes": cleared_mistakes,
+        "pinned_turns": pinned_turns,
+        "summary": {
+            "open_count": len(open_mistakes),
+            "cleared_count": len(cleared_mistakes),
+            "open_tag_counts": open_tag_counts,
+        },
+    }
+
+
+def _resolve_safe_study_state(topic_dir: Path) -> Path:
+    resolved_topic = topic_dir.resolve()
+    state_path = resolved_topic / STUDY_STATE_FILENAME
+    if state_path.is_symlink():
+        raise ValueError(f"Refusing to access symlinked {STUDY_STATE_FILENAME}.")
+    resolved_state = state_path.resolve()
+    try:
+        resolved_state.relative_to(resolved_topic)
+    except ValueError as exc:
+        raise ValueError(f"{STUDY_STATE_FILENAME} escapes topic workspace.") from exc
+    return state_path
+
+
+def write_topic_study_state(
+    topic_dir: Path,
+    *,
+    mistakes_data: dict[str, Any] | None = None,
+    turns: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Write ``_study_state.json`` in ``topic_dir`` and return the snapshot dict."""
+    snapshot = build_study_state_snapshot(mistakes_data=mistakes_data, turns=turns)
+    state_path = _resolve_safe_study_state(topic_dir)
+    serialized = json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n"
+    existing = state_path.read_text(encoding="utf-8") if state_path.is_file() else None
+    if existing != serialized:
+        state_path.write_text(serialized, encoding="utf-8")
+    return snapshot
+
+
+def _read_study_state_snapshot(topic_dir: Path) -> dict[str, Any] | None:
+    try:
+        state_path = _resolve_safe_study_state(topic_dir)
+    except ValueError:
+        return None
+    if not state_path.is_file():
+        return None
+    try:
+        loaded = json.loads(state_path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _format_study_state_markdown(snapshot: dict[str, Any] | None) -> list[str]:
+    if not isinstance(snapshot, dict):
+        return []
+    open_mistakes = [m for m in (snapshot.get("open_mistakes") or []) if isinstance(m, dict)]
+    cleared_mistakes = [m for m in (snapshot.get("cleared_mistakes") or []) if isinstance(m, dict)]
+    pinned_turns = [p for p in (snapshot.get("pinned_turns") or []) if isinstance(p, dict)]
+    if not open_mistakes and not cleared_mistakes and not pinned_turns:
+        return []
+
+    lines: list[str] = ["", "## Current Study State"]
+    if open_mistakes:
+        lines.append(f"- Open Error Log items ({len(open_mistakes)}):")
+        for m in open_mistakes[:10]:
+            ref = f"Test #{m.get('test_number') or '?'} Q{m.get('question_number') or '?'} ({m.get('test_slug')}/{m.get('question_id')})"
+            bits = [ref]
+            if m.get("topic_tag"):
+                bits.append(f"[{m['topic_tag']}]")
+            if m.get("cause"):
+                bits.append(f"cause: {m['cause']}")
+            line = "  - " + " ".join(bits)
+            if m.get("prevention_note"):
+                line += f" — Next-time rule: \"{m['prevention_note']}\""
+            lines.append(line)
+        if len(open_mistakes) > 10:
+            lines.append(f"  - …and {len(open_mistakes) - 10} more in `{STUDY_STATE_FILENAME}`")
+    if cleared_mistakes:
+        lines.append(
+            f"- Cleared Error Log items: {len(cleared_mistakes)} "
+            "(resolved — do not re-drill unless asked)"
+        )
+    if pinned_turns:
+        lines.append(f"- Pinned Study Sheet explanations ({len(pinned_turns)}):")
+        for p in pinned_turns[:10]:
+            lines.append(f"  - Turn #{p.get('turn_number')} (`{p.get('turn_id')}`): {p.get('title')}")
+        if len(pinned_turns) > 10:
+            lines.append(f"  - …and {len(pinned_turns) - 10} more in `{STUDY_STATE_FILENAME}`")
+    lines.append(f"- Live JSON snapshot: `{STUDY_STATE_FILENAME}`")
+    return lines
+
+
 def _render_agents_md(
     topic_title: str = "",
     topic_description: str = "",
@@ -123,6 +278,7 @@ def _render_agents_md(
     *,
     topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
     custom_prompt: str = "",
+    study_snapshot: dict[str, Any] | None = None,
 ) -> str:
     title = " ".join((topic_title or "").split()).strip()
     desc = " ".join((topic_description or "").split()).strip()
@@ -141,10 +297,22 @@ def _render_agents_md(
         )
     else:
         lines.append(
-            "- Tutor mode: Explain (Direct) — provide clear, complete step-by-step explanations and verified answers directly."
+            "- Tutor mode: Explain (Direct) — provide clear, complete step-by-step explanations, derivations, "
+            "and verified final answers directly without withholding the solution."
         )
     if desc:
         lines.append(f"- Focus / notes: {desc}")
+
+    if mode_key == "coach":
+        lines.extend([
+            "",
+            "## Coaching & Pacing (Coach Mode)",
+            "- When walking a student through a practice problem, derivation, or check-for-understanding, ask **one** focused question at a time and stop to wait for their answer. Never stack a numbered multi-part questionnaire in a single turn.",
+            "- Keep each coaching turn concise (a few sentences plus one clear prompt). Respond directly to what the student wrote; if they are stuck or off track, give a targeted hint instead of spoiling the answer, then move to the single next step.",
+        ])
+
+    lines.extend(_format_study_state_markdown(study_snapshot))
+
     rendered = TOPIC_AGENTS_MD.rstrip() + "\n" + "\n".join(lines) + "\n"
     clean_custom = (custom_prompt or "").strip()
     if clean_custom:
@@ -230,18 +398,25 @@ def ensure_topic_workspace(
     topic_level: str = DEFAULT_STUDY_LEVEL,
     topic_tutor_mode: str = DEFAULT_TUTOR_MODE,
     data_dir: Path | None = None,
+    study_snapshot: dict[str, Any] | None = None,
 ) -> Path:
     topic_dir = _resolve_safe_topic_dir(users_dir, user_id, topic_id)
     (topic_dir / "uploads").mkdir(parents=True, exist_ok=True)
     (topic_dir / "artifacts").mkdir(parents=True, exist_ok=True)
     effective_data_dir = data_dir if data_dir is not None else users_dir.parent
     custom_prompt = load_custom_prompt(effective_data_dir)
+    effective_snapshot = (
+        study_snapshot
+        if study_snapshot is not None
+        else _read_study_state_snapshot(topic_dir)
+    )
     managed = _render_agents_md(
         topic_title,
         topic_description,
         topic_level,
         topic_tutor_mode=topic_tutor_mode,
         custom_prompt=custom_prompt,
+        study_snapshot=effective_snapshot,
     )
     agents_md = _resolve_safe_agents_md(topic_dir)
     existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else None
@@ -311,6 +486,7 @@ def write_topic_user_notes(
         topic_level,
         topic_tutor_mode=topic_tutor_mode,
         custom_prompt=custom_prompt,
+        study_snapshot=_read_study_state_snapshot(topic_dir),
     )
     synthetic_existing = (
         f"{DEFAULT_USER_NOTES_MARKER}\n{clean_notes}\n"

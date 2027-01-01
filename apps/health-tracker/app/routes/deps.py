@@ -513,7 +513,6 @@ def export_user_workspace(
     labs = db.list_labs(user_id, limit=300)
     interventions = db.list_interventions(user_id)
     checkins = db.list_intervention_checkins(user_id)
-    protocols = db.list_protocols(user_id)
     now_local = now_in_tz(tz_name)
     ref_today = now_local.date()
     checkin_thread = db.get_checkin_thread(user_id, ref_today.isoformat())
@@ -534,7 +533,6 @@ def export_user_workspace(
         checkin_thread=checkin_thread,
         checkin_thread_msg_count=checkin_msg_cnt,
     )
-    dashboard["protocols"] = protocols
     dashboard["effective_timezone"] = tz_name
     daily = build_daily_series(entries, vitals, med_events, days=180, end_date=ref_today)
 
@@ -594,7 +592,7 @@ def export_user_workspace(
                 }
             )
 
-    # 3. vitals.csv
+    # 3. vitals.csv (clinical vitals only; legacy checkin rows remain in /api/export)
     vital_fields = [
         "id",
         "local_date",
@@ -613,24 +611,28 @@ def export_user_workspace(
         "awakenings",
         "hrv_ms",
         "resting_hr",
-        "energy",
-        "mood",
-        "stress",
         "notes",
     ]
     with (ws / "vitals.csv").open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=vital_fields)
         writer.writeheader()
         for v in vitals:
+            if v.get("vital_type") == "checkin":
+                continue
             writer.writerow({k: v.get(k, "") for k in vital_fields})
 
-    # 4. JSON files for interventions, meds/labs, profile
+    # 4. JSON files for regimen-linked trials, meds/labs, profile
+    linked_eval = [
+        iv for iv in (dashboard.get("interventions") or []) if str(iv.get("regimen_id") or "").strip()
+    ]
+    linked_ids = {iv["id"] for iv in linked_eval}
     (ws / "interventions.json").write_text(
         json.dumps(
             {
-                "evaluated": dashboard["interventions"],
-                "regression_alerts": dashboard["regression_alerts"],
-                "checkins": checkins[:600],
+                "evaluated": linked_eval,
+                "regression_alerts": [
+                    r for r in (dashboard.get("regression_alerts") or []) if r.get("intervention_id") in linked_ids
+                ],
             },
             indent=2,
         ),
@@ -648,7 +650,6 @@ def export_user_workspace(
         ),
         encoding="utf-8",
     )
-    (ws / "protocols.json").write_text(json.dumps(protocols, indent=2), encoding="utf-8")
     exported_profile = {**profile, "effective_timezone": tz_name}
     if not exported_profile.get("timezone"):
         exported_profile["timezone"] = tz_name

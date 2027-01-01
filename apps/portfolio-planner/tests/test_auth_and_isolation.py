@@ -460,7 +460,7 @@ def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> Non
         assert pub["dev_bypass_email"] == ""
 
         resp = client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             json={"email": "alice@example.com"},
             headers={"Origin": "http://testserver", **proxy_headers},
         )
@@ -477,7 +477,7 @@ def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> Non
     assert https_pub["dev_bypass_active"] is False
     assert https_pub["dev_bypass_email"] == ""
     https_login = https_client.post(
-        "/api/auth/dev-login",
+        "/api/auth/dev",
         json={"email": "alice@example.com"},
         headers={"Origin": "https://portfolio.example.com"},
     )

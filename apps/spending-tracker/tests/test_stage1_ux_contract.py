@@ -36,7 +36,7 @@ def _make_settings(tmp_path: Path, allowlist_file: Path | None = None, wake_orig
 
 
 def _login(client: TestClient, email: str) -> dict:
-    r = client.post("/api/auth/dev-login", json={"email": email})
+    r = client.post("/api/auth/dev", json={"email": email})
     assert r.status_code == 200
     return r.json()["user"]
 
@@ -243,7 +243,7 @@ def test_chat_stream_sse_never_leaks_raw_proposal_json(tmp_path: Path) -> None:
     client = TestClient(app)
     _login(client, "alice@example.com")
 
-    resp = client.post("/api/chat/stream", json={"message": "Create a Whole Foods rule"})
+    resp = client.post("/api/advisor/stream", json={"message": "Create a Whole Foods rule"})
     assert resp.status_code == 200
 
     events: list[tuple[str, dict]] = []

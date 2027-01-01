@@ -89,10 +89,12 @@ def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) ->
     trends_html = html[html.index('id="panel-trends"') : html.index('id="panel-meds"')]
     assert 'id="days-select"' in trends_html
 
-    # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles, recovery metrics (zero phantom glucose), inline marker legend
+    # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles (Meds, Labs), manual-only Linked Trial edit modal (HEALTH-4)
     assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
-    for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"'):
+    for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"'):
         assert toggle_id in html
+    for removed_id in ('id="if-mode-toggle"', 'id="if-autofill-pane"', 'id="if-autofill-run-btn"', 'id="if-auto"'):
+        assert removed_id not in html
     assert 'id="pf-mode-toggle"' not in html
     assert 'id="protocol-modal"' not in html
     assert 'id="med-quickfill-box"' not in html
@@ -195,7 +197,6 @@ import {{
 assert.equal(formatTimelineTypeLabel("bp"), "BP");
 assert.equal(formatTimelineTypeLabel("sleep"), "Sleep");
 assert.equal(formatTimelineTypeLabel("weight"), "Weight");
-assert.equal(formatTimelineTypeLabel("checkin"), "Check-in");
 assert.equal(formatTimelineTypeLabel("meal"), "Meal");
 assert.equal(formatTimelineTypeLabel("activity"), "Activity");
 assert.equal(formatTimelineTypeLabel("caffeine"), "Caffeine");
@@ -294,11 +295,8 @@ def test_meds_and_checkin_editorial_polish() -> None:
     assert "border-radius: 999px;" not in chip_block
     assert "padding: 0.25rem 0.6rem;" in chip_block
     assert "font-size: 0.82rem;" in chip_block
-
-    rating_match = re.search(r"(?m)^\s*\.rating-pills button\s*\{([^}]*)\}", css)
-    assert rating_match, ".rating-pills button rule missing in styles.css"
-    assert "border-radius: 6px;" in rating_match.group(1)
-    assert "border-radius: 50%;" not in rating_match.group(1)
+    # Retired subjective rating-pills CSS removed (HEALTH-3)
+    assert ".rating-pills" not in css
 
     assert '.tl-type-badge[data-med-status="taken"] .tl-type-dot' in css
     assert '.tl-type-badge[data-med-status="due"] .tl-type-dot' in css
@@ -383,7 +381,7 @@ def test_editorial_badge_pill_system_and_lab_actions_nowrap() -> None:
         assert "border-radius: 999px;" not in m.group(1), f"{sel} must not use 999px"
 
     # Type C optically dead-center numeric counter in shared components.css
-    count_match = re.search(r"(?m)\.tb-count,\s*\.tab-badge,\s*\.count-pill\s*\{([^}]*)\}", comp_css)
+    count_match = re.search(r"(?m)\.tb-count,\s*\.tab-badge\s*\{([^}]*)\}", comp_css)
     assert count_match, ".tb-count / .tab-badge rule missing in shared components.css"
     for decl in ("display: inline-grid;", "place-items: center;", "border-radius: 999px;"):
         assert decl in count_match.group(1)
@@ -432,7 +430,7 @@ assert.equal(getLabFlagToneClass("abnormal"), "pill-danger");
 assert.equal(getLabFlagToneClass("critical"), "pill-danger");
 assert.equal(formatStatusLabel("paused"), "Paused");
 assert.equal(formatStatusLabel("archived"), "Archived");
-assert.equal(formatStatusLabel("playbook"), "Habit");
+assert.equal(formatStatusLabel("playbook"), "Proven");
 """
     res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node badge helper check failed: {res.stderr}"
@@ -611,17 +609,19 @@ def test_health1_to_health3_ui_and_js_contracts() -> None:
     assert "proposal-diff-old" in advisor_js
     assert "proposal-diff-new" in advisor_js
 
-    # Node check for new recovery lag defaults and linked-med/lab timing lines in format.js
+    # Node check for new recovery lag defaults in format.js (formatHabitTimingLine removed in HEALTH-3)
     format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
     node_check = f"""
 import assert from "node:assert/strict";
-import {{ inferOutcomeLagDaysClient, formatHabitTimingLine }} from {format_uri!r};
-assert.equal(inferOutcomeLagDaysClient({{ target_metric: "awakenings", title: "Bedtime magnesium" }}), 1);
-assert.equal(inferOutcomeLagDaysClient({{ target_metric: "hrv_ms", rule_text: "Evening walk" }}), 1);
-assert.equal(inferOutcomeLagDaysClient({{ target_metric: "resting_hr", auto_detect_rule: "no_alcohol" }}), 1);
-assert.equal(inferOutcomeLagDaysClient({{ target_metric: "bp_systolic", auto_detect_rule: "sodium_under_2300" }}), 1);
-assert.ok(formatHabitTimingLine({{ regimen_id: "med_1", linked_med_slot: "bedtime", target_metric: "awakenings", outcome_lag_days: 1 }}).includes("Today's Bedtime med log"));
-assert.ok(formatHabitTimingLine({{ target_biomarker: "Vitamin D, 25-OH", target_metric: "sleep_hours" }}).includes("Vitamin D, 25-OH"));
+import * as fmt from {format_uri!r};
+assert.equal(fmt.inferOutcomeLagDaysClient({{ target_metric: "awakenings", title: "Bedtime magnesium" }}), 1);
+assert.equal(fmt.inferOutcomeLagDaysClient({{ target_metric: "hrv_ms", rule_text: "Evening dose" }}), 1);
+assert.equal(fmt.inferOutcomeLagDaysClient({{ target_metric: "sleep_hours", title: "Morning vitamin" }}), 0);
+assert.equal("formatHabitTimingLine" in fmt, false);
+assert.equal("extractDefaultTitleFromMarkdown" in fmt, false);
+assert.equal("getBubbleSelectedText" in fmt, false);
+assert.equal("formatCheckinSummary" in fmt, false);
+assert.equal("parseInterventionQuickFill" in fmt, false);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node HEALTH-1..3 helper check failed: {res.stderr}"
@@ -675,7 +675,7 @@ def test_polish_health_1_to_3_ui_and_node_contracts() -> None:
     assert "Change note" in advisor_js
     assert ".proposal-diff-table > div" in css
 
-    # Node verification of formatClockTime, toTimeInputValue, formatSleepSummary (bedtime/wake_time), and formatCheckinSummary
+    # Node verification of formatClockTime, toTimeInputValue, and formatSleepSummary (bedtime/wake_time)
     format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
     node_check = f"""
 import assert from "node:assert/strict";
@@ -683,8 +683,6 @@ import {{
   formatClockTime,
   toTimeInputValue,
   formatSleepSummary,
-  formatCheckinSummary,
-  parseInterventionQuickFill,
 }} from {format_uri!r};
 
 assert.equal(toTimeInputValue("22:45"), "22:45");
@@ -711,19 +709,80 @@ assert.equal(
   formatSleepSummary({{ wake_time: "06:15" }}),
   "woke 6:15 AM",
 );
-
-assert.equal(
-  formatCheckinSummary({{ energy: 4, mood: 5, stress: 2 }}),
-  "Energy 4/5 · Mood 5/5 · Stress 2/5",
-);
-assert.equal(formatCheckinSummary({{ energy: 3 }}), "Energy 3/5");
-assert.equal(formatCheckinSummary({{}}), "Incomplete check-in — click Edit");
-
-const parsed = parseInterventionQuickFill("Post-dinner walk for lower glucose");
-assert.notEqual(parsed.target_metric, "glucose_mg_dl");
 """
     res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node POLISH-HEALTH-1..3 helper check failed: {res.stderr}"
+
+
+def test_wave2_health1_to_health6_ui_css_and_js_contracts() -> None:
+    """Wave 2 consolidation contracts (HEALTH-1..6 + HABITS-6 + fb_2db20ec62cf9237e)."""
+    import re
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    sw_extra = (static_dir / "sw-extra.js").read_text(encoding="utf-8")
+    manifest = (static_dir / "manifest.json").read_text(encoding="utf-8")
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    trends_js = (static_dir / "js" / "views" / "trends.js").read_text(encoding="utf-8")
+    today_js = (static_dir / "js" / "views" / "today.js").read_text(encoding="utf-8")
+    timeline_js = (static_dir / "js" / "views" / "timeline.js").read_text(encoding="utf-8")
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    state_js = (static_dir / "js" / "state.js").read_text(encoding="utf-8")
+    api_js = (static_dir / "js" / "api.js").read_text(encoding="utf-8")
+
+    # HEALTH-1 + HABITS-6: clinical domain copy & subtle additive 'Test in Habits' link on Trends correlations
+    assert "habit experiments" not in html.lower()
+    assert "Logs &amp; habits" not in html
+    assert "14-day experiment" not in html
+    assert "habit tracker" not in manifest.lower()
+    assert "Test in Habits" in trends_js
+    assert 'a.key === "habits"' in trends_js
+    # Historical applied/dismissed proposal fallback preserved in advisor.js
+    assert 'pr.action === "save_protocol"' in advisor_js
+    assert 'pr.action === "save_experiment_idea"' in advisor_js
+
+    # HEALTH-2 (fb_2db20ec62cf9237e): Today suggestions horizontal strip stability & no negative vertical ::after overflow
+    assert ".nudge-chip-action::after" not in css
+    assert re.search(r"\.nudge-chip-dismiss::after\s*\{\s*content:\s*none;\s*\}", css)
+    assert re.search(r"@media\s*\(min-width:\s*961px\)\s*\{\s*\.omni-nudges\.h-scroll-fade,\s*\.frequent-chips\.h-scroll-fade\s*\{[^}]*mask:\s*none;", css)
+    mq960 = css[css.index("@media (max-width: 960px)") : css.index("@media (max-width: 640px)")]
+    assert "overflow-y: hidden;" in mq960
+    assert "touch-action: pan-x;" in mq960
+    assert ".omni-nudges" in mq960 and ".frequent-chips" in mq960
+    assert r'replace(/\s+due(?:\s+\([^)]*\))?$/i, "")' in today_js
+
+    # HEALTH-3: orphaned routes/helpers/CSS/Doctor Brief duplicate exports removed
+    assert '"/api/interventions"' not in sw_extra
+    assert '"/api/protocols"' not in sw_extra
+    assert "CORRELATION_EXPERIMENT_PRESETS" not in state_js
+    assert "openPrefilledInterventionDialog" not in trends_js
+    assert "downloadExport" not in api_js
+    for dead_id in ('id="doctor-export-json-btn"', 'id="doctor-export-csv-btn"', 'data-doctor-export="json"', 'data-doctor-export="csv"'):
+        assert dead_id not in html
+    for dead_css in (".regression-card", ".habit-row-head", ".exp-card", ".dots-7d", ".idea-card", ".rating-pills", ".kind-habit", ".kind-exp"):
+        assert dead_css not in css
+    assert ".weekly-review-item" in css
+    assert 'box.className = "weekly-review-item"' in trends_js
+
+    # HEALTH-4: #intervention-dialog is a manual-only Edit Linked Trial modal
+    dlg_html = html[html.index('id="intervention-dialog"') : html.index('id="med-dialog"')]
+    assert "Edit Linked Trial" in dlg_html
+    assert 'value="idea"' not in dlg_html
+    assert "auto_detect_rule" not in dlg_html
+
+    # HEALTH-5: retired stress prompt removed from symptom advisor prompt
+    assert ", and stress" not in timeline_js
+
+    # HEALTH-6: Trends legend and chart marker labels reflect linked trials only
+    legend_html = html[html.index('id="trends-marker-legend"') : html.index('id="generate-weekly-review-btn"')]
+    assert "Linked Trial Started" in legend_html
+    assert "Linked Trial Proven" in legend_html
+    assert "Experiment Started" not in legend_html
+    assert "Proven Habit Graduated" not in legend_html
+    assert '"Linked trial proven"' in charts_js
+    assert '"Linked trial"' in charts_js
+    assert "kind-habit" not in trends_js and "kind-exp" not in trends_js
 
 
 def test_health_polish_chips_dose_step_delete_sortable_labs_and_cleanup() -> None:

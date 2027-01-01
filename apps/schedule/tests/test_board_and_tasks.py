@@ -17,7 +17,7 @@ from toolbox_core.gemini_extract import ExtractionError
 
 def test_board_tasks_reorder_carryover_and_user_isolation(tmp_path: Path) -> None:
     client_a = authed_client(tmp_path, dev_email="teen@example.com")
-    me = client_a.get("/api/auth/me").json()
+    me = client_a.get("/api/bootstrap").json()
     assert me["authenticated"] is True
     assert "suite" in me
 
@@ -237,3 +237,65 @@ def test_task_extract_text_image_empty_and_errors(
     monkeypatch.setattr(guided_mod, "extract_structured_json", fake_extract_missing_key)
     key_resp = client.post("/api/tasks/extract", data={"text": "Finish essay"})
     assert key_resp.status_code == 503
+
+
+def test_reorder_tasks_resolves_qa_client_ids_and_enforces_user_isolation(tmp_path: Path) -> None:
+    """SCHEDULE-4: reorder_tasks resolves temporary offline qa_* client_ids and respects user scope."""
+    client_a = authed_client(tmp_path, dev_email="teen@example.com")
+    today = client_a.get("/api/board").json()["today"]
+
+    offline_created = client_a.post(
+        "/api/tasks",
+        json={
+            "title": "Offline Quick Add",
+            "tier": "must",
+            "est_minutes": 25,
+            "scheduled_date": today,
+            "time_slot": "morning",
+            "client_id": "qa_offline_slot_1",
+        },
+    ).json()["task"]
+    normal_task = client_a.post(
+        "/api/tasks",
+        json={
+            "title": "Normal Task",
+            "tier": "should",
+            "est_minutes": 30,
+            "scheduled_date": today,
+            "time_slot": "afternoon",
+        },
+    ).json()["task"]
+
+    # Reorder referencing the temporary qa_* client_id ahead of normal_task in evening slot
+    reord = client_a.post(
+        "/api/tasks/reorder",
+        json={
+            "scheduled_date": today,
+            "time_slot": "evening",
+            "ordered_ids": ["qa_offline_slot_1", normal_task["id"]],
+        },
+    )
+    assert reord.status_code == 200
+    body = reord.json()
+    assert body["ok"] is True
+    assert [t["id"] for t in body["tasks"]] == [offline_created["id"], normal_task["id"]]
+    assert all(t["time_slot"] == "evening" for t in body["tasks"])
+    assert body["tasks"][0]["sort_order"] < body["tasks"][1]["sort_order"]
+
+    # Sibling user cannot resolve or reorder teen's qa_* client_id
+    client_b = authed_client(tmp_path, dev_email="sibling@example.com")
+    sib_reord = client_b.post(
+        "/api/tasks/reorder",
+        json={
+            "scheduled_date": today,
+            "time_slot": "morning",
+            "ordered_ids": ["qa_offline_slot_1"],
+        },
+    )
+    assert sib_reord.status_code == 200
+    assert sib_reord.json()["tasks"] == []
+
+    # Teen's task remains untouched in evening slot
+    board_a = client_a.get("/api/board").json()
+    refreshed = next(t for t in board_a["today_day"]["tasks"] if t["id"] == offline_created["id"])
+    assert refreshed["time_slot"] == "evening"

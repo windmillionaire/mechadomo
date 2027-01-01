@@ -6,34 +6,18 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from app.artifact_auth import LearnTokenSigner
 from app.config import Settings
 from app.db import Database
-from app.prompts import list_lesson_artifacts, write_workspace_context
+from app.prompts import build_atlas_summary, list_lesson_artifacts, write_workspace_context
 from app.proposals import LearnProposalContext
 from app.routes.deps import check_usage_caps, make_proposal_ctx
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalError, ProposalRegistry
-
-
-class _LearnApplyProposalAliasPayload(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    proposal: dict[str, Any] | None = None
-    proposal_id: str = ""
-    id: str = ""
-    action: str = ""
-    proposal_type: str = ""
-    action_type: str = ""
-    title: str = ""
-    summary: str = ""
-    payload: dict[str, Any] | None = None
 
 
 class _LearnAdvisorRunnerProxy(ToolboxAgentRunner):
@@ -179,7 +163,7 @@ def register_learn_advisor_routes(
             if active_lesson_id and lesson_bundle
             else workspace_dir
         )
-        atlas_snap = None if lesson_bundle else db.get_atlas_payload(user["id"])["stats"]
+        atlas_snap = None if lesson_bundle else build_atlas_summary(db.get_atlas_payload(user["id"]))
         write_workspace_context(
             eff_workspace,
             data_dir=cfg.data_dir,
@@ -282,31 +266,6 @@ def register_learn_advisor_routes(
         record_usage=_record_usage,
         on_turn_done=_on_turn_done,
         proposal_error_status=_proposal_error_status,
-        async_apply=True,
         suite_prefs_db=suite_prefs_db,
     )
-
-    def _find_route_endpoint(router: APIRouter, suffix: str) -> Callable[..., Any]:
-        stack = list(router.routes)
-        while stack:
-            route = stack.pop()
-            if isinstance(route, APIRoute) and route.path.endswith(suffix):
-                return route.endpoint
-            nested = getattr(route, "original_router", None)
-            if nested is not None and hasattr(nested, "routes"):
-                stack.extend(nested.routes)
-        raise RuntimeError(f"Expected advisor route ending with {suffix!r} was not registered.")
-
-    apply_endpoint = _find_route_endpoint(primary_router, "/proposals/apply")
-    alias_router = APIRouter()
-
-    @alias_router.post("/api/proposals/apply")
-    async def apply_proposal_legacy_alias(
-        body: _LearnApplyProposalAliasPayload,
-        request: Request,
-        user: dict[str, Any] = Depends(get_current_user_dep),
-    ) -> dict[str, Any]:
-        return await apply_endpoint(body=body, request=request, user=user)
-
-    app.include_router(alias_router)
     return primary_router

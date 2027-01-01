@@ -136,7 +136,6 @@ class InterventionsMixin(BaseDatabase):
             "status",
             "target_metric",
             "target_direction",
-            "auto_detect_rule",
             "outcome_lag_days",
             "start_date",
             "planned_end_date",

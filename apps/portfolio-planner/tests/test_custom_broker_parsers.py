@@ -122,7 +122,7 @@ CUSTOM_BROKER_CSV_PARSERS = [parse_alias_broker, parse_canonical_broker]
     monkeypatch.setenv("PORTFOLIO_CUSTOM_PARSERS_FILE", str(hook))
 
     client = TestClient(create_portfolio_app(_make_settings(tmp_path)))
-    assert client.post("/api/auth/dev-login", json={"email": "alice@example.com"}).status_code == 200
+    assert client.post("/api/auth/dev", json={"email": "alice@example.com"}).status_code == 200
 
     # 1) Legacy alias keys upload + commit
     up1 = client.post(

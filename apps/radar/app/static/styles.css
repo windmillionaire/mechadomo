@@ -45,6 +45,14 @@
     padding: 0.22rem 0.68rem;
   }
 
+  .mode-wrapup-badge {
+    text-box: normal;
+  }
+
+  .event-detail-status-row > button {
+    padding-inline: 0.45rem;
+  }
+
   .advisor-head-copy {
     display: flex;
     flex-direction: column;
@@ -224,8 +232,7 @@
     padding-inline: 0.6rem;
   }
 
-  .add-kind-chips .tb-chip::before,
-  .nb-sources-chips .tb-chip::before {
+  .add-kind-chips .tb-chip::before {
     display: none;
   }
 
@@ -677,23 +684,6 @@
   .sources-empty {
     padding: 1.15rem;
     font-size: 0.86rem;
-  }
-
-  .nb-sources-strip:not([hidden]) {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.55rem;
-    flex-wrap: wrap;
-    padding: 0.55rem 0.8rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-  }
-
-  .nb-sources-chips {
-    flex: 1 1 auto;
-    min-inline-size: 0;
   }
 
   /* ===== Picks Library Controls & Collapsible Filter Drawer ===== */
@@ -2819,6 +2809,13 @@
       font-size: 0.78rem;
     }
 
+    .mode-wrapup-badge:not([hidden]) {
+      min-inline-size: 1.12rem;
+      block-size: 1.12rem;
+      padding: 0 0.28rem;
+      font-size: 0.68rem;
+    }
+
     #saved-places-view > .panel-header-row > div:first-child {
       display: none;
     }
@@ -2836,33 +2833,6 @@
     #saved-places-view[data-places-view="map"] .shelf-search-bar,
     #saved-places-view[data-places-view="map"] #places-status-toggle {
       display: none;
-    }
-
-    .nb-sources-strip:not([hidden]) {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      padding: 0 0 2px;
-      background: transparent;
-      border: 0;
-      border-radius: 0;
-      gap: 0.4rem;
-      justify-content: flex-start;
-    }
-
-    .nb-sources-strip::-webkit-scrollbar {
-      display: none;
-    }
-
-    .nb-sources-label,
-    .nb-sources-all-btn {
-      flex-shrink: 0;
-      white-space: nowrap;
-    }
-
-    .nb-sources-chips {
-      flex: 0 0 auto;
-      flex-wrap: nowrap;
     }
 
     .nb-solo-sheet-btn {
@@ -3092,6 +3062,19 @@
   @media (max-width: 375px) {
     .topbar .brand-name {
       display: none;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .event-detail-status-row {
+      display: flex;
+      inline-size: 100%;
+    }
+
+    .event-detail-status-row > button {
+      flex: 1 0 auto;
+      padding-inline: 0.52rem;
+      font-size: 0.78rem;
     }
   }
 

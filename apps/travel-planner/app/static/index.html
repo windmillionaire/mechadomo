@@ -142,7 +142,6 @@
             <span class="kicker">Active Trip</span>
             <strong id="sidebar-active-trip-name" class="sidebar-trip-name"></strong>
             <div id="sidebar-trip-meta" class="muted-small"></div>
-            <div id="sidebar-trip-cost" class="meta-row" hidden></div>
             <div id="sidebar-participants" class="participant-chips"></div>
             <div class="sidebar-trip-actions">
               <button id="edit-trip-btn" type="button" class="btn btn-sm" title="Trip settings &amp; participant access" hidden>Settings</button>
@@ -191,12 +190,7 @@
         <!-- Center Shared Group Chat Pane -->
         <section class="chat-pane tb-panel-swap" aria-label="Shared trip chat">
           <div id="chat-bar" class="chat-bar" hidden>
-            <div class="chat-controls">
-              <label class="inline-control" for="model-select">
-                <span class="control-label">Model</span>
-                <select id="model-select"><option value="">Auto (by task)</option></select>
-              </label>
-            </div>
+            <span class="muted-small">Shared Trip Chat</span>
             <span id="live-sync-pill" class="sync-dot" title="Live multi-user sync status">Live</span>
           </div>
 
@@ -570,18 +564,18 @@
           </button>
         </div>
 
-        <div id="dec-autofill-pane" class="autofill-pane">
-          <div id="dec-prefill-bar" class="decision-prefill-bar">
-            <div class="decision-prefill-copy">
-              <span id="dec-prefill-dot" class="pulse-dot" hidden aria-hidden="true"></span>
-              <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite">Fill fields from trip chat and boards.</span>
-            </div>
-            <button id="dec-prefill-btn" type="button" class="btn btn-sm btn-ai">
-              <tb-icon name="robot"></tb-icon>
-              <span id="dec-prefill-label">Fill from trip chat</span>
-            </button>
+        <div id="dec-prefill-bar" class="decision-prefill-bar">
+          <div class="decision-prefill-copy">
+            <span id="dec-prefill-dot" class="pulse-dot" hidden aria-hidden="true"></span>
+            <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite">Fill fields from trip chat and boards.</span>
           </div>
+          <button id="dec-prefill-btn" type="button" class="btn btn-sm btn-ai">
+            <tb-icon name="robot"></tb-icon>
+            <span id="dec-prefill-label">Fill from trip chat</span>
+          </button>
+        </div>
 
+        <div id="dec-autofill-pane" class="autofill-pane">
           <div id="dec-extract-zone" class="extract-zone">
             <label class="field" for="dec-snippet-input">
               <span>Confirmation email, itinerary text, or booking URL</span>

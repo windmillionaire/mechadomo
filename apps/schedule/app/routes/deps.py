@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -31,7 +31,6 @@ class AppRuntime:
     signer: TokenSigner
     proposal_registry: ProposalRegistry
     runner: Any
-    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
 
 
 def get_runtime(request: Request) -> AppRuntime:

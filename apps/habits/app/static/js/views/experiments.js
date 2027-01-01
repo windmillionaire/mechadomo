@@ -1688,20 +1688,22 @@ export function renderDetailView() {
   const isSession = exp.cadence === "session";
   const chartMode = exp.impact?.chart_mode || (isSession ? "session_compare" : "timeseries");
 
-  // Mobile hero title & subtitle
+  // Mobile hero title & structured two-row subtitle (day/status pill + formula row)
   const mobTitle = $("detail-mobile-title");
   if (mobTitle) mobTitle.textContent = exp.title;
   const mobSub = $("detail-mobile-sub");
   if (mobSub) {
     mobSub.replaceChildren();
-    const dayPrefix =
+    const metaRow = document.createElement("div");
+    metaRow.className = "detail-mobile-meta";
+    const dayPill = document.createElement("span");
+    dayPill.className = `${experimentStatusBadgeClass(exp.status)} num`;
+    dayPill.textContent =
       exp.status === "active"
         ? `Day ${exp.elapsed_days} of ${exp.target_days}`
         : experimentStatusLabel(exp.status);
-    const prefixSpan = document.createElement("span");
-    prefixSpan.className = "num";
-    prefixSpan.textContent = `${dayPrefix} · `;
-    mobSub.append(prefixSpan, buildCardFormulaLine(exp));
+    metaRow.append(dayPill);
+    mobSub.append(metaRow, buildCardFormulaLine(exp));
   }
 
   const openReminderForExp = () =>
@@ -1831,7 +1833,10 @@ export function renderDetailView() {
         });
       }
     });
-    addOverflowItem("Edit experiment", () => actions.openEditExperimentDialog(exp));
+    addOverflowItem(
+      exp.status === "playbook" ? "Edit habit" : "Edit experiment",
+      () => actions.openEditExperimentDialog(exp),
+    );
     addOverflowItem("Delete", confirmDeleteExp, { danger: true });
     overflow.append(summary, menu);
     actsBox.append(overflow);
@@ -2511,7 +2516,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
     },
   );
   addMenuAction("Inspect & backfill", () => actions.openDayInspector(habit.id, todayIso));
-  addMenuAction("Edit habit", () => actions.openEditExperimentDialog(habit));
+  addMenuAction("Edit habit", () => actions.openEditHabitDialog(habit));
   addMenuAction("Pause", () =>
     quickUpdateExperiment(habit.id, { status: "shelved" }, { toastMessage: `Paused "${habit.title}"` }),
   );
@@ -2605,7 +2610,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
       if (habit.active_retest_id) {
         actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
       } else {
-        actions.openEditExperimentDialog(habit);
+        actions.openEditHabitDialog(habit);
       }
     });
     nudge.append(msg, cta);

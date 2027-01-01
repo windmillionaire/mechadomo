@@ -1,4 +1,4 @@
-"""Overview, internal sibling context bridge, Portfolio Planner bridge, and user settings routes."""
+"""Overview, internal sibling context bridge, and Portfolio Planner bridge routes."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field
 
 from app.analytics import (
     classify_tax_tx as _classify_tax_tx,
@@ -27,14 +26,7 @@ from app.routes.deps import AppDeps, request_tz
 from toolbox_core.bridges import verify_internal_bridge_request
 from toolbox_core.tz import today_in_tz
 
-
-class SettingsUpdateRequest(BaseModel):
-    opaque_threshold_usd: float | None = Field(default=None, ge=0.0, le=100000.0)
-    llc_label: str | None = Field(default=None, max_length=40)
-    life_notes: str | None = Field(default=None, max_length=16000)
-
-
-__all__ = ["_classify_tax_tx", "_infer_tax_jurisdiction", "SettingsUpdateRequest", "build_overview_router"]
+__all__ = ["_classify_tax_tx", "_infer_tax_jurisdiction", "build_overview_router"]
 
 
 def build_overview_router(deps: AppDeps) -> APIRouter:
@@ -212,17 +204,5 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
     def get_portfolio_context(user: dict[str, Any] = user_dep) -> dict[str, Any]:
         ctx = fetch_portfolio_context(cfg, user["email"])
         return {"portfolio": ctx}
-
-    @router.get("/api/settings")
-    def get_settings(user: dict[str, Any] = user_dep) -> dict[str, Any]:
-        return {"settings": db.get_settings(user["id"])}
-
-    @router.patch("/api/settings")
-    def update_settings(
-        body: SettingsUpdateRequest,
-        user: dict[str, Any] = user_dep,
-    ) -> dict[str, Any]:
-        updated = db.update_settings(user["id"], body.model_dump(exclude_unset=True))
-        return {"settings": updated}
 
     return router

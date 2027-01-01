@@ -43,9 +43,13 @@ def test_two_pass_neon_and_fast_helium_accent_evaluation_and_trouble_log(tmp_pat
     drills = client.get("/api/speak/drills").json()
     assert any(ts["tag"] == "single_tap_r" for ts in drills["trouble_spots"])
 
-    # Switch preference to Fast Helium mode
-    pref = client.patch("/api/preferences", json={"accent_mode": "fast"}).json()
-    assert pref["accent_mode"] == "fast"
+    # Legacy PATCH /api/preferences route removed (consolidated onto PATCH /api/suite/app-settings)
+    assert client.patch("/api/preferences", json={"accent_mode": "fast"}).status_code == 404
+
+    # Switch preference to Fast mode via unified settings route
+    pref = client.patch("/api/suite/app-settings", json={"values": {"accent_mode": "fast"}})
+    assert pref.status_code == 200
+    assert pref.json()["values"]["accent_mode"] == "fast"
     res_fast = client.post(
         "/api/speak/evaluate",
         files={"audio": ("speech.webm", b"fake-webm-bytes", "audio/webm;codecs=opus")},
@@ -300,7 +304,7 @@ def test_cross_user_profile_id_isolation_and_video_profile_scoping(tmp_path: Pat
 
     # User A (admin) signs in via dev-login
     client_a = TestClient(app)
-    assert client_a.post("/api/auth/dev-login").status_code == 200
+    assert client_a.post("/api/auth/dev").status_code == 200
     a_es = client_a.get("/api/profiles").json()["active_profile"]
     a_fr = client_a.post(
         "/api/profiles",
@@ -650,3 +654,279 @@ console.log("WATCH_CONSOLE_OK");
     )
     assert proc.returncode == 0, f"Watch console Node test failed:\n{proc.stderr}\n{proc.stdout}"
     assert "WATCH_CONSOLE_OK" in proc.stdout
+
+
+def test_watch_curate_ui_gated_when_youtube_key_unset(tmp_path: Path) -> None:
+    """LANGUAGE-1: Watch hides curate controls and switches empty-state copy when YOUTUBE_API_KEY is unset."""
+    client_no_key, _, _ = signed_in_client(tmp_path / "nokey", youtube_api_key="")
+    res_no_key = client_no_key.get("/api/videos").json()
+    assert res_no_key["youtube_search_configured"] is False
+
+    client_keyed, _, _ = signed_in_client(tmp_path / "keyed", youtube_api_key="yt-key-configured")
+    res_keyed = client_keyed.get("/api/videos").json()
+    assert res_keyed["youtube_search_configured"] is True
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    assert 'id="watch-mobile-triggers"' in html
+    assert 'id="watch-curate-hint"' in html
+    assert ".watch-mobile-triggers.no-curate" in css
+
+    watch_url = (static_dir / "js" / "views" / "watch.js").as_uri()
+    state_url = (static_dir / "js" / "state.js").as_uri()
+
+    script = f"""
+import module from "node:module";
+
+const mockToolboxUi = `
+export function createQueryEpoch() {{
+  let seq = 0;
+  return {{ next() {{ const id = ++seq; return {{ isCurrent: () => id === seq, signal: undefined }}; }} }};
+}}
+export function scrollIntoViewSafe() {{}}
+export function showToast() {{}}
+export function showUndoToast() {{}}
+export function swapPanel(_r, fn) {{ fn?.(); }}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+`;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+const elements = new Map();
+function makeEl(tag = "div", id = "") {{
+  const classes = new Set();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    open: false,
+    hidden: false,
+    className: "",
+    textContent: "",
+    style: {{}},
+    children: [],
+    classList: {{
+      add(c) {{ classes.add(c); }},
+      remove(c) {{ classes.delete(c); }},
+      toggle(c, force) {{
+        if (force === undefined) {{ if (classes.has(c)) classes.delete(c); else classes.add(c); }}
+        else if (force) classes.add(c);
+        else classes.delete(c);
+      }},
+      contains(c) {{ return classes.has(c); }},
+    }},
+    setAttribute() {{}},
+    addEventListener() {{}},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    querySelectorAll() {{ return []; }},
+  }};
+  if (id) elements.set(id, el);
+  return el;
+}}
+
+globalThis.window = globalThis;
+globalThis.document = {{
+  getElementById(id) {{
+    if (!elements.has(id)) makeEl("div", id);
+    return elements.get(id);
+  }},
+  createElement: (tag) => makeEl(tag),
+  querySelectorAll: () => [],
+}};
+
+const {{ state }} = await import({state_url!r});
+const {{ renderWatchTab, syncWatchCurateVisibility }} = await import({watch_url!r});
+
+function allText(node) {{
+  return [node.textContent || "", ...(node.children || []).map(allText)].join(" ");
+}}
+
+state.videos = [];
+state.suggestedQueries = [{{ topic: "Tapas", query: "spanish tapas" }}];
+
+// Unconfigured: curate controls hidden, mobile triggers .no-curate, hint shown, paste-URL empty state
+syncWatchCurateVisibility(false);
+renderWatchTab();
+if (document.getElementById("video-curate-row").hidden !== true) throw new Error("Expected #video-curate-row hidden");
+if (document.getElementById("watch-open-curate-btn").hidden !== true) throw new Error("Expected #watch-open-curate-btn hidden");
+if (!document.getElementById("watch-mobile-triggers").classList.contains("no-curate")) throw new Error("Expected .no-curate on mobile triggers");
+if (document.getElementById("watch-curate-hint").hidden !== false) throw new Error("Expected #watch-curate-hint visible");
+if (document.getElementById("video-curate-chips").children.length !== 0) throw new Error("Expected 0 curate chips when unconfigured");
+const unconfText = allText(document.getElementById("video-grid"));
+if (unconfText.includes("Pick a topic") || !unconfText.includes("Paste a YouTube URL")) {{
+  throw new Error("Expected paste-URL empty copy, got: " + unconfText);
+}}
+
+// Configured: curate controls visible, hint hidden, chips rendered
+syncWatchCurateVisibility(true);
+renderWatchTab();
+if (document.getElementById("video-curate-row").hidden !== false) throw new Error("Expected #video-curate-row visible");
+if (document.getElementById("watch-open-curate-btn").hidden !== false) throw new Error("Expected #watch-open-curate-btn visible");
+if (document.getElementById("watch-mobile-triggers").classList.contains("no-curate")) throw new Error("Did not expect .no-curate when configured");
+if (document.getElementById("watch-curate-hint").hidden !== true) throw new Error("Expected #watch-curate-hint hidden");
+if (document.getElementById("video-curate-chips").children.length !== 1) throw new Error("Expected 1 curate chip when configured");
+const confText = allText(document.getElementById("video-grid"));
+if (!confText.includes("Pick a topic")) throw new Error("Expected topic empty copy when configured, got: " + confText);
+
+console.log("WATCH_GATE_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Watch gate Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "WATCH_GATE_OK" in proc.stdout
+
+
+def test_speak_video_shadow_profile_resolution_and_focus_sounds(tmp_path: Path) -> None:
+    """LANGUAGE-4: video_id resolves profile & video_title in Speak Lab; drills persist focus_sounds."""
+    from app.extractor import _DRILL_EXTRACT_SCHEMA
+
+    assert "focus_sounds" in _DRILL_EXTRACT_SCHEMA["properties"]
+    assert "focus_sounds" in _DRILL_EXTRACT_SCHEMA["required"]
+
+    client, _, _ = signed_in_client(tmp_path, youtube_api_key="yt-shadow")
+    es_prof = client.get("/api/profiles").json()["active_profile"]
+    fr_prof = client.post(
+        "/api/profiles",
+        json={"preset_key": "french_travel", "activate": False},
+    ).json()["profile"]
+
+    # Add a video on the inactive French profile
+    fr_vid = client.post(
+        "/api/videos/add",
+        json={"profile_id": fr_prof["id"], "url": "https://youtu.be/frShdw12345"},
+    ).json()["video"]
+
+    # 1. Evaluating speech with video_id (without profile_id) resolves the French video's profile & video_title
+    res = client.post(
+        "/api/speak/evaluate",
+        files={"audio": ("shadow.webm", b"shadow-audio-bytes", "audio/webm")},
+        data={"video_id": fr_vid["id"], "target_text": "Bonjour", "duration_sec": "3.1"},
+    )
+    assert res.status_code == 200
+    att = res.json()["attempt"]
+    assert att["profile_id"] == fr_prof["id"]
+    assert att["video_id"] == fr_vid["id"]
+    assert att["video_title"] == fr_vid["title"]
+
+    # 2. Cross-profile mismatch (Spanish profile_id + French video_id) is rejected with 404
+    bad_mismatch = client.post(
+        "/api/speak/evaluate",
+        files={"audio": ("shadow.webm", b"shadow-audio-bytes", "audio/webm")},
+        data={"profile_id": es_prof["id"], "video_id": fr_vid["id"]},
+    )
+    assert bad_mismatch.status_code == 404
+
+    # 3. Unknown video_id returns 404
+    bad_missing = client.post(
+        "/api/speak/evaluate",
+        files={"audio": ("shadow.webm", b"shadow-audio-bytes", "audio/webm")},
+        data={"video_id": "vid_does_not_exist"},
+    )
+    assert bad_missing.status_code == 404
+
+    # 4. GET /api/speak/drills hydrates video_title on attempts for French profile
+    fr_speak = client.get(f"/api/speak/drills?profile_id={fr_prof['id']}").json()
+    assert len(fr_speak["attempts"]) == 1
+    assert fr_speak["attempts"][0]["video_title"] == fr_vid["title"]
+    assert len(client.get(f"/api/speak/drills?profile_id={es_prof['id']}").json()["attempts"]) == 0
+
+    # 5. HTML autofill guard + placeholder length on #drill-focus-sounds-input + Node runtime checks
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'<input\b[^>]*id="drill-focus-sounds-input"[^>]*>', html)
+    assert m is not None, "#drill-focus-sounds-input missing in index.html"
+    tag_html = m.group(0)
+    for attr in (
+        'autocomplete="off"',
+        'data-1p-ignore="true"',
+        'data-lpignore="true"',
+        'data-bwignore="true"',
+        'data-form-type="other"',
+    ):
+        assert attr in tag_html, f"Missing autofill guard {attr} on #drill-focus-sounds-input"
+    ph = re.search(r'placeholder="([^"]+)"', tag_html)
+    assert ph is not None and len(ph.group(1)) <= 30
+
+    speak_url = (static_dir / "js" / "views" / "speak.js").as_uri()
+    dialogs_url = (static_dir / "js" / "modals" / "dialogs.js").as_uri()
+    script = f"""
+import module from "node:module";
+
+const mockToolboxUi = `
+export function createQueryEpoch() {{ return {{ next() {{ return {{ isCurrent: () => true, signal: undefined }}; }} }}; }}
+export function preserveViewportState(_s, fn) {{ fn?.(); }}
+export function showToast() {{}}
+export function showUndoToast() {{}}
+export function tbIcon() {{ return {{}}; }}
+export function attachAutofillPane() {{ return {{ open() {{}}, reset() {{}}, setMode() {{}}, setStatus() {{}}, runExtract() {{}} }}; }}
+export function closeDialog() {{}}
+export function confirmDialog() {{ return Promise.resolve(true); }}
+export function disableAutofill(el) {{ return el; }}
+export function flushPendingUndoCommits() {{}}
+export function focusIfFinePointer() {{}}
+export function openDialog() {{}}
+export function scrollIntoViewSafe() {{}}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+`;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+const {{ formatAttemptContextLabel }} = await import({speak_url!r});
+const {{ parseFocusSoundsInput }} = await import({dialogs_url!r});
+
+const parsed = parseFocusSoundsInput("Single-tap R, pure vowels; single_tap_r\\nrolled-rr");
+if (JSON.stringify(parsed) !== JSON.stringify(["single_tap_r", "pure_vowels", "rolled_rr"])) {{
+  throw new Error("parseFocusSoundsInput failed: " + JSON.stringify(parsed));
+}}
+
+if (formatAttemptContextLabel({{ video_id: "vid_1", video_title: "Tapas Vlog" }}) !== "Shadow · Tapas Vlog") {{
+  throw new Error("Expected hydrated video title label");
+}}
+if (formatAttemptContextLabel({{ video_id: "vid_2" }}, {{ videoTitleById: new Map([["vid_2", "Paris Café"]]) }}) !== "Shadow · Paris Café") {{
+  throw new Error("Expected videoTitleById fallback label");
+}}
+if (formatAttemptContextLabel({{ video_id: "vid_deleted" }}) !== "Video shadow") {{
+  throw new Error("Expected Video shadow fallback");
+}}
+if (formatAttemptContextLabel({{ card_id: "crd_1" }}) !== "Card check") {{
+  throw new Error("Expected Card check label");
+}}
+if (formatAttemptContextLabel({{}}) !== "Free speak") {{
+  throw new Error("Expected Free speak label");
+}}
+console.log("SPEAK_LOOP_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Speak loop Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "SPEAK_LOOP_OK" in proc.stdout

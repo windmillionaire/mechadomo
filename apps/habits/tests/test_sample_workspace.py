@@ -41,7 +41,7 @@ def test_focus_sample_workspace_launch_scenarios_push_guard_and_isolation(tmp_pa
     client = TestClient(app, base_url="http://127.0.0.1:8130", follow_redirects=False)
 
     # Seed a real entry in admin's personal Habits account first
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     real_pulse = client.post("/api/pulses", json={"focus": 3, "mood": 3, "note": "Real user pulse"})
     assert real_pulse.status_code == 200
 
@@ -71,7 +71,7 @@ def test_focus_sample_workspace_launch_scenarios_push_guard_and_isolation(tmp_pa
     assert len(dash["metrics_config"]) >= 3
     assert len(dash["health_fields_catalog"]) >= 10
     assert len(dash["reminders"]) >= 1
-    pulses_resp = client.get("/api/pulses?days=28").json()
+    pulses_resp = client.get("/api/export?format=json").json()["data"]
     assert len(pulses_resp["pulses"]) >= 28
     assert all(p.get("note") != "Real user pulse" for p in pulses_resp["pulses"])
     exps_by_title = {e["title"]: e for e in dash["analytics"]["experiments"]}
@@ -105,7 +105,7 @@ def test_focus_sample_workspace_launch_scenarios_push_guard_and_isolation(tmp_pa
     proposals = thread_detail["proposals"]
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
 
     # Push is disabled in sample workspace
@@ -129,14 +129,14 @@ def test_focus_sample_workspace_launch_scenarios_push_guard_and_isolation(tmp_pa
     # Switch to empty -> blank slate
     sw_empty = client.post("/api/sample-workspace/switch", json={"scenario": "empty"})
     assert sw_empty.status_code == 200
-    assert client.get("/api/pulses?days=14").json()["pulses"] == []
+    assert client.get("/api/export?format=json").json()["data"]["pulses"] == []
     assert client.get("/api/experiments").json()["experiments"] == []
 
     # Exit restores real admin session with original pulse intact and clean admin usage rollup
     ex = client.post("/api/sample-workspace/exit")
     assert ex.status_code == 200
     assert ex.json()["restored"] is True
-    real_pulses = client.get("/api/pulses?days=14").json()["pulses"]
+    real_pulses = client.get("/api/export?format=json").json()["data"]["pulses"]
     assert [p["note"] for p in real_pulses] == ["Real user pulse"]
     real_usage = client.get("/api/usage").json()
     assert real_usage["app"]["cost_usd"] == 0.0

@@ -27,7 +27,6 @@ from app.routes.schemas import (
     DecisionPatchRequest,
     GenerateCommitDraftRequest,
 )
-from app.templates_catalog import TEMPLATES_BY_KEY
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
@@ -61,38 +60,18 @@ def create_decision(
 ) -> dict[str, Any]:
     db = get_db(request)
     uid = user["id"]
-    tpl = TEMPLATES_BY_KEY.get((req.template_key or "").strip())
-    mode = req.mode
-    reversibility = req.reversibility
-    good_enough = req.good_enough_bar
-    options = list(req.options)
-    criteria = list(req.criteria)
-
-    if tpl:
-        if not req.mode:
-            mode = tpl["mode"]
-        if not req.reversibility:
-            reversibility = tpl["reversibility"]
-        if not good_enough:
-            good_enough = tpl.get("good_enough_bar", "")
-        if not options:
-            options = [dict(o) for o in tpl.get("options", [])]
-        if not criteria:
-            criteria = [dict(c) for c in tpl.get("criteria", [])]
-
     bundle = db.create_decision(
         uid,
         title=req.title,
-        mode=mode or DEFAULT_MODE,
-        template_key=req.template_key,
+        mode=req.mode or DEFAULT_MODE,
         brain_dump=req.brain_dump,
         core_question=req.core_question,
-        reversibility=reversibility,
+        reversibility=req.reversibility,
         deadline=req.deadline,
-        good_enough_bar=good_enough,
+        good_enough_bar=req.good_enough_bar,
         out_of_scope=req.out_of_scope,
-        options=options,
-        criteria=criteria,
+        options=list(req.options),
+        criteria=list(req.criteria),
         parked=req.parked,
     )
     return bundle_response(bundle)

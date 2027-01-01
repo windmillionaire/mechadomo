@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -10,30 +8,19 @@ from app.main import create_focus_app
 from tests.conftest import FakeCoachRunner, login_as, make_settings
 
 
-def test_experiment_dealer_and_full_lifecycle(tmp_path: Path) -> None:
+def test_experiment_full_lifecycle_verdict_and_rotate_ready(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     app = create_focus_app(cfg)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    # Deal 3 low+medium effort experiments (should never include high)
-    deal1 = client.get("/api/catalog/deal?goal=all&effort=low_medium&count=3").json()
-    assert len(deal1["items"]) == 3
-    assert all(item["effort"] in {"low", "medium"} for item in deal1["items"])
-
-    # Deal 3 more excluding first batch
-    keys1 = [i["key"] for i in deal1["items"]]
-    deal2 = client.get(f"/api/catalog/deal?goal=all&effort=low_medium&count=3&exclude={','.join(keys1)}").json()
-    keys2 = [i["key"] for i in deal2["items"]]
-    assert set(keys1).isdisjoint(set(keys2))
-
-    # Start first dealt experiment
-    chosen = deal1["items"][0]
+    # Start a starter-catalog experiment
     created = client.post(
         "/api/experiments",
-        json={"catalog_key": chosen["key"], "start_date": "2026-12-18"},
+        json={"catalog_key": "morning_daylight_2m", "start_date": "2026-12-18"},
     ).json()["experiment"]
     exp_id = created["id"]
+    assert created["title"] == "2 minutes of daylight"
 
     # Check in 4 days mid-trial -> NOT ready for verdict until trial window finishes
     for d in ("2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"):
@@ -65,10 +52,6 @@ def test_experiment_dealer_and_full_lifecycle(tmp_path: Path) -> None:
 
     dash2 = client.get("/api/dashboard?today=2026-12-24").json()
     assert any(e["id"] == exp_id for e in dash2["analytics"]["rotate_ready"])
-
-    # Ensure already-started catalog_key is not dealt again
-    deal_after = client.get("/api/catalog/deal?goal=all&effort=all&count=6").json()
-    assert all(item["key"] != chosen["key"] for item in deal_after["items"])
 
 
 def test_active_experiment_partial_backfill_streak_days_remaining_and_impact(tmp_path: Path) -> None:
@@ -155,147 +138,60 @@ def test_active_experiment_partial_backfill_streak_days_remaining_and_impact(tmp
     assert e4["current_streak"] == 4
 
 
-def test_preset_scoped_lab_deck_prioritizes_custom_ideas(tmp_path: Path) -> None:
+def test_patch_experiment_honors_explicit_start_date_and_validates_bounds(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     app = create_focus_app(cfg)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    # Switch to Sleep preset -> starter deck deals Sleep-specific starter ideas
-    assert client.patch("/api/metrics", json={"goal_preset": "sleep", "apply_preset": True}).status_code == 200
-    sleep_deal = client.get("/api/catalog/deal?count=3&today=2026-12-24").json()["items"]
-    assert len(sleep_deal) == 3
-    assert all(i["preset"] == "sleep" for i in sleep_deal)
-
-    # Custom/AI ideas are always dealt ahead of built-in starter ideas
-    custom = client.post(
-        "/api/catalog/ideas",
-        json={
-            "title": "Cool bedroom to 66F",
-            "rule_text": "Drop thermostat 1 hour before bed.",
-            "kind": "lever",
-            "target_metric": "sleep_hours",
-            "effort": "low",
-        },
-    ).json()["idea"]
-    with_custom = client.get("/api/catalog/deal?count=3&today=2026-12-24").json()["items"]
-    assert with_custom[0]["key"] == custom["key"]
-    assert with_custom[0]["is_custom"] is True
-
-    # Starting an idea excludes it from future deals
-    assert client.post(
+    created = client.post(
         "/api/experiments",
-        json={"catalog_key": custom["key"], "start_date": "2026-12-24"},
-    ).status_code == 200
-    after = client.get("/api/catalog/deal?count=3&today=2026-12-24").json()["items"]
-    assert all(i["key"] != custom["key"] for i in after)
+        json={
+            "title": "No caffeine after 1 PM",
+            "rule_text": "Stop caffeine by 1 PM",
+            "start_date": "2026-12-24",
+            "target_days": 10,
+        },
+    ).json()["experiment"]
+    eid = created["id"]
+    assert created["start_date"] == "2026-12-24"
+
+    # Backdating an ALREADY-ACTIVE experiment persists start_date and updates elapsed_days + Phase A/B split!
+    patched = client.patch(
+        f"/api/experiments/{eid}",
+        json={"start_date": "2026-12-18"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["experiment"]["start_date"] == "2026-12-18"
+
+    dash = client.get("/api/dashboard?today=2026-12-24").json()
+    e_view = next(e for e in dash["analytics"]["experiments"] if e["id"] == eid)
+    assert e_view["start_date"] == "2026-12-18"
+    assert e_view["elapsed_days"] == 7
+    assert e_view["impact"]["phase_change_date"] == "2026-12-18"
+
+    # Explicit start_date is also honored when transitioning status into active
+    client.patch(f"/api/experiments/{eid}", json={"status": "shelved"})
+    restarted = client.patch(
+        f"/api/experiments/{eid}",
+        json={"status": "active", "start_date": "2026-12-20"},
+    )
+    assert restarted.status_code == 200
+    assert restarted.json()["experiment"]["start_date"] == "2026-12-20"
+
+    # Invalid / distant-future dates are rejected with 400
+    assert client.patch(f"/api/experiments/{eid}", json={"start_date": "not-a-date"}).status_code == 400
+    assert client.patch(f"/api/experiments/{eid}", json={"start_date": "2099-01-01"}).status_code == 400
+    assert client.post("/api/experiments", json={"title": "Bad date", "start_date": "2099-01-01"}).status_code == 400
 
 
-def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: Path) -> None:
-    import base64
-    from dataclasses import replace
-    from unittest.mock import MagicMock, patch
-
+def test_canonical_svg_close_buttons_sw_precache_and_unified_design_modal(tmp_path: Path) -> None:
     from toolbox_core.testing import audit_close_button_glyphs
 
-    cfg = replace(make_settings(tmp_path), gemini_api_key="test-gemini-key")
+    cfg = make_settings(tmp_path)
     app = create_focus_app(cfg, coach_runner=FakeCoachRunner("ok"))
-    anon = TestClient(app)
     client = TestClient(app)
-    login_as(client, cfg, "admin@example.com")
 
-    png_bytes = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
-
-    def _mock_gemini(payload: dict[str, Any]) -> MagicMock:
-        m = MagicMock()
-        m.ok = True
-        m.status_code = 200
-        m.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]
-        }
-        return m
-
-    # Unauth & empty validation
-    for route in ("/api/medications/extract", "/api/experiments/extract"):
-        assert anon.post(route, data={"text": "sample"}).status_code == 401
-        assert client.post(route).status_code == 400
-
-    # 1. POST /api/medications/extract (Rx bottle photo -> normalized fields + photo purged)
-    med_payload = {
-        "name": "Vyvanse",
-        "dose": "30mg",
-        "med_type": "stimulant",
-        "notes": "Take 1 capsule every morning with breakfast",
-    }
-    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(med_payload)):
-        r_med = client.post(
-            "/api/medications/extract",
-            files={"file": ("rx_bottle.png", png_bytes, "image/png")},
-        )
-    assert r_med.status_code == 200, r_med.text
-    med_body = r_med.json()
-    assert med_body["ok"] is True
-    assert med_body["photo_purged"] is True
-    assert med_body["extracted"] == med_payload
-
-    # Text-only medication extraction + fallback normalization on unknown med_type
-    with patch(
-        "toolbox_core.gemini_extract.requests.post",
-        return_value=_mock_gemini({"name": "Magnesium Glycinate", "dose": "400mg", "med_type": "supplement", "notes": "bedtime"}),
-    ):
-        r_med_txt = client.post("/api/medications/extract", data={"text": "Magnesium Glycinate 400mg bedtime"})
-    assert r_med_txt.status_code == 200
-    assert r_med_txt.json()["photo_purged"] is False
-    assert r_med_txt.json()["extracted"]["med_type"] == "supplement"
-
-    # 2. POST /api/experiments/extract (therapy note screenshot + trial_days snapping)
-    exp_payload = {
-        "name": "Phone in hallway for 20m",
-        "rule": "Leave phone outside the room during the first 20-minute study block.",
-        "area": "focus",
-        "effort": "low",
-        "trial_days": 10,  # snaps to nearest valid option (7)
-    }
-    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(exp_payload)):
-        r_exp = client.post(
-            "/api/experiments/extract",
-            files={"file": ("adhd_tip.png", png_bytes, "image/png")},
-            data={"mode": "experiment"},
-        )
-    assert r_exp.status_code == 200, r_exp.text
-    exp_body = r_exp.json()
-    assert exp_body["ok"] is True
-    assert exp_body["photo_purged"] is True
-    assert exp_body["extracted"]["name"] == "Phone in hallway for 20m"
-    assert exp_body["extracted"]["area"] == "focus"
-    assert exp_body["extracted"]["effort"] == "low"
-    assert exp_body["extracted"]["trial_days"] == 7
-
-    # Habit mode text-only extraction
-    habit_payload = {
-        "name": "Morning protein before meds",
-        "rule": "Eat 20g+ protein within 30 minutes of taking morning medication.",
-        "area": "meds",
-        "effort": "low",
-        "trial_days": 14,
-    }
-    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(habit_payload)):
-        r_hab = client.post("/api/experiments/extract", data={"text": "Protein before Vyvanse", "mode": "habit"})
-    assert r_hab.status_code == 200
-    assert r_hab.json()["extracted"]["area"] == "meds"
-    assert r_hab.json()["extracted"]["trial_days"] == 14
-
-    # 3. Missing GEMINI_API_KEY returns graceful 503
-    no_key_cfg = replace(make_settings(tmp_path / "nokey"), gemini_api_key="")
-    c_nokey = TestClient(create_focus_app(no_key_cfg, coach_runner=FakeCoachRunner("ok")))
-    login_as(c_nokey, no_key_cfg, "admin@example.com")
-    r_503 = c_nokey.post("/api/medications/extract", data={"text": "Vyvanse 30mg"})
-    assert r_503.status_code == 503
-    assert "GEMINI_API_KEY" in r_503.json()["detail"]
-
-    # 4. Canonical SVG close-button audit, content-hashed assets, unified Autofill toggles, and untouched #pulse-form
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     assert audit_close_button_glyphs(static_dir) == []
     assert not (static_dir / "sw.js").exists()
@@ -307,6 +203,7 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
 
     assert "btn btn-icon icon-btn" not in html
     assert "@layer app" in css
+    assert 'id="custom-exp-dialog"' not in html
     assert 'id="custom-exp-kind"' not in html
     assert 'id="design-exp-dialog"' in html
     assert 'id="design-guided-btn"' in html
@@ -314,6 +211,8 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
     assert 'id="design-manual-cadence"' in html
     assert 'id="design-manual-var-source"' in html
     assert 'id="design-manual-var-health-field"' in html
+    assert 'id="design-manual-start-date"' in html
+    assert 'id="add-habit-telemetry-disclosure"' in html
     assert 'id="nav-switch"' in html
     assert "<!-- TOOLBOX_UI_HEAD -->" in html
     assert 'href="/static/styles.css"' in html
@@ -331,6 +230,9 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
     assert "/js/advisor.js" in sw_resp.text
     assert "/js/views/experiments.js" in sw_resp.text
     assert "/_toolbox/ui/v/" in sw_resp.text
+    # Stale Focus Lab API paths pruned from SW precache
+    for dead_sw_path in ("/api/pulses", "/api/stamps", "/api/catalog/deal", "/api/catalog/all"):
+        assert dead_sw_path not in sw_resp.text
 
 
 def test_experiment_matched_7d_pre_trial_baseline_and_fallback(tmp_path: Path) -> None:

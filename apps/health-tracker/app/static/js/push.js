@@ -1,26 +1,11 @@
 /* Health Tracker — Web Push Lifecycle Adapter (delegates to shared toolbox-ui push.js) */
 
 import {
-  detectDeviceLabel,
   disablePushOnThisDevice as disableCorePushOnThisDevice,
-  getCurrentBrowserPushSubscription,
-  isIosBrowser,
-  isStandalonePwa,
   showToast,
-  subIdForEndpoint,
   syncPushSubscriptionOnLoad,
-  urlBase64ToUint8Array,
 } from "toolbox-ui";
 import { state } from "./state.js";
-
-export {
-  detectDeviceLabel,
-  getCurrentBrowserPushSubscription,
-  isIosBrowser,
-  isStandalonePwa,
-  subIdForEndpoint,
-  urlBase64ToUint8Array,
-};
 
 export async function loadPushConfig() {
   if (state.user?.is_sample_workspace) {

@@ -217,18 +217,18 @@ def test_polish_4_parent_subchunk_rollup_capacity_and_proposal_undo(tmp_path: Pa
         json={"title": "Science Lab", "tier": "must", "est_minutes": 50, "scheduled_date": today},
     ).json()["task"]
     th = p_client.post("/api/advisor/threads", json={"title": "Lab"}).json()["thread"]
-    stream = p_client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Split lab"})
+    stream = p_client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "Split lab"})
     done_ev = next(
         json.loads(line[6:])
         for line in stream.text.splitlines()
         if line.startswith("data: ") and '"type": "done"' in line
     )
     prop_id = done_ev["proposals"][0]["id"]
-    assert p_client.post(f"/api/advisor/proposals/{prop_id}/apply").status_code == 200
+    assert p_client.post("/api/advisor/proposals/apply", json={"proposal_id": prop_id}).status_code == 200
     after_apply = p_client.get("/api/board").json()
     assert any(t["id"] == lab["id"] and t["chunk_progress"]["total"] == 2 for t in after_apply["backlog"])
 
-    assert p_client.post(f"/api/advisor/proposals/{prop_id}/undo").status_code == 200
+    assert p_client.post("/api/advisor/proposals/undo", json={"proposal_id": prop_id}).status_code == 200
     after_undo = p_client.get("/api/board").json()
     assert any(t["id"] == lab["id"] and t["scheduled_date"] == today for t in after_undo["today_day"]["tasks"])
 
@@ -268,6 +268,7 @@ def test_polish_wave4_frontend_helpers_via_node() -> None:
     plan_path = STATIC_DIR / "js" / "views" / "plan.js"
     print_path = STATIC_DIR / "js" / "views" / "print_card.js"
     tasks_path = STATIC_DIR / "js" / "tasks.js"
+    api_path = STATIC_DIR / "js" / "api.js"
     chunks_path = STATIC_DIR / "js" / "chunks.js"
     dialogs_path = STATIC_DIR / "js" / "modals" / "dialogs.js"
     state_path = STATIC_DIR / "js" / "state.js"
@@ -294,9 +295,13 @@ registerHooks({{
         export function createOfflineQueue() {{
           return {{
             setUserScope() {{}},
-            list() {{ return Promise.resolve([]); }},
+            list() {{ return Promise.resolve([...(globalThis.__TEST_OFFLINE_OPS__ || [])]); }},
             enqueue() {{ return Promise.resolve(); }},
-            remove() {{ return Promise.resolve(); }},
+            remove(ids) {{
+              globalThis.__TEST_OFFLINE_REMOVED__.push(...ids);
+              globalThis.__TEST_OFFLINE_OPS__ = (globalThis.__TEST_OFFLINE_OPS__ || []).filter((o) => !ids.includes(o.client_id));
+              return Promise.resolve();
+            }},
           }};
         }}
         export function printSection(sel, opts) {{
@@ -323,6 +328,8 @@ registerHooks({{
 }});
 
 globalThis.__PRINT_CALLS__ = printCalls;
+globalThis.__TEST_OFFLINE_OPS__ = [];
+globalThis.__TEST_OFFLINE_REMOVED__ = [];
 
 class MiniNode {{
   constructor(tag) {{
@@ -404,6 +411,7 @@ const stateMod = await import(pathToFileURL({json.dumps(str(state_path))}).href)
 const planMod = await import(pathToFileURL({json.dumps(str(plan_path))}).href);
 const printMod = await import(pathToFileURL({json.dumps(str(print_path))}).href);
 const tasksMod = await import(pathToFileURL({json.dumps(str(tasks_path))}).href);
+const apiMod = await import(pathToFileURL({json.dumps(str(api_path))}).href);
 const chunksMod = await import(pathToFileURL({json.dumps(str(chunks_path))}).href);
 const dialogsMod = await import(pathToFileURL({json.dumps(str(dialogs_path))}).href);
 
@@ -644,6 +652,100 @@ assert.equal(fetchCalls.length, 2);
 assert.equal(fetchCalls[1].url, "/api/tasks");
 assert.equal(fetchCalls[1].body.parent_id, "tsk_parent");
 assert.equal(fetchCalls[1].body.title, "Final proofread");
+
+// 5. SCHEDULE-4: flushOfflineQueue accepts {{ ok: true, tasks: [...] }} from /api/tasks/reorder without deadlocking
+const queueFetches = [];
+let loadBoardCount = 0;
+appHooks.loadBoard = async () => {{ loadBoardCount += 1; }};
+globalThis.__TEST_OFFLINE_OPS__ = [
+  {{ client_id: "op_reorder", user_scope: "u1", payload: {{ method: "POST", url: "/api/tasks/reorder", body: {{ scheduled_date: "2026-12-30", time_slot: "evening", ordered_ids: ["qa_1"] }} }} }},
+  {{ client_id: "op_patch", user_scope: "u1", payload: {{ method: "PATCH", url: "/api/tasks/qa_1", body: {{ status: "done" }} }} }},
+];
+globalThis.__TEST_OFFLINE_REMOVED__ = [];
+globalThis.fetch = async (url, init) => {{
+  queueFetches.push(String(url));
+  const payload = String(url).includes("/reorder")
+    ? {{ ok: true, tasks: [{{ id: "tsk_real_1", time_slot: "evening" }}] }}
+    : {{ task: {{ id: "tsk_real_1", status: "done" }} }};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: (h) => (String(h).toLowerCase() === "content-type" ? "application/json" : null) }},
+    json: async () => payload,
+  }};
+}};
+const flushed = await apiMod.flushOfflineQueue();
+assert.equal(flushed, true);
+assert.deepEqual(globalThis.__TEST_OFFLINE_REMOVED__, ["op_reorder", "op_patch"]);
+assert.equal(globalThis.__TEST_OFFLINE_OPS__.length, 0);
+assert.equal(loadBoardCount, 1);
+
+// Non-acked response stops replay without deleting the queued item
+globalThis.__TEST_OFFLINE_OPS__ = [
+  {{ client_id: "op_unacked", user_scope: "u1", payload: {{ method: "POST", url: "/api/tasks/reorder", body: {{}} }} }},
+];
+globalThis.__TEST_OFFLINE_REMOVED__ = [];
+globalThis.fetch = async () => ({{
+  ok: true,
+  status: 200,
+  headers: {{ get: (h) => (String(h).toLowerCase() === "content-type" ? "application/json" : null) }},
+  json: async () => ({{ ok: false }}),
+}});
+const flushedUnacked = await apiMod.flushOfflineQueue();
+assert.equal(flushedUnacked, false);
+assert.deepEqual(globalThis.__TEST_OFFLINE_REMOVED__, []);
+assert.equal(globalThis.__TEST_OFFLINE_OPS__.length, 1);
+
+// 6. Bonus fix (a): runPlanRealityCheck auto-parses when only Backlog items are selected in Step 2
+for (const id of [
+  "plan-brain-dump", "plan-parse-btn", "plan-parse-status", "plan-to-step3-btn",
+  "plan-backlog-pull", "plan-backlog-checks", "plan-day-hints", "plan-candidates-list",
+  "plan-reality-headline", "plan-reality-badge", "plan-reality-numbers", "plan-reality-gap",
+  "plan-reality-observation", "plan-reality-suggestions", "plan-reality-warnings", "plan-reality-list",
+  "plan-reality-bar", "plan-reality-fill-must", "plan-reality-fill-should", "plan-reality-fill-want",
+  "plan-mobile-step-eyebrow", "plan-step-1", "plan-step-2", "plan-step-3", "plan-step-4",
+]) {{
+  elementsById.set(id, new MiniNode("div"));
+}}
+elementsById.get("plan-brain-dump").value = "";
+state.plan.sessionId = "pln_bl_only";
+state.plan.step = 2;
+state.plan.tasks = [];
+state.plan.dumpFile = null;
+state.plan.selectedBacklogIds = new Set(["tsk_bl_1"]);
+const planCalls = [];
+globalThis.fetch = async (url, init) => {{
+  const body = init?.body ? JSON.parse(init.body) : null;
+  planCalls.push({{ url: String(url), body }});
+  if (String(url).endsWith("/parse")) {{
+    return {{
+      ok: true,
+      status: 200,
+      headers: {{ get: (h) => (String(h).toLowerCase() === "content-type" ? "application/json" : null) }},
+      json: async () => ({{
+        tasks: [{{ draft_id: "bl_tsk_bl_1", existing_task_id: "tsk_bl_1", title: "Pulled Backlog Item", tier: "should", est_minutes: 30, included: true }}],
+        day_hints: [],
+      }}),
+    }};
+  }}
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: (h) => (String(h).toLowerCase() === "content-type" ? "application/json" : null) }},
+    json: async () => ({{
+      analysis: {{ total_free_mins: 180, total_candidate_mins: 30, days: [{{ date: "2026-12-30" }}] }},
+      reality_note: {{ headline: "Fits easily", observation: "Plenty of room.", suggestions: [] }},
+    }}),
+  }};
+}};
+await planMod.runPlanRealityCheck();
+assert.equal(planCalls.length, 2);
+assert.equal(planCalls[0].url, "/api/plan/sessions/pln_bl_only/parse");
+assert.deepEqual(planCalls[0].body.include_backlog_ids, ["tsk_bl_1"]);
+assert.equal(planCalls[1].url, "/api/plan/sessions/pln_bl_only/reality-check");
+assert.equal(planCalls[1].body.tasks.length, 1);
+assert.equal(planCalls[1].body.tasks[0].existing_task_id, "tsk_bl_1");
+assert.equal(state.plan.step, 3);
 """
     res = subprocess.run(
         ["node", "--input-type=module", "-e", script],

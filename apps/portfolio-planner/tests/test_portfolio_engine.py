@@ -855,3 +855,164 @@ def test_portfolio_xray_fee_drag_lookthrough_stocks_and_reconciliation(tmp_path:
     assert tax_acc["reconciled"] is False
     assert tax_acc["reported_total_usd"] == 175000.0
     assert tax_acc["reconciliation_diff_usd"] == -5000.0
+
+
+def test_whatif_basis_derived_from_legacy_mode_and_excludes_legacy_under_carveout(tmp_path: Path) -> None:
+    """PORTFOLIO-1: What-If basis derives strictly from legacy_handling_mode; allocations sum to 100% and sector % rises."""
+    db = Database(tmp_path / "whatif_basis.db")
+    user = db.upsert_user(email="wif@example.com", name="Wif", picture="", role="admin")
+    uid = user["id"]
+    buckets = db.list_target_buckets(uid)
+
+    acc_tax = db.create_account(uid, name="Taxable", institution="Fidelity", tax_bucket="taxable")
+    acc_roth = db.create_account(uid, name="Roth IRA", institution="Fidelity", tax_bucket="tax_free")
+
+    # Legacy sleeve ($400k: $300k NVDA + $100k VTI) + Manageable Core ($100k: $60k VTI + $25k VXUS + $15k BND)
+    snap_tax = db.create_snapshot(
+        uid,
+        account_id=acc_tax["id"],
+        as_of_date="2026-12-20",
+        holdings=[
+            {
+                "ticker": "NVDA",
+                "name": "NVIDIA Corporation",
+                "shares": 3000,
+                "price_usd": 100.0,
+                "market_value_usd": 300000.0,
+                "cost_basis_usd": 30000.0,
+                "rebalance_policy": "attrition_only",
+                "daf_priority": True,
+            },
+            {
+                "ticker": "VTI",
+                "name": "Legacy VTI Lot",
+                "shares": 333.33,
+                "price_usd": 300.0,
+                "market_value_usd": 100000.0,
+                "cost_basis_usd": 40000.0,
+                "rebalance_policy": "attrition_only",
+            },
+            {
+                "ticker": "VXUS",
+                "name": "Vanguard Total Intl ETF",
+                "shares": 416.67,
+                "price_usd": 60.0,
+                "market_value_usd": 25000.0,
+                "cost_basis_usd": 22000.0,
+            },
+            {
+                "ticker": "BND",
+                "name": "Vanguard Total Bond ETF",
+                "shares": 200,
+                "price_usd": 75.0,
+                "market_value_usd": 15000.0,
+                "cost_basis_usd": 15000.0,
+            },
+        ],
+    )
+    db.create_snapshot(
+        uid,
+        account_id=acc_roth["id"],
+        as_of_date="2026-12-20",
+        holdings=[
+            {
+                "ticker": "VTI",
+                "name": "Vanguard Total Stock ETF",
+                "shares": 200,
+                "price_usd": 300.0,
+                "market_value_usd": 60000.0,
+                "cost_basis_usd": 45000.0,
+            },
+        ],
+    )
+    legacy_nvda_id = next(h["id"] for h in snap_tax["holdings"] if h["ticker"] == "NVDA")
+
+    market_cache = {
+        "NVDA": {"quote_price": 100.0, "name": "NVIDIA Corporation", "sector": "Technology", "industry": "Semiconductors"},
+    }
+
+    # 1. Conflicting DB row: legacy_handling_mode="carve_out" with stale whatif_basis="total"
+    #    What-If MUST ignore stale whatif_basis and stay strictly on Core basis.
+    policy_carve = db.update_policy(uid, {"legacy_handling_mode": "carve_out", "whatif_basis": "total"})
+    ov_carve = compute_portfolio_overview(
+        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
+        all_snapshots=db.list_snapshots(uid),
+        target_buckets=buckets,
+        classifications={},
+        policy=policy_carve,
+        market_cache=market_cache,
+    )
+    wif_carve = analyze_whatif_scenario(
+        overview=ov_carve,
+        target_buckets=buckets,
+        policy=policy_carve,
+        market_cache=market_cache,
+        ticker="NVDA",
+        funding_source="new_cash",
+        target_account_id=acc_roth["id"],
+        sizing_mode="pct_portfolio",
+        sizing_value=2.0,
+    )
+    assert wif_carve["whatif_basis"] == "core"
+    assert wif_carve["has_legacy_carveout"] is True
+    # 2% of $100k Core (+ new cash) ~= $2,040.82 (NOT ~2% of $500k Total Net Worth!)
+    assert 2000.0 <= wif_carve["trade_usd"] <= 2100.0
+    assert wif_carve["trade_pct_portfolio"] == 2.0
+    # Total Net Worth % stays secondary metadata (~0.41%)
+    assert 0.35 <= wif_carve["trade_pct_total_net_worth"] <= 0.45
+    # Post-trade allocation percentages MUST sum cleanly to 100%
+    after_sum = sum(row["after_pct"] for row in wif_carve["allocation_impact"])
+    assert abs(after_sum - 100.0) <= 0.05, f"Expected ~100%, got {after_sum}"
+    # Buying into Technology MUST raise Tech sector % (never make it drop!)
+    assert wif_carve["overlap"]["sector_after_pct"] > wif_carve["overlap"]["sector_before_pct"]
+    # Legacy NVDA ($300k) and Legacy VTI ($100k) MUST be excluded from direct_existing_usd and indirect_sources
+    assert wif_carve["overlap"]["direct_existing_usd"] == 0.0
+    assert len(wif_carve["overlap"]["indirect_sources"]) == 1
+    assert wif_carve["overlap"]["indirect_sources"][0]["account_name"] == "Roth IRA"
+    # Direct single-stock cap must NOT be falsely breached by carved-out Legacy NVDA
+    ss_check = next(g for g in wif_carve["guardrails"] if g["key"] == "single_stock_cap")
+    assert ss_check["after_pct"] == 2.0
+    assert ss_check["status"] == "pass"
+
+    # Attempting to trim a Legacy holding under carve_out must NOT subtract it from Core buckets
+    wif_trim_legacy = analyze_whatif_scenario(
+        overview=ov_carve,
+        target_buckets=buckets,
+        policy=policy_carve,
+        market_cache=market_cache,
+        ticker="AAPL",
+        funding_source="trim_holding",
+        trim_holding_id=legacy_nvda_id,
+        sizing_mode="usd",
+        sizing_value=5000.0,
+    )
+    assert "Select a holding to trim" in wif_trim_legacy["funding_note"]
+
+    # 2. Switch to legacy_handling_mode="include_no_sell" (even with stale whatif_basis="core")
+    #    What-If MUST derive Total basis so numerators & denominators stay aligned at 100%.
+    policy_inc = db.update_policy(uid, {"legacy_handling_mode": "include_no_sell", "whatif_basis": "core"})
+    ov_inc = compute_portfolio_overview(
+        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
+        all_snapshots=db.list_snapshots(uid),
+        target_buckets=buckets,
+        classifications={},
+        policy=policy_inc,
+        market_cache=market_cache,
+    )
+    wif_inc = analyze_whatif_scenario(
+        overview=ov_inc,
+        target_buckets=buckets,
+        policy=policy_inc,
+        market_cache=market_cache,
+        ticker="NVDA",
+        funding_source="new_cash",
+        target_account_id=acc_roth["id"],
+        sizing_mode="pct_portfolio",
+        sizing_value=2.0,
+    )
+    assert wif_inc["whatif_basis"] == "total"
+    assert wif_inc["has_legacy_carveout"] is False
+    assert wif_inc["overlap"]["direct_existing_usd"] == 300000.0
+    after_sum_inc = sum(row["after_pct"] for row in wif_inc["allocation_impact"])
+    assert abs(after_sum_inc - 100.0) <= 0.05, f"Expected ~100%, got {after_sum_inc}"
+    assert wif_inc["overlap"]["sector_after_pct"] > wif_inc["overlap"]["sector_before_pct"]

@@ -14,7 +14,7 @@ import {
   renderArtifacts,
 } from "./artifacts.js";
 import {
-  renderPinnedPopover,
+  renderPinnedTrigger,
   renderTurns,
   scrollToAndHighlightTurn,
   startRunningTopicPoll,
@@ -28,8 +28,6 @@ import {
   setDrawerOpen,
   setMobileView,
   syncComposerBusyControls,
-  syncEffortVisibility,
-  syncTopicTuneSummary,
   syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
@@ -664,7 +662,6 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   if (reqSeq !== selectTopicSeq || !state.user) return false;
   stopRunningTopicPoll();
   hideSelectionPopover();
-  closePopover(els.pinnedTurnsPopover);
   closePopover(els.newArtifactPopover);
   closePopover(els.practicePrintPopover);
   closePopover(els.topicActionsMenu);
@@ -708,19 +705,10 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   els.sidebarActiveTopicGroup.hidden = false;
   els.appShell.classList.add("has-active-topic");
   updateComposerPlaceholder();
-  const topicModel = data.topic.model ?? state.defaultModel ?? "";
-  if (Array.from(els.modelSelect.options).some((o) => o.value === topicModel)) {
-    els.modelSelect.value = topicModel;
-  } else if (els.modelSelect.options.length > 0) {
-    els.modelSelect.selectedIndex = 0;
-  }
   const topicLevel = data.topic.level || state.defaultLevel || "college";
   if (Array.from(els.levelSelect.options).some((o) => o.value === topicLevel)) {
     els.levelSelect.value = topicLevel;
   }
-  els.effortSelect.value = data.topic.effort || "high";
-  syncEffortVisibility();
-  syncTopicTuneSummary();
   syncTutorModeControls();
 
   renderTopicList();
@@ -732,7 +720,7 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
     if (initialPreview === ERROR_LOG_PATH) {
       await openPreview(ERROR_LOG_PATH, "Error Log", "", { force: true, skipHash: true });
     } else if (initialPreview === STUDY_SHEET_PATH) {
-      await openPreview(STUDY_SHEET_PATH, "Pinned Study Sheet", "", { force: true, skipHash: true });
+      await openPreview(STUDY_SHEET_PATH, "Study Sheet", "", { force: true, skipHash: true });
     } else {
       const matchedArt = state.artifacts.find((a) => a.path === initialPreview);
       const matchedUpload = state.uploads.find((u) => `uploads/${u.filename}` === initialPreview);
@@ -809,7 +797,7 @@ export async function deleteTopicById(topicId, title) {
         syncUrlHash({ replace: true });
         syncTutorModeControls();
         renderPendingAttachments();
-        renderPinnedPopover();
+        renderPinnedTrigger();
         renderArtifacts();
         renderUploads();
       }
@@ -832,8 +820,6 @@ export async function ensureActiveTopicForComposer({ promptText = "", filenames 
   ].filter(Boolean);
   const title = inferTopicTitle(promptText, allNames);
   const level = els.levelSelect.value || state.defaultLevel || "college";
-  const model = els.modelSelect.value || "";
-  const effort = els.effortSelect.value || "high";
 
   _creatingTopicPromise = (async () => {
     const res = await api("/api/topics", {
@@ -845,8 +831,6 @@ export async function ensureActiveTopicForComposer({ promptText = "", filenames 
         description: "",
         level,
         tutor_mode: getActiveTutorMode(),
-        model,
-        effort,
       }),
     });
     state.defaultLevel = res.topic.level || level;
@@ -1011,7 +995,7 @@ export async function loadInitialTopics() {
     els.chatScroll.hidden = true;
     els.composer.hidden = false;
     renderPendingAttachments();
-    renderPinnedPopover();
+    renderPinnedTrigger();
     setArtifactPaneCollapsed(true);
     syncUrlHash({ replace: true });
   }

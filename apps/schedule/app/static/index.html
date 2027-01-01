@@ -323,14 +323,10 @@
           </div>
         </section>
 
-        <!-- Tab 2: Upcoming (Alastair Matrix + Rolling Multi-Day Board + Backlog) -->
+        <!-- Tab 2: Upcoming (Alastair Week Matrix & Backlog) -->
         <section id="tab-upcoming" class="tab-panel" aria-label="Upcoming" hidden>
           <div class="days-toolbar no-print">
             <div class="days-toolbar-left">
-              <div class="tb-segmented days-view-seg" role="group" aria-label="Upcoming view mode">
-                <button type="button" data-upcoming-view="matrix" aria-pressed="true"><span>Matrix</span></button>
-                <button type="button" data-upcoming-view="board" aria-pressed="false"><span>Board</span></button>
-              </div>
               <div class="tb-segmented days-span-seg" role="group" aria-label="Number of days">
                 <button type="button" data-board-span="3" aria-label="3 Days" aria-pressed="true"><span class="lbl-full">3 Days</span><span class="lbl-short" aria-hidden="true">3d</span></button>
                 <button type="button" data-board-span="5" aria-label="5 Days" aria-pressed="false"><span class="lbl-full">5 Days</span><span class="lbl-short" aria-hidden="true">5d</span></button>
@@ -358,10 +354,6 @@
                 <span>Filters</span>
                 <span id="upcoming-filter-count" class="tb-count"><span>0</span></span>
               </button>
-              <button type="button" id="board-toggle-backlog-btn" class="btn btn-secondary btn-sm" aria-pressed="true">
-                <span>Backlog</span>
-                <span id="board-backlog-count" class="tb-count"><span>0</span></span>
-              </button>
               <button type="button" id="board-add-task-btn" class="btn btn-primary btn-sm" aria-label="New task">
                 <tb-icon name="plus" size="sm"></tb-icon>
                 <span class="lbl-full">Task</span>
@@ -385,7 +377,7 @@
           <!-- Deadline & Unscheduled-Due Guardrail Banner -->
           <div id="upcoming-triage-alert" class="triage-alert no-print" role="status" hidden></div>
 
-          <!-- Alastair Week Matrix Mode -->
+          <!-- Alastair Week Matrix -->
           <div id="matrix-view-wrap" class="matrix-shell">
             <div id="matrix-mobile-cap-summary" class="matrix-mobile-cap-summary" aria-label="Day capacity summary"></div>
             <div class="matrix-region" tabindex="0" role="region" aria-label="Alastair multi-day scheduling matrix">
@@ -395,6 +387,10 @@
                 <tbody id="matrix-body"></tbody>
               </table>
             </div>
+            <details id="matrix-done-details" class="done-details tb-disclosure" hidden>
+              <summary id="matrix-done-summary" class="done-summary">Show done (0)</summary>
+              <div id="matrix-done-list" class="matrix-done-list"></div>
+            </details>
             <div class="matrix-legend muted tiny">
               <div class="matrix-legend-items">
                 <span class="matrix-legend-swatch"><span class="matrix-swatch-dot" aria-hidden="true"></span><span>Assigned day</span></span>
@@ -402,30 +398,6 @@
               </div>
               <span>Tap a cell to reschedule · Tap a day header to adjust capacity</span>
             </div>
-          </div>
-
-          <!-- Mobile Day Strip Selector (Board mode, visible <= 960px) -->
-          <div id="mobile-day-strip" class="mobile-day-strip no-print" role="tablist" aria-label="Choose day" hidden></div>
-
-          <!-- Multi-Column Board + Collapsible Backlog -->
-          <div id="days-board-wrap" class="days-board-wrap" hidden>
-            <div id="days-columns" class="days-columns"></div>
-            <aside id="backlog-column" class="day-column backlog-column" data-drop-date="" aria-label="Backlog">
-              <div class="day-col-head">
-                <div>
-                  <div class="day-col-title-row">
-                    <h3>Backlog</h3>
-                    <span id="backlog-col-count" class="tb-count"><span>0</span></span>
-                  </div>
-                  <p class="muted tiny">Unscheduled ideas &amp; later items</p>
-                </div>
-                <button type="button" id="backlog-quick-add-btn" class="btn btn-ghost btn-sm">
-                  <tb-icon name="plus" size="sm"></tb-icon>
-                  <span>Add</span>
-                </button>
-              </div>
-              <div id="backlog-list" class="day-col-list" data-drop-date=""></div>
-            </aside>
           </div>
         </section>
 
@@ -987,10 +959,6 @@
               <button type="button" id="td-mobile-split-btn" class="btn btn-secondary" hidden>
                 <span>Split Task</span>
               </button>
-              <button type="button" id="td-mobile-split-ai-btn" class="btn btn-ai" hidden>
-                <tb-icon name="robot"></tb-icon>
-                <span>AI Split</span>
-              </button>
             </div>
             <button type="button" id="td-mobile-delete-btn" class="btn btn-danger-ghost td-mobile-delete-btn" hidden>
               <tb-icon name="trash" size="sm"></tb-icon>
@@ -1021,11 +989,17 @@
               <span>Keep parent task for progress tracking (parks parent in Backlog)</span>
             </label>
             <div class="td-split-actions">
-              <button type="button" id="td-split-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
-              <button type="button" id="td-split-apply-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
-                <span class="btn-content"><span>Create Chunks</span></span>
-                <progress class="tb-spinner tb-spinner-sm" aria-label="Creating chunks"></progress>
+              <button type="button" id="td-split-ai-btn" class="btn btn-ai btn-sm" hidden>
+                <tb-icon name="robot"></tb-icon>
+                <span>Ask AI to Split</span>
               </button>
+              <div class="td-split-actions-right">
+                <button type="button" id="td-split-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+                <button type="button" id="td-split-apply-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
+                  <span class="btn-content"><span>Create Chunks</span></span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Creating chunks"></progress>
+                </button>
+              </div>
             </div>
           </section>
         </div>
@@ -1034,10 +1008,6 @@
         <div class="modal-foot-left">
           <button type="button" id="td-split-btn" class="btn btn-secondary btn-sm" hidden>
             <span>Split</span>
-          </button>
-          <button type="button" id="td-split-ai-btn" class="btn btn-ai btn-sm" hidden>
-            <tb-icon name="robot"></tb-icon>
-            <span>Ask AI to Split</span>
           </button>
           <button type="button" id="td-delete-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
@@ -1229,30 +1199,21 @@
             >
           </div>
           <div class="field">
-            <label for="pd-kind">Type</label>
-            <select id="pd-kind">
-              <option value="break">Break / Open Days</option>
-              <option value="school">School Week</option>
-              <option value="work">Work Week</option>
-              <option value="custom">Custom</option>
-            </select>
+            <label for="pd-buffer">Realism buffer (%)</label>
+            <input
+              type="number"
+              id="pd-buffer"
+              min="0"
+              max="50"
+              step="5"
+              value="20"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
           </div>
-        </div>
-        <div class="field">
-          <label for="pd-buffer">Realism buffer (%)</label>
-          <input
-            type="number"
-            id="pd-buffer"
-            min="0"
-            max="50"
-            step="5"
-            value="20"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          >
         </div>
         <div class="field">
           <label>Default open minutes per weekday (before buffer)</label>

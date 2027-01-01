@@ -285,6 +285,15 @@ class UsersPresetsMixin(BaseScheduleDB):
                 """,
                 (name, kind, json.dumps(wmins), json.dumps(anc), buf, now, preset_id, user_id),
             )
+            prof = conn.execute(
+                "SELECT active_preset_id FROM user_profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if prof and prof["active_preset_id"] == preset_id:
+                conn.execute(
+                    "UPDATE user_profiles SET buffer_pct = ?, updated_at = ? WHERE user_id = ?",
+                    (buf, now, user_id),
+                )
             row = conn.execute("SELECT * FROM routine_presets WHERE id = ?", (preset_id,)).fetchone()
         return self._preset_dict(row) if row else None
 
@@ -303,12 +312,12 @@ class UsersPresetsMixin(BaseScheduleDB):
             prof = conn.execute("SELECT active_preset_id FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
             if prof and prof["active_preset_id"] == preset_id:
                 nxt = conn.execute(
-                    "SELECT id FROM routine_presets WHERE user_id = ? ORDER BY created_at ASC LIMIT 1",
+                    "SELECT id, buffer_pct FROM routine_presets WHERE user_id = ? ORDER BY created_at ASC LIMIT 1",
                     (user_id,),
                 ).fetchone()
                 conn.execute(
-                    "UPDATE user_profiles SET active_preset_id = ?, updated_at = ? WHERE user_id = ?",
-                    (nxt["id"] if nxt else "", now, user_id),
+                    "UPDATE user_profiles SET active_preset_id = ?, buffer_pct = ?, updated_at = ? WHERE user_id = ?",
+                    (nxt["id"] if nxt else "", int(nxt["buffer_pct"]) if nxt else 20, now, user_id),
                 )
         return True
 

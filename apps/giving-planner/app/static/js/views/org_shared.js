@@ -226,10 +226,6 @@ export async function uploadOrgDocument(orgId, file) {
   try {
     await apiFetch(`/api/orgs/${orgId}/documents`, { method: "POST", body: fd });
     showToast({ message: `Uploaded & indexed ${file.name} for AI Advisor.` });
-    if ($("org-modal").open && state.activeOrgId === orgId) {
-      const refreshed = await apiFetch(`/api/orgs/${orgId}`);
-      appHooks.populateOrgModal(refreshed);
-    }
     if (state.selectedOrgId === orgId) {
       await appHooks.loadAndRenderOrgDossier(orgId);
     }

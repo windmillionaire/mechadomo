@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.db import STAGES, Database
+from app.tz import validate_tz
 
 SLUG_RE = re.compile(r"[^a-z0-9-]+")
 
@@ -105,8 +106,6 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
       "route_label": "JFK → HND",
       "depart_time": "11:45",
       "arrive_time": "15:10 (+1)",
-      "depart_tz": "America/New_York",
-      "arrive_tz": "Asia/Tokyo",
       "duration": "14h 25m",
       "stops": "Nonstop",
       "estimated_price": 1150,
@@ -426,6 +425,7 @@ def normalize_artifact_payload(
                     "transit_from_prev": str(leg.get("transit_from_prev") or "").strip()[:140],
                     "lat": _clean_float(leg.get("lat")),
                     "lng": _clean_float(leg.get("lng")),
+                    "timezone": validate_tz(str(leg.get("timezone") or "").strip()) or "",
                 })
             total_days = max(
                 0,

@@ -296,7 +296,6 @@ def test_shell_auth_and_advisor_route_helpers_end_to_end(tmp_path: Path) -> None
         get_current_user=current_user,
         google_verifier=lambda cred, cid: {"email": "admin@example.com", "name": "Admin"},
         capabilities={"advisor": True},
-        also_auth_me=True,
     )
     register_advisor_routes(
         app,
@@ -326,7 +325,8 @@ def test_shell_auth_and_advisor_route_helpers_end_to_end(tmp_path: Path) -> None
     # Auth + bootstrap
     assert client.get("/api/public-config").json()["dev_bypass_active"] is True
     assert client.get("/api/bootstrap").json()["authenticated"] is True
-    assert client.get("/api/auth/me").json()["user"]["email"] == "admin@example.com"
+    assert client.get("/api/me").json()["user"]["email"] == "admin@example.com"
+    assert client.get("/api/auth/me").status_code == 404
     login = client.post("/api/auth/google", json={"credential": "ok"})
     assert login.status_code == 200 and login.json()["authenticated"] is True
     assert client.post("/api/auth/logout").json() == {"ok": True}
@@ -349,7 +349,7 @@ def test_shell_auth_and_advisor_route_helpers_end_to_end(tmp_path: Path) -> None
     applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": "prop-1"}).json()
     assert applied["ok"] is True and notes == ["hello"]
 
-    undone = client.post("/api/advisor/proposals/prop-1/undo").json()
+    undone = client.post("/api/advisor/proposals/undo", json={"proposal_id": "prop-1"}).json()
     assert undone["ok"] is True and notes == []
 
     # Cancel and thread delete
@@ -468,8 +468,6 @@ def test_register_auth_routes_aliases_extra_error_status_and_rate_limit(tmp_path
         get_current_user=current_user,
         google_verifier=_verifier,
         public_config_extra=lambda req: {"host_seen": req.headers.get("x-test", ""), "feature": True},
-        public_config_aliases=("/api/config",),
-        dev_login_aliases=("/api/auth/dev-login",),
         auth_error_status_code=401,
         auth_rate_limit=(2, 60.0),
         rate_limiter=limiter,
@@ -478,16 +476,16 @@ def test_register_auth_routes_aliases_extra_error_status_and_rate_limit(tmp_path
     assert app.state.rate_limiter is limiter
     client = TestClient(app)
 
-    # Primary & alias public-config return merged extra fields
+    # Canonical public-config returns merged extra fields (legacy /api/config is not mounted)
     r1 = client.get("/api/public-config", headers={"x-test": "alpha"})
-    r2 = client.get("/api/config", headers={"x-test": "beta"})
     assert r1.status_code == 200 and r1.json()["feature"] is True and r1.json()["host_seen"] == "alpha"
-    assert r2.status_code == 200 and r2.json()["feature"] is True and r2.json()["host_seen"] == "beta"
+    assert client.get("/api/config").status_code == 404
 
-    # Dev login alias enforces loopback/proxy guard just like /api/auth/dev
+    # Canonical /api/auth/dev enforces loopback/proxy guard (legacy /api/auth/dev-login is not mounted)
+    assert client.post("/api/auth/dev-login", json={"email": "admin@example.com"}).status_code == 404
     assert (
         client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             json={"email": "admin@example.com"},
             headers={"CF-Connecting-IP": "203.0.113.9"},
         ).status_code
@@ -495,13 +493,13 @@ def test_register_auth_routes_aliases_extra_error_status_and_rate_limit(tmp_path
     )
     assert (
         client.post(
-            "/api/auth/dev-login",
+            "/api/auth/dev",
             json={"email": "admin@example.com"},
             headers={"X-Forwarded-For": "203.0.113.9"},
         ).status_code
         == 403
     )
-    ok_dev = client.post("/api/auth/dev-login", json={"email": "admin@example.com"})
+    ok_dev = client.post("/api/auth/dev", json={"email": "admin@example.com"})
     assert ok_dev.status_code == 200 and ok_dev.json()["authenticated"] is True
 
     # Google auth uses custom auth_error_status_code=401 and enforces auth_rate_limit=(2, 60.0)
@@ -724,8 +722,6 @@ def test_advisor_phantom_404_fix_with_and_without_get_thread(tmp_path: Path) -> 
     client_legacy = TestClient(app_legacy)
     assert client_legacy.get("/api/advisor/threads/missing-1/messages").status_code == 404
     assert client_legacy.get("/api/advisor/threads/missing-1").status_code == 404
-    assert client_legacy.post("/api/advisor/threads/missing-1/chat", json={"message": "hi"}).status_code == 404
-    assert client_legacy.post("/api/advisor/threads/missing-1/cancel").status_code == 404
     assert legacy_store.threads == {}
 
     # 2. Modern store WITH get_thread()
@@ -980,7 +976,6 @@ def test_advisor_extensions_aliases_transactions_async_apply_and_hooks(tmp_path:
         proposal_registry=registry,
         store=store,
         prefix="/api/advisor",
-        legacy_prefixes=("/api/chat",),
         scope_id_builder=lambda u, tid: f"scope:{u['id']}:{tid or 'root'}",
         thread_list_filter=lambda u, req: {"lesson_id": req.query_params["lesson_id"]}
         if "lesson_id" in req.query_params
@@ -991,7 +986,6 @@ def test_advisor_extensions_aliases_transactions_async_apply_and_hooks(tmp_path:
         proposal_context_builder=lambda u, req: _CustomCtx(req.headers.get("x-timezone", "UTC")),
         filter_unregistered_proposals=True,
         proposal_error_status=lambda exc, ctx: ctx.last_http_status or exc.status_code,
-        async_apply=True,
     )
 
     client = TestClient(app)
@@ -1000,12 +994,12 @@ def test_advisor_extensions_aliases_transactions_async_apply_and_hooks(tmp_path:
     t1 = client.post("/api/advisor/threads", json={"lesson_id": "L1"}).json()["thread"]
     client.post("/api/advisor/threads", json={"lesson_id": "L2"})
     assert len(client.get("/api/advisor/threads?lesson_id=L1").json()["threads"]) == 1
-    assert len(client.get("/api/chat/threads?lesson_id=L2").json()["threads"]) == 1
+    assert len(client.get("/api/advisor/threads?lesson_id=L2").json()["threads"]) == 1
 
-    # Stream via /threads/{id}/chat on legacy prefix with extra payload + X-Timezone header
+    # Stream via canonical /api/advisor/stream with extra payload + X-Timezone header
     sse = client.post(
-        f"/api/chat/threads/{t1['id']}/chat",
-        json={"message": "Plan my groceries\nSecond line", "lesson_id": "L1"},
+        "/api/advisor/stream",
+        json={"thread_id": t1["id"], "message": "Plan my groceries\nSecond line", "lesson_id": "L1"},
         headers={"X-Timezone": "America/Chicago"},
     )
     assert sse.status_code == 200
@@ -1035,42 +1029,49 @@ def test_advisor_extensions_aliases_transactions_async_apply_and_hooks(tmp_path:
         f"done:{custom_ws.name}",
     ]
 
-    # /threads/{id}/messages POST alias also works
-    sse2 = client.post(f"/api/advisor/threads/{t1['id']}/messages", json={"message": "Followup"})
+    # Follow-up message keeps auto-titled thread title
+    sse2 = client.post("/api/advisor/stream", json={"thread_id": t1["id"], "message": "Followup"})
     assert sse2.status_code == 200
     assert client.get(f"/api/advisor/threads/{t1['id']}").json()["thread"]["title"] == "Plan my groceries"
 
-    # /proposals/{id}/apply (with transaction + async_apply + request tz forwarding + idempotency)
+    # Canonical /proposals/apply (with transaction + request tz forwarding + idempotency)
     tx_before = store.tx_commits
     app_resp = client.post(
-        "/api/advisor/proposals/p-keep/apply",
+        "/api/advisor/proposals/apply",
+        json={"proposal_id": "p-keep"},
         headers={"X-Timezone": "America/Chicago"},
     )
     assert app_resp.status_code == 200
     assert saved_items == ["milk@America/Chicago"]
     assert store.tx_commits == tx_before + 1
 
-    # Re-applying via path endpoint is idempotent
-    idem = client.post("/api/advisor/proposals/p-keep/apply")
+    # Re-applying via canonical endpoint is idempotent
+    idem = client.post("/api/advisor/proposals/apply", json={"proposal_id": "p-keep"})
     assert idem.status_code == 200 and idem.json()["already_applied"] is True
     assert saved_items == ["milk@America/Chicago"]
 
+    # Missing proposal ID returns clean 404
+    assert client.post("/api/advisor/proposals/apply", json={"proposal_id": "p-missing"}).status_code == 404
+
     # Failing proposal uses proposal_error_status (422) AND rolls back transaction
     rb_before = store.tx_rollbacks
-    fail_resp = client.post("/api/advisor/proposals/p-fail/apply")
+    fail_resp = client.post("/api/advisor/proposals/apply", json={"proposal_id": "p-fail"})
     assert fail_resp.status_code == 422
     assert store.tx_rollbacks == rb_before + 1
 
-    # /proposals/{id}/dismiss
-    dis = client.post("/api/chat/proposals/p-dismiss/dismiss", json={"reason": "not needed"})
-    assert dis.status_code == 200 and dis.json()["proposal"]["status"] == "dismissed"
+    # Canonical /proposals/dismiss
+    dis = client.post(
+        "/api/advisor/proposals/dismiss",
+        json={"proposal_id": "p-dismiss", "reason": "not needed"},
+    )
+    assert dis.status_code == 200 and dis.json()["dismissed"][0]["status"] == "dismissed"
 
-    # Undo via legacy prefix + transaction
-    undo = client.post("/api/chat/proposals/p-keep/undo")
+    # Canonical /proposals/undo + transaction
+    undo = client.post("/api/advisor/proposals/undo", json={"proposal_id": "p-keep"})
     assert undo.status_code == 200 and saved_items == []
 
-    # Cancel thread uses scope_id_builder
-    cancel_resp = client.post(f"/api/advisor/threads/{t1['id']}/cancel")
+    # Cancel uses scope_id_builder
+    cancel_resp = client.post("/api/advisor/cancel", json={"thread_id": t1["id"]})
     assert cancel_resp.status_code == 200 and cancel_resp.json()["cancelled"] is True
     assert seen_cancel_scopes[-1] == f"scope:user-7:{t1['id']}"
 

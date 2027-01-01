@@ -12,13 +12,14 @@ import {
   showToast,
   tbIcon,
 } from "toolbox-ui";
-import { apiJson } from "../api.js";
+import { apiJson, ensureAllPlacesLoaded } from "../api.js";
 import {
   $,
   createRatingBtn,
   formatDistanceShort,
   formatLocationLabel,
   isAcceptedAttachment,
+  populatePlaceLinkSelect,
   populateSelect,
   renderRatingPicker,
   setBtnLoading,
@@ -581,19 +582,23 @@ function syncManualEntityUi() {
 
   if (isEvent && $("add-manual-place-link")) {
     const linkSel = $("add-manual-place-link");
-    const curLink = linkSel.value;
-    linkSel.replaceChildren();
-    const standalone = document.createElement("option");
-    standalone.value = "";
-    standalone.textContent = "Standalone venue";
-    linkSel.append(standalone);
-    for (const p of state.places || []) {
-      const o = document.createElement("option");
-      o.value = p.id;
-      o.textContent = `${p.name}${p.neighborhood ? ` (${p.neighborhood})` : ""}`;
-      linkSel.append(o);
+    const linkablePlaces = Array.isArray(state.allPlaces)
+      ? state.allPlaces
+      : Array.isArray(state.gazetteerPlaces)
+        ? state.gazetteerPlaces
+        : state.places || [];
+    populatePlaceLinkSelect(linkSel, linkablePlaces);
+    if (!Array.isArray(state.allPlaces)) {
+      void ensureAllPlacesLoaded().then((places) => {
+        if (
+          $("add-dialog")?.open &&
+          $("add-source-input")?.value === "manual" &&
+          $("add-manual-kind-input")?.value === "event"
+        ) {
+          populatePlaceLinkSelect($("add-manual-place-link"), places);
+        }
+      });
     }
-    linkSel.value = curLink;
   }
 
   syncManualStatusFields();
@@ -817,10 +822,12 @@ export async function runExtractToManual() {
   setAddStatus("");
 
   try {
+    const entityHint = $("add-kind-input")?.value || "auto";
     /** @type {RequestInit} */
     let fetchOpts;
     if (_addFile) {
       const fd = new FormData();
+      fd.append("entity_hint", entityHint);
       if (rawText) fd.append("text", rawText);
       fd.append("file", _addFile);
       fetchOpts = {
@@ -838,7 +845,7 @@ export async function runExtractToManual() {
           "Content-Type": "application/json",
           ...getTimezoneHeaders(state.suitePrefs),
         },
-        body: JSON.stringify({ text: rawText }),
+        body: JSON.stringify({ text: rawText, entity_hint: entityHint }),
         signal: _extractAbort.signal,
       };
     }

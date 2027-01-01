@@ -144,7 +144,7 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
     client = TestClient(app)
 
     apply_res = client.post(
-        "/api/advisor/apply-proposal",
+        "/api/advisor/proposals/apply",
         json={
             "title": "Save Piranesi to Books",
             "action": "save_want",
@@ -166,7 +166,7 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
     prop_id = applied["proposal"]["id"]
     assert client.get("/api/library?medium=book").json()["total"] == 1
 
-    undo_res = client.post(f"/api/advisor/proposals/{prop_id}/undo")
+    undo_res = client.post("/api/advisor/proposals/undo", json={"proposal_id": prop_id})
     assert undo_res.status_code == 200
     assert undo_res.json()["proposal"]["status"] == "undone"
     assert client.get("/api/library?medium=book").json()["total"] == 0
@@ -184,7 +184,7 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
     ).json()["item"]
 
     upd = client.post(
-        "/api/advisor/apply-proposal",
+        "/api/advisor/proposals/apply",
         json={
             "title": "Log Thief as Watched",
             "action": "log_consumed",
@@ -203,7 +203,7 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
     assert upd.json()["item"]["status"] == "consumed"
     assert upd.json()["item"]["rating"] == "Great"
 
-    undo_upd = client.post(f"/api/advisor/proposals/{upd_prop_id}/undo")
+    undo_upd = client.post("/api/advisor/proposals/undo", json={"proposal_id": upd_prop_id})
     assert undo_upd.status_code == 200
     restored = [it for it in client.get("/api/library?medium=movie").json()["items"] if it["id"] == seed["id"]][0]
     assert restored["status"] == "want"
@@ -241,7 +241,7 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
     )
     short_client = TestClient(short_app)
     exp_apply = short_client.post(
-        "/api/advisor/apply-proposal",
+        "/api/advisor/proposals/apply",
         json={
             "title": "Save Short Window Book",
             "action": "save_want",
@@ -250,7 +250,10 @@ def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
     )
     assert exp_apply.status_code == 200
     time.sleep(0.05)
-    exp_undo = short_client.post(f"/api/advisor/proposals/{exp_apply.json()['proposal']['id']}/undo")
+    exp_undo = short_client.post(
+        "/api/advisor/proposals/undo",
+        json={"proposal_id": exp_apply.json()["proposal"]["id"]},
+    )
     assert exp_undo.status_code == 409
 
 
@@ -302,10 +305,29 @@ def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_pa
     assert client.get("/api/advisor/threads/thr_missing/messages").status_code == 404
     assert app.state.db.list_threads("admin@example.com") == []
 
+    # Seed both a book and a movie plus taste notes for both mediums
+    client.post(
+        "/api/library",
+        json={"medium": "book", "title": "Piranesi", "creator": "Susanna Clarke", "status": "consumed", "rating": "Great"},
+    )
+    client.post(
+        "/api/library",
+        json={"medium": "movie", "title": "Thief", "creator": "Michael Mann", "status": "consumed", "rating": "Great"},
+    )
+    client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {
+                "book_taste_notes": "Compact atmospheric mysteries.",
+                "movie_taste_notes": "Nocturnal 1980s neo-noir.",
+            }
+        },
+    )
+
     thr = client.post("/api/advisor/threads", json={"medium": "movie", "title": "Curator Chat"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{thr['id']}/chat",
-        json={"message": "Recommend a neo-noir", "medium": "movie", "active_tab": "explore"},
+        "/api/advisor/stream",
+        json={"thread_id": thr["id"], "message": "Recommend a neo-noir", "medium": "movie", "active_tab": "explore"},
     )
     assert resp.status_code == 200
     assert "event: text_delta" in resp.text
@@ -314,10 +336,16 @@ def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_pa
     assert "event: done" in resp.text
     assert "mock-model" in resp.text
 
-    # Dynamic medium from request body reached workspace context (not hardcoded "book")
+    # Workspace context flags active_medium AND includes compact summaries for BOTH books and movies
     ctx_path = Path(seen_kwargs["workspace_dir"]) / "taste_context.json"
     assert ctx_path.is_file()
-    assert json.loads(ctx_path.read_text(encoding="utf-8"))["active_medium"] == "movie"
+    ctx_data = json.loads(ctx_path.read_text(encoding="utf-8"))
+    assert ctx_data["active_medium"] == "movie"
+    assert set(ctx_data["taste_summaries"].keys()) == {"book", "movie"}
+    assert ctx_data["taste_summaries"]["book"]["total"] == 1
+    assert ctx_data["taste_summaries"]["book"]["notes"] == "Compact atmospheric mysteries."
+    assert ctx_data["taste_summaries"]["movie"]["total"] == 1
+    assert ctx_data["taste_summaries"]["movie"]["notes"] == "Nocturnal 1980s neo-noir."
 
     # Persisted thread has normalized proposal & dismiss persists across reloads
     loaded = client.get(f"/api/advisor/threads/{thr['id']}").json()["thread"]
@@ -446,13 +474,8 @@ def test_usage_recording_admin_endpoint_and_quota_enforcement(tmp_path: Path) ->
     )
     assert (
         member_client.post(
-            "/api/library/research-preview", data={"medium": "book", "query": "Dune", "verify_external": "false"}
-        ).status_code
-        == 429
-    )
-    assert (
-        member_client.post(
-            f"/api/advisor/threads/{thr['id']}/chat", json={"message": "Hi", "medium": "book"}
+            "/api/advisor/stream",
+            json={"thread_id": thr["id"], "message": "Hi", "medium": "book"},
         ).status_code
         == 429
     )
@@ -524,15 +547,15 @@ def test_unified_settings_taste_notes_custom_hooks_and_advisor_prefs(tmp_path: P
     app = create_app(settings=settings, agent_runner=_PrefRunner(settings))
     client = TestClient(app)
 
-    # 1. GET /api/suite/settings exposes broken custom_sync_hook.py, data actions, deep links & taste notes
+    # 1. GET /api/suite/settings exposes broken custom_sync_hook.py, data actions, symmetrical taste notes & deep links
     st = client.get("/api/suite/settings")
     assert st.status_code == 200
     payload = st.json()
     assert payload["app"]["key"] == "picks"
-    assert payload["app"]["ai_notes"]["supported"] is True
-    assert payload["app"]["ai_notes"]["label"] == "Movies taste notes"
-    assert [f["key"] for f in payload["app"]["schema"]] == ["book_taste_notes"]
-    assert len(payload["app"]["deep_links"]) >= 2
+    assert payload["app"]["ai_notes"]["supported"] is False
+    assert [f["key"] for f in payload["app"]["schema"]] == ["book_taste_notes", "movie_taste_notes"]
+    assert [dl["action"] for dl in payload["app"]["deep_links"]] == ["import_csv", "external_sync"]
+    assert all(dl.get("tab") != "taste" for dl in payload["app"]["deep_links"])
     assert payload["data_actions"]["print"] is True
     export_urls = {e["url"] for e in payload["data_actions"]["exports"]}
     assert "/api/export?format=json" in export_urls
@@ -543,19 +566,23 @@ def test_unified_settings_taste_notes_custom_hooks_and_advisor_prefs(tmp_path: P
     assert hook_entries[0]["status"] == "error"
     assert "broken sync hook" in hook_entries[0]["error"]
 
-    # 2. PATCH /api/suite/app-settings syncs both book & movie taste notes to taste_profiles
+    # 2. PATCH /api/suite/app-settings syncs both book & movie taste notes symmetrically to taste_profiles
     upd_app = client.patch(
         "/api/suite/app-settings",
         json={
-            "values": {"book_taste_notes": "Tight procedural noir and history."},
-            "ai_notes": "1970s thrillers and Korean cinema.",
+            "values": {
+                "book_taste_notes": "Tight procedural noir and history.",
+                "movie_taste_notes": "1970s thrillers and Korean cinema.",
+            },
         },
     )
     assert upd_app.status_code == 200
     assert upd_app.json()["values"]["book_taste_notes"] == "Tight procedural noir and history."
-    assert upd_app.json()["ai_notes"] == "1970s thrillers and Korean cinema."
+    assert upd_app.json()["values"]["movie_taste_notes"] == "1970s thrillers and Korean cinema."
     assert client.get("/api/taste?medium=book").json()["taste"]["notes"] == "Tight procedural noir and history."
     assert client.get("/api/taste?medium=movie").json()["taste"]["notes"] == "1970s thrillers and Korean cinema."
+    # Legacy ai_notes patch is cleanly rejected when ai_notes_config={"supported": False}
+    assert client.patch("/api/suite/app-settings", json={"ai_notes": "unsupported"}).status_code == 400
 
     # 3. PATCH /api/suite/settings persists timezone, ai_tier, and suite_ai_notes -> advisor receives them
     upd_suite = client.patch(

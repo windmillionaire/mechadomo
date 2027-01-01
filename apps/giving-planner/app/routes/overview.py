@@ -61,7 +61,7 @@ def api_overview(
         suite_prefs_db=prefs_db,
     )
     ov["causes"] = db.list_causes(user["id"])
-    ov["checkpoints"] = db.list_daf_checkpoints(user["id"])[:10]
+    ov["checkpoints"] = db.list_daf_checkpoints(user["id"])
     ov["slates"] = db.list_slates(user["id"])
     ov["can_seed_sample"] = not db.has_user_data(user["id"])
     ov["import_batches"] = db.list_import_batches(user["id"], limit=15)

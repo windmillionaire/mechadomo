@@ -33,7 +33,6 @@ from app.db.schema import (
 )
 from app.db.users import UsersMixin
 from toolbox_core.push import PushStoreMixin
-from toolbox_core.shares import ShareStoreMixin
 
 
 class DecisionsDB(
@@ -43,10 +42,8 @@ class DecisionsDB(
     BoardMixin,
     AdvisorMixin,
     PushStoreMixin,
-    ShareStoreMixin,
 ):
     push_owner_col = "user_email"
-    share_owner_col = "user_email"
 
     def __init__(self, db_path: Path) -> None:
         super().__init__(db_path)

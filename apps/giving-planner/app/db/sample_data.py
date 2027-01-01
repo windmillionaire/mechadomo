@@ -333,8 +333,15 @@ class SampleDataMixin(AdvisorMixin):
                 )
 
         # 12 months of synthetic grants & appreciated stock DAF transfers (generic ticker ACME)
+        # Anchor to the previous calendar month when today is before the 15th so no sample
+        # transactions fall in the future after today's balance checkpoint.
+        base_month = today.replace(day=1)
+        if today.day < 15:
+            base_month = (base_month - timedelta(days=1)).replace(day=1)
+        base_month_idx = base_month.year * 12 + (base_month.month - 1)
         for months_back in range(11, -1, -1):
-            anchor = (today.replace(day=1) - timedelta(days=months_back * 30)).replace(day=1)
+            m_idx = base_month_idx - months_back
+            anchor = date(m_idx // 12, (m_idx % 12) + 1, 1)
             shares = 14 + (months_back % 4)
             price = 235.0 + (11 - months_back) * 4.2
             fmv = round(shares * price, 2)

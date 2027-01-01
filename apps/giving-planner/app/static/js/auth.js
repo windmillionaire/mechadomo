@@ -82,7 +82,7 @@ export async function onAuthenticated(authData) {
 export function wireAuthEvents({ onShortcuts = null } = {}) {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      const data = await apiFetch("/api/auth/dev-login", { method: "POST" });
+      const data = await apiFetch("/api/auth/dev", { method: "POST" });
       await onAuthenticated(data);
     } catch (err) {
       $("auth-error").textContent = err.message;

@@ -257,9 +257,7 @@ async def process_omni_submission(
             for v in committed.get("vitals") or []:
                 vt = v.get("vital_type")
                 vdate = str(v.get("local_date") or eff_date)[:10]
-                if vt == "checkin" and v.get("energy") is not None:
-                    fire_push_mark_done(push, uid, "evening", vdate)
-                elif vt in {"bp", "weight"} and (
+                if vt in {"bp", "weight"} and (
                     v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
                 ):
                     fire_push_mark_done(push, uid, "morning", vdate)

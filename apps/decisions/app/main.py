@@ -32,16 +32,10 @@ from app.routes.deps import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
     capabilities_for_user,
-    check_usage_limits,
     extra_bootstrap_for_user,
     public_config_payload,
     suite_for_user,
     user_tz,
-)
-from app.routes.schemas import (
-    DECISION_EXTRACT_SCHEMA,
-    DECISION_EXTRACT_SYSTEM_PROMPT,
-    postprocess_extracted_decision,
 )
 from toolbox_core.app_routes import (
     make_current_user_dependency,
@@ -50,7 +44,6 @@ from toolbox_core.app_routes import (
     register_shell_routes,
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
-from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.push import (
     PushBackgroundDispatcher,
@@ -153,7 +146,7 @@ def create_decisions_app(
             "/static/icon-192.png",
             "/static/icon-512.png",
         ],
-        sw_cacheable_api_paths=["/api/decisions", "/api/calibration"],
+        sw_cacheable_api_paths=["/api/decisions"],
         auto_precache_static=True,
         enable_push=True,
         push_default_title="Decisions",
@@ -211,10 +204,8 @@ def create_decisions_app(
         extra_builder=lambda user, request: extra_bootstrap_for_user(cfg, db, user, request),
         suite_builder=lambda user: suite_for_user(cfg, user),
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_decisions_sample_provider(db, cfg),
     )
@@ -239,24 +230,6 @@ def create_decisions_app(
         build_test_payload=lambda user, tz, _req: build_decisions_test_payload(db, user, tz),
         user_key_fn=lambda u: str(u["email"]).strip().lower(),
         suite_prefs_db=suite_prefs_db,
-    )
-
-    register_extract_endpoint(
-        app,
-        "/api/decisions/extract",
-        schema=DECISION_EXTRACT_SCHEMA,
-        system_prompt=DECISION_EXTRACT_SYSTEM_PROMPT,
-        get_current_user=_current_user,
-        check_budget=lambda user: check_usage_limits(db, cfg, user, "api_key"),
-        record_usage=lambda user, model, usage: db.record_usage(
-            user["id"],
-            workflow="decision_extract",
-            model=model,
-            auth_mode="api_key",
-            usage=usage,
-        ),
-        postprocess=postprocess_extracted_decision,
-        api_key_getter=lambda: cfg.gemini_api_key,
     )
 
     for router in ALL_ROUTERS:

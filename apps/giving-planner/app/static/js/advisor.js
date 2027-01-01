@@ -8,7 +8,15 @@ import {
 } from "toolbox-ui";
 import { tzHeaders } from "./api.js";
 import { $, confirmAction, lsGet } from "./dom.js";
-import { appHooks, LS_PREFIX, mobileMedia, PROPS_FENCE, QUICK_PROMPTS, state } from "./state.js";
+import {
+  DIRECT_SLATE_QUICK_PROMPT,
+  LS_PREFIX,
+  PROPS_FENCE,
+  QUICK_PROMPTS,
+  appHooks,
+  mobileMedia,
+  state,
+} from "./state.js";
 
 /** @type {import("toolbox-ui").AdvisorDrawerController | null} */
 let _advisorDrawer = null;
@@ -25,9 +33,14 @@ function renderGivingEmptyState() {
   intro.textContent =
     "Audit charities using Form 990s, uploaded reports, and external evaluations, or draft grant slates.";
 
+  const hasDaf = state.overview
+    ? Boolean(state.overview.has_daf_activity ?? state.overview.kpis?.has_daf_activity ?? true)
+    : true;
+  const prompts = hasDaf ? QUICK_PROMPTS : [...QUICK_PROMPTS.slice(0, 3), DIRECT_SLATE_QUICK_PROMPT];
+
   const qp = document.createElement("div");
   qp.className = "quick-prompts";
-  for (const p of QUICK_PROMPTS) {
+  for (const p of prompts) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "quick-prompt-btn";
@@ -104,10 +117,14 @@ export function initAdvisorShell() {
       thread_id: threadId,
       timeframe: state.timeframe,
       year: state.year ? Number(state.year) : null,
-      channel: state.channel,
       custom_from: state.customFrom,
       custom_to: state.customTo,
-      client_context: { active_tab: state.activeTab, ...extraCtx },
+      client_context: {
+        active_tab: state.activeTab,
+        ...(state.activeTab === "ledger" ? { active_subview: state.ledgerSubview } : {}),
+        ...(state.selectedOrgId ? { selected_org_id: state.selectedOrgId } : {}),
+        ...extraCtx,
+      },
     }),
     getHeaders: () => tzHeaders(),
     formatProposal: (raw) => ({

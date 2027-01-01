@@ -386,7 +386,7 @@ def render_decision_markdown(bundle: dict[str, Any], analysis: dict[str, Any]) -
     lines = [
         f"# {bundle['title']}",
         "",
-        f"- **Mode:** {MODE_LABELS.get(str(bundle.get('mode') or ''), 'Quick Choice')}",
+        f"- **Mode:** {MODE_LABELS.get(str(bundle.get('mode') or ''), 'Manual Decision')}",
         f"- **Status:** {str(bundle.get('status') or 'active').title()}",
         f"- **Reversibility:** {REVERSIBILITY_LABELS.get(bundle.get('reversibility', 'two_way'), 'Two-Way Door')}",
     ]

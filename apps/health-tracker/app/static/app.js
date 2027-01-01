@@ -227,7 +227,6 @@ async function checkAuthAndBoot() {
   }
 
   const boot = await fetchBootstrap({
-    urls: ["/api/bootstrap", "/api/auth/me"],
     headers: tzHeaders(),
   });
   if (boot.raw?.config) {
@@ -273,7 +272,6 @@ async function bootstrapAuthenticated() {
   $("app-shell").hidden = false;
   if (!state.user || !state.suite) {
     const boot = await fetchBootstrap({
-      urls: ["/api/bootstrap", "/api/auth/me"],
       headers: tzHeaders(),
     });
     if (boot.authenticated && boot.user) {
@@ -388,7 +386,7 @@ function renderAll() {
           renderOmniNudges(dash.nudges || []);
           renderFrequentChips(dash.frequent_entries || []);
           renderKpis(dash.kpis || {}, prof);
-          renderDailyGuardrails(dash.kpis || {}, dash.interventions || [], isEmpty);
+          renderDailyGuardrails(dash.kpis || {}, isEmpty);
           renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
           renderTimeline();
           renderTrendsTab(dash);

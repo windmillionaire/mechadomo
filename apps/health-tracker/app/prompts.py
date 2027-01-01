@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.analytics.nudges import format_due_med_names
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
 
 
@@ -195,39 +196,31 @@ def build_advisor_prompt(
     extra_context: str = "",
 ) -> str:
     kpis = dashboard.get("kpis") or {}
-    playbook = [i for i in (dashboard.get("interventions") or []) if i["status"] == "playbook"]
-    testing = [i for i in (dashboard.get("interventions") or []) if i["status"] == "testing"]
-    ideas = [i for i in (dashboard.get("interventions") or []) if i["status"] == "idea"]
-    archived = [i for i in (dashboard.get("interventions") or []) if i["status"] in {"archived", "paused"}]
-    protocols = dashboard.get("protocols") or []
-    regressions = dashboard.get("regression_alerts") or []
+    linked_trials = [
+        i for i in (dashboard.get("interventions") or []) if str(i.get("regimen_id") or "").strip()
+    ]
+    proven_trials = [i for i in linked_trials if i["status"] == "playbook"]
+    testing_trials = [i for i in linked_trials if i["status"] == "testing"]
+    archived_trials = [i for i in linked_trials if i["status"] in {"archived", "paused"}]
+    linked_ids = {i["id"] for i in linked_trials}
+    regressions = [
+        r for r in (dashboard.get("regression_alerts") or []) if r.get("intervention_id") in linked_ids
+    ]
     corrs = dashboard.get("correlations") or []
 
-    playbook_lines = "\n".join(
-        f"- [{i['id']}] **{i['title']}** (7d: {i['adherence_7d_done']}/{i['adherence_7d_total']}, streak {i['streak_days']}d; proven: {i.get('proven_effect_summary') or 'active'})"
-        for i in playbook
+    proven_lines = "\n".join(
+        f"- [{i['id']}] **{i['title']}** (regimen_id={i['regimen_id']}; 7d: {i['adherence_7d_done']}/{i['adherence_7d_total']}, proven: {i.get('proven_effect_summary') or 'active'})"
+        for i in proven_trials
     ) or "- None yet."
 
     testing_lines = "\n".join(
-        f"- [{i['id']}] **{i['title']}** (since {i['start_date']}, target {i['metric_label']}{' +1d lag' if i.get('outcome_lag_days') else ''}: baseline={i['baseline_avg']} vs during={i['during_avg']}, delta={i['delta']} {i['metric_unit']}, 7d={i['adherence_7d_done']}/{i['adherence_7d_total']})"
-        for i in testing
+        f"- [{i['id']}] **{i['title']}** (regimen_id={i['regimen_id']}, since {i['start_date']}, target {i['metric_label']}{' +1d lag' if i.get('outcome_lag_days') else ''}: baseline={i['baseline_avg']} vs during={i['during_avg']}, delta={i['delta']} {i['metric_unit']}, 7d={i['adherence_7d_done']}/{i['adherence_7d_total']})"
+        for i in testing_trials
     ) or "- None currently testing."
-
-    ideas_lines = "\n".join(
-        f"- [{i['id']}] **{i['title']}** (target {i['metric_label']}; rule: {i.get('rule_text') or 'saved idea'})"
-        for i in ideas
-    ) or "- None queued yet."
-
-    protocols_lines = "\n".join(
-        f"- [{p['id']}] **{p['title']}**"
-        + (f" — _When to use:_ {p['when_to_use']}" if p.get("when_to_use") else "")
-        + (f" [{', '.join(p['tags'])}]" if p.get("tags") else "")
-        for p in protocols[:20]
-    ) or "- None saved yet."
 
     archived_lines = "\n".join(
         f"- [{i['id']}] **{i['title']}** ({i['status']}): {i.get('outcome_notes') or i.get('proven_effect_summary') or 'stopped'}"
-        for i in archived
+        for i in archived_trials
     ) or "- None."
 
     reg_lines = "\n".join(f"- {r['title']}: {r['message']}" for r in regressions) or "- None."
@@ -237,53 +230,46 @@ def build_advisor_prompt(
 - `/workspace/health_daily.csv` (daily aggregated vitals, sleep, BP AM/PM, weight & 7d MA, kcal/protein/fiber/sodium/caffeine/alcohol, active/walk minutes)
 - `/workspace/health_entries.csv` (individual meals, activities, caffeine, alcohol, symptoms with timestamps & tags)
 - `/workspace/vitals.csv` (raw weight, BP, sleep records)
-- `/workspace/interventions.json` (Playbook habits, running experiments, saved experiment ideas, archived trials, and daily check-ins)
-- `/workspace/protocols.json` (user's saved situational Protocols & Reference Guides in Markdown)
-- `/workspace/meds_and_labs.json` (active & historical medications/supplements and bloodwork lab results)
-- `/workspace/profile.json` (goals, targets, Health Notes, and queued doctor questions)
+- `/workspace/interventions.json` (regimen-linked medication/supplement trials and outcomes)
+- `/workspace/meds_and_labs.json` (active & historical medications/supplements, dose history, recent med events, and bloodwork lab results)
+- `/workspace/profile.json` (goals, clinical targets, Health Notes, and queued doctor questions)
 
 ## Clinical & Analytical Guardrails
-1. **Use real data:** When asked about sleep, weight, BP, or correlations, run a quick Python script over `/workspace/health_daily.csv` and `/workspace/health_entries.csv` to compute actual averages, lag effects, and before/after splits. Cite sample sizes (`n=...`) and distinguish solid patterns from noisy small-sample hints.
-2. **Lifestyle-first & safe medical framing:** Focus recommendations on evidence-based diet, sleep, exercise, timing, and habit interventions. **Never** tell the user to stop or change a prescription medication dose on their own — instead frame medication/lab observations as concrete **"questions to bring to your doctor"** (and offer an `add_doctor_question` proposal). If you see BP readings `≥180/120`, highlight them clearly as warranting prompt clinical evaluation.
-3. **Respect the Intervention Playbook & Backlog:**
-   - Celebrate and protect what's already in **Active Playbook ("What Works")**.
-   - Call out any **Regression / Drift Alerts** gently and constructively.
-   - **Never re-suggest** an intervention already listed in **Tried & Archived** unless the user explicitly asks to re-test it!
-   - Check **Saved Experiment Ideas (Up Next)** so you avoid duplicating queued ideas and can suggest promoting a queued idea when ready.
-   - When proposing a primary new experiment (or graduating a winning one), emit a 1-click `start_experiment` / `graduate_intervention` proposal block.
-   - When offering **secondary experiment ideas** the user shouldn't activate all at once, proactively emit `save_experiment_idea` proposal card(s) so they can queue them in `Ideas / Up Next` without cluttering Today's checklist.
-   - When giving **multi-step situational advice** (such as a 2:30 AM CBT-I wake-up protocol, travel/illness recovery checklist, or pre-bed wind-down guide), proactively emit a `save_protocol` proposal card so the user can save it cleanly to `Protocols & Guides` in 1 click!
+1. **Use real data:** When asked about sleep, weight, BP, labs, medications, or correlations, run a quick Python script over `/workspace/health_daily.csv`, `/workspace/health_entries.csv`, and `/workspace/meds_and_labs.json` to compute actual averages, lag effects, and before/after splits. Cite sample sizes (`n=...`) and distinguish solid patterns from noisy small-sample hints.
+2. **Safe medical framing:** Focus recommendations on evidence-based nutrition, sleep, activity, medication adherence, and clinical follow-up. **Never** tell the user to stop or change a prescription medication dose on their own — instead frame medication/lab observations as concrete **"questions to bring to your doctor"** (and offer an `add_doctor_question` proposal). If you see BP readings `≥180/120`, highlight them clearly as warranting prompt clinical evaluation.
+3. **Domain boundaries & Regimen-Linked Trials:**
+   - Health Tracker tracks **regimen-linked medication & supplement trials** (`regimen_id` required, matching an `id` in `/workspace/meds_and_labs.json`). General lifestyle habits, standalone N-of-1 behavioral experiments, reference protocols, and subjective Energy/Mood/Stress ratings belong in the companion **Habits** app — do **not** propose standalone unlinked lifestyle experiments or protocols here.
+   - Respect **Proven Regimen Trials**, flag any **Adherence Drift Alerts** gently, and never blindly re-suggest a **Paused / Archived Trial** unless asked.
+   - When proposing a trial for a medication or supplement in `/workspace/meds_and_labs.json` (or marking a winning trial Proven), emit a 1-click `start_experiment` (with `regimen_id`) or `graduate_intervention` proposal block.
 
 ## 1-Click Proposal Format
-Whenever you recommend creating an experiment, saving a backlog idea, saving a situational protocol/guide, graduating a winning experiment to the Playbook, updating Health Notes, or adding a Doctor Question, include a fenced `health-proposal` JSON block at the end of your reply:
+Whenever you recommend starting or updating a regimen-linked medication/supplement trial, marking a winning trial Proven, updating a medication/supplement regimen, adding a Doctor Question, updating Health Notes, logging check-in items, or adding a Today reminder chip, include a fenced `health-proposal` JSON block at the end of your reply:
 ```health-proposal
 {
   "action": "start_experiment",
-  "title": "Start 14-day experiment: Finish dinner before 7:30 PM",
-  "summary": "Test whether earlier dinners improve sleep duration and reduce awakenings.",
+  "title": "Start 14-day trial: Magnesium Glycinate 400 mg",
+  "summary": "Track whether bedtime Magnesium Glycinate reduces night awakenings.",
   "payload": {
-    "title": "Finish dinner before 7:30 PM",
-    "rule_text": "Finish dinner by 7:30 PM at least 5 nights/week",
-    "hypothesis": "Earlier digestion may improve sleep depth and overnight resting HR.",
-    "target_metric": "sleep_hours",
-    "target_direction": "higher",
-    "auto_detect_rule": "dinner_before_1930",
+    "regimen_id": "med_example_id",
+    "title": "Magnesium Glycinate 400 mg",
+    "rule_text": "Take Magnesium Glycinate 400 mg at bedtime",
+    "hypothesis": "Higher bedtime magnesium may reduce 3 AM awakenings.",
+    "target_metric": "awakenings",
+    "target_direction": "lower",
     "outcome_lag_days": 1,
     "duration_days": 14
   }
 }
 ```
 Allowed `action` values and payload keys:
-- `start_experiment`: `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`awakenings`|`hrv_ms`|`resting_hr`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`active_min`|`symptom_count`), `target_direction` (`higher`|`lower`), `auto_detect_rule` (`""`|`no_caffeine_after_13`|`no_caffeine_after_14`|`no_alcohol`|`walk_30m`|`activity_30m`|`dinner_before_1930`|`protein_100g`|`sodium_under_2300`|`sleep_7h`), `outcome_lag_days` (`0` = same-day, `1` = next-morning/overnight), `duration_days`, optional `baseline_days` (`5`–`60`), `regimen_id`, `target_biomarker`
-- `save_experiment_idea`: saves a backlog experiment idea to **Ideas / Up Next** without adding it to Today's checklist yet (`title`, `rule_text`, `hypothesis`, `target_metric`, `target_direction`, `auto_detect_rule`, `outcome_lag_days`, `duration_days`, optional `baseline_days`, `regimen_id`, `target_biomarker`)
-- `save_protocol`: saves a reference card to **Protocols & Guides** (`title`, `when_to_use`, `body_md`, `tags`)
-- `graduate_intervention`: `intervention_id`, `proven_effect_summary`, `outcome_notes`
-- `update_intervention`: `intervention_id`, optional `title`, `rule_text`, `hypothesis`, `status` (`testing`|`playbook`|`idea`|`paused`|`archived`), `target_metric`, `target_direction` (`higher`|`lower`), `auto_detect_rule`, `outcome_lag_days` (`0`–`3`), `start_date` (`YYYY-MM-DD`), `planned_end_date` (`YYYY-MM-DD`), `duration_days` (`3`–`180`, recomputes `planned_end_date`), `baseline_days` (`5`–`60`), `regimen_id`, `target_biomarker`, `proven_effect_summary`, `outcome_notes`
+- `start_experiment`: start a **regimen-linked** trial (`regimen_id` **required** — must match an `id` in `/workspace/meds_and_labs.json`), `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`awakenings`|`hrv_ms`|`resting_hr`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`active_min`|`symptom_count`), `target_direction` (`higher`|`lower`), `outcome_lag_days` (`0` = same-day, `1` = next-morning/overnight), `duration_days`, optional `baseline_days` (`5`–`60`), `target_biomarker`
+- `graduate_intervention`: mark a winning regimen-linked trial as Proven (`intervention_id`, `proven_effect_summary`, `outcome_notes`)
+- `update_intervention`: `intervention_id`, optional `title`, `rule_text`, `hypothesis`, `status` (`testing`|`playbook`|`paused`|`archived`), `target_metric`, `target_direction` (`higher`|`lower`), `outcome_lag_days` (`0`–`3`), `start_date` (`YYYY-MM-DD`), `planned_end_date` (`YYYY-MM-DD`), `duration_days` (`3`–`180`, recomputes `planned_end_date`), `baseline_days` (`5`–`60`), `regimen_id`, `target_biomarker`, `proven_effect_summary`, `outcome_notes`
 - `add_doctor_question`: `question`
 - `update_health_notes`: `health_notes` (full updated notes text or `append_note`)
 - `add_med_regimen`: `name`, `kind` (`medication`|`supplement`), `dose`, `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), optional `intended_effect`, `notes`
 - `update_med_regimen`: update an existing medication or supplement from `/workspace/meds_and_labs.json` (use for supplement titrations/stops or recording a clinician-directed change — never tell the user to alter a prescription on their own): `med_id`, optional `name`, `kind` (`medication`|`supplement`), `dose`, `effective_on` (`YYYY-MM-DD`, appends a dated `med_dose_history` step when `dose` changes), `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), `active` (`true`|`false`), `started_on` (`YYYY-MM-DD`), `ended_on` (`YYYY-MM-DD`), `intended_effect`, `change_note`, `notes`
-- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]` to patch an existing entry from today in place — e.g. adding missing `duration_min` to a logged workout instead of duplicating it, optional `vitals` array for `bp`/`weight`/`sleep`, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array, optional `intervention_checkins` array `[{intervention_id, title, status: "done"|"missed"|"partial", notes}]`). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
+- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]` to patch an existing entry from today in place — e.g. adding missing `duration_min` to a logged workout instead of duplicating it, optional `vitals` array for `bp`/`weight`/`sleep`, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
 - `set_nudge`: add a brief temporary reminder chip on the user's Today & Log page (`text` <= 70 chars, optional `prefill` like `"BP "` or `"Weight "`, optional `days` default 7)
 
 """
@@ -298,22 +284,16 @@ Allowed `action` values and payload keys:
 - **Goals:** {profile.get('goals_text') or 'Not set'}
 - **Health Notes:** {profile.get('health_notes') or 'None'}
 
-### Active Playbook ("What Works")
-{playbook_lines}
+### Proven Regimen Trials
+{proven_lines}
 
-### Regression / Drift Alerts
+### Adherence Drift Alerts
 {reg_lines}
 
-### Running Experiments (Testing Now)
+### Active Regimen Trials (Testing Now)
 {testing_lines}
 
-### Saved Experiment Ideas (Up Next)
-{ideas_lines}
-
-### Saved Protocols & Reference Guides
-{protocols_lines}
-
-### Tried & Archived (Do Not Blindly Re-Suggest)
+### Paused & Archived Trials (Do Not Blindly Re-Suggest)
 {archived_lines}
 
 ### Deterministic Correlations Detected
@@ -349,10 +329,13 @@ def build_today_checkin_context(dashboard: dict[str, Any]) -> str:
         )
         or "- None logged yet today."
     )
-    due_meds = ", ".join(f"{m['label']} ({m['remaining']} untaken)" for m in (ts.get("due_med_stacks") or [])) or "None"
-    open_habits = ", ".join(
-        f"[{h['id']}] {h['title']}" for h in (ts.get("checkin_habits") or ts.get("pending_habits") or [])
-    ) or "None"
+    due_meds = (
+        ", ".join(
+            f"{format_due_med_names(m)[1]} ({m.get('remaining', 1)} untaken)"
+            for m in (ts.get("due_med_stacks") or [])
+        )
+        or "None"
+    )
     win = int(rb.get("window_days") or 14)
     return (
         f"## Today's Check-In Context ({today_str})\n"
@@ -360,8 +343,7 @@ def build_today_checkin_context(dashboard: dict[str, Any]) -> str:
         f"{ts.get('protein_g', 0)}g protein, {ts.get('fiber_g', 0)}g fiber, {ts.get('sodium_mg', 0)} mg sodium), "
         f"Active={ts.get('active_min', 0)} min, Caffeine={ts.get('caffeine_mg', 0)} mg, "
         f"Alcohol={ts.get('std_drinks', 0)} std drinks\n"
-        f"- **Due Med Stacks:** {due_meds}\n"
-        f"- **Open Habits:** {open_habits}\n"
+        f"- **Due Meds:** {due_meds}\n"
         f"- **14d Rhythm ({rb.get('logged_days', 0)}/{win}d):** BP {rb.get('bp_days', 0)}d "
         f"(PM {rb.get('bp_pm_days', 0)}d), Weight {rb.get('weight_days', 0)}d, Sleep {rb.get('sleep_days', 0)}d, "
         f"Activity {rb.get('activity_days', 0)}d\n"
@@ -459,18 +441,17 @@ def build_instant_checkin_content(
     ]
     content_md = "\n".join(table_lines)
 
-    # Turn-1 1-tap Yes/No proposal cards for due med stacks & open habits
+    # Turn-1 1-tap Yes/No proposal cards for due medication/supplement stacks
     proposals: list[dict[str, Any]] = []
     for st in (ts.get("due_med_stacks") or [])[:3]:
         slot = str(st.get("slot") or "").strip().lower()
         sched_day = str(st.get("schedule_day") or "").strip().lower()
-        label = str(st.get("label") or f"{slot.replace('_', ' ').title()} Medications")
         rem = int(st.get("remaining") or 1)
-        short_label = label.replace(" Medications", " meds")
+        _names, display_name, _nudge_lbl = format_due_med_names(st)
         proposals.append(
             {
                 "action": "log_checkin_items",
-                "title": f"Took {short_label}?",
+                "title": f"Took {display_name}?",
                 "summary": f"Mark {rem} remaining {'dose' if rem == 1 else 'doses'} taken for {today_str}.",
                 "payload": {
                     "local_date": today_str,
@@ -480,131 +461,7 @@ def build_instant_checkin_content(
             }
         )
 
-    raw_open_habits = ts.get("checkin_habits")
-    open_habits = raw_open_habits if isinstance(raw_open_habits, list) else (ts.get("pending_habits") or [])
-    for h in open_habits[:4]:
-        hid = str(h.get("id") or "").strip()
-        htitle = str(h.get("title") or "Habit").strip()
-        is_on_track = h.get("today_status") == "on_track"
-        proposals.append(
-            {
-                "action": "log_checkin_items",
-                "title": f"{htitle}?",
-                "summary": (
-                    f"On track so far — confirm done for {today_str}."
-                    if is_on_track
-                    else f"Mark done for {today_str}."
-                ),
-                "payload": {
-                    "local_date": today_str,
-                    "intervention_checkins": [{"intervention_id": hid, "title": htitle, "status": "done"}],
-                },
-                "meta": {"confirm_style": "yes_no", "checkin_card": True},
-            }
-        )
-
     return content_md, proposals
-
-
-def build_daily_checkin_prompt(
-    *,
-    profile: dict[str, Any],
-    dashboard: dict[str, Any],
-    current_time_str: str = "",
-    custom_prompt: str = "",
-) -> str:
-    """Build a warm, concise, low-friction End-of-Day Check-In prompt for the AI Health Advisor."""
-    today_str = str(dashboard.get("today") or "")
-    ts = dashboard.get("today_summary") or {}
-    rb = dashboard.get("routine_baseline") or {}
-    entries_logged = ts.get("entries_logged") or []
-    vitals_logged = ts.get("vitals_logged") or []
-    due_meds = ts.get("due_med_stacks") or []
-    pending_habits = ts.get("pending_habits") or []
-
-    entry_lines = (
-        "\n".join(
-            f"- {e.get('time') or '--:--'} [{e.get('type')}] {e.get('title')}"
-            + (f" ({e['meal_slot']})" if e.get("meal_slot") else "")
-            for e in entries_logged
-        )
-        or "- None logged yet today."
-    )
-
-    def _fmt_vital(v: dict[str, Any]) -> str:
-        vt = v.get("type")
-        t = v.get("time") or "--:--"
-        if vt == "bp":
-            return f"- {t} [BP {v.get('time_of_day') or ''}] {v.get('systolic')}/{v.get('diastolic')} mmHg"
-        if vt == "weight":
-            return f"- {t} [Weight] {v.get('weight_lb')} lb"
-        if vt == "sleep":
-            return f"- {t} [Sleep] {v.get('sleep_hours')} hrs"
-        return f"- {t} [{vt}]"
-
-    vital_lines = "\n".join(_fmt_vital(v) for v in vitals_logged) or "- None logged yet today."
-    meds_taken = ts.get("meds_taken") or []
-    meds_taken_str = ", ".join(meds_taken) if meds_taken else "None logged yet today"
-    totals_line = (
-        f"Meals={ts.get('meal_count', 0)} (~{ts.get('kcal_est', 0)} kcal, "
-        f"{ts.get('protein_g', 0)}g protein, {ts.get('fiber_g', 0)}g fiber, {ts.get('sodium_mg', 0)} mg sodium), "
-        f"Active={ts.get('active_min', 0)} min (walk {ts.get('walk_min', 0)} min), "
-        f"Caffeine={ts.get('caffeine_mg', 0)} mg, Alcohol={ts.get('std_drinks', 0)} std drinks"
-    )
-    due_med_lines = (
-        "\n".join(f"- {m['label']} ({m['remaining']} untaken)" for m in due_meds)
-        or "- All due medication stacks logged (or none scheduled)."
-    )
-    habit_lines = (
-        "\n".join(f"- [{h['id']}] {h['title']} ({h['status']})" for h in pending_habits)
-        or "- All active habits/experiments checked off or on track."
-    )
-
-    win = int(rb.get("window_days") or 14)
-    rhythm_summary = (
-        f"Over the prior {win} days (logged on {rb.get('logged_days', 0)}/{win} days): "
-        f"BP {rb.get('bp_days', 0)}d (AM {rb.get('bp_am_days', 0)}d, PM {rb.get('bp_pm_days', 0)}d), "
-        f"Weight {rb.get('weight_days', 0)}d, Sleep {rb.get('sleep_days', 0)}d, "
-        f"Meals {rb.get('meal_days', 0)}d, Activity {rb.get('activity_days', 0)}d."
-    )
-
-    checkin_msg = f"""Run my quick **Evening Check-In** for **{today_str}** (current local time: `{current_time_str or 'evening'}`).
-
-## What I Already Logged Today
-- **Daily Totals:** {totals_line}
-- **Medications Taken:** {meds_taken_str}
-
-### Entries
-{entry_lines}
-
-### Vitals
-{vital_lines}
-
-### Untaken Scheduled Med Stacks
-{due_med_lines}
-
-### Pending Habits / Active Experiments
-{habit_lines}
-
-## My 14-Day Usual Logging Rhythm
-{rhythm_summary}
-
-## Instructions for This Check-In
-1. Keep your response **warm, scannable, and phone-friendly** (~100–180 words — no long essays, and no need to run Python unless something surprising stands out).
-2. Start with a crisp **Today's Rundown** (3–5 short bullets summarizing what was logged today: vitals/sleep, meals & rough totals, activity, caffeine/alcohol, and meds/habits).
-3. Then include a short **Quick Wrap-Up** section with 1–3 numbered questions:
-   - Do **not** ask for Energy, Mood, or Stress ratings (subjective scales live in the Habits app).
-   - Ask only about 1–3 likely missed items based on **my own 14-day rhythm**, untaken meds, or active habits/experiments (e.g., dinner if missing, evening BP if regularly tracked, untaken evening meds, or active experiment check-off).
-4. End with a 1-line invite: *"Reply casually in one message and I'll bundle everything into a 1-click Save card."*
-5. **When I reply** in this thread with answers (meals, BP, weight, sleep, meds taken, or habit check-offs), parse them cleanly and emit **ONE** `log_checkin_items` `health-proposal` block containing all items for `{today_str}` so I can log them in 1 click! (Do NOT emit a `log_checkin_items` block on this opening prompt before I answer.)"""
-
-    return build_advisor_prompt(
-        user_message=checkin_msg,
-        profile=profile,
-        dashboard=dashboard,
-        is_followup=False,
-        custom_prompt=custom_prompt,
-    )
 
 
 def build_weekly_review_prompt(
@@ -617,10 +474,10 @@ def build_weekly_review_prompt(
         user_message=(
             "Generate my concise **Weekly Health Review** covering the last 7 days vs. the prior 2 weeks. "
             "Include:\n"
-            "1. **Key Trends** (weight, BP, sleep, activity, ballpark nutrition/caffeine/alcohol)\n"
-            "2. **Playbook & Regression Check** (celebrate consistent proven habits, highlight any slipping habit and its metric impact)\n"
-            "3. **Active Experiment Check** (baseline vs. current delta — note if ready to graduate or adjust)\n"
-            "4. **One Focus for Next Week** (concrete, sustainable next step — consider promoting an item from Saved Experiment Ideas if ready, and emit a `health-proposal` card when an experiment, idea, protocol, or graduation makes sense).\n"
+            "1. **Key Trends** (weight, AM/PM BP, sleep, activity, ballpark nutrition/caffeine/alcohol)\n"
+            "2. **Medications, Adherence & Linked Trials** (review active regimen adherence, dose changes, and baseline vs. current deltas on regimen-linked trials — note if any trial is ready to mark Proven or adjust)\n"
+            "3. **Labs & Clinical Flags** (highlight notable out-of-range biomarkers or symptoms worth discussing with a clinician)\n"
+            "4. **One Focus for Next Week** (concrete, sustainable next step — emit a `health-proposal` card when adding a doctor question, updating Health Notes, setting a reminder nudge, or updating/graduating a regimen-linked trial makes sense).\n"
             "Run Python on `/workspace/health_daily.csv` so every number is exact."
         ),
         profile=profile,

@@ -31,7 +31,7 @@ from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transc
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.config import format_model_tier_label
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.tz import today_iso_in_tz
+from toolbox_core.tz import today_in_tz, today_iso_in_tz
 from toolbox_core.uploads import UploadError, process_image_bytes
 
 router = APIRouter()
@@ -184,12 +184,34 @@ class _PortfolioRunnerProxy(ToolboxAgentRunner):
 
 
 def _proposal_ctx(
-    request: Request, user: dict[str, Any], summary: str = ""
+    request: Request,
+    user: dict[str, Any],
+    body: Any = None,
+    summary: str = "",
 ) -> PortfolioProposalContext:
+    extra = (getattr(body, "model_extra", None) or {}) if body is not None else {}
+    selected_plan_id = str(
+        extra.get("selected_plan_id")
+        or request.query_params.get("selected_plan_id")
+        or ""
+    ).strip()
+    raw_pricing = str(
+        extra.get("pricing_mode")
+        or request.query_params.get("pricing_mode")
+        or "statement"
+    ).strip().lower()
+    pricing_mode = "live" if raw_pricing == "live" else "statement"
+    tz = request_tz(request, user)
     return PortfolioProposalContext(
         user_id=user["id"],
+        user_email=str(user.get("email") or ""),
         db=request.app.state.db,
-        today_iso=today_iso_in_tz(request_tz(request, user)),
+        market=request.app.state.market,
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        today_iso=today_iso_in_tz(tz),
+        today_date=today_in_tz(tz),
+        selected_plan_id=selected_plan_id,
+        pricing_mode=pricing_mode,
         proposal_summary=summary,
     )
 
@@ -301,7 +323,7 @@ async def upload_chat_attachment(
 
 
 def register_portfolio_advisor_routes(app: FastAPI) -> None:
-    """Register Portfolio Planner's canonical + /api/chat legacy advisor routes via toolbox_core."""
+    """Register Portfolio Planner's canonical advisor routes via toolbox_core."""
     cfg = app.state.settings
     db = app.state.db
     proposal_registry = app.state.proposal_registry
@@ -377,6 +399,7 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
         active_plan = next((p for p in plans if p["id"] == sel_plan_id), None) if sel_plan_id else None
         if not active_plan:
             active_plan = next((p for p in plans if p["status"] == "active"), plans[0] if plans else None)
+        whatif_scenarios = cur_db.list_whatif_scenarios(uid)
         treasury_curve = market.get_treasury_yield_curve()
 
         prompt = build_advisor_prompt(
@@ -388,6 +411,7 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
             client_context=client_context,
             attachments=valid_attachments,
             treasury_curve=treasury_curve,
+            whatif_scenarios=whatif_scenarios,
             custom_prompt=load_custom_prompt(cur_cfg.data_dir),
         )
 
@@ -417,6 +441,24 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
                             "action_count": len(p.get("actions") or []),
                         }
                         for p in plans
+                    ],
+                    "whatif_scenarios": [
+                        {
+                            "id": sc["id"],
+                            "name": sc["name"],
+                            "ticker": sc["ticker"],
+                            "funding_source": sc["funding_source"],
+                            "target_account_id": sc.get("target_account_id") or "",
+                            "trim_holding_id": sc.get("trim_holding_id") or "",
+                            "sizing_mode": sc["sizing_mode"],
+                            "sizing_value": sc["sizing_value"],
+                            "notes": sc.get("notes") or "",
+                            "trade_usd": (sc.get("last_result") or {}).get("trade_usd"),
+                            "trade_pct_portfolio": (sc.get("last_result") or {}).get("trade_pct_portfolio"),
+                            "effective_pct": ((sc.get("last_result") or {}).get("overlap") or {}).get("total_effective_pct"),
+                            "updated_at": sc.get("updated_at") or "",
+                        }
+                        for sc in whatif_scenarios
                     ],
                     "accounts": [
                         {
@@ -493,14 +535,12 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
         store=db,
         proposal_registry=proposal_registry,
         prefix="/api/advisor",
-        legacy_prefixes=("/api/chat",),
         owner_key_fn=lambda user: str(user["id"]),
         scope_id_builder=lambda user, _tid: f"chat:{user['id']}",
-        proposal_context_builder=lambda user, request, _body: _proposal_ctx(request, user),
+        proposal_context_builder=lambda user, request, body: _proposal_ctx(request, user, body=body),
         prepare_turn=_prepare_turn,
         check_budget=_check_budget,
         record_usage=_record_usage,
         default_thread_title="Portfolio Advisor",
-        include_thread_chat_aliases=True,
         suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

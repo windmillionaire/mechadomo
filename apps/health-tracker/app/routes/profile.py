@@ -312,13 +312,6 @@ def internal_health_context(
     )
 
 
-@router.get("/api/profile")
-def get_profile(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    db = get_db(request)
-    prof = get_effective_profile(request, db, user["id"], user=user)
-    return {**prof, "effective_timezone": user_tz(request, db, user["id"], prof, user=user)}
-
-
 @router.put("/api/profile")
 def update_profile(
     request: Request,
@@ -427,7 +420,6 @@ def get_dashboard(
     )
     dash["profile"] = {**profile, "effective_timezone": tz}
     dash["effective_timezone"] = tz
-    dash["protocols"] = db.list_protocols(uid)
     return dash
 
 

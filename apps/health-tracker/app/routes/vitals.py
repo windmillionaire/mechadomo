@@ -41,6 +41,11 @@ def list_vitals(
 def create_vital(
     request: Request, req: VitalCreateRequest, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
+    if req.vital_type not in {"weight", "bp", "sleep"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported vital_type. Use 'weight', 'bp', or 'sleep'.",
+        )
     if req.vital_type == "bp" and (req.systolic is None or req.diastolic is None):
         raise HTTPException(
             status_code=400,
@@ -50,27 +55,6 @@ def create_vital(
     push = get_push(request)
     tz = user_tz(request, db, user["id"])
     today_s = today_iso_in_tz(tz)
-    if req.vital_type == "checkin":
-        ld = (req.local_date or today_s)[:10]
-        rec = req.recorded_at or f"{ld}T12:00"
-        row = db.upsert_daily_checkin(
-            user["id"],
-            local_date=ld,
-            recorded_at=rec,
-            energy=req.energy,
-            mood=req.mood,
-            stress=req.stress,
-            notes=req.notes,
-        )
-        if req.energy is not None:
-            chk_thr = db.get_checkin_thread(user["id"], ld)
-            if chk_thr:
-                db.mark_checkin_thread_completed(user["id"], chk_thr["id"])
-            if not is_sample_user(user):
-                fire_push_mark_done(push, user["id"], "evening", ld)
-        if not is_sample_user(user):
-            fire_push_daily_summary(db, push, user["id"], tz)
-        return row
     data = req.model_dump()
     if not data.get("local_date"):
         data["local_date"] = today_s

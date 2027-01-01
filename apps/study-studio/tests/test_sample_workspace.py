@@ -192,6 +192,6 @@ def test_study_sample_workspace_launch_scenarios_roles_reset_and_isolation(tmp_p
     assert real_usage["app"]["cost_usd"] == 0.0
     assert all("+sample@" not in u["email"] and "-sample@" not in u["email"] for u in real_usage["app"]["by_user"])
 
-    csv_export = client.get("/api/usage/export")
+    csv_export = client.get("/api/usage?format=csv")
     assert csv_export.status_code == 200
     assert "admin+sample@example.com" not in csv_export.text

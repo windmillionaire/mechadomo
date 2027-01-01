@@ -31,7 +31,8 @@ def test_habits_1_sced_medians_iqr_nap_outliers_baseline_trend_and_retest(tmp_pa
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    assert client.patch("/api/metrics", json={"goal_preset": "sleep", "apply_preset": True}).status_code == 200
+    admin_id = client.get("/api/me").json()["user"]["id"]
+    app.state.runtime.db.update_goal_and_metrics(admin_id, goal_preset="sleep", apply_preset=True)
 
     # Scenario 1: Outlier-resistant median + NAP on a 20-day series (Dec 12..Dec 31 outcome dates)
     # Trial starts Dec 21 (+1d lag -> phase_change_date = Dec 22).
@@ -87,7 +88,10 @@ def test_habits_1_sced_medians_iqr_nap_outliers_baseline_trend_and_retest(tmp_pa
     app_trend = create_focus_app(make_settings(tmp_path / "trend"), coach_runner=FakeCoachRunner("ok"))
     c_trend = TestClient(app_trend)
     login_as(c_trend, make_settings(tmp_path / "trend"), "admin@example.com")
-    assert c_trend.patch("/api/metrics", json={"goal_preset": "sleep", "apply_preset": True}).status_code == 200
+    trend_admin_id = c_trend.get("/api/me").json()["user"]["id"]
+    app_trend.state.runtime.db.update_goal_and_metrics(
+        trend_admin_id, goal_preset="sleep", apply_preset=True
+    )
 
     rising_a = [6.1, 6.3, 6.4, 6.5, 6.7, 6.8, 7.0, 7.1, 7.2, 7.4]
     steady_b = [7.4, 7.5, 7.6, 7.5, 7.7, 7.5, 7.6, 7.8, 7.6, 7.7]
@@ -366,7 +370,10 @@ def test_habits_3_day_backfill_no_double_average_notes_sessions_and_full_patch(
     assert dl_after["context_tags"] == ["ate_protein"]
 
     # 3. Override Health outcome manually and revert via DELETE /api/metric-values/day/{date}/{key}
-    assert client.patch("/api/metrics", json={"goal_preset": "sleep", "apply_preset": True}).status_code == 200
+    admin_id = client.get("/api/me").json()["user"]["id"]
+    app.state.runtime.db.update_goal_and_metrics(
+        admin_id, goal_preset="sleep", apply_preset=True, health_bridge_available=True
+    )
     assert client.post("/api/health-sync").status_code == 200
     assert (
         client.post(
@@ -530,14 +537,28 @@ def test_habits_v2_frontend_hygiene_icons_and_contracts() -> None:
     assert ".habits-pocket-sheet" in css
     assert ".doctor-sheet {" not in css.split("@media print")[1]
 
-    # HABITS-3 contracts
+    # HABITS-3 / Wave 2 consolidation contracts
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
     assert 'id="day-inspector-dialog"' in html
     assert 'id="detail-backfill-btn"' in html
-    assert 'id="custom-exp-var-source"' in html
-    assert 'id="custom-exp-lag"' in html
+    # Unified Experiment Create/Edit inside #design-exp-dialog (HABITS-2 & HABITS-4)
+    assert 'id="custom-exp-dialog"' not in html
+    assert 'id="design-manual-start-date"' in html
+    assert 'id="design-manual-var-source"' in html
+    assert 'id="design-manual-lag"' in html
+    assert 'id="add-habit-telemetry-disclosure"' in html
+    assert "openEditHabitDialog" in dialogs_js and "openEditHabitDialog" in exp_js
+    # Mobile detail subtitle & SCED label clamping + timeline tick spacing (HABITS-3)
+    assert "detail-mobile-meta" in exp_js and ".detail-mobile-meta" in css
+    assert "isCompact ? 3 : 6" in charts_js
+    assert "text-anchor" in charts_js
     assert "onSelectDate" in charts_js and "renderScatterChart" in charts_js
     assert "isToday && exp?.track_time" in log_js
     assert "replace_day: true" in dialogs_js
+    # Advisor proposals & tag picker removal (HABITS-2 & HABITS-5)
+    assert "update_experiment" in advisor_js
+    assert "update_facets" not in advisor_js and "add_catalog_idea" not in advisor_js
+    assert "removeTagFromPicker" in log_js and "btn-chip-close" in log_js
 
 
 def test_offline_sync_preserves_checkin_fields_and_replays_sessions(tmp_path: Path) -> None:

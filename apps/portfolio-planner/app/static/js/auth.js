@@ -12,7 +12,7 @@ import {
   syncSampleBanner,
 } from "toolbox-ui";
 import { api } from "./api.js";
-import { $, confirmAction, el, isTypingTarget, showToast } from "./dom.js";
+import { $, el, isTypingTarget, showToast } from "./dom.js";
 import {
   PRICING_MODE_STORAGE_KEY,
   VALID_TABS,
@@ -152,7 +152,7 @@ export function setActiveTab(tabName, { syncHash = true, replace = false } = {})
     });
   });
   const valBar = $("valuation-bar");
-  if (valBar) valBar.hidden = !["overview", "holdings", "rebalance"].includes(valid);
+  if (valBar) valBar.hidden = valid === "targets";
   if (syncHash) {
     writeHashState({ tab: valid, pricing: state.pricingMode }, { replace });
   }
@@ -222,7 +222,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
 export function wireTopbarAndTabs() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      const data = await api("/api/auth/dev-login", {
+      const data = await api("/api/auth/dev", {
         method: "POST",
         body: { email: state.config?.dev_bypass_email || "" },
       });
@@ -309,7 +309,6 @@ export function wireTopbarAndTabs() {
     }
   });
 
-  $("print-overview-btn")?.addEventListener("click", () => actions.printIpsDossier());
   $("print-rebalance-btn")?.addEventListener("click", () => {
     printSection("#panel-rebalance", { title: "Portfolio Rebalance Execution Checklist" });
   });
@@ -346,29 +345,6 @@ export function wireTopbarAndTabs() {
         actions.refreshWhatIfScenarios(),
       ]);
       showToast("Cleared sample portfolio. Ready for your real statements!", { tone: "ok" });
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
-  $("reset-all-data-btn").addEventListener("click", async () => {
-    const ok = await confirmAction({
-      title: "Reset all portfolio data?",
-      body: "This removes all accounts, snapshots, rebalance checklists, and saved What-If scenarios. Your targets and policy settings will be kept.",
-      confirmLabel: "Reset All Data",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api("/api/portfolio/clear", { method: "POST", body: { scope: "all" } });
-      state.whatifResult = null;
-      await Promise.all([
-        actions.refreshOverview(),
-        actions.refreshImports(),
-        actions.refreshRebalancePlans(),
-        actions.refreshWhatIfScenarios(),
-      ]);
-      showToast("Cleared all portfolio data.");
     } catch (err) {
       showToast(err.message, true);
     }

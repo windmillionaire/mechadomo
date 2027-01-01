@@ -216,7 +216,7 @@ export function renderReviewInsightsSlots() {
   const showInEmpty =
     state.reviewView === "session" &&
     !state.reviewQueue[state.reviewIndex] &&
-    state.totalCards > 0;
+    state.filteredTotalCards > 0;
   if (showInEmpty) {
     renderDeckHealthCard(els.reviewEmptyInsights, state.reviewInsights);
   } else {
@@ -297,14 +297,25 @@ export async function loadReviewData({ includeUpcoming = false } = {}) {
       apiJson(`/api/review/insights?${insParams.toString()}`).catch(() => null),
     ]);
     if (!token.isCurrent()) return;
-    state.dueCount = queueData.due_count || 0;
-    state.totalCards = queueData.total_cards || 0;
+    state.filteredDueCount = queueData.due_count || 0;
+    state.filteredTotalCards = queueData.total_cards || 0;
+    if (typeof queueData.global_due_count === "number") {
+      state.dueCount = queueData.global_due_count;
+    } else if (!state.reviewDomainFilter) {
+      state.dueCount = state.filteredDueCount;
+    }
+    if (typeof queueData.global_total_cards === "number") {
+      state.totalCards = queueData.global_total_cards;
+    } else if (!state.reviewDomainFilter) {
+      state.totalCards = state.filteredTotalCards;
+    }
     state.reviewReviewedToday = queueData.reviewed_today || 0;
     state.reviewQueue = queueData.cards || [];
     state.reviewIndex = 0;
     state.reviewFlipped = false;
     state.lastReviewUndo = null;
     state.allCards = cardsData.cards || [];
+    state.cardsLoaded = true;
     if (insightsData) state.reviewInsights = insightsData;
     updateDueBadges();
     renderReviewDomainFilters();
@@ -315,8 +326,12 @@ export async function loadReviewData({ includeUpcoming = false } = {}) {
   }
 }
 
+export function getDomainFilteredCards(cards = state.allCards, domainFilter = state.reviewDomainFilter) {
+  return (cards || []).filter((c) => !domainFilter || c.domain_key === domainFilter);
+}
+
 export function syncReviewDeckToggle() {
-  const n = Math.max(state.totalCards || 0, state.allCards.length);
+  const n = state.cardsLoaded ? getDomainFilteredCards().length : state.totalCards || 0;
   if (els.reviewPanelHeading) {
     els.reviewPanelHeading.textContent =
       state.reviewView === "browse" ? (n > 0 ? `Deck (${n})` : "Deck") : "Review";
@@ -447,15 +462,16 @@ export function renderReviewSession({ keepFlipped = false } = {}) {
     els.reviewEmpty.hidden = false;
     if (els.reviewProgressLeft) els.reviewProgressLeft.hidden = true;
     syncReviewSubbarVisibility();
-    els.reviewEmptyIcon.hidden = state.totalCards === 0;
-    els.reviewEmptyTitle.textContent = state.totalCards > 0 ? "All caught up" : "No flashcards yet";
-    if (state.totalCards > 0) {
-      const cardWord = state.totalCards === 1 ? "card" : "cards";
-      els.reviewEmptySub.textContent = `${state.reviewReviewedToday} reviewed today · ${state.totalCards} ${cardWord} active`;
+    const activeCount = state.filteredTotalCards;
+    els.reviewEmptyIcon.hidden = activeCount === 0;
+    els.reviewEmptyTitle.textContent = activeCount > 0 ? "All caught up" : "No flashcards yet";
+    if (activeCount > 0) {
+      const cardWord = activeCount === 1 ? "card" : "cards";
+      els.reviewEmptySub.textContent = `${state.reviewReviewedToday} reviewed today · ${activeCount} ${cardWord} active`;
     } else {
       els.reviewEmptySub.textContent = "Tap Remember on sections or Generate Cards after a lesson.";
     }
-    els.practiceUpcomingBtn.hidden = state.totalCards === 0;
+    els.practiceUpcomingBtn.hidden = activeCount === 0;
     renderReviewInsightsSlots();
     scheduleScrollJumpSync();
     return;
@@ -583,6 +599,7 @@ export async function gradeCurrentCard(grade) {
     state.reviewQueue.push(res?.card ? { ...res.card, interval_previews: card.interval_previews } : card);
   } else {
     state.dueCount = Math.max(0, state.dueCount - 1);
+    state.filteredDueCount = Math.max(0, state.filteredDueCount - 1);
   }
 
   state.lastReviewUndo = {
@@ -643,6 +660,7 @@ export async function undoLastReview() {
     state.reviewReviewedToday = Math.max(0, state.reviewReviewedToday - 1);
     if (entry.grade !== 1) {
       state.dueCount += 1;
+      state.filteredDueCount += 1;
     }
     state.lastReviewUndo = null;
     updateDueBadges();
@@ -676,8 +694,12 @@ async function pauseCardInSession() {
     const updated = res.card || { ...card, suspended: true };
     state.reviewQueue.splice(removedIdx, 1);
     state.allCards = state.allCards.map((c) => (c.id === updated.id ? updated : c));
-    if (wasDue) state.dueCount = Math.max(0, state.dueCount - 1);
+    if (wasDue) {
+      state.dueCount = Math.max(0, state.dueCount - 1);
+      state.filteredDueCount = Math.max(0, state.filteredDueCount - 1);
+    }
     state.totalCards = Math.max(0, state.totalCards - 1);
+    state.filteredTotalCards = Math.max(0, state.filteredTotalCards - 1);
     state.lastReviewUndo = null;
     updateDueBadges();
     renderReviewSession();
@@ -696,8 +718,12 @@ async function pauseCardInSession() {
           const restored = { ...card, ...(resumed.card || { suspended: false }) };
           state.reviewQueue.splice(Math.min(removedIdx, state.reviewQueue.length), 0, restored);
           state.allCards = state.allCards.map((c) => (c.id === restored.id ? restored : c));
-          if (wasDue) state.dueCount += 1;
+          if (wasDue) {
+            state.dueCount += 1;
+            state.filteredDueCount += 1;
+          }
           state.totalCards += 1;
+          state.filteredTotalCards += 1;
           updateDueBadges();
           renderReviewSession();
           renderDeckBrowser();
@@ -725,13 +751,22 @@ async function toggleCardSuspendedInDeck(card) {
     });
     const updated = res.card || { ...card, suspended: nextSuspended };
     state.allCards = state.allCards.map((c) => (c.id === updated.id ? updated : c));
+    const matchesFilter = !state.reviewDomainFilter || updated.domain_key === state.reviewDomainFilter;
     if (nextSuspended) {
       state.reviewQueue = state.reviewQueue.filter((c) => c.id !== updated.id);
-      if (wasDue) state.dueCount = Math.max(0, state.dueCount - 1);
+      if (wasDue) {
+        state.dueCount = Math.max(0, state.dueCount - 1);
+        if (matchesFilter) state.filteredDueCount = Math.max(0, state.filteredDueCount - 1);
+      }
       state.totalCards = Math.max(0, state.totalCards - 1);
+      if (matchesFilter) state.filteredTotalCards = Math.max(0, state.filteredTotalCards - 1);
     } else {
       state.totalCards += 1;
-      if (isCardDueNow(updated)) state.dueCount += 1;
+      if (matchesFilter) state.filteredTotalCards += 1;
+      if (isCardDueNow(updated)) {
+        state.dueCount += 1;
+        if (matchesFilter) state.filteredDueCount += 1;
+      }
     }
     updateDueBadges();
     renderDeckBrowser();
@@ -802,10 +837,9 @@ export function renderDeckBrowser() {
   preserveViewportState(
     els.workspaceMain,
     () => {
+      syncReviewDeckToggle();
       renderReviewInsightsSlots();
-      const domainCards = state.allCards.filter(
-        (c) => !state.reviewDomainFilter || c.domain_key === state.reviewDomainFilter,
-      );
+      const domainCards = getDomainFilteredCards();
       renderDeckTriageChips(domainCards);
 
       const q = (els.cardSearchInput.value || "").trim().toLowerCase();
@@ -943,13 +977,22 @@ export function deleteCardWithUndo(card) {
   const prevQueue = state.reviewQueue.slice();
   const prevDue = state.dueCount;
   const prevTotal = state.totalCards;
+  const prevFilteredDue = state.filteredDueCount;
+  const prevFilteredTotal = state.filteredTotalCards;
   const wasActive = !card.suspended;
   const wasDue = isCardDueNow(card);
+  const matchesFilter = !state.reviewDomainFilter || card.domain_key === state.reviewDomainFilter;
 
   state.allCards = state.allCards.filter((c) => c.id !== card.id);
   state.reviewQueue = state.reviewQueue.filter((c) => c.id !== card.id);
-  if (wasActive) state.totalCards = Math.max(0, state.totalCards - 1);
-  if (wasDue) state.dueCount = Math.max(0, state.dueCount - 1);
+  if (wasActive) {
+    state.totalCards = Math.max(0, state.totalCards - 1);
+    if (matchesFilter) state.filteredTotalCards = Math.max(0, state.filteredTotalCards - 1);
+  }
+  if (wasDue) {
+    state.dueCount = Math.max(0, state.dueCount - 1);
+    if (matchesFilter) state.filteredDueCount = Math.max(0, state.filteredDueCount - 1);
+  }
   updateDueBadges();
   renderDeckBrowser();
   queueUndoableDelete({
@@ -968,6 +1011,8 @@ export function deleteCardWithUndo(card) {
       state.reviewQueue = prevQueue;
       state.dueCount = prevDue;
       state.totalCards = prevTotal;
+      state.filteredDueCount = prevFilteredDue;
+      state.filteredTotalCards = prevFilteredTotal;
       updateDueBadges();
       renderDeckBrowser();
     },

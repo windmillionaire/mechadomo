@@ -124,40 +124,61 @@ function populateManualOutcomePicker(selectId = "design-manual-outcome", selecte
   }
 }
 
-function syncManualVariableUi() {
-  const cadence = $("design-manual-cadence")?.value || "daily";
-  const varSrcSel = $("design-manual-var-source");
+function minutesToHHMM(mins) {
+  if (mins == null || Number.isNaN(Number(mins))) return "";
+  const total = ((Math.round(Number(mins)) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function clearDynamicExpDaysOption(selectId = "design-manual-days") {
+  const sel = $(selectId);
+  if (!sel) return;
+  for (const opt of sel.querySelectorAll('option[data-dynamic-days="true"]')) {
+    opt.remove();
+  }
+}
+
+/**
+ * Shared conditional UI sync for Variable controls in both #design-exp-dialog
+ * (prefix "design-manual") and #add-habit-dialog telemetry disclosure (prefix "habit-edit").
+ */
+function syncVariableControls(prefix = "design-manual", { allowSelectedHealth = false } = {}) {
+  const cadence = $(`${prefix}-cadence`)?.value || "daily";
+  const varSrcSel = $(`${prefix}-var-source`);
   if (varSrcSel) {
+    const allowHealth =
+      (state.healthBridgeConfigured || (allowSelectedHealth && varSrcSel.value === "health")) &&
+      cadence === "daily";
     const healthOpt = varSrcSel.querySelector('option[value="health"]');
     if (healthOpt) {
-      healthOpt.hidden = !state.healthBridgeConfigured || cadence === "session";
-      healthOpt.disabled = !state.healthBridgeConfigured || cadence === "session";
+      healthOpt.hidden = !allowHealth;
+      healthOpt.disabled = !allowHealth;
     }
-    if (cadence === "session" || !state.healthBridgeConfigured) {
+    if (cadence === "session" || !allowHealth) {
       varSrcSel.value = "manual";
     }
   }
   const varSrc = varSrcSel?.value || "manual";
-  const isHealth = varSrc === "health" && state.healthBridgeConfigured && cadence === "daily";
+  const isHealth = varSrc === "health" && cadence === "daily";
 
-  const manualBox = $("design-manual-var-manual-box");
-  const healthBox = $("design-manual-var-health-box");
+  const manualBox = $(`${prefix}-var-manual-box`);
+  const healthBox = $(`${prefix}-var-health-box`);
   if (manualBox) manualBox.hidden = isHealth || cadence === "session";
   if (healthBox) healthBox.hidden = !isHealth;
 
-  const varType = $("design-manual-var-type")?.value || "binary";
-  const unitRow = $("design-manual-var-unit-row");
+  const varType = $(`${prefix}-var-type`)?.value || "binary";
+  const unitRow = $(`${prefix}-var-unit-row`);
   if (unitRow) unitRow.hidden = varType !== "number";
 
   if (isHealth) {
-    const fieldKey = $("design-manual-var-health-field")?.value || "";
+    const fieldKey = $(`${prefix}-var-health-field`)?.value || "";
     const meta = (state.healthFieldsCatalog || []).find((f) => f.key === fieldKey) || null;
-    const modeSel = $("design-manual-var-health-mode");
-    const opSel = $("design-manual-var-rule-op");
-    const ruleRow = $("design-manual-var-rule-row");
-    const valWrap = $("design-manual-var-rule-val-wrap");
-    const valLbl = $("design-manual-var-rule-val-lbl");
-    const valInp = $("design-manual-var-rule-val");
+    const modeSel = $(`${prefix}-var-health-mode`);
+    const opSel = $(`${prefix}-var-rule-op`);
+    const ruleRow = $(`${prefix}-var-rule-row`);
+    const valWrap = $(`${prefix}-var-rule-val-wrap`);
+    const valLbl = $(`${prefix}-var-rule-val-lbl`);
+    const valInp = $(`${prefix}-var-rule-val`);
 
     const isBool = meta?.value_type === "boolean";
     const isTime = meta?.value_type === "time_min";
@@ -172,12 +193,118 @@ function syncManualVariableUi() {
       const op = opSel.value;
       const needsVal = op !== "bool_true" && op !== "bool_false";
       if (valWrap) valWrap.hidden = !needsVal;
-      if (valLbl) valLbl.textContent = isTime ? "Cutoff time (HH:MM)" : `Threshold${meta?.unit ? ` (${meta.unit})` : ""}`;
+      if (valLbl) {
+        valLbl.textContent = isTime
+          ? "Cutoff time (HH:MM)"
+          : `Threshold${meta?.unit ? ` (${meta.unit})` : ""}`;
+      }
       if (valInp && needsVal) {
         valInp.placeholder = isTime ? "e.g. 13:00" : meta?.unit === "min" ? "e.g. 30" : "e.g. 100";
       }
     }
   }
+}
+
+function populateVariableControlsFromExp(prefix, exp) {
+  const cadenceEl = $(`${prefix}-cadence`);
+  if (cadenceEl) cadenceEl.value = exp.cadence === "session" ? "session" : "daily";
+
+  const vcfg = exp.variable_config || {};
+  const isHealthVar = vcfg.source === "health";
+  populateHealthVariablePicker(`${prefix}-var-health-field`, vcfg.health_field || "");
+  const varSrcEl = $(`${prefix}-var-source`);
+  if (varSrcEl) varSrcEl.value = isHealthVar ? "health" : "manual";
+
+  if (isHealthVar) {
+    const isRule = vcfg.type === "health_rule" || Boolean(vcfg.rule_op);
+    const modeEl = $(`${prefix}-var-health-mode`);
+    if (modeEl) modeEl.value = isRule ? "rule" : "continuous";
+    const opEl = $(`${prefix}-var-rule-op`);
+    if (opEl && vcfg.rule_op) opEl.value = vcfg.rule_op;
+    const valEl = $(`${prefix}-var-rule-val`);
+    if (valEl) {
+      const rawRv = vcfg.rule_value;
+      if (rawRv == null) {
+        valEl.value = "";
+      } else if (vcfg.unit === "time") {
+        valEl.value = minutesToHHMM(rawRv);
+      } else {
+        valEl.value = String(rawRv);
+      }
+    }
+  } else {
+    const mType =
+      vcfg.type === "number" ? "number" : vcfg.type === "timed" || exp.track_time ? "timed" : "binary";
+    const typeEl = $(`${prefix}-var-type`);
+    if (typeEl) typeEl.value = mType;
+    const unitEl = $(`${prefix}-var-unit`);
+    if (unitEl) unitEl.value = vcfg.unit && vcfg.unit !== "time" ? vcfg.unit : "";
+  }
+  syncVariableControls(prefix, { allowSelectedHealth: isHealthVar });
+}
+
+function readVariableConfigFromForm(prefix, title, cadence) {
+  const varSrc = $(`${prefix}-var-source`)?.value || "manual";
+  if (varSrc === "health" && cadence === "daily") {
+    const hfKey = $(`${prefix}-var-health-field`)?.value || "";
+    const meta = (state.healthFieldsCatalog || []).find((f) => f.key === hfKey) || null;
+    const mode = $(`${prefix}-var-health-mode`)?.value || "rule";
+    const isTime = meta?.value_type === "time_min";
+    const isBool = meta?.value_type === "boolean";
+    if (mode === "rule" || isBool) {
+      const op = $(`${prefix}-var-rule-op`)?.value || (isBool ? "bool_true" : "lte");
+      const rawVal = $(`${prefix}-var-rule-val`)?.value.trim() || "";
+      return {
+        label: meta?.label || title,
+        source: "health",
+        type: "health_rule",
+        health_field: hfKey,
+        rule_op: op,
+        rule_value: rawVal || null,
+        unit: meta?.unit || (isTime ? "time" : ""),
+      };
+    }
+    return {
+      label: meta?.label || title,
+      source: "health",
+      type: isTime ? "health_time" : "health_number",
+      health_field: hfKey,
+      unit: meta?.unit || (isTime ? "time" : ""),
+    };
+  }
+  if (cadence === "session") {
+    return {
+      label: title,
+      source: "manual",
+      type: "session_toggle",
+    };
+  }
+  const vtype = $(`${prefix}-var-type`)?.value || "binary";
+  const vunit = $(`${prefix}-var-unit`)?.value.trim() || "";
+  return {
+    label: title,
+    source: "manual",
+    type: vtype,
+    unit: vtype === "number" ? vunit : vtype === "timed" ? "time" : "",
+  };
+}
+
+function syncOutcomeLag(outcomeSelectId, lagSelectId) {
+  const outVal = $(outcomeSelectId)?.value || "";
+  const lagSel = $(lagSelectId);
+  if (!lagSel || !outVal || outVal === "__custom__") return;
+  if (outVal.startsWith("health:")) {
+    const hk = outVal.slice(7);
+    const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk);
+    if (hm) lagSel.value = Number(hm.default_lag_days ?? hm.lag_days ?? 0) >= 1 ? "1" : "0";
+  } else {
+    const m = (state.metricsConfig || []).find((x) => x.key === outVal);
+    if (m) lagSel.value = Number(m.lag_days || 0) >= 1 ? "1" : "0";
+  }
+}
+
+function syncManualVariableUi() {
+  syncVariableControls("design-manual", { allowSelectedHealth: Boolean(state.editExpId) });
 }
 
 function syncManualOutcomeUi() {
@@ -187,21 +314,10 @@ function syncManualOutcomeUi() {
   const customType = $("design-custom-out-type")?.value || "scale_1_3";
   const unitWrap = $("design-custom-out-unit-wrap");
   if (unitWrap) unitWrap.hidden = customType !== "number";
-
-  const lagSel = $("design-manual-lag");
-  if (lagSel && outVal && outVal !== "__custom__") {
-    if (outVal.startsWith("health:")) {
-      const hk = outVal.slice(7);
-      const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk);
-      if (hm) lagSel.value = Number(hm.default_lag_days ?? hm.lag_days ?? 0) >= 1 ? "1" : "0";
-    } else {
-      const m = (state.metricsConfig || []).find((x) => x.key === outVal);
-      if (m) lagSel.value = Number(m.lag_days || 0) >= 1 ? "1" : "0";
-    }
-  }
+  syncOutcomeLag("design-manual-outcome", "design-manual-lag");
 }
 
-function setDesignManualExpanded(expanded) {
+function setDesignManualExpanded(expanded, { editing = false } = {}) {
   state.designModal.manualExpanded = Boolean(expanded);
   const goalSection = $("design-goal-section");
   const panel = $("design-manual-panel");
@@ -221,7 +337,7 @@ function setDesignManualExpanded(expanded) {
   if (guidedBtn) guidedBtn.hidden = state.designModal.manualExpanded;
   if (submitBtn) submitBtn.hidden = !state.designModal.manualExpanded;
 
-  if (state.designModal.manualExpanded) {
+  if (state.designModal.manualExpanded && !editing) {
     // Seed manual name/rule from goal textarea if empty
     const goalTxt = $("design-goal-input")?.value.trim() || "";
     const titleEl = $("design-manual-title");
@@ -232,7 +348,9 @@ function setDesignManualExpanded(expanded) {
     if (goalTxt && ruleEl && !ruleEl.value.trim()) {
       ruleEl.value = goalTxt.slice(0, 240);
     }
-    populateHealthVariablePicker();
+    const startEl = $("design-manual-start-date");
+    if (startEl && !startEl.value) startEl.value = localDateIso();
+    populateHealthVariablePicker("design-manual-var-health-field");
     populateManualOutcomePicker("design-manual-outcome");
     syncManualVariableUi();
     syncManualOutcomeUi();
@@ -250,12 +368,27 @@ function syncDesignPresetChips() {
 }
 
 export function openDesignWizardDialog({ presetHint = "", manual = false } = {}) {
+  state.editExpId = "";
   state.designModal = {
     presetHint: presetHint || "",
     goalText: PRESET_STARTER_PROMPTS[presetHint] || "",
     manualExpanded: Boolean(manual),
   };
   $("design-exp-form")?.reset();
+  clearDynamicExpDaysOption("design-manual-days");
+  $("design-exp-title").textContent = "New Experiment";
+  const modeSwitch = $("design-mode-switch");
+  if (modeSwitch) modeSwitch.hidden = false;
+  const remRow = $("design-manual-reminder-row");
+  if (remRow) remRow.hidden = false;
+  const advSum = $("design-advanced-summary");
+  if (advSum) advSum.textContent = "Advanced: effort & reminder";
+  const advDet = $("design-advanced-disclosure");
+  if (advDet) advDet.open = false;
+  const startEl = $("design-manual-start-date");
+  if (startEl) startEl.value = localDateIso();
+  setBtnLabel($("design-manual-submit-btn"), "Start Experiment");
+
   const goalEl = $("design-goal-input");
   if (goalEl) goalEl.value = state.designModal.goalText;
   syncDesignPresetChips();
@@ -264,6 +397,75 @@ export function openDesignWizardDialog({ presetHint = "", manual = false } = {})
     initialFocus: manual ? $("design-manual-title") : goalEl,
   });
   focusIfFinePointer(manual ? $("design-manual-title") : goalEl);
+}
+
+export function openCreateExperimentDialog() {
+  openDesignWizardDialog({ manual: true });
+}
+
+export function openEditExperimentDialog(exp) {
+  if (!exp) return;
+  if (exp.status === "playbook") {
+    openEditHabitDialog(exp);
+    return;
+  }
+  state.editExpId = exp.id;
+  state.designModal = {
+    presetHint: "",
+    goalText: "",
+    manualExpanded: true,
+  };
+  $("design-exp-form")?.reset();
+  clearDynamicExpDaysOption("design-manual-days");
+
+  $("design-exp-title").textContent = "Edit Experiment";
+  const modeSwitch = $("design-mode-switch");
+  if (modeSwitch) modeSwitch.hidden = true;
+  const remRow = $("design-manual-reminder-row");
+  if (remRow) remRow.hidden = true;
+  const advSum = $("design-advanced-summary");
+  if (advSum) advSum.textContent = "Advanced: effort";
+  const advDet = $("design-advanced-disclosure");
+  if (advDet) advDet.open = false;
+
+  setDesignManualExpanded(true, { editing: true });
+
+  $("design-manual-title").value = exp.title || "";
+  $("design-manual-rule").value = exp.rule_text || "";
+  $("design-manual-effort").value = exp.effort || exp.lift || "low";
+  const startEl = $("design-manual-start-date");
+  if (startEl) startEl.value = String(exp.start_date || localDateIso()).slice(0, 10);
+
+  populateVariableControlsFromExp("design-manual", exp);
+
+  const tmSpec = exp.outcome_config || exp.target_metric_spec || metricByKey(exp.target_metric);
+  const selectedOutVal = exp.target_metric
+    ? (state.metricsConfig || []).some((m) => m.key === exp.target_metric)
+      ? exp.target_metric
+      : `health:${exp.target_metric}`
+    : "";
+  populateManualOutcomePicker("design-manual-outcome", selectedOutVal);
+  const customBox = $("design-manual-custom-outcome");
+  if (customBox) customBox.hidden = true;
+  $("design-manual-lag").value =
+    Number(tmSpec?.lag_days ?? exp.impact?.target_lag_days ?? 0) >= 1 ? "1" : "0";
+
+  const daysSel = $("design-manual-days");
+  const td = String(exp.target_days || 7);
+  if (daysSel) {
+    if (![...daysSel.options].some((o) => o.value === td)) {
+      const dyn = document.createElement("option");
+      dyn.value = td;
+      dyn.textContent = `${td} days`;
+      dyn.dataset.dynamicDays = "true";
+      daysSel.append(dyn);
+    }
+    daysSel.value = td;
+  }
+
+  setBtnLabel($("design-manual-submit-btn"), "Save changes");
+  openDialog($("design-exp-dialog"), { initialFocus: $("design-manual-title") });
+  focusIfFinePointer($("design-manual-title"));
 }
 
 function launchGuidedDesignerFromModal() {
@@ -280,7 +482,7 @@ function launchGuidedDesignerFromModal() {
 
 async function submitManualNewExperiment(e) {
   e.preventDefault();
-  if (!state.designModal.manualExpanded) {
+  if (!state.designModal.manualExpanded && !state.editExpId) {
     launchGuidedDesignerFromModal();
     return;
   }
@@ -294,57 +496,13 @@ async function submitManualNewExperiment(e) {
   }
 
   const cadence = $("design-manual-cadence")?.value === "session" ? "session" : "daily";
-  const varSrc = $("design-manual-var-source")?.value || "manual";
   const lagDays = Number($("design-manual-lag")?.value || "0") >= 1 ? 1 : 0;
   const targetDays = Number($("design-manual-days")?.value) || 7;
+  const startDate = $("design-manual-start-date")?.value.trim() || localDateIso();
   const effort = $("design-manual-effort")?.value || "low";
-  const reminderTime = $("design-manual-reminder")?.value.trim() || "";
+  const reminderTime = state.editExpId ? "" : $("design-manual-reminder")?.value.trim() || "";
 
-  /** @type {Record<string, any>} */
-  let variableConfig;
-  if (varSrc === "health" && cadence === "daily" && state.healthBridgeConfigured) {
-    const hfKey = $("design-manual-var-health-field")?.value || "";
-    const meta = (state.healthFieldsCatalog || []).find((f) => f.key === hfKey) || null;
-    const mode = $("design-manual-var-health-mode")?.value || "rule";
-    const isTime = meta?.value_type === "time_min";
-    const isBool = meta?.value_type === "boolean";
-    if (mode === "rule" || isBool) {
-      const op = $("design-manual-var-rule-op")?.value || (isBool ? "bool_true" : "lte");
-      const rawVal = $("design-manual-var-rule-val")?.value.trim() || "";
-      variableConfig = {
-        label: meta?.label || title,
-        source: "health",
-        type: "health_rule",
-        health_field: hfKey,
-        rule_op: op,
-        rule_value: rawVal || null,
-        unit: meta?.unit || (isTime ? "time" : ""),
-      };
-    } else {
-      variableConfig = {
-        label: meta?.label || title,
-        source: "health",
-        type: isTime ? "health_time" : "health_number",
-        health_field: hfKey,
-        unit: meta?.unit || (isTime ? "time" : ""),
-      };
-    }
-  } else if (cadence === "session") {
-    variableConfig = {
-      label: title,
-      source: "manual",
-      type: "session_toggle",
-    };
-  } else {
-    const vtype = $("design-manual-var-type")?.value || "binary";
-    const vunit = $("design-manual-var-unit")?.value.trim() || "";
-    variableConfig = {
-      label: title,
-      source: "manual",
-      type: vtype,
-      unit: vtype === "number" ? vunit : vtype === "timed" ? "time" : "",
-    };
-  }
+  const variableConfig = readVariableConfigFromForm("design-manual", title, cadence);
 
   // Resolve Outcome metric
   const rawOutVal = $("design-manual-outcome")?.value || "";
@@ -400,38 +558,63 @@ async function submitManualNewExperiment(e) {
     }
   }
 
+  const trackTime =
+    cadence === "daily" &&
+    (variableConfig.type === "timed" || variableConfig.type === "health_time");
+
+  /** @type {Record<string, any>} */
+  const payload = {
+    title,
+    rule_text: ruleText,
+    cadence,
+    variable_config: variableConfig,
+    target_metric: targetMetric,
+    track_time: trackTime,
+    effort,
+    target_days: targetDays,
+    start_date: startDate,
+  };
+  if (outcomeConfig) {
+    payload.outcome_config = outcomeConfig;
+  }
+
   const btn = $("design-manual-submit-btn");
   if (btn) btn.disabled = true;
   try {
-    const res = await apiJson("/api/experiments", {
-      method: "POST",
-      body: JSON.stringify({
-        title,
-        rule_text: ruleText,
-        cadence,
-        variable_config: variableConfig,
-        outcome_config: outcomeConfig,
-        target_metric: targetMetric,
-        track_time: variableConfig.type === "timed" || variableConfig.type === "health_time",
-        effort,
-        target_days: targetDays,
-        reminder_time: reminderTime,
-        status: "active",
-        start_date: localDateIso(),
-      }),
-    });
-    const newId = res?.experiment?.id || "";
-    closeDialog($("design-exp-dialog"), "ok");
-    showToast(`Started "${title}"`, { tone: "ok" });
-    state.experimentsFilter = "active";
-    await actions.loadDashboard();
-    if (newId) {
-      actions.openExperimentDetail(newId);
+    if (state.editExpId) {
+      const editId = state.editExpId;
+      await apiJson(`/api/experiments/${encodeURIComponent(editId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      state.editExpId = "";
+      closeDialog($("design-exp-dialog"), "ok");
+      showToast(`Updated "${title}"`, { tone: "ok" });
+      await actions.loadDashboard();
     } else {
-      actions.switchView("experiments");
+      const res = await apiJson("/api/experiments", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          reminder_time: reminderTime,
+          status: "active",
+        }),
+      });
+      const newId = res?.experiment?.id || "";
+      closeDialog($("design-exp-dialog"), "ok");
+      showToast(`Started "${title}"`, { tone: "ok" });
+      state.experimentsFilter = "active";
+      await actions.loadDashboard();
+      if (newId) {
+        actions.openExperimentDetail(newId);
+      } else {
+        actions.switchView("experiments");
+      }
     }
   } catch (err) {
-    showToast(err.message || "Could not start experiment", { tone: "danger" });
+    showToast(err.message || (state.editExpId ? "Could not save experiment" : "Could not start experiment"), {
+      tone: "danger",
+    });
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -520,11 +703,28 @@ function syncAddHabitReminderVisibility() {
 
 export function openAddHabitDialog() {
   state.habitDraft = {
+    editId: "",
+    linkedRemId: "",
+    hasTelemetry: false,
     effort: "low",
     remindEnabled: false,
     daysOfWeek: [],
   };
   $("add-habit-form")?.reset();
+  $("add-habit-title").textContent = "New Habit";
+  const sub = $("add-habit-sub");
+  if (sub) sub.hidden = false;
+  const startersRow = $("add-habit-starters-row");
+  if (startersRow) startersRow.hidden = false;
+  const asExpBtn = $("add-habit-as-exp-btn");
+  if (asExpBtn) asExpBtn.hidden = false;
+  const telDisc = $("add-habit-telemetry-disclosure");
+  if (telDisc) {
+    telDisc.hidden = true;
+    telDisc.open = false;
+  }
+  setBtnLabel($("add-habit-submit-btn"), "Add Habit");
+
   $("add-habit-remind-toggle").checked = false;
   $("add-habit-remind-time").value = "08:00";
   $("add-habit-skip-done").checked = true;
@@ -536,6 +736,70 @@ export function openAddHabitDialog() {
   syncAddHabitEffortUi();
   syncAddHabitDaysUi();
   syncAddHabitReminderVisibility();
+  const nameEl = $("add-habit-name");
+  openDialog($("add-habit-dialog"), { initialFocus: nameEl });
+  focusIfFinePointer(nameEl);
+}
+
+export function openEditHabitDialog(habit) {
+  if (!habit) return;
+  const linkedRem = (state.reminders || []).find((r) => r.target_id === habit.id) || null;
+  const hasTelemetry = Boolean(
+    habit.target_metric ||
+      habit.has_trial_evidence ||
+      habit.variable_config?.source === "health" ||
+      habit.cadence === "session",
+  );
+  state.habitDraft = {
+    editId: habit.id,
+    linkedRemId: linkedRem?.id || "",
+    hasTelemetry,
+    effort: habit.effort || habit.lift || "low",
+    remindEnabled: Boolean(linkedRem && linkedRem.enabled),
+    daysOfWeek: Array.isArray(linkedRem?.days_of_week) ? [...linkedRem.days_of_week] : [],
+  };
+
+  $("add-habit-form")?.reset();
+  $("add-habit-title").textContent = "Edit Habit";
+  const sub = $("add-habit-sub");
+  if (sub) sub.hidden = true;
+  const startersRow = $("add-habit-starters-row");
+  if (startersRow) startersRow.hidden = true;
+  const asExpBtn = $("add-habit-as-exp-btn");
+  if (asExpBtn) asExpBtn.hidden = true;
+  setBtnLabel($("add-habit-submit-btn"), "Save changes");
+
+  $("add-habit-name").value = habit.title || "";
+  const cleanRule = String(habit.rule_text || "").trim();
+  $("add-habit-rule").value =
+    cleanRule.toLowerCase() === String(habit.title || "").trim().toLowerCase() ? "" : cleanRule;
+
+  $("add-habit-remind-toggle").checked = Boolean(linkedRem && linkedRem.enabled);
+  $("add-habit-remind-time").value =
+    linkedRem?.time_hhmm || suggestReminderTime(habit.title, habit.rule_text);
+  $("add-habit-skip-done").checked = linkedRem ? Boolean(linkedRem.skip_if_done) : true;
+  syncAddHabitEffortUi();
+  syncAddHabitDaysUi();
+  syncAddHabitReminderVisibility();
+
+  const telDisc = $("add-habit-telemetry-disclosure");
+  if (telDisc) {
+    telDisc.hidden = !hasTelemetry;
+    telDisc.open = false;
+    if (hasTelemetry) {
+      populateVariableControlsFromExp("habit-edit", habit);
+      const tmSpec = habit.outcome_config || habit.target_metric_spec || metricByKey(habit.target_metric);
+      const selectedOutVal = habit.target_metric
+        ? (state.metricsConfig || []).some((m) => m.key === habit.target_metric)
+          ? habit.target_metric
+          : `health:${habit.target_metric}`
+        : "";
+      populateManualOutcomePicker("habit-edit-outcome", selectedOutVal);
+      $("habit-edit-lag").value =
+        Number(tmSpec?.lag_days ?? habit.impact?.target_lag_days ?? 0) >= 1 ? "1" : "0";
+    }
+  }
+
   const nameEl = $("add-habit-name");
   openDialog($("add-habit-dialog"), { initialFocus: nameEl });
   focusIfFinePointer(nameEl);
@@ -553,326 +817,138 @@ async function submitAddHabitForm(e) {
   const reminderTime = remindEnabled ? $("add-habit-remind-time")?.value.trim() || "" : "";
   const reminderDays = remindEnabled ? normalizedDaysForSave(state.habitDraft.daysOfWeek) : [];
   const skipIfDone = Boolean($("add-habit-skip-done")?.checked);
+  const editId = state.habitDraft.editId || "";
 
   const btn = $("add-habit-submit-btn");
   if (btn) btn.disabled = true;
   try {
-    await apiJson("/api/experiments", {
-      method: "POST",
-      body: JSON.stringify({
+    if (editId) {
+      /** @type {Record<string, any>} */
+      const patchPayload = {
         title,
-        rule_text: ruleText,
-        kind: "lever",
-        cadence: "daily",
+        rule_text: ruleText || title,
         effort: state.habitDraft.effort || "low",
-        status: "playbook",
-        start_date: localDateIso(),
-        reminder_time: reminderTime,
-        reminder_days: reminderDays,
-        reminder_skip_if_done: skipIfDone,
-      }),
-    });
-    closeDialog($("add-habit-dialog"), "ok");
-    showToast(
-      reminderTime ? `Added "${title}" with reminder` : `Added "${title}" to Habits`,
-      { tone: "ok" },
-    );
-    await actions.loadDashboard();
-    actions.switchView("habits");
-  } catch (err) {
-    showToast(err.message || "Could not add habit", { tone: "danger" });
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-// ── Edit Experiment / Habit Modal (Unified Variable -> Outcome Controls) ─────
-
-function minutesToHHMM(mins) {
-  if (mins == null || Number.isNaN(Number(mins))) return "";
-  const total = ((Math.round(Number(mins)) % 1440) + 1440) % 1440;
-  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-}
-
-function clearDynamicExpDaysOption() {
-  const sel = $("custom-exp-days");
-  if (!sel) return;
-  for (const opt of sel.querySelectorAll('option[data-dynamic-days="true"]')) {
-    opt.remove();
-  }
-}
-
-function syncCustomExpVariableUi() {
-  const cadence = $("custom-exp-cadence")?.value || "daily";
-  const varSrcSel = $("custom-exp-var-source");
-  if (varSrcSel) {
-    const allowHealth =
-      (state.healthBridgeConfigured || varSrcSel.value === "health") && cadence === "daily";
-    const healthOpt = varSrcSel.querySelector('option[value="health"]');
-    if (healthOpt) {
-      healthOpt.hidden = !allowHealth;
-      healthOpt.disabled = !allowHealth;
-    }
-    if (cadence === "session") {
-      varSrcSel.value = "manual";
-    }
-  }
-  const varSrc = varSrcSel?.value || "manual";
-  const isHealth = varSrc === "health" && cadence === "daily";
-
-  const manualBox = $("custom-exp-var-manual-box");
-  const healthBox = $("custom-exp-var-health-box");
-  if (manualBox) manualBox.hidden = isHealth || cadence === "session";
-  if (healthBox) healthBox.hidden = !isHealth;
-
-  const varType = $("custom-exp-var-type")?.value || "binary";
-  const unitRow = $("custom-exp-var-unit-row");
-  if (unitRow) unitRow.hidden = varType !== "number";
-
-  if (isHealth) {
-    const fieldKey = $("custom-exp-var-health-field")?.value || "";
-    const meta = (state.healthFieldsCatalog || []).find((f) => f.key === fieldKey) || null;
-    const modeSel = $("custom-exp-var-health-mode");
-    const opSel = $("custom-exp-var-rule-op");
-    const ruleRow = $("custom-exp-var-rule-row");
-    const valWrap = $("custom-exp-var-rule-val-wrap");
-    const valLbl = $("custom-exp-var-rule-val-lbl");
-    const valInp = $("custom-exp-var-rule-val");
-
-    const isBool = meta?.value_type === "boolean";
-    const isTime = meta?.value_type === "time_min";
-    if (modeSel) {
-      const contOpt = modeSel.querySelector('option[value="continuous"]');
-      if (contOpt) contOpt.disabled = isBool;
-      if (isBool) modeSel.value = "rule";
-    }
-    const mode = modeSel?.value || "rule";
-    if (ruleRow) ruleRow.hidden = mode !== "rule";
-    if (mode === "rule" && opSel) {
-      const op = opSel.value;
-      const needsVal = op !== "bool_true" && op !== "bool_false";
-      if (valWrap) valWrap.hidden = !needsVal;
-      if (valLbl) {
-        valLbl.textContent = isTime
-          ? "Cutoff time (HH:MM)"
-          : `Threshold${meta?.unit ? ` (${meta.unit})` : ""}`;
-      }
-      if (valInp && needsVal) {
-        valInp.placeholder = isTime ? "e.g. 13:00" : meta?.unit === "min" ? "e.g. 30" : "e.g. 100";
-      }
-    }
-  }
-}
-
-function syncCustomExpOutcomeLag() {
-  const outVal = $("custom-exp-metric")?.value || "";
-  const lagSel = $("custom-exp-lag");
-  if (!lagSel || !outVal) return;
-  if (outVal.startsWith("health:")) {
-    const hk = outVal.slice(7);
-    const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk);
-    if (hm) lagSel.value = Number(hm.default_lag_days ?? hm.lag_days ?? 0) >= 1 ? "1" : "0";
-  } else {
-    const m = (state.metricsConfig || []).find((x) => x.key === outVal);
-    if (m) lagSel.value = Number(m.lag_days || 0) >= 1 ? "1" : "0";
-  }
-}
-
-export function openCreateExperimentDialog() {
-  openDesignWizardDialog({ manual: true });
-}
-
-export function openEditExperimentDialog(exp) {
-  state.editExpId = exp.id;
-  state.createAsHabit = exp.status === "playbook";
-  $("custom-exp-title").textContent = exp.status === "playbook" ? "Edit habit" : "Edit experiment";
-  clearDynamicExpDaysOption();
-  $("custom-exp-name").value = exp.title || "";
-  $("custom-exp-rule").value = exp.rule_text || "";
-  $("custom-exp-cadence").value = exp.cadence === "session" ? "session" : "daily";
-  $("custom-exp-effort").value = exp.effort || exp.lift || "low";
-
-  const vcfg = exp.variable_config || {};
-  const isHealthVar = vcfg.source === "health";
-  populateHealthVariablePicker("custom-exp-var-health-field", vcfg.health_field || "");
-  $("custom-exp-var-source").value = isHealthVar ? "health" : "manual";
-  if (isHealthVar) {
-    const isRule = vcfg.type === "health_rule" || Boolean(vcfg.rule_op);
-    $("custom-exp-var-health-mode").value = isRule ? "rule" : "continuous";
-    if (vcfg.rule_op) $("custom-exp-var-rule-op").value = vcfg.rule_op;
-    const rawRv = vcfg.rule_value;
-    if (rawRv == null) {
-      $("custom-exp-var-rule-val").value = "";
-    } else if (vcfg.unit === "time") {
-      $("custom-exp-var-rule-val").value = minutesToHHMM(rawRv);
-    } else {
-      $("custom-exp-var-rule-val").value = String(rawRv);
-    }
-  } else {
-    const mType =
-      vcfg.type === "number" ? "number" : vcfg.type === "timed" || exp.track_time ? "timed" : "binary";
-    $("custom-exp-var-type").value = mType;
-    $("custom-exp-var-unit").value = vcfg.unit && vcfg.unit !== "time" ? vcfg.unit : "";
-  }
-
-  const tmSpec = exp.outcome_config || exp.target_metric_spec || metricByKey(exp.target_metric);
-  const selectedOutVal = exp.target_metric
-    ? (state.metricsConfig || []).some((m) => m.key === exp.target_metric)
-      ? exp.target_metric
-      : `health:${exp.target_metric}`
-    : "";
-  populateManualOutcomePicker("custom-exp-metric", selectedOutVal);
-  $("custom-exp-lag").value = Number(tmSpec?.lag_days ?? exp.impact?.target_lag_days ?? 0) >= 1 ? "1" : "0";
-
-  syncCustomExpVariableUi();
-
-  const daysSel = $("custom-exp-days");
-  const td = String(exp.target_days || 7);
-  if (![...daysSel.options].some((o) => o.value === td)) {
-    const dyn = document.createElement("option");
-    dyn.value = td;
-    dyn.textContent = `${td} days`;
-    dyn.dataset.dynamicDays = "true";
-    daysSel.append(dyn);
-  }
-  daysSel.value = td;
-  $("custom-exp-days-row").hidden = exp.status === "playbook";
-  setBtnLabel($("custom-exp-submit-btn"), "Save changes");
-  openDialog($("custom-exp-dialog"), { initialFocus: $("custom-exp-name") });
-  focusIfFinePointer($("custom-exp-name"));
-}
-
-async function submitCustomExpForm(e) {
-  e.preventDefault();
-  const title = $("custom-exp-name").value.trim();
-  const ruleText = $("custom-exp-rule").value.trim();
-  if (!title || !ruleText) return;
-
-  const cadence = $("custom-exp-cadence").value === "session" ? "session" : "daily";
-  const varSrc = $("custom-exp-var-source")?.value || "manual";
-  const effort = $("custom-exp-effort").value || "low";
-  const targetDays = Number($("custom-exp-days").value) || 7;
-  const lagDays = Number($("custom-exp-lag")?.value || "0") >= 1 ? 1 : 0;
-
-  /** @type {Record<string, any>} */
-  let variableConfig;
-  if (varSrc === "health" && cadence === "daily") {
-    const hfKey = $("custom-exp-var-health-field")?.value || "";
-    const meta = (state.healthFieldsCatalog || []).find((f) => f.key === hfKey) || null;
-    const mode = $("custom-exp-var-health-mode")?.value || "rule";
-    const isTime = meta?.value_type === "time_min";
-    const isBool = meta?.value_type === "boolean";
-    if (mode === "rule" || isBool) {
-      const op = $("custom-exp-var-rule-op")?.value || (isBool ? "bool_true" : "lte");
-      const rawVal = $("custom-exp-var-rule-val")?.value.trim() || "";
-      variableConfig = {
-        label: meta?.label || title,
-        source: "health",
-        type: "health_rule",
-        health_field: hfKey,
-        rule_op: op,
-        rule_value: rawVal || null,
-        unit: meta?.unit || (isTime ? "time" : ""),
       };
-    } else {
-      variableConfig = {
-        label: meta?.label || title,
-        source: "health",
-        type: isTime ? "health_time" : "health_number",
-        health_field: hfKey,
-        unit: meta?.unit || (isTime ? "time" : ""),
-      };
-    }
-  } else if (cadence === "session") {
-    variableConfig = { label: title, source: "manual", type: "session_toggle" };
-  } else {
-    const vtype = $("custom-exp-var-type")?.value || "binary";
-    const vunit = $("custom-exp-var-unit")?.value.trim() || "";
-    variableConfig = {
-      label: title,
-      source: "manual",
-      type: vtype,
-      unit: vtype === "number" ? vunit : vtype === "timed" ? "time" : "",
-    };
-  }
+      if (state.habitDraft.hasTelemetry) {
+        const cadence = $("habit-edit-cadence")?.value === "session" ? "session" : "daily";
+        const lagDays = Number($("habit-edit-lag")?.value || "0") >= 1 ? 1 : 0;
+        const variableConfig = readVariableConfigFromForm("habit-edit", title, cadence);
+        const rawMetric = $("habit-edit-outcome")?.value || "";
+        let targetMetric = "";
+        /** @type {Record<string, any> | null} */
+        let outcomeConfig = null;
+        if (rawMetric.startsWith("health:")) {
+          const hk = rawMetric.slice(7);
+          const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk) || null;
+          targetMetric = hk;
+          outcomeConfig = {
+            key: hk,
+            label: hm?.label || hk,
+            type: "number",
+            unit: hm?.unit || "",
+            direction: hm?.good_dir || hm?.direction || "higher",
+            lag_days: lagDays,
+            source: "health",
+            health_field: hk,
+            step: hm?.step || 0.5,
+            min_val: hm?.min_val ?? 0,
+            max_val: hm?.max_val ?? 100,
+            enabled: true,
+          };
+        } else if (rawMetric) {
+          targetMetric = rawMetric;
+          const existingM = (state.metricsConfig || []).find((m) => m.key === rawMetric);
+          if (existingM) {
+            outcomeConfig = { ...existingM, lag_days: lagDays, enabled: true };
+          }
+        }
+        patchPayload.cadence = cadence;
+        patchPayload.variable_config = variableConfig;
+        patchPayload.target_metric = targetMetric;
+        patchPayload.track_time =
+          cadence === "daily" &&
+          (variableConfig.type === "timed" || variableConfig.type === "health_time");
+        if (outcomeConfig) patchPayload.outcome_config = outcomeConfig;
+      }
 
-  const rawMetric = $("custom-exp-metric").value || "";
-  let targetMetric = "";
-  /** @type {Record<string, any> | null} */
-  let outcomeConfig = null;
-  if (rawMetric.startsWith("health:")) {
-    const hk = rawMetric.slice(7);
-    const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk) || null;
-    targetMetric = hk;
-    outcomeConfig = {
-      key: hk,
-      label: hm?.label || hk,
-      type: "number",
-      unit: hm?.unit || "",
-      direction: hm?.good_dir || hm?.direction || "higher",
-      lag_days: lagDays,
-      source: "health",
-      health_field: hk,
-      step: hm?.step || 0.5,
-      min_val: hm?.min_val ?? 0,
-      max_val: hm?.max_val ?? 100,
-      enabled: true,
-    };
-  } else if (rawMetric) {
-    targetMetric = rawMetric;
-    const existingM = (state.metricsConfig || []).find((m) => m.key === rawMetric);
-    if (existingM) {
-      outcomeConfig = { ...existingM, lag_days: lagDays, enabled: true };
-    }
-  }
-
-  const trackTime =
-    cadence === "daily" &&
-    (variableConfig.type === "timed" || variableConfig.type === "health_time");
-
-  /** @type {Record<string, any>} */
-  const payload = {
-    title,
-    rule_text: ruleText,
-    cadence,
-    variable_config: variableConfig,
-    target_metric: targetMetric,
-    track_time: trackTime,
-    effort,
-    target_days: targetDays,
-  };
-  if (outcomeConfig) {
-    payload.outcome_config = outcomeConfig;
-  }
-
-  try {
-    if (state.editExpId) {
-      await apiJson(`/api/experiments/${encodeURIComponent(state.editExpId)}`, {
+      await apiJson(`/api/experiments/${encodeURIComponent(editId)}`, {
         method: "PATCH",
-        body: JSON.stringify(payload),
+        body: JSON.stringify(patchPayload),
       });
-      closeDialog($("custom-exp-dialog"), "");
-      state.editExpId = "";
+
+      const linkedRemId = state.habitDraft.linkedRemId || "";
+      if (remindEnabled && reminderTime) {
+        if (linkedRemId) {
+          await apiJson(`/api/reminders/${encodeURIComponent(linkedRemId)}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              title,
+              body: ruleText.slice(0, 260),
+              time_hhmm: reminderTime,
+              days_of_week: reminderDays,
+              skip_if_done: skipIfDone,
+              enabled: true,
+              url: "/#tab=habits",
+            }),
+          });
+        } else {
+          await apiJson("/api/reminders", {
+            method: "POST",
+            body: JSON.stringify({
+              target_type: "habit",
+              target_id: editId,
+              title,
+              body: ruleText.slice(0, 260),
+              time_hhmm: reminderTime,
+              days_of_week: reminderDays,
+              skip_if_done: skipIfDone,
+              enabled: true,
+              url: "/#tab=habits",
+              upsert_by_target: true,
+            }),
+          });
+        }
+      } else if (!remindEnabled && linkedRemId) {
+        await apiJson(`/api/reminders/${encodeURIComponent(linkedRemId)}`, {
+          method: "DELETE",
+        });
+      }
+
+      state.habitDraft.editId = "";
+      state.habitDraft.linkedRemId = "";
+      closeDialog($("add-habit-dialog"), "ok");
       showToast(`Updated "${title}"`, { tone: "ok" });
       await actions.loadDashboard();
     } else {
-      const res = await apiJson("/api/experiments", {
+      await apiJson("/api/experiments", {
         method: "POST",
         body: JSON.stringify({
-          ...payload,
-          status: state.createAsHabit ? "playbook" : "active",
+          title,
+          rule_text: ruleText,
+          kind: "lever",
+          cadence: "daily",
+          effort: state.habitDraft.effort || "low",
+          status: "playbook",
           start_date: localDateIso(),
+          reminder_time: reminderTime,
+          reminder_days: reminderDays,
+          reminder_skip_if_done: skipIfDone,
         }),
       });
-      closeDialog($("custom-exp-dialog"), "");
-      showToast(`Started "${title}"`, { tone: "ok" });
+      closeDialog($("add-habit-dialog"), "ok");
+      showToast(
+        reminderTime ? `Added "${title}" with reminder` : `Added "${title}" to Habits`,
+        { tone: "ok" },
+      );
       await actions.loadDashboard();
-      if (res?.experiment?.id && !state.createAsHabit) {
-        actions.openExperimentDetail(res.experiment.id);
-      }
+      actions.switchView("habits");
     }
   } catch (err) {
-    showToast(err.message || "Could not save experiment", { tone: "danger" });
+    showToast(err.message || (editId ? "Could not update habit" : "Could not add habit"), {
+      tone: "danger",
+    });
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1871,21 +1947,26 @@ export function wireModalEvents() {
   });
   $("add-habit-form")?.addEventListener("submit", submitAddHabitForm);
 
-  // Edit experiment / habit modal (unified Variable -> Outcome controls)
-  $("custom-exp-cadence")?.addEventListener("change", syncCustomExpVariableUi);
-  $("custom-exp-var-source")?.addEventListener("change", syncCustomExpVariableUi);
-  $("custom-exp-var-type")?.addEventListener("change", syncCustomExpVariableUi);
-  $("custom-exp-var-health-field")?.addEventListener("change", syncCustomExpVariableUi);
-  $("custom-exp-var-health-mode")?.addEventListener("change", syncCustomExpVariableUi);
-  $("custom-exp-var-rule-op")?.addEventListener("change", syncCustomExpVariableUi);
-  $("custom-exp-metric")?.addEventListener("change", syncCustomExpOutcomeLag);
-  $("custom-exp-days")?.addEventListener("change", () => {
-    if (!state.editExpId && !state.createAsHabit) {
-      const d = Number($("custom-exp-days").value) || 7;
-      setBtnLabel($("custom-exp-submit-btn"), `Start ${d}-day test`);
-    }
+  // Collapsed linked-telemetry controls inside #add-habit-dialog (for graduated/Health habits)
+  const syncHabitEditVarUi = () => syncVariableControls("habit-edit", { allowSelectedHealth: true });
+  $("habit-edit-cadence")?.addEventListener("change", syncHabitEditVarUi);
+  $("habit-edit-var-source")?.addEventListener("change", syncHabitEditVarUi);
+  $("habit-edit-var-type")?.addEventListener("change", syncHabitEditVarUi);
+  $("habit-edit-var-health-field")?.addEventListener("change", syncHabitEditVarUi);
+  $("habit-edit-var-health-mode")?.addEventListener("change", syncHabitEditVarUi);
+  $("habit-edit-var-rule-op")?.addEventListener("change", syncHabitEditVarUi);
+  $("habit-edit-outcome")?.addEventListener("change", () =>
+    syncOutcomeLag("habit-edit-outcome", "habit-edit-lag"),
+  );
+
+  // Reset edit IDs cleanly when dialogs close
+  $("design-exp-dialog")?.addEventListener("close", () => {
+    state.editExpId = "";
   });
-  $("custom-exp-form")?.addEventListener("submit", submitCustomExpForm);
+  $("add-habit-dialog")?.addEventListener("close", () => {
+    state.habitDraft.editId = "";
+    state.habitDraft.linkedRemId = "";
+  });
 
   // Day & Session Inspector modal
   $("day-insp-prev-btn")?.addEventListener("click", () => stepDayInspector(-1));

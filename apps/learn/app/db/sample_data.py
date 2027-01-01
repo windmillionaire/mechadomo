@@ -251,7 +251,6 @@ def _write_sample_artifact(lesson_dir: Path) -> None:
 def _seed_rich_learn(db: Database, cfg: Settings, uid: str, now_utc: datetime) -> dict[str, int]:
     db.update_preferences(
         uid,
-        fast_mode=False,
         pinned_domains=["science", "history", "economics"],
     )
 

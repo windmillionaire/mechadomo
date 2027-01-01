@@ -1,6 +1,6 @@
 import { formatModelLabel, scrollIntoViewSafe, showToast } from "toolbox-ui";
 import { apiFetch, apiJson } from "./api.js";
-import { INTELLIGIBILITY_META, actions, getDeckProfile, state } from "./state.js";
+import { INTELLIGIBILITY_META, actions, getActiveProfile, state } from "./state.js";
 
 // ── Session TTS Blob Cache (avoids repeat fetches during Dual-Track replay) ──
 
@@ -573,8 +573,7 @@ export async function evaluateAudioBlob({
   fd.append("card_id", cardId);
   fd.append("video_id", videoId);
   fd.append("drill_id", drillId);
-  const targetProfId =
-    profileId || (cardId ? getDeckProfile()?.id || state.profile?.id || "" : state.profile?.id || "");
+  const targetProfId = profileId || getActiveProfile()?.id || "";
   if (targetProfId) fd.append("profile_id", targetProfId);
   fd.append("duration_sec", String(durationSec.toFixed(2)));
   fd.append("mode", state.user?.accent_mode === "fast" ? "fast" : "deep");

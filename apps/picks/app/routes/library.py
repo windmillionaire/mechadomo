@@ -1,4 +1,4 @@
-"""Library CRUD, quick-add/research-preview, CSV import, and JSON/CSV export routes for Picks."""
+"""Library CRUD, quick-add, CSV import, and JSON/CSV export routes for Picks."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from app.db import (
     StackCapError,
     sanitize_http_url,
 )
-from app.media_verify import verify_candidate
+from app.media_verify import persisted_trailer_url, verify_candidate
 from app.picks_ai import research_library_item_preview
 from app.routes.deps import (
     check_picks_usage_budget,
@@ -99,7 +99,9 @@ def upsert_library(
         raise HTTPException(status_code=400, detail="Rating must be Great, Good, Meh, or Bad.")
     try:
         clean_cover = sanitize_http_url(body.cover_url, strict=True, field_name="cover_url")
-        clean_trailer = sanitize_http_url(body.trailer_url, strict=True, field_name="trailer_url")
+        clean_trailer = persisted_trailer_url(
+            sanitize_http_url(body.trailer_url, strict=True, field_name="trailer_url")
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     hook_active = sync_mgr.hook_path.is_file() and not is_sample_user(user)
@@ -210,7 +212,11 @@ async def quick_add_library(
                 subgenre=researched.get("subgenre", ""),
                 description=researched.get("description", ""),
                 cover_url=researched.get("cover_url", ""),
-                trailer_url=researched.get("trailer_url", "") if resolved_med == "movie" else "",
+                trailer_url=(
+                    persisted_trailer_url(researched.get("trailer_url", ""))
+                    if resolved_med == "movie"
+                    else ""
+                ),
                 runtime_or_pages=researched.get("runtime_or_pages", ""),
                 status=status,
                 rating=rating,
@@ -235,81 +241,6 @@ async def quick_add_library(
     }
 
 
-@router.post("/api/library/research-preview")
-async def research_preview_library(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    await asyncio.to_thread(check_picks_usage_budget, cfg, db, user)
-    parsed = await parse_media_research_request(request)
-    raw_medium = parsed["medium"]
-    combined_query = parsed["query"]
-    verify_external = parsed["verify_external"]
-    media_bytes = parsed["media_bytes"]
-    mime_type = parsed["mime_type"]
-    filename = parsed["filename"]
-    if raw_medium and raw_medium not in ("book", "movie", "auto"):
-        raise HTTPException(status_code=400, detail="Medium must be 'book', 'movie', or 'auto'.")
-    if media_bytes is not None and not media_bytes and not combined_query:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if not combined_query and not media_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail="Provide a title, URL, text snippet, or cover/poster image to autofill.",
-        )
-
-    use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-    try:
-        researched = await asyncio.to_thread(
-            research_library_item_preview,
-            cfg,
-            medium="" if raw_medium == "auto" else raw_medium,
-            query=combined_query,
-            media_bytes=media_bytes if media_bytes else None,
-            mime_type=mime_type,
-            filename=filename,
-            use_admin_subscription=use_admin_sub,
-            user_id=user["email"],
-            verify_external=verify_external,
-        )
-    except ExtractionError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    await asyncio.to_thread(
-        record_ai_usage,
-        db,
-        user["email"],
-        workflow="research_preview",
-        model=str(researched.get("model_used") or ""),
-        usage=researched.get("usage"),
-        auth_mode=str(researched.get("auth_mode") or "api_key"),
-    )
-
-    resolved_medium = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
-    return {
-        "ok": True,
-        "item": {
-            "medium": resolved_medium,
-            "title": researched.get("title", ""),
-            "creator": researched.get("creator", ""),
-            "translator": researched.get("translator", "") if resolved_medium == "book" else "",
-            "release_year": researched.get("release_year"),
-            "genres": researched.get("genres") or [],
-            "subgenre": researched.get("subgenre", ""),
-            "description": researched.get("description", ""),
-            "cover_url": researched.get("cover_url", ""),
-            "trailer_url": researched.get("trailer_url", "") if resolved_medium == "movie" else "",
-            "runtime_or_pages": researched.get("runtime_or_pages", ""),
-            "verified": bool(researched.get("verified", False)),
-        },
-        "researched": {
-            "model_used": researched.get("model_used", ""),
-            "auth_mode": researched.get("auth_mode", ""),
-        },
-    }
-
-
 @router.post("/api/library/{item_id}/enrich")
 async def enrich_library_item(
     request: Request,
@@ -324,13 +255,14 @@ async def enrich_library_item(
         raise HTTPException(status_code=404, detail="Item not found.")
 
     is_movie = existing["medium"] == "movie"
+    existing_trailer = persisted_trailer_url(existing.get("trailer_url")) if is_movie else ""
     needs_enrich = (
         not str(existing.get("cover_url") or "").strip()
         or not str(existing.get("description") or "").strip()
         or not str(existing.get("runtime_or_pages") or "").strip()
         or not str(existing.get("creator") or "").strip()
         or not existing.get("release_year")
-        or (is_movie and not str(existing.get("trailer_url") or "").strip())
+        or (is_movie and not existing_trailer)
     )
     if not needs_enrich:
         return {"item": existing, "enriched": False}
@@ -363,8 +295,8 @@ async def enrich_library_item(
             updates["creator"] = cr
     if not existing.get("release_year") and enriched.get("release_year"):
         updates["release_year"] = enriched["release_year"]
-    if is_movie and not str(existing.get("trailer_url") or "").strip():
-        clean_trailer = sanitize_http_url(str(enriched.get("trailer_url") or ""))
+    if is_movie and not existing_trailer:
+        clean_trailer = persisted_trailer_url(sanitize_http_url(str(enriched.get("trailer_url") or "")))
         if clean_trailer:
             updates["trailer_url"] = clean_trailer
 
@@ -394,11 +326,14 @@ def patch_library(
     for url_field in ("cover_url", "trailer_url"):
         if url_field in updates:
             try:
-                updates[url_field] = sanitize_http_url(
+                sanitized = sanitize_http_url(
                     updates[url_field], strict=True, field_name=url_field
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            updates[url_field] = (
+                persisted_trailer_url(sanitized) if url_field == "trailer_url" else sanitized
+            )
     existing = db.get_item(user["email"], item_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Item not found.")

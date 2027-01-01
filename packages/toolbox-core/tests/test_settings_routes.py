@@ -142,7 +142,6 @@ def test_settings_routes_admin_vs_member_security_and_crud(tmp_path: Path) -> No
         app_schema=app_schema,
         deep_links=[{"label": "Rules & Categories", "description": "Manage rules", "tab": "settings"}],
         usage_builder=_usage_builder,
-        usage_aliases=("/api/usage/summary", "/api/admin/usage"),
         data_actions={
             "exports": [{"label": "Export JSON", "url": "/api/export?format=json", "format": "json"}],
             "print": True,
@@ -187,7 +186,7 @@ def test_settings_routes_admin_vs_member_security_and_crud(tmp_path: Path) -> No
         == 403
     )
     assert client.get("/api/usage?format=csv", headers=member_h).status_code == 403
-    m_usage = client.get("/api/usage/summary?month=2026-12", headers=member_h)
+    m_usage = client.get("/api/usage?month=2026-12", headers=member_h)
     assert m_usage.status_code == 200
     assert m_usage.json()["app"] is None
 
@@ -233,7 +232,7 @@ def test_settings_routes_admin_vs_member_security_and_crud(tmp_path: Path) -> No
     assert load_custom_prompt(cfg.data_dir) == ""
 
     # 6. Admin CSV export sanitizes spreadsheet formulas
-    csv_resp = client.get("/api/admin/usage?month=2026-12&format=csv", headers=admin_h)
+    csv_resp = client.get("/api/usage?month=2026-12&format=csv", headers=admin_h)
     assert csv_resp.status_code == 200
     assert "text/csv" in csv_resp.headers["content-type"]
     assert "'=CMD('evil')" in csv_resp.text
@@ -481,7 +480,6 @@ def wire(cfg, get_user, push_client, store, slots):
         app,
         settings=cfg,
         get_current_user=get_user,
-        usage_aliases=("/api/usage/summary",),
     )
     register_push_routes(
         app,
@@ -531,7 +529,6 @@ fetch("/api/suite/settings");
 fetch("/api/suite/app-settings");
 fetch("/api/suite/admin/custom-prompt");
 fetch("/api/usage");
-fetch("/api/usage/summary");
 fetch("/api/push/settings");
 fetch("/api/push/subscribe");
 fetch("/api/push/preferences");

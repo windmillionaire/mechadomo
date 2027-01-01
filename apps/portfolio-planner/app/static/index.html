@@ -92,7 +92,7 @@
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review uninvested cash across my accounts against my Cash target and suggest tax-aware buys for underweight sleeves."><tb-icon name="robot"></tb-icon><span>Deploy cash</span></button>
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are."><tb-icon name="robot"></tb-icon><span>Review bonds</span></button>
           <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules."><tb-icon name="robot"></tb-icon><span>Formalize plan</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?"><tb-icon name="robot"></tb-icon><span>Review What-If</span></button>
+          <button type="button" id="quick-prompt-whatif" class="btn btn-ai btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?" hidden><tb-icon name="robot"></tb-icon><span>Review What-If</span></button>
         </div>
 
         <form id="advisor-form" class="advisor-composer" autocomplete="off">
@@ -203,9 +203,6 @@
                 <p class="muted" id="overview-pricing-caption">Statement-verified balances</p>
               </div>
               <div class="row-inline overview-alloc-actions">
-                <a class="btn btn-sm alloc-secondary-btn" href="/api/export?format=csv" download>Export CSV</a>
-                <a class="btn btn-sm alloc-secondary-btn" href="/api/export?format=json" download>Export JSON</a>
-                <button type="button" id="print-overview-btn" class="btn btn-sm alloc-secondary-btn">Print IPS Dossier</button>
                 <button type="button" class="btn btn-sm alloc-secondary-btn" data-jump-tab="targets">Edit Targets</button>
                 <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance"><span class="label-desktop">Open Action To-Do</span><span class="label-mobile">To-Do</span></button>
               </div>
@@ -304,11 +301,10 @@
               <div>
                 <h2>Drop Statement to Import</h2>
                 <p class="muted">
-                  CSVs parse locally. Digital PDFs mask SSNs and account numbers (keeping last 4) before extraction.
+                  CSVs parse locally. Digital PDFs scrub PII locally. Screenshots extract in memory via AI with no raw image saved.
                 </p>
               </div>
               <div class="row-inline">
-                <button type="button" id="reset-all-data-btn" class="btn btn-danger-ghost btn-sm" hidden>Reset All Data</button>
                 <button type="button" id="open-add-account-btn" class="btn btn-primary btn-sm">+ Add Account</button>
               </div>
             </div>
@@ -316,7 +312,7 @@
             <div id="statement-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload brokerage statements">
               <strong>Drop brokerage CSVs, PDF statements, or screenshots</strong>
               <span class="muted">Schwab, Fidelity, Vanguard, E*TRADE CSVs · PDFs · PNG/JPG/HEIC</span>
-              <input id="statement-file-input" type="file" accept=".csv,.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif" multiple hidden>
+              <input id="statement-file-input" type="file" accept=".csv,.pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif" multiple hidden>
               <button type="button" id="choose-file-btn" class="btn btn-sm">Choose File(s)</button>
             </div>
 
@@ -348,8 +344,6 @@
               <div class="row-between">
                 <span id="quick-paste-preview" class="muted" style="font-size:0.82rem;"></span>
                 <div class="row-inline">
-                  <input id="quick-paste-shot-input" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif" hidden>
-                  <button type="button" id="quick-paste-shot-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span>Extract Screenshot</span></button>
                   <button type="button" id="quick-paste-stage-btn" class="btn btn-primary btn-sm" disabled>Stage Pasted Rows</button>
                 </div>
               </div>
@@ -519,13 +513,6 @@
                   <option value="include_no_sell">Count &amp; Dilute (Include in Total, Never Auto-Sell)</option>
                 </select>
               </div>
-              <div class="field">
-                <label for="pol-whatif-basis">What-If / Flyer Sizing Basis</label>
-                <select id="pol-whatif-basis">
-                  <option value="core">Manageable Core (ex-Legacy)</option>
-                  <option value="total">Total Net Worth (incl. Legacy)</option>
-                </select>
-              </div>
             </form>
             <div id="pol-suite-rates-bar" class="review-cadence-bar" hidden>
               <span id="pol-suite-rates-text" class="muted" style="font-size:0.85rem;"></span>
@@ -543,7 +530,6 @@
               </div>
               <div class="row-inline">
                 <button type="button" id="open-checkup-from-targets-btn" class="btn btn-sm">Open Checkup Sheet</button>
-                <button type="button" id="mark-reviewed-btn" class="btn btn-sm">Mark Reviewed Today</button>
               </div>
             </div>
 

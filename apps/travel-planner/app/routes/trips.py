@@ -77,15 +77,12 @@ def create_trip(
             for e in body.member_emails
             if e.strip().lower() in valid_emails
         ]
-    default_effort = cfg.admin_default_effort
     trip = db.create_trip(
         title=body.title,
         description=body.description,
         home_origin=body.home_origin,
         budget_notes=body.budget_notes,
         current_stage=body.current_stage,
-        model=body.model or "",
-        effort=body.effort or default_effort,
         created_by_email=admin["email"],
         member_emails=cleaned_members,
     )
@@ -163,8 +160,6 @@ def patch_trip(
         home_origin=body.home_origin,
         budget_notes=body.budget_notes,
         current_stage=body.current_stage,
-        model=body.model,
-        effort=body.effort,
         member_emails=member_emails,
         updated_by_email=admin["email"],
     )

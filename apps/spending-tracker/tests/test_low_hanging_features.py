@@ -41,7 +41,7 @@ def _make_settings(tmp_path: Path) -> Settings:
 
 
 def _login(client: TestClient, email: str) -> dict:
-    r = client.post("/api/auth/dev-login", json={"email": email})
+    r = client.post("/api/auth/dev", json={"email": email})
     assert r.status_code == 200
     return r.json()["user"]
 

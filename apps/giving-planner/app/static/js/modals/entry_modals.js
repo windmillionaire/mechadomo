@@ -66,10 +66,6 @@ export function applyExtractedGrantFields(ext) {
     $("gr-date").value = ext.tx_date;
     flashed.push($("gr-date"));
   }
-  if (ext.paid_date) {
-    $("gr-paid-date").value = ext.paid_date;
-    flashed.push($("gr-paid-date"));
-  }
   if (ext.amount_usd !== null && ext.amount_usd !== undefined && Number(ext.amount_usd) > 0) {
     $("gr-amount").value = Number(ext.amount_usd).toFixed(2);
     flashed.push($("gr-amount"));
@@ -77,10 +73,6 @@ export function applyExtractedGrantFields(ext) {
   if (ext.channel && ["daf", "direct", "employer_match"].includes(ext.channel)) {
     $("gr-channel").value = ext.channel;
     flashed.push($("gr-channel"));
-  }
-  if (typeof ext.is_recurring === "boolean") {
-    $("gr-recurring").checked = ext.is_recurring;
-    flashed.push($("gr-recurring"));
   }
   if (ext.designation) {
     $("gr-designation").value = ext.designation;
@@ -403,7 +395,7 @@ export function wireEntryModalEvents() {
     }
   });
 
-  $("mobile-scan-receipt-btn")?.addEventListener("click", () => {
+  $("scan-receipt-btn")?.addEventListener("click", () => {
     $("receipt-file-input")?.click();
   });
 

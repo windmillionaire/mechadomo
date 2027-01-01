@@ -157,10 +157,8 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         extra_builder=_bootstrap_extra,
         suite_builder=_suite_builder,
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda request: public_boot_config(cfg, request=request),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_portfolio_sample_provider(db, cfg),
     )

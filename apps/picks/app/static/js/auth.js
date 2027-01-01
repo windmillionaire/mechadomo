@@ -100,6 +100,7 @@ export async function signOut() {
     // ignore logout transport error
   }
   await purgeOnSignOut({ dataCachePrefix: "picks-data-" });
+  appHooks.clearEnrichCache?.();
   showAuthGate();
 }
 

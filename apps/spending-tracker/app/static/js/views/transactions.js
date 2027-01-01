@@ -85,7 +85,6 @@ function countActiveTxFilters() {
   if (f.account_id) n += 1;
   if (f.category_id) n += 1;
   if (f.flow_kind) n += 1;
-  if (f.date_from || f.date_to) n += 1;
   if (f.min_amount || f.max_amount) n += 1;
   if (f.only_one_off) n += 1;
   if (f.month) n += 1;
@@ -329,7 +328,6 @@ function openMobileActionsPopover(anchorEl) {
   if (aiBtn && !aiBtn.hidden) {
     addItem("Categorize Unknowns", "robot", () => actions.launchInlineCategorizer({ autoStart: false }), { accent: true });
   }
-  addItem("Match Transfers", "retry", () => $("match-transfers-btn")?.click());
   addItem("Export CSV", "download", () => downloadExport("csv"));
   if (countActiveTxFilters() > 0 || state.txFilters.search) {
     const sep = document.createElement("div");
@@ -657,7 +655,21 @@ export async function runBulkTxUpdate(patch, label) {
     });
     state.selectedTxIds.clear();
     await actions.refreshAll({ preserveTxScroll: true });
-    showToast(`${label} (${res.updated_count} transaction${res.updated_count === 1 ? "" : "s"}).`, { tone: "ok" });
+    const updated = Number(res.updated_count || 0);
+    const skipped = Number(res.skipped_split_count || 0);
+    if (skipped > 0 && updated === 0) {
+      showToast(
+        `Skipped ${skipped} split transaction${skipped === 1 ? "" : "s"} — edit split rows individually via Edit Split.`,
+        { tone: "warm" },
+      );
+    } else if (skipped > 0) {
+      showToast(
+        `${label} (${updated} transaction${updated === 1 ? "" : "s"}; skipped ${skipped} split row${skipped === 1 ? "" : "s"} — edit individually).`,
+        { tone: "warm" },
+      );
+    } else {
+      showToast(`${label} (${updated} transaction${updated === 1 ? "" : "s"}).`, { tone: "ok" });
+    }
   } catch (err) {
     showToast(err.message, { tone: "danger" });
   }
@@ -666,18 +678,24 @@ export async function runBulkTxUpdate(patch, label) {
 export function renderTransactionsTable() {
   syncTxSortHeaders();
 
-  // Sync filter dropdowns & searchable category pickers (include archived accounts for historical filtering)
+  // Sync filter dropdowns & searchable category pickers (scoped to active entity scope, incl. archived)
   const acctSel = $("tx-account-filter");
+  const matchesScope = (a) => state.scope === "combined" || a.entity_scope === state.scope;
+  const scopedActive = state.accounts.filter(matchesScope);
+  const scopedArchived = (state.archivedAccounts || []).filter(matchesScope);
+  const validAcctIds = new Set([...scopedActive, ...scopedArchived].map((a) => a.id));
+  if (state.txFilters.account_id && !validAcctIds.has(state.txFilters.account_id)) {
+    state.txFilters.account_id = "";
+  }
   const curAcct = state.txFilters.account_id;
   acctSel.replaceChildren(new Option("All Accounts", ""));
-  for (const a of state.accounts) {
+  for (const a of scopedActive) {
     acctSel.append(new Option(`${a.name} (${scopeLabel(a.entity_scope)})`, a.id));
   }
-  const archivedAccts = state.archivedAccounts || [];
-  if (archivedAccts.length > 0) {
+  if (scopedArchived.length > 0) {
     const grp = document.createElement("optgroup");
     grp.label = "Archived Accounts";
-    for (const a of archivedAccts) {
+    for (const a of scopedArchived) {
       grp.append(new Option(`${a.name} (${scopeLabel(a.entity_scope)} · Archived)`, a.id));
     }
     acctSel.append(grp);
@@ -698,14 +716,26 @@ export function renderTransactionsTable() {
   const sortSuffix = state.txSort.by !== "date" || state.txSort.dir !== "desc"
     ? ` · Sorted by ${getTxSortLabel()}`
     : "";
-  const windowLabel = (state.txFilters.date_from || state.txFilters.date_to)
-    ? `${state.txFilters.date_from || "…"} to ${state.txFilters.date_to || "…"}`
-    : (state.txFilters.month ? formatMonthLabel(state.txFilters.month) : (state.overview?.timeframe_label || ""));
+  const windowLabel = state.txFilters.month
+    ? formatMonthLabel(state.txFilters.month)
+    : (state.overview?.timeframe_label || "");
   const smartInfo = parseSmartTxSearch(state.txFilters.search, llcLabel());
   const smartSuffix = smartInfo.tokens.length ? ` · Smart: ${smartInfo.tokens.join(", ")}` : "";
   const queuedTxs = (state.pendingOfflineActions || []).filter((a) => a.kind === "create_transaction");
   const queuedSuffix = queuedTxs.length ? ` · +${queuedTxs.length} queued offline` : "";
   $("tx-count-caption").textContent = `${countStr} (${windowLabel})${sortSuffix}${smartSuffix}${queuedSuffix}`;
+
+  const monthChip = $("tx-month-chip");
+  if (monthChip) {
+    if (state.txFilters.month) {
+      monthChip.hidden = false;
+      const monthLabel = document.createElement("span");
+      monthLabel.textContent = formatMonthLabel(state.txFilters.month);
+      monthChip.replaceChildren(monthLabel, tbIcon("close", "sm"));
+    } else {
+      monthChip.hidden = true;
+    }
+  }
 
   const isMobileTx =
     typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 700px)")?.matches);
@@ -748,18 +778,6 @@ export function renderTransactionsTable() {
       }
     } else {
       totalsStrip.hidden = true;
-    }
-  }
-
-  const monthChip = $("tx-month-chip");
-  if (monthChip) {
-    if (state.txFilters.month) {
-      monthChip.hidden = false;
-      const monthLabel = document.createElement("span");
-      monthLabel.textContent = formatMonthLabel(state.txFilters.month);
-      monthChip.replaceChildren(monthLabel, tbIcon("close", "sm"));
-    } else {
-      monthChip.hidden = true;
     }
   }
 
@@ -1354,14 +1372,6 @@ export function wireTransactionsEvents() {
     state.txFilters.flow_kind = e.target.value;
     actions.refreshTransactions();
   });
-  $("tx-date-from").addEventListener("change", (e) => {
-    state.txFilters.date_from = e.target.value;
-    actions.refreshTransactions();
-  });
-  $("tx-date-to").addEventListener("change", (e) => {
-    state.txFilters.date_to = e.target.value;
-    actions.refreshTransactions();
-  });
 
   let amtTimer = null;
   const onAmountFilterInput = () => {
@@ -1382,8 +1392,6 @@ export function wireTransactionsEvents() {
       account_id: "",
       category_id: "",
       flow_kind: "",
-      date_from: "",
-      date_to: "",
       min_amount: "",
       max_amount: "",
       only_one_off: false,
@@ -1394,8 +1402,6 @@ export function wireTransactionsEvents() {
     $("tx-account-filter").value = "";
     controllers.txCategoryFilterPicker?.setValue("");
     $("tx-flow-filter").value = "";
-    $("tx-date-from").value = "";
-    $("tx-date-to").value = "";
     $("tx-min-amt").value = "";
     $("tx-max-amt").value = "";
     $("tx-oneoff-only").checked = false;

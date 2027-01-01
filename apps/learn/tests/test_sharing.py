@@ -27,7 +27,7 @@ def test_cross_user_sharing_copy_on_open_trail_and_artifacts(tmp_path: Path) -> 
 
     owner_client = TestClient(app, base_url="http://127.0.0.1:8190")
     assert owner_client.post("/api/auth/dev").status_code == 200
-    owner_user = owner_client.get("/api/auth/me").json()["user"]
+    owner_user = owner_client.get("/api/bootstrap").json()["user"]
 
     def _client_for(email: str, name: str) -> TestClient:
         u = db.upsert_user(email=email, name=name, role="member")
@@ -180,7 +180,7 @@ def test_learn_share_skips_nested_symlinks_and_supports_revocation(tmp_path: Pat
 
     owner_client = TestClient(app, base_url="http://127.0.0.1:8190")
     assert owner_client.post("/api/auth/dev").status_code == 200
-    owner_user = owner_client.get("/api/auth/me").json()["user"]
+    owner_user = owner_client.get("/api/bootstrap").json()["user"]
 
     member = db.upsert_user(email="member@example.com", name="Member", role="member")
     member_client = TestClient(app, base_url="http://127.0.0.1:8190")

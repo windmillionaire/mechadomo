@@ -550,6 +550,7 @@ class PlacesMixin(BaseRadarDB):
                     "visit_count": snapshot.get("visit_count", 0),
                     "last_visited_at": snapshot.get("last_visited_at", ""),
                     "recommended_by": snapshot.get("recommended_by", ""),
+                    "description": snapshot.get("description", ""),
                     "notes": snapshot.get("notes", ""),
                 },
             )

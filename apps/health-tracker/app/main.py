@@ -186,10 +186,8 @@ def create_health_app(
         },
         suite_builder=_suite_builder,
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_health_sample_provider(db, cfg),
     )

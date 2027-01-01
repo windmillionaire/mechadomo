@@ -25,7 +25,6 @@ from app.routes.deps import (
 )
 from app.routes.schemas import (
     LessonCreateRequest,
-    LessonDeepenRequest,
     LessonPatchRequest,
     MediaGenerateRequest,
     QuizSubmitRequest,
@@ -33,17 +32,6 @@ from app.routes.schemas import (
 )
 
 router = APIRouter()
-
-
-@router.get("/api/lessons")
-def api_list_lessons(
-    request: Request,
-    domain_key: str = "",
-    q: str = "",
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    return {"lessons": db.list_lessons(user["id"], domain_key=domain_key, query=q)}
 
 
 @router.post("/api/lessons")
@@ -66,7 +54,6 @@ def api_create_lesson(
         parent_lesson_id=body.parent_lesson_id,
         parent_section_id=body.parent_section_id,
         deep=body.deep,
-        fast_mode=body.fast_mode,
         force_new=body.force_new,
     )
     return {"lesson": lesson, "reused": reused}
@@ -122,7 +109,6 @@ def api_delete_lesson(
 @router.post("/api/lessons/{lesson_id}/deepen")
 def api_deepen_lesson(
     lesson_id: str,
-    body: LessonDeepenRequest,
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
@@ -133,13 +119,10 @@ def api_deepen_lesson(
     bundle = db.get_lesson_bundle(user["id"], lesson_id)
     if not bundle:
         raise HTTPException(status_code=404, detail="Lesson not found.")
-    prefs = db.get_preferences(user["id"])
-    use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
     use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
     extra, usage, model_used, auth_mode = learn_ai.deepen_lesson(
         cfg,
         lesson_bundle=bundle,
-        fast_mode=use_fast,
         use_admin_subscription=use_admin_sub,
         user_id=user["id"],
     )
@@ -196,14 +179,11 @@ def api_expand_section(
                 status_code=400,
                 detail="You have reached the limit of 3 focused expansions for this section.",
             )
-    prefs = db.get_preferences(user["id"])
-    use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
     expanded, usage, model_used = learn_ai.expand_section(
         cfg,
         lesson_bundle=bundle,
         section=section,
         focus=clean_focus,
-        fast_mode=use_fast,
     )
     if usage.get("total_tokens"):
         db.record_usage(user["id"], workflow="section_expand", model=model_used, usage=usage)
@@ -291,25 +271,6 @@ def api_serve_media(
     resp.headers["Cache-Control"] = "private, max-age=86400"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp
-
-
-@router.get("/api/lessons/{lesson_id}/artifacts")
-def api_list_artifacts(
-    lesson_id: str,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    signer = get_signer(request)
-    if not db.get_lesson_row(user["id"], lesson_id):
-        raise HTTPException(status_code=404, detail="Lesson not found.")
-    lesson_dir = cfg.lesson_dir(user["id"], lesson_id)
-    return {
-        "artifacts": list_lesson_artifacts(lesson_dir),
-        "artifact_token": signer.sign_artifact_scope(user["id"], lesson_id),
-        "artifact_origin": cfg.artifact_origin,
-    }
 
 
 @router.delete("/api/lessons/{lesson_id}/artifacts/{slug}")

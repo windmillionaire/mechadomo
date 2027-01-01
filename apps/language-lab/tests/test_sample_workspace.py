@@ -48,7 +48,7 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     client = TestClient(app, base_url="http://127.0.0.1:8140", follow_redirects=False)
 
     # Create real personal card in admin's own workspace first
-    assert client.post("/api/auth/dev-login").status_code == 200
+    assert client.post("/api/auth/dev").status_code == 200
     real_card = client.post(
         "/api/cards",
         json={
@@ -105,10 +105,17 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     assert queue["streak_days"] >= 5
 
     # Verify speaking drills, attempts, trouble spots & saved videos
+    from app.audio_coach import VALID_INTELLIGIBILITY
+
     speak_payload = client.get("/api/speak/drills").json()
     assert len(speak_payload["drills"]) >= 3
     assert len(speak_payload["attempts"]) >= 2
     assert len(speak_payload["trouble_spots"]) >= 1
+    valid_clarity = {"immediate", "minor_effort", "hard", "unintelligible", ""}
+    for att in speak_payload["attempts"]:
+        assert att["intelligibility"] in VALID_INTELLIGIBILITY
+        assert att["first_listen_clarity"] in valid_clarity
+    assert any(a["intelligibility"] == "clear_natural" and a["first_listen_clarity"] == "immediate" for a in speak_payload["attempts"])
     videos = client.get("/api/videos").json()["videos"]
     assert len(videos) == 2
     assert any(v["status"] == "watched" and v["breakdown"] for v in videos)
@@ -170,6 +177,6 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     assert real_boot["user"]["role"] == "admin"
     real_cards = client.get("/api/cards").json()["cards"]
     assert any(c["front"] == "Real personal card front" for c in real_cards)
-    real_usage = client.get("/api/admin/usage").json()
+    real_usage = client.get("/api/usage").json()
     assert real_usage["app"]["cost_usd"] == 0.0
     assert real_usage["app"]["by_user"] == []

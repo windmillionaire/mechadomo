@@ -238,7 +238,6 @@ def export_user_data(
             "experiments": experiments,
             "experiment_checkins": experiment_checkins,
             "experiment_sessions": experiment_sessions,
-            "custom_ideas": rt.db.list_custom_ideas(uid, include_archived=True),
         },
     }
     return Response(

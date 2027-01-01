@@ -144,3 +144,59 @@ def test_picks_share_enforces_user_ownership(tmp_path: Path) -> None:
     )
     assert resp.status_code == 404
     assert stub.published == {}
+
+
+def test_picks_share_movie_ignores_synthetic_trailer_search_urls(tmp_path: Path) -> None:
+    from app.db import PicksDB
+
+    stub = _FakeShareClient()
+    cfg = make_settings(
+        tmp_path,
+        dev_bypass_email="admin@example.com",
+        base_domain="example.com",
+        admin_emails=frozenset({"admin@example.com"}),
+    )
+    app = create_app(settings=cfg, share_client=stub)
+    tc = TestClient(app, headers={"Origin": cfg.origin})
+
+    # Seed a legacy movie row that persisted a synthetic YouTube search URL directly in SQLite
+    db = PicksDB(cfg.db_path)
+    legacy_movie, _ = db.upsert_item(
+        "admin@example.com",
+        medium="movie",
+        title="Arrival",
+        creator="Denis Villeneuve",
+        release_year=2016,
+        trailer_url="https://www.youtube.com/results?search_query=Arrival+2016+official+trailer",
+        status="consumed",
+        rating="Great",
+    )
+    pub_legacy = tc.post(
+        "/api/shares",
+        json={"item_type": "movie", "item_id": legacy_movie["id"]},
+    )
+    assert pub_legacy.status_code == 200
+    legacy_card = stub.published[pub_legacy.json()["share"]["slug"]]
+    assert [a["label"] for a in legacy_card["actions"]] == ["Look up Movie"]
+    assert legacy_card["actions"][0]["primary"] is True
+
+    # Real YouTube watch URL renders Watch Trailer as the primary CTA
+    real_movie, _ = db.upsert_item(
+        "admin@example.com",
+        medium="movie",
+        title="Prisoners",
+        creator="Denis Villeneuve",
+        release_year=2013,
+        trailer_url="https://www.youtube.com/watch?v=bpXfcTF6iVk",
+        status="consumed",
+        rating="Great",
+    )
+    pub_real = tc.post(
+        "/api/shares",
+        json={"item_type": "movie", "item_id": real_movie["id"]},
+    )
+    assert pub_real.status_code == 200
+    real_card = stub.published[pub_real.json()["share"]["slug"]]
+    assert [a["label"] for a in real_card["actions"]] == ["Watch Trailer", "Look up Movie"]
+    assert real_card["actions"][0]["url"] == "https://www.youtube.com/watch?v=bpXfcTF6iVk"
+    assert real_card["actions"][0]["primary"] is True

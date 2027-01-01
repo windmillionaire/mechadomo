@@ -139,12 +139,38 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
 
     # 3. JS progressive disclosure & extractor guards in openDecisionDialog / decisionDialog
     assert 'resolvedStage === "destinations"' in js_corpus
+    assert "decModeToggle.hidden = isDestinationStage" in js_corpus
+    assert "decExtractZone.hidden = isDestinationStage" in js_corpus
     assert "decMetaRow.hidden = isDestinationStage" in js_corpus
     assert "decBookingDetails.hidden = isDestinationStage" in js_corpus
     assert "decBookingDetails.open = Boolean(decision) || !option" in js_corpus
     assert 'decStatusSelect.value === "booked"' in js_corpus
     assert "decStartDateWrap.hidden = !decApplyLegsCheck.checked" in js_corpus
     assert 'zone.closest("[hidden]")' in js_corpus
+    assert "(!decision && !option && !isDestinationStage)" in js_corpus
+    assert "if (isDestinationStage) {" in js_corpus
+
+    # 3b. Wave 3 consolidation contracts (TRAVEL-1..5 + studio-parity cleanups)
+    boards_js = (static_dir / "boards.js").read_text(encoding="utf-8")
+    board_actions_js = (static_dir / "js" / "board_actions.js").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    workspace_js = (static_dir / "js" / "workspace.js").read_text(encoding="utf-8")
+
+    # TRAVEL-1: Hide Apply Votes on prep_checklist
+    assert 'tpl !== "prep_checklist"' in boards_js
+    # TRAVEL-2: Apply All Days passes replaceUnbooked=true and confirms before replacing unbooked items
+    assert 'callbacks.applyProposal(artifact.id, "", true)' in boards_js
+    assert "Replace unbooked schedule items?" in board_actions_js
+    # TRAVEL-4: Map uses filtered visibleOptions
+    assert "buildMapPointsForArtifact(artifact, visibleOptions)" in boards_js
+    # TRAVEL-5: Print / Pocket Itinerary deep link navigates to /plan/{tripId}
+    assert 'detail.action === "open-pocket-plan"' in app_js
+    # Studio parity: #model-select, localStorage model override, appleMapsDirectionsUrl, and #sidebar-trip-cost removed
+    assert 'id="model-select"' not in index_html
+    assert 'id="sidebar-trip-cost"' not in index_html
+    assert "MODEL_STORAGE_KEY" not in js_corpus
+    assert "appleMapsDirectionsUrl" not in js_corpus
+    assert 'state.activeStage === "schedule"' in workspace_js
 
     # 4. Zero manual ?v= cache-busters across all static HTML/JS/CSS files (recursive) and legacy duplicates deleted
     for static_file in sorted(static_dir.rglob("*")):

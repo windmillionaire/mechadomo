@@ -27,12 +27,16 @@ MOOD_LABELS: dict[int, str] = {1: "Low", 2: "Flat", 3: "Good"}
 ENERGY_LABELS: dict[int, str] = {1: "Low", 2: "Steady", 3: "Wired"}
 
 MED_FEEL_LABELS: dict[str, str] = {
+    "calm": "Calm",
+    "stressed": "Stressed",
+    "tired": "Tired",
+    "headache": "Headache",
+    # Legacy feel tags preserved for historical entries
     "smooth": "Smooth",
     "flat": "Flat",
     "wired": "Wired",
     "anxious": "Anxious",
     "no_appetite": "No appetite",
-    "headache": "Headache",
 }
 
 CONTEXT_TAG_LABELS: dict[str, str] = {
@@ -507,28 +511,55 @@ def evaluate_health_variable_day(
 
 def suggest_tags_from_history(
     *,
-    pulses: list[dict[str, Any]],
+    pulses: list[dict[str, Any]] | None = None,
+    daily_logs: list[dict[str, Any]] | None = None,
+    checkins: list[dict[str, Any]] | None = None,
+    sessions: list[dict[str, Any]] | None = None,
     existing_tag_slugs: set[str],
     min_count: int = 3,
     limit: int = 5,
 ) -> list[dict[str, Any]]:
-    """Surface recurring activities or keywords from notes as 1-tap tag suggestions."""
+    """Surface recurring activities or keywords from daily check-ins, field notes, and pulses."""
     act_counts: Counter[str] = Counter()
     act_display: dict[str, str] = {}
-    for p in pulses:
+    note_entries: list[str] = []
+    seen_day_notes: set[tuple[str, str]] = set()
+
+    def _push_note(entry_key: str, raw_note: Any) -> None:
+        txt = str(raw_note or "").strip()
+        if not txt:
+            return
+        norm = txt.lower()
+        dedupe = (entry_key, norm)
+        if dedupe in seen_day_notes:
+            return
+        seen_day_notes.add(dedupe)
+        note_entries.append(norm)
+
+    for d in daily_logs or ():
+        _push_note(str(d.get("local_date") or "")[:10], d.get("note"))
+    for c in checkins or ():
+        _push_note(
+            f"ci:{c.get('experiment_id', '')}:{str(c.get('local_date') or '')[:10]}",
+            c.get("note"),
+        )
+    for s in sessions or ():
+        _push_note(
+            f"ses:{s.get('id', '')}:{str(s.get('local_date') or '')[:10]}",
+            s.get("note"),
+        )
+    for p in pulses or ():
         raw_act = str(p.get("activity") or "").strip()
         if raw_act:
             slg = slugify_tag(raw_act)
             if slg and slg not in existing_tag_slugs and len(slg) >= 3:
                 act_counts[slg] += 1
                 act_display.setdefault(slg, raw_act[:36])
+        _push_note(str(p.get("local_date") or "")[:10], p.get("note"))
 
     bigram_counts: Counter[str] = Counter()
     word_counts: Counter[str] = Counter()
-    for p in pulses:
-        note = str(p.get("note") or "").lower()
-        if not note:
-            continue
+    for note in note_entries:
         tokens = [m.strip("'-") for m in _WORD_RE.findall(note)]
         seen_bg: set[str] = set()
         for a, b in zip(tokens, tokens[1:], strict=False):
@@ -538,13 +569,13 @@ def suggest_tags_from_history(
             if slg and slg not in existing_tag_slugs and slg not in seen_bg:
                 seen_bg.add(slg)
                 bigram_counts[slg] += 1
-        seen_in_pulse: set[str] = set()
+        seen_in_note: set[str] = set()
         for w in tokens:
             if len(w) < 4 or w in _STOP_WORDS:
                 continue
             slg = slugify_tag(w)
-            if slg and slg not in existing_tag_slugs and slg not in seen_in_pulse:
-                seen_in_pulse.add(slg)
+            if slg and slg not in existing_tag_slugs and slg not in seen_in_note:
+                seen_in_note.add(slg)
                 word_counts[slg] += 1
 
     suggestions: list[dict[str, Any]] = []

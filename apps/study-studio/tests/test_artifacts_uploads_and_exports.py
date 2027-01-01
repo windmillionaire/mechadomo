@@ -22,6 +22,8 @@ from app.artifact_auth import ArtifactTokenSigner
 from app.artifact_server import create_artifact_app
 from app.db import Database, current_month_prefix
 from app.main import create_studio_app
+from app.practice_tests import finalize_generated_test, finalize_graded_test
+from toolbox_core.artifact_server import ScopedArtifactTokenSigner
 
 
 def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path, monkeypatch) -> None:
@@ -205,8 +207,18 @@ def test_delete_artifact_and_practice_test_ownership_and_path_safety(tmp_path: P
     )
     assert (
         client.delete(
-            f"/api/topics/{topic_id}/practice-tests/practice-test-1",
+            f"/api/topics/{topic_id}/artifacts/practice-test-1",
             cookies=daughter_cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 404
+    )
+
+    # Legacy duplicate practice-tests delete route is removed (STUDY-6)
+    assert (
+        client.delete(
+            f"/api/topics/{topic_id}/practice-tests/practice-test-1",
+            cookies=son_cookies,
             headers=CSRF_HEADERS,
         ).status_code
         == 404
@@ -229,16 +241,8 @@ def test_delete_artifact_and_practice_test_ownership_and_path_safety(tmp_path: P
         ).status_code
         == 400
     )
-    assert (
-        client.delete(
-            f"/api/topics/{topic_id}/practice-tests/eigen-guide",
-            cookies=son_cookies,
-            headers=CSRF_HEADERS,
-        ).status_code
-        == 400
-    )
 
-    # Owner deletes directory artifact, single HTML artifact, and practice test
+    # Owner deletes directory artifact, single HTML artifact, and practice test via unified /artifacts/{slug}
     del_guide = client.delete(
         f"/api/topics/{topic_id}/artifacts/eigen-guide",
         cookies=son_cookies,
@@ -257,7 +261,7 @@ def test_delete_artifact_and_practice_test_ownership_and_path_safety(tmp_path: P
     assert not (art_dir / "cheatsheet.html").exists()
 
     del_pt = client.delete(
-        f"/api/topics/{topic_id}/practice-tests/practice-test-1",
+        f"/api/topics/{topic_id}/artifacts/practice-test-1",
         cookies=son_cookies,
         headers=CSRF_HEADERS,
     )
@@ -268,7 +272,7 @@ def test_delete_artifact_and_practice_test_ownership_and_path_safety(tmp_path: P
     # Deleting again returns 404
     assert (
         client.delete(
-            f"/api/topics/{topic_id}/practice-tests/practice-test-1",
+            f"/api/topics/{topic_id}/artifacts/practice-test-1",
             cookies=son_cookies,
             headers=CSRF_HEADERS,
         ).status_code
@@ -312,7 +316,11 @@ def test_topic_markdown_export_user_export_and_usage_month_csv(tmp_path: Path) -
     # Unauthenticated blocked
     assert client.get(f"/api/topics/{son_topic['id']}/export").status_code == 401
     assert client.get("/api/export").status_code == 401
-    assert client.get("/api/usage/export").status_code == 401
+    assert client.get("/api/usage?format=csv").status_code == 401
+
+    # Legacy orphaned usage aliases & export route are removed (STUDY-6)
+    for dead_path in ("/api/usage/export", "/api/usage/summary", "/api/admin/usage"):
+        assert client.get(dead_path, cookies=auth_cookie(settings, admin)).status_code == 404
 
     # Cross-user isolation on topic export
     assert (
@@ -349,24 +357,24 @@ def test_topic_markdown_export_user_export_and_usage_month_csv(tmp_path: Path) -
     assert son_topic["id"] in exported_ids
     assert daughter_topic["id"] not in exported_ids
 
-    # Admin usage month selector & CSV export
+    # Admin usage month selector & canonical CSV export via /api/usage?format=csv
     month = current_month_prefix()
-    assert client.get("/api/usage/export", cookies=auth_cookie(settings, son)).status_code == 403
-    assert client.get("/api/usage/summary?month=bad", cookies=auth_cookie(settings, admin)).status_code == 400
-    assert client.get("/api/usage/export?month=bad", cookies=auth_cookie(settings, admin)).status_code == 400
+    assert client.get("/api/usage?format=csv", cookies=auth_cookie(settings, son)).status_code == 403
+    assert client.get("/api/usage?month=bad", cookies=auth_cookie(settings, admin)).status_code == 400
+    assert client.get("/api/usage?format=csv&month=bad", cookies=auth_cookie(settings, admin)).status_code == 400
 
-    summary = client.get(f"/api/usage/summary?month={month}", cookies=auth_cookie(settings, admin)).json()
+    summary = client.get(f"/api/usage?month={month}", cookies=auth_cookie(settings, admin)).json()
     assert summary["month"] == month
     assert summary["supported"] is True
     assert summary["app"] is not None
     assert any(row["email"] == "son@example.com" for row in summary["app"]["by_user"])
 
-    csv_res = client.get(f"/api/usage/export?month={month}", cookies=auth_cookie(settings, admin))
+    csv_res = client.get(f"/api/usage?format=csv&month={month}", cookies=auth_cookie(settings, admin))
     assert csv_res.status_code == 200
     assert "text/csv" in csv_res.headers["content-type"]
     assert f'filename="study-usage-{month}.csv"' in csv_res.headers["content-disposition"]
-    assert "month,email,name,role,turns" in csv_res.text
-    assert f"{month},son@example.com,Son,member,1," in csv_res.text
+    assert "month,email,total_tokens,cost_usd,calls" in csv_res.text
+    assert f"{month},son@example.com," in csv_res.text
 
 
 def test_st5_pin_turns_export_pinned_and_isolation(tmp_path: Path) -> None:
@@ -629,10 +637,14 @@ def test_export_filenames_honor_client_timezone(tmp_path: Path, monkeypatch) -> 
 def test_artifact_server_symlink_escape_practice_test_json_and_csp(tmp_path: Path) -> None:
     https_settings = make_settings(tmp_path, study_origin="https://study.example.com")
     signer = ArtifactTokenSigner(https_settings.app_secret_key)
+    assert isinstance(signer, ScopedArtifactTokenSigner)
     token = signer.sign_artifact_scope("usr_1", "top_1")
     topic_root = https_settings.users_dir / "usr_1" / "topics" / "top_1"
     (topic_root / "artifacts").mkdir(parents=True, exist_ok=True)
+    (topic_root / "uploads").mkdir(parents=True, exist_ok=True)
     (topic_root / "AGENTS.md").write_text("internal instructions", encoding="utf-8")
+    (topic_root / "_study_state.json").write_text('{"open_mistakes":[]}', encoding="utf-8")
+    (topic_root / "uploads" / "work.jpg").write_bytes(make_jpeg(64, 64))
 
     # Secret file outside topic workspace
     outside_secret = tmp_path / "host-secret.txt"
@@ -690,12 +702,19 @@ def test_artifact_server_symlink_escape_practice_test_json_and_csp(tmp_path: Pat
     assert "127.0.0.1:8080" not in csp
     assert "localhost:8080" not in csp
 
-    # Practice-test internal JSON files MUST NOT be served directly (403), even once results.json exists
+    # Practice-test internal JSON files and root workspace metadata MUST NOT be served directly (403)
+    assert art_client.get(f"/p/{token}/_study_state.json").status_code == 403
     (pt_dir / "results.json").write_text(json.dumps({"percent": 100}), encoding="utf-8")
     for blocked_name in ("test.json", "submission.json", "results.json"):
         blocked = art_client.get(f"/p/{token}/artifacts/practice-test-1/{blocked_name}")
         assert blocked.status_code == 403
         assert "SECRET_ANSWER_4" not in blocked.text
+
+    # Embedded image wrapper (?embed=true) renders responsive HTML via toolbox_core.artifact_server
+    embed_img = art_client.get(f"/p/{token}/uploads/work.jpg?embed=1")
+    assert embed_img.status_code == 200
+    assert "text/html" in embed_img.headers["content-type"]
+    assert '<img src="work.jpg"' in embed_img.text
 
     # HTTP mode includes local dev ancestors
     http_settings = make_settings(tmp_path / "http", study_origin="http://127.0.0.1:8080")
@@ -709,3 +728,142 @@ def test_artifact_server_symlink_escape_practice_test_json_and_csp(tmp_path: Pat
     http_csp = http_resp.headers["content-security-policy"]
     assert "http://127.0.0.1:8080" in http_csp
     assert "http://localhost:8080" in http_csp
+
+
+def test_study5_exports_include_mistake_notes_and_topic_notes(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+
+    topic_id = client.post(
+        "/api/topics",
+        json={"title": "AP Calculus Unit 4", "description": "Optimization & implicit diff"},
+        cookies=cookies,
+        headers=CSRF_HEADERS,
+    ).json()["topic"]["id"]
+
+    # Add per-topic Tutor Rules & Rubric notes
+    assert (
+        client.put(
+            f"/api/topics/{topic_id}/notes",
+            json={"notes": "Always justify extrema with second derivative test."},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    # Create two turns and pin only turn 1
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": "Summarize Product Rule"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": "Extra unpinned drill"},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    turns = client.get(f"/api/topics/{topic_id}", cookies=cookies).json()["turns"]
+    assert (
+        client.patch(
+            f"/api/topics/{topic_id}/turns/{turns[0]['id']}",
+            json={"is_pinned": True},
+            cookies=cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    # Seed a graded practice test with one open mistake and one cleared mistake
+    topic_dir = settings.users_dir / son["id"] / "topics" / topic_id
+    pt_dir = topic_dir / "artifacts" / "practice-test-1"
+    pt_dir.mkdir(parents=True, exist_ok=True)
+    (pt_dir / "test.json").write_text(
+        json.dumps({
+            "title": "Practice Test 1: Derivatives",
+            "questions": [
+                {"id": "q1", "type": "short_answer", "points": 10, "topic_tag": "Implicit Diff", "prompt": "Find dy/dx"},
+                {"id": "q2", "type": "short_answer", "points": 10, "topic_tag": "Chain Rule", "prompt": "Find d/dx sin(x^2)"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    finalize_generated_test(topic_dir, "practice-test-1", 1)
+    (pt_dir / "results.json").write_text(
+        json.dumps({
+            "summary": "Review implicit sign tracking.",
+            "focus_areas": ["Implicit Diff"],
+            "questions": [
+                {"id": "q1", "earned_points": 5, "max_points": 10, "status": "partial", "feedback": "Sign flip"},
+                {"id": "q2", "earned_points": 0, "max_points": 10, "status": "incorrect", "feedback": "Missed 2x"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    finalize_graded_test(topic_dir, "practice-test-1")
+
+    db.upsert_mistake_note(
+        topic_id,
+        "practice-test-1",
+        "q1",
+        cause="slip",
+        prevention_note="Isolate dy/dx terms before moving constants across equals.",
+        status="open",
+    )
+    db.upsert_mistake_note(
+        topic_id,
+        "practice-test-1",
+        "q2",
+        cause="concept",
+        prevention_note="Multiply by inner derivative.",
+        status="cleared",
+    )
+
+    # Pinned Study Sheet Markdown export includes pinned turn, topic_notes, and ONLY open Error Log rules
+    pinned_md = client.get(f"/api/topics/{topic_id}/export?format=md&pinned_only=1", cookies=cookies)
+    assert pinned_md.status_code == 200
+    assert "## Tutor Rules & Rubric" in pinned_md.text
+    assert "Always justify extrema with second derivative test." in pinned_md.text
+    assert "## Error Log — Next-Time Rules" in pinned_md.text
+    assert "Isolate dy/dx terms before moving constants across equals." in pinned_md.text
+    assert "Multiply by inner derivative." not in pinned_md.text
+    assert "Summarize Product Rule" in pinned_md.text
+    assert "Extra unpinned drill" not in pinned_md.text
+
+    # Pinned Study Sheet JSON export includes topic_notes and ONLY open mistake_notes
+    pinned_json = client.get(f"/api/topics/{topic_id}/export?format=json&pinned_only=1", cookies=cookies).json()
+    assert pinned_json["data"]["topic_notes"] == "Always justify extrema with second derivative test."
+    assert len(pinned_json["data"]["mistake_notes"]) == 1
+    assert pinned_json["data"]["mistake_notes"][0]["question_id"] == "q1"
+    assert pinned_json["data"]["mistake_notes"][0]["prevention_note"] == (
+        "Isolate dy/dx terms before moving constants across equals."
+    )
+
+    # Full topic export (MD & JSON) includes BOTH open and cleared mistakes plus topic_notes
+    full_md = client.get(f"/api/topics/{topic_id}/export?format=md", cookies=cookies)
+    assert full_md.status_code == 200
+    assert "## Error Log" in full_md.text
+    assert "Isolate dy/dx terms" in full_md.text
+    assert "Multiply by inner derivative." in full_md.text
+
+    full_json = client.get(f"/api/topics/{topic_id}/export?format=json", cookies=cookies).json()
+    assert full_json["data"]["topic_notes"] == "Always justify extrema with second derivative test."
+    assert len(full_json["data"]["mistake_notes"]) == 2
+
+    # Account-level /api/export includes topic_notes & mistake_notes for every topic
+    account_export = client.get("/api/export?format=json", cookies=cookies).json()
+    exported_topic = next(t for t in account_export["data"]["topics"] if t["id"] == topic_id)
+    assert exported_topic["topic_notes"] == "Always justify extrema with second derivative test."
+    assert len(exported_topic["mistake_notes"]) == 2

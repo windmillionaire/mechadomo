@@ -327,8 +327,23 @@ class TasksMixin(BaseScheduleDB):
         clean_slot = _clean_choice(time_slot, VALID_SLOTS, "") if time_slot else None
         now = utc_now_iso()
         updated: list[dict[str, Any]] = []
-        with self._connect() as conn:
-            for idx, tid in enumerate(ordered_ids):
+        seen_ids: set[str] = set()
+        with self.transaction() as conn:
+            for idx, raw_tid in enumerate(ordered_ids):
+                tid = str(raw_tid or "").strip()
+                if not tid:
+                    continue
+                if tid.startswith("qa_"):
+                    matched = conn.execute(
+                        "SELECT id FROM tasks WHERE user_id = ? AND client_id = ?",
+                        (user_id, tid),
+                    ).fetchone()
+                    if not matched:
+                        continue
+                    tid = matched["id"]
+                if tid in seen_ids:
+                    continue
+                seen_ids.add(tid)
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
                     (tid, user_id),

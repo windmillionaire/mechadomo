@@ -16,11 +16,14 @@ from app.config import Settings
 from app.db import Database
 from app.practice_tests import collect_topic_mistakes
 from app.prompts import (
+    DEFAULT_STUDY_LEVEL,
+    DEFAULT_TUTOR_MODE,
     build_turn_prompt,
     ensure_topic_workspace,
     normalize_study_level,
     normalize_tutor_mode,
     study_level_label,
+    write_topic_study_state,
 )
 from app.routes.deps import (
     check_member_budget,
@@ -254,10 +257,37 @@ def patch_turn(
     body: TurnUpdateRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
+    cfg = get_settings(request)
     db = get_db(request)
     turn = db.set_turn_pinned(topic_id, turn_id, user["id"], body.is_pinned)
     if not turn:
         raise HTTPException(status_code=404, detail="Turn not found.")
+    topic = db.get_topic(topic_id, user["id"])
+    if topic:
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+        )
+        snapshot = write_topic_study_state(
+            topic_dir,
+            mistakes_data=collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id)),
+            turns=db.list_turns(topic_id),
+        )
+        ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+            topic_tutor_mode=topic.get("tutor_mode") or DEFAULT_TUTOR_MODE,
+            study_snapshot=snapshot,
+        )
     return {"turn": turn}
 
 
@@ -317,6 +347,21 @@ async def create_turn_stream(
             topic_description=topic["description"],
             topic_level=topic_level,
             topic_tutor_mode=topic_tutor_mode,
+        )
+        study_snapshot = write_topic_study_state(
+            topic_dir,
+            mistakes_data=collect_topic_mistakes(topic_dir, db.list_mistake_notes(topic_id)),
+            turns=db.list_turns(topic_id),
+        )
+        ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic_level,
+            topic_tutor_mode=topic_tutor_mode,
+            study_snapshot=study_snapshot,
         )
 
         is_first_turn = not bool(topic["agy_conversation_id"])

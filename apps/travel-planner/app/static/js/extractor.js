@@ -25,6 +25,7 @@ export function createScreenshotExtractor({
   getStage,
   getTemplateType = null,
   getExistingTitle,
+  canAttach = null,
   onExtracted,
   onUploadsUpdated = null,
 }) {
@@ -124,7 +125,7 @@ export function createScreenshotExtractor({
     const apply = () => {
       if (autofillPane) autofillPane.hidden = !isAutofill;
       if (manualPane) manualPane.hidden = isAutofill;
-      if (snippetBtnEl) snippetBtnEl.hidden = !isAutofill;
+      if (snippetBtnEl) snippetBtnEl.hidden = !isAutofill || Boolean(zone?.hidden);
       if (saveBtnEl) saveBtnEl.hidden = isAutofill;
       if (primaryInputEl) primaryInputEl.required = !isAutofill;
       if (autofillModeBtn) {
@@ -225,19 +226,20 @@ export function createScreenshotExtractor({
         `/api/trips/${encodeURIComponent(state.activeTripId)}/extract-booking`,
         { method: "POST", body: form, signal: abortCtrl.signal },
       );
+      const attachEnabled = typeof canAttach === "function" ? Boolean(canAttach()) : Boolean(attachSelectEl);
       if (Array.isArray(res.uploads) && state.tripDetail) {
         state.tripDetail.uploads = res.uploads;
         if (typeof onUploadsUpdated === "function") onUploadsUpdated();
-        if (attachSelectEl) {
+        if (attachSelectEl && attachEnabled) {
           const selectedName = res.upload?.filename || attachSelectEl.value;
           fillAttachmentSelect(attachSelectEl, selectedName);
           syncAttachBtn();
         }
       }
-      const filled = onExtracted(res.extracted || {}, res.upload || null) || [];
+      const filled = onExtracted(res.extracted || {}, attachEnabled ? (res.upload || null) : null) || [];
       clearStagedFile();
       const labels = filled.map((f) => f.label).filter(Boolean);
-      const attachNote = res.upload?.filename ? ` · Attached ${res.upload.filename}` : "";
+      const attachNote = attachEnabled && res.upload?.filename ? ` · Attached ${res.upload.filename}` : "";
       const summaryText = labels.length
         ? `Autofilled — review & save (${labels.join(", ")}${attachNote})`
         : `Extracted details${attachNote} — review & save`;

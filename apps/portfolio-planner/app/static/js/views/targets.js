@@ -109,26 +109,6 @@ export function wireTargetsAndPolicy() {
     actions.openReviewCheckupDialog();
   });
 
-  $("mark-reviewed-btn")?.addEventListener("click", async () => {
-    try {
-      const res = await api("/api/portfolio/mark-reviewed", {
-        method: "POST",
-        body: { decision: "Stayed the Course", note: "" },
-      });
-      if (state.overview) {
-        state.overview.policy = res.policy;
-        state.overview.review_status = res.review_status;
-        if (Array.isArray(res.review_logs)) {
-          state.overview.review_logs = res.review_logs;
-        }
-        actions.renderAllFromOverview();
-      }
-      showToast("Marked portfolio reviewed today.", { tone: "ok" });
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
   $("apply-suite-rates-btn")?.addEventListener("click", async () => {
     try {
       await api("/api/policy", {
@@ -158,7 +138,6 @@ export function wireTargetsAndPolicy() {
           min_trade_usd: parseFloat($("pol-min-trade").value),
           review_cadence: $("pol-cadence").value,
           legacy_handling_mode: $("pol-legacy-mode").value,
-          whatif_basis: $("pol-whatif-basis").value,
           ips_notes: $("pol-ips").value,
         },
       });
@@ -497,7 +476,6 @@ export function populatePolicyForm() {
   $("pol-min-trade").value = p.min_trade_usd;
   $("pol-cadence").value = p.review_cadence;
   $("pol-legacy-mode").value = p.legacy_handling_mode || "carve_out";
-  $("pol-whatif-basis").value = p.whatif_basis || "core";
   $("pol-ips").value = p.ips_notes || "";
   $("ctx-age").value = p.current_age != null ? String(p.current_age) : "";
   $("ctx-spending").value = p.annual_spending_usd != null ? String(p.annual_spending_usd) : "";

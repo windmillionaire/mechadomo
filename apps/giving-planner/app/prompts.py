@@ -45,6 +45,7 @@ def export_advisor_workspace(
             [
                 "id",
                 "grant_date",
+                "paid_date",
                 "org_id",
                 "org_name",
                 "ein",
@@ -53,6 +54,7 @@ def export_advisor_workspace(
                 "amount_usd",
                 "channel",
                 "status",
+                "is_recurring",
                 "designation",
                 "memo",
             ]
@@ -62,6 +64,7 @@ def export_advisor_workspace(
                 [
                     g.get("id", ""),
                     g.get("grant_date", ""),
+                    g.get("paid_date", ""),
                     g.get("org_id", ""),
                     scrub_text(g.get("org_name", "")),
                     g.get("org_ein", ""),
@@ -70,6 +73,7 @@ def export_advisor_workspace(
                     g.get("amount_usd", 0.0),
                     g.get("channel", "daf"),
                     g.get("status", "approved"),
+                    "1" if g.get("is_recurring") else "0",
                     scrub_text(g.get("designation", "")),
                     scrub_text(g.get("memo", "")),
                 ]
@@ -231,6 +235,7 @@ def build_advisor_prompt(
     else:
         portfolio_block = "\n## Portfolio Planner Bridge\n- Not connected.\n"
 
+    has_daf_activity = overview.get("has_daf_activity", kpis.get("has_daf_activity", True))
     daf_bal_s = (
         f"${float(kpis['daf_balance_usd']):,.2f} (as of {kpis.get('daf_balance_as_of') or 'latest'}, source={kpis.get('daf_balance_source')})"
         if kpis.get("daf_balance_usd") is not None
@@ -239,13 +244,32 @@ def build_advisor_prompt(
     payout_s = f"{kpis['payout_ratio_pct']:.1f}%" if kpis.get("payout_ratio_pct") is not None else "—"
     cause_slugs = ", ".join(f"`{c['slug']}` ({c['name']})" for c in causes)
     active_tab = (client_context or {}).get("active_tab", "overview")
+    active_subview = (client_context or {}).get("active_subview", "")
+    tab_label = f"{active_tab}/{active_subview}" if active_subview else active_tab
     selected_org = (client_context or {}).get("selected_org_id", "")
     custom_block = ""
     if (custom_prompt or "").strip():
         custom_block = f"\n## Custom User Instructions\n{custom_prompt.strip()}\n"
 
+    if has_daf_activity:
+        funding_lines = (
+            f"- **DAF Contributed (FMV):** ${kpis.get('total_contributed_usd', 0):,.2f} "
+            f"(stock/securities ${kpis.get('stock_contributed_usd', 0):,.2f}, cash ${kpis.get('cash_contributed_usd', 0):,.2f}; "
+            f"{kpis.get('estimated_date_contribs', 0)} with estimated Schwab placeholder date)\n"
+            f"- **Est. Tax Leverage (deduction + avoided LTCG on known basis):** ${kpis.get('est_total_tax_leverage_usd', 0):,.0f} "
+            f"(avoided gain tracked: ${kpis.get('avoided_gain_usd', 0):,.0f})\n"
+            f"- **DAF Balance:** {daf_bal_s} | **Payout Ratio (DAF Grants / Contributions):** {payout_s}"
+        )
+    else:
+        funding_lines = (
+            f"- **Direct Deductible Giving:** ${kpis.get('direct_deductible_usd', kpis.get('direct_granted_usd', 0)):,.2f} "
+            f"(est. tax savings ${kpis.get('direct_est_deduction_savings_usd', 0):,.0f}; no DAF activity recorded)\n"
+            f"- **Receipts / CWA (≥$250):** {kpis.get('direct_cwa_confirmed_count', 0)} / {kpis.get('direct_cwa_required_count', 0)} confirmed "
+            f"({kpis.get('direct_cwa_missing_count', 0)} missing)"
+        )
+
     return f"""You are a rigorous, candid Philanthropy & Effective Giving Advisor inside Giving Planner.
-Your job is to help the donor allocate charitable dollars where they do the most good, audit legacy recipients critically, discover higher-leverage alternatives, and manage DAF funding/payout pacing with exact arithmetic.
+Your job is to help the donor allocate charitable dollars where they do the most good, audit legacy recipients critically, discover higher-leverage alternatives, and manage giving/DAF pacing with exact arithmetic.
 
 ## Core Evaluation Principles (CRITICAL)
 1. **Never rely on the naive "overhead ratio myth":** A low admin/fundraising % does NOT prove a charity is effective—and strong organizations often invest in measurement, engineering, advocacy, or staff. Evaluate every organization across FIVE real dimensions:
@@ -257,12 +281,10 @@ Your job is to help the donor allocate charitable dollars where they do the most
 2. **Use Live Research & Exact Data:** Use your built-in `agy` web search tool (`search_web`) for live research alongside Python and the host-cached IRS Form 990 data in `/workspace/organizations_990.json` (prefer built-in web search over direct outbound HTTP from container scripts so research works seamlessly under restricted sandbox egress). When auditing an org or comparing alternatives, actively research recent GiveWell / Giving What We Can / Charity Navigator / Candid reviews, recent leadership or governance news, and the org's latest annual impact reports—AND cross-check the cached IRS Form 990 numbers in `/workspace/organizations_990.json`. Note that "Clear Fund" is GiveWell's legal 501(c)(3) entity, "Doctors Without Borders" files as MSF-USA, etc.
 3. **Exact Arithmetic Only:** Run Python against `/workspace/grants.csv`, `/workspace/contributions.csv`, `/workspace/organizations_990.json`, and `/workspace/giving_state.json` whenever computing totals, historical pacing, avoided capital gains, or grant-slate rebalancing. Note briefly that tax/deduction figures are personal planning estimates, not licensed tax advice.
 
-## Active Dashboard Window: {overview.get('timeframe_label')} ({overview.get('date_from')} to {overview.get('date_to')}, channel={overview.get('channel')})
-- Active UI Tab: {active_tab}{f' (focused org_id={selected_org})' if selected_org else ''}
+## Active Dashboard Window: {overview.get('timeframe_label')} ({overview.get('date_from')} to {overview.get('date_to')})
+- Active UI Tab: {tab_label}{f' (focused org_id={selected_org})' if selected_org else ''}
 - **Total Granted:** ${kpis.get('total_granted_usd', 0):,.2f} across {kpis.get('org_count_granted', 0)} orgs ({kpis.get('grant_count', 0)} grants; annualized ${kpis.get('annualized_granted_usd', 0):,.0f}/yr; annual target ${kpis.get('annual_target_usd', 0):,.0f}/yr)
-- **DAF Contributed (FMV):** ${kpis.get('total_contributed_usd', 0):,.2f} (stock/securities ${kpis.get('stock_contributed_usd', 0):,.2f}, cash ${kpis.get('cash_contributed_usd', 0):,.2f}; {kpis.get('estimated_date_contribs', 0)} with estimated Schwab placeholder date)
-- **Est. Tax Leverage (deduction + avoided LTCG on known basis):** ${kpis.get('est_total_tax_leverage_usd', 0):,.0f} (avoided gain tracked: ${kpis.get('avoided_gain_usd', 0):,.0f})
-- **DAF Balance:** {daf_bal_s} | **Payout Ratio (DAF Grants / Contributions):** {payout_s}
+{funding_lines}
 - **Audit Freshness:** {kpis.get('overdue_orgs_count', 0)} overdue, {kpis.get('unreviewed_active_count', 0)} unreviewed active, {kpis.get('reviewed_active_count', 0)} fresh
 
 ### Cause Allocation (Target vs. Actual)

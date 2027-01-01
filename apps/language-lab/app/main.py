@@ -166,10 +166,8 @@ def create_language_app(
         extra_builder=_bootstrap_extra_for_user,
         suite_builder=_suite_for_user,
         on_login=_on_login,
-        also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda req: public_boot_config(cfg, request=req),
-        dev_login_aliases=("/api/auth/dev-login",),
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_language_sample_provider(db, cfg),
     )
@@ -230,7 +228,6 @@ def create_language_app(
         usage_builder=lambda user, month, is_admin=False: build_language_usage(
             db, user, month, is_admin=is_admin
         ),
-        usage_aliases=("/api/admin/usage",),
         data_actions={
             "exports": [
                 {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"},

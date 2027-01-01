@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.db import Database
+from app.portfolio_engine import compute_portfolio_overview, evaluate_wash_sale_risk
+from toolbox_core.preferences import SuitePrefsDB, default_finance_defaults
 from toolbox_core.proposals import (
     ProposalApplyResult,
     ProposalEnvelope,
@@ -37,7 +39,13 @@ ALLOWED_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
 class PortfolioProposalContext:
     user_id: str
     db: Database
+    user_email: str = ""
+    market: Any = None
+    suite_prefs_db: Any = None
     today_iso: str = ""
+    today_date: date | None = None
+    selected_plan_id: str = ""
+    pricing_mode: str = "statement"
     proposal_summary: str = ""
 
 
@@ -74,14 +82,20 @@ class CreateWhatIfPayload(BaseModel):
 
 class AddRebalanceActionPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
+    plan_id: str = Field(default="")
     account_id: str = Field(default="")
     account_name: str = Field(default="")
     institution: str = Field(default="")
     tax_bucket: str = Field(default="taxable")
     action: str = Field(default="buy")
     ticker: str = Field(default="")
+    target_ticker: str = Field(default="")
     bucket_name: str = Field(default="")
     amount_usd: float = Field(default=0.0)
+    est_shares: float | None = None
+    est_price_usd: float | None = None
+    est_tax_usd: float | None = Field(default=None, ge=0.0)
+    wash_sale_warning: bool | None = None
     rationale: str = Field(default="")
     tax_note: str = Field(default="")
     notes: str = Field(default="")
@@ -277,11 +291,57 @@ def _undo_create_whatif(
     )
 
 
+def _resolve_context_overview_and_policy(
+    ctx: PortfolioProposalContext,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    latest = ctx.db.get_latest_snapshots_per_account(ctx.user_id)
+    all_snaps = ctx.db.list_snapshots(ctx.user_id)
+    buckets = ctx.db.list_target_buckets(ctx.user_id)
+    classifications = ctx.db.list_classifications(ctx.user_id)
+    policy = dict(ctx.db.get_policy(ctx.user_id))
+
+    if isinstance(ctx.suite_prefs_db, SuitePrefsDB) and ctx.user_email.strip():
+        ov_pref = ctx.suite_prefs_db.get_app_override(ctx.user_email, "portfolio")
+        vals = ov_pref.get("values") if isinstance(ov_pref, Mapping) else None
+        sync_enabled = bool(vals["sync_suite_tax_rates"]) if isinstance(vals, Mapping) and "sync_suite_tax_rates" in vals else True
+        if sync_enabled:
+            prefs = ctx.suite_prefs_db.get_prefs(ctx.user_email)
+            fin = {**default_finance_defaults(), **dict(prefs.get("finance_defaults") or {})}
+            if fin.get("ltcg_rate_pct") is not None:
+                policy["default_ltcg_rate_pct"] = float(fin["ltcg_rate_pct"])
+            if fin.get("stcg_rate_pct") is not None:
+                policy["default_stcg_rate_pct"] = float(fin["stcg_rate_pct"])
+
+    symbols = sorted(
+        {
+            h["ticker"].upper()
+            for entry in latest
+            for h in entry["holdings"]
+            if h.get("ticker") and not h.get("is_cash")
+        }
+    )
+    market_cache = ctx.market.get_cached(symbols) if (ctx.market is not None and symbols) else {}
+    overview = compute_portfolio_overview(
+        latest_account_snaps=latest,
+        all_snapshots=all_snaps,
+        target_buckets=buckets,
+        classifications=classifications,
+        policy=policy,
+        market_cache=market_cache,
+        pricing_mode="live" if ctx.pricing_mode == "live" else "statement",
+        today=ctx.today_date,
+    )
+    return overview, policy
+
+
 def _apply_add_rebalance_action(
     payload: AddRebalanceActionPayload, ctx: PortfolioProposalContext
 ) -> ProposalApplyResult:
     plans = ctx.db.list_rebalance_plans(ctx.user_id)
-    plan = next((p for p in plans if p["status"] == "active"), None)
+    preferred_plan_id = str(payload.plan_id or ctx.selected_plan_id or "").strip()
+    plan = next((p for p in plans if p["id"] == preferred_plan_id), None) if preferred_plan_id else None
+    if not plan:
+        plan = next((p for p in plans if p["status"] == "active"), None)
     created_plan_id = ""
     if not plan:
         today_str = ctx.today_iso or "Today"
@@ -291,12 +351,99 @@ def _apply_add_rebalance_action(
             mode="full_tax_aware",
             new_cash_usd=0.0,
             min_trade_usd=250.0,
-            pricing_mode="statement",
+            pricing_mode="live" if ctx.pricing_mode == "live" else "statement",
             summary={"notes": ["Created from AI Advisor proposal."]},
             actions=[],
         )
         created_plan_id = plan["id"]
+
     acc = ctx.db.get_account(ctx.user_id, payload.account_id) if payload.account_id else None
+    action_side = str(payload.action or "buy").strip().lower()
+    ticker_up = payload.ticker.strip().upper()
+    tax_bucket = acc["tax_bucket"] if acc else (payload.tax_bucket or "taxable")
+    amount_usd = float(payload.amount_usd or 0.0)
+    tax_note = str(payload.tax_note or "").strip()
+    est_tax_usd = round(max(0.0, float(payload.est_tax_usd)), 2) if payload.est_tax_usd is not None else 0.0
+    wash_sale_warning = bool(payload.wash_sale_warning) if payload.wash_sale_warning is not None else False
+
+    overview, policy = _resolve_context_overview_and_policy(ctx)
+    holdings = overview.get("holdings") or []
+
+    # Estimate capital gains tax on taxable sells when not explicitly provided
+    if payload.est_tax_usd is None and action_side == "sell" and tax_bucket == "taxable" and ticker_up and amount_usd > 0:
+        ltcg_rate = float(policy.get("default_ltcg_rate_pct") or 15.0) / 100.0
+        stcg_rate = float(policy.get("default_stcg_rate_pct") or 32.0) / 100.0
+        matching_lots = [
+            h
+            for h in holdings
+            if not h.get("is_cash")
+            and str(h.get("tax_bucket") or "taxable") == "taxable"
+            and str(h.get("ticker") or "").strip().upper() == ticker_up
+            and (not acc or h.get("account_id") == acc["id"])
+            and h.get("unrealized_gain_usd") is not None
+            and float(h.get("effective_value_usd") or 0.0) > 0
+        ]
+        if matching_lots:
+            rem = amount_usd
+            calc_tax = 0.0
+            for lot in sorted(
+                matching_lots,
+                key=lambda h: (
+                    1 if h.get("has_short_term_lots") else 0,
+                    float(h["unrealized_gain_usd"]) / max(1.0, float(h["effective_value_usd"])),
+                ),
+            ):
+                if rem <= 0:
+                    break
+                val = float(lot["effective_value_usd"])
+                sell_slice = min(rem, val)
+                rem -= sell_slice
+                prop_gain = float(lot["unrealized_gain_usd"]) * (sell_slice / val)
+                if prop_gain > 0:
+                    rate = stcg_rate if lot.get("has_short_term_lots") else ltcg_rate
+                    calc_tax += prop_gain * rate
+            est_tax_usd = round(max(0.0, calc_tax), 2)
+            if est_tax_usd > 0 and not tax_note:
+                tax_note = f"Est. ${est_tax_usd:,.0f} capital gains tax."
+
+    # Cross-account IRA/Roth 30-day wash-sale check
+    planned_loss_sells: set[str] = set()
+    for existing_act in plan.get("actions") or []:
+        if (
+            str(existing_act.get("action") or "").lower() == "sell"
+            and str(existing_act.get("tax_bucket") or "taxable") == "taxable"
+        ):
+            e_sym = str(existing_act.get("ticker") or "").strip().upper()
+            if any(
+                h.get("tax_bucket") == "taxable"
+                and not h.get("is_cash")
+                and str(h.get("ticker") or "").strip().upper() == e_sym
+                and h.get("unrealized_gain_usd") is not None
+                and float(h["unrealized_gain_usd"]) < -1.0
+                for h in holdings
+            ):
+                planned_loss_sells.add(e_sym)
+    if action_side == "sell" and tax_bucket == "taxable" and ticker_up:
+        if any(
+            h.get("tax_bucket") == "taxable"
+            and not h.get("is_cash")
+            and str(h.get("ticker") or "").strip().upper() == ticker_up
+            and h.get("unrealized_gain_usd") is not None
+            and float(h["unrealized_gain_usd"]) < -1.0
+            for h in holdings
+        ):
+            planned_loss_sells.add(ticker_up)
+
+    flagged, warn_msg = evaluate_wash_sale_risk(
+        holdings,
+        {"action": action_side, "ticker": ticker_up, "tax_bucket": tax_bucket},
+        planned_loss_sell_tickers=planned_loss_sells,
+    )
+    if flagged:
+        wash_sale_warning = True
+        if warn_msg and "wash-sale" not in tax_note.lower():
+            tax_note = f"{tax_note} · {warn_msg}".strip(" ·")
+
     created = ctx.db.add_action_to_plan(
         ctx.user_id,
         plan["id"],
@@ -304,13 +451,18 @@ def _apply_add_rebalance_action(
             "account_id": acc["id"] if acc else None,
             "account_name": acc["name"] if acc else (payload.account_name or "Brokerage"),
             "institution": acc["institution"] if acc else payload.institution,
-            "tax_bucket": acc["tax_bucket"] if acc else (payload.tax_bucket or "taxable"),
-            "action": payload.action or "buy",
-            "ticker": payload.ticker.upper(),
+            "tax_bucket": tax_bucket,
+            "action": action_side,
+            "ticker": ticker_up,
+            "target_ticker": payload.target_ticker.strip().upper(),
             "bucket_name": payload.bucket_name,
-            "amount_usd": float(payload.amount_usd or 0.0),
+            "amount_usd": amount_usd,
+            "est_shares": payload.est_shares,
+            "est_price_usd": payload.est_price_usd,
             "rationale": payload.rationale or ctx.proposal_summary,
-            "tax_note": payload.tax_note,
+            "tax_note": tax_note,
+            "est_tax_usd": est_tax_usd,
+            "wash_sale_warning": wash_sale_warning,
             "notes": payload.notes,
         },
     )
@@ -320,7 +472,7 @@ def _apply_add_rebalance_action(
             "action_id": created["id"],
             "created_plan_id": created_plan_id,
         },
-        data={"action": created},
+        data={"action": created, "plan_id": plan["id"]},
         refresh_hints=["rebalance"],
     )
 

@@ -121,23 +121,3 @@ class PlanDraftRequest(BaseModel):
 class PlanApplyRequest(BaseModel):
     tasks: list[dict[str, Any]] = Field(default_factory=list)
     day_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
-
-
-class AdvisorThreadCreateRequest(BaseModel):
-    title: str = "New planning chat"
-
-
-class AdvisorMessageRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=6000)
-    active_tab: str = ""
-
-
-class BatchApplyProposalsRequest(BaseModel):
-    proposal_ids: list[str] = Field(default_factory=list)
-    proposals: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class DismissProposalsRequest(BaseModel):
-    proposal_id: str = ""
-    proposal_ids: list[str] = Field(default_factory=list)
-    reason: str = ""

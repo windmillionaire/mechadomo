@@ -34,7 +34,10 @@ class BreakDownTaskPayload(BaseModel):
     task_title: str = Field(default="", description="Existing task title fallback.")
     id: str = Field(default="", description="Alias for task_id.")
     title: str = Field(default="", description="Alias for task_title.")
-    replace_original: bool = Field(default=True, description="Mark original task dropped when split.")
+    replace_original: bool = Field(
+        default=False,
+        description="Drop original task when split (false keeps parent parked in Backlog for progress rollups).",
+    )
     chunks: list[dict[str, Any]] = Field(default_factory=list, description="Smaller task chunks to create.")
 
 

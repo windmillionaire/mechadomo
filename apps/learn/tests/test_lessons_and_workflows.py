@@ -86,8 +86,7 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
     assert len(doms["featured"]) == 6
     assert len(doms["all"]) >= 16
 
-    pref = client.patch("/api/preferences", json={"fast_mode": True, "pinned_domains": ["art"]}).json()
-    assert pref["preferences"]["fast_mode"] is True
+    pref = client.patch("/api/preferences", json={"pinned_domains": ["art"]}).json()
     assert pref["preferences"]["pinned_domains"] == ["art"]
 
     # 2. Deal topics in Art
@@ -550,7 +549,7 @@ def test_learn3_fsrs_insights_leech_pause_and_atomic_grade_undo(tmp_path: Path) 
 
     client, settings = authed_client(tmp_path)
     db = Database(settings.db_path)
-    user = client.get("/api/auth/me").json()["user"]
+    user = client.get("/api/bootstrap").json()["user"]
     now = datetime.now(UTC)
 
     # Create 4 cards: due card, leech card (lapses=3), mature card (interval=30d due in 2d), paused card

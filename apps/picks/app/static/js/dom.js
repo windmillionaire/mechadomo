@@ -97,6 +97,18 @@ export function googleSearchUrl(item) {
   return `https://www.google.com/search?q=${encodeURIComponent(parts.filter(Boolean).join(" "))}`;
 }
 
+export function isSyntheticTrailerSearchUrl(url) {
+  const clean = String(url || "").trim().toLowerCase();
+  return clean.includes("youtube.com/results") && clean.includes("search_query=");
+}
+
+export function youtubeTrailerSearchUrl(item) {
+  const title = String(item?.title || "").trim();
+  if (!title || item?.medium !== "movie") return "";
+  const parts = [title, item?.release_year ? String(item.release_year) : "", "official trailer"];
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(parts.filter(Boolean).join(" "))}`;
+}
+
 export function formatShortTime(iso) {
   if (!iso) return "";
   try {

@@ -724,12 +724,12 @@ export function renderGuidedCheckStep(container, dec, analysis) {
   gridDet.addEventListener("toggle", () => {
     state.checkGridOpen = gridDet.open;
   });
-  if (gridDet.open) renderOneCriterionScorer(gridBody, dec, { quickScale: false, autoDraft: false });
+  if (gridDet.open) renderOneCriterionScorer(gridBody, dec);
   else
     gridDet.addEventListener(
       "toggle",
       () => {
-        if (gridDet.open && !gridBody.childElementCount) renderOneCriterionScorer(gridBody, dec, { quickScale: false, autoDraft: false });
+        if (gridDet.open && !gridBody.childElementCount) renderOneCriterionScorer(gridBody, dec);
       },
       { once: true },
     );

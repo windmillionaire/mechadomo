@@ -1030,7 +1030,10 @@ export async function runPlanParseDump() {
 }
 
 export async function runPlanRealityCheck() {
-  if (!state.plan.tasks.length && ($("plan-brain-dump").value.trim() || state.plan.dumpFile)) {
+  if (
+    !state.plan.tasks.length &&
+    ($("plan-brain-dump").value.trim() || state.plan.dumpFile || state.plan.selectedBacklogIds.size > 0)
+  ) {
     await runPlanParseDump();
   }
   const btn = $("plan-to-step3-btn");

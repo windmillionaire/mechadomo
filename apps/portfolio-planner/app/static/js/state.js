@@ -75,6 +75,7 @@ export const actions = {
   setActiveTab: () => {},
   openAdvisorWithPrompt: () => {},
   setAdvisorOpen: () => {},
+  syncAdvisorQuickPrompts: () => {},
   jumpToHoldingsFiltered: () => {},
   refreshImports: async () => {},
   refreshRebalancePlans: async () => {},

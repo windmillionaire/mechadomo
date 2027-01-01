@@ -17,7 +17,6 @@ export const state = {
   suite: null,
   capabilities: {},
   activeTab: "review",
-  viewedProfileId: "",
   deckView: "study",
   // Review state
   reviewDeckFilter: "",
@@ -31,6 +30,7 @@ export const state = {
   lastReviewUndo: null,
   lastReviewUndoToast: null,
   // Watch state
+  youtubeSearchConfigured: false,
   videos: [],
   suggestedQueries: [],
   videoStatusFilter: "all",
@@ -82,11 +82,7 @@ export const state = {
   recorderCancel: null,
 };
 
-export function getDeckProfile() {
-  if (state.viewedProfileId) {
-    const found = state.profiles.find((p) => p.id === state.viewedProfileId);
-    if (found) return found;
-  }
+export function getActiveProfile() {
   return state.profile || state.profiles[0] || null;
 }
 

@@ -37,7 +37,6 @@ export const tripListEl = document.getElementById("trip-list");
 export const sidebarActiveGroup = document.getElementById("sidebar-active-trip-group");
 export const sidebarTripName = document.getElementById("sidebar-active-trip-name");
 export const sidebarTripMeta = document.getElementById("sidebar-trip-meta");
-export const sidebarTripCost = document.getElementById("sidebar-trip-cost");
 export const sidebarParticipants = document.getElementById("sidebar-participants");
 export const editTripBtn = document.getElementById("edit-trip-btn");
 export const deleteTripBtn = document.getElementById("delete-trip-btn");
@@ -49,8 +48,6 @@ export const memberQuotaFill = document.getElementById("member-quota-fill");
 export const memberQuotaDetail = document.getElementById("member-quota-detail");
 
 export const chatBar = document.getElementById("chat-bar");
-/** @type {HTMLSelectElement | null} */
-export const modelSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById("model-select"));
 export const liveSyncPill = document.getElementById("live-sync-pill");
 export const chatEmptyState = document.getElementById("chat-empty-state");
 export const emptyStateCopy = document.getElementById("empty-state-copy");

@@ -13,7 +13,6 @@ import {
   closePopover,
   els,
   renderLevelOptions,
-  renderModelOptions,
   setDrawerOpen,
 } from "./dom.js";
 import { boot, state } from "./state.js";
@@ -98,7 +97,7 @@ export function renderMemberQuota() {
 export async function refreshMemberQuota() {
   if (!state.user || state.user.role === "admin") return;
   try {
-    const me = await api("/api/me");
+    const me = await api("/api/bootstrap");
     state.usage = me.usage || state.usage;
     state.limits = me.limits || state.limits;
     state.monthlyLimit = me.monthly_limit || 0;
@@ -159,8 +158,7 @@ export function showAuthView(errorMsg = "") {
     els.searchResultsPanel.replaceChildren();
     els.searchResultsPanel.hidden = true;
   }
-  if (els.pinnedTurnsBtn) els.pinnedTurnsBtn.hidden = true;
-  closePopover(els.pinnedTurnsPopover);
+  if (els.openStudySheetBtn) els.openStudySheetBtn.hidden = true;
   closePopover(els.newArtifactPopover);
   els.appShell.hidden = true;
   els.authView.hidden = false;
@@ -194,7 +192,7 @@ export async function handleLogout() {
 }
 
 export async function bootAuthenticated() {
-  const bootRes = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me"] });
+  const bootRes = await fetchBootstrap();
   if (!bootRes.authenticated || !bootRes.raw) {
     throw new Error("Sign in required.");
   }
@@ -220,7 +218,6 @@ export async function bootAuthenticated() {
   state.wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   els.suiteMenu?.setUtilities?.([]);
   els.suiteMenu?.setSuite?.({ ...suite, sample_workspace: sampleWorkspace }, me.user);
-  renderModelOptions(me.available_models, state.defaultModel);
   renderLevelOptions(me.available_levels, state.defaultLevel);
   renderMemberQuota();
   els.authView.hidden = true;

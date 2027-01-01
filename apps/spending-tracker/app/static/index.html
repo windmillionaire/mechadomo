@@ -307,18 +307,6 @@
                 </div>
               </div>
 
-              <div id="ledger-mobile-pager" class="ledger-mob-pager tb-no-print" hidden>
-                <button type="button" id="ledger-mob-prev" class="btn btn-sm" aria-label="Previous 3 months">
-                  <tb-icon name="arrow-left" size="sm"></tb-icon>
-                  <span>Prev 3M</span>
-                </button>
-                <span id="ledger-mob-range" class="muted num"></span>
-                <button type="button" id="ledger-mob-next" class="btn btn-sm" aria-label="Next 3 months">
-                  <span>Next 3M</span>
-                  <tb-icon name="arrow-right" size="sm"></tb-icon>
-                </button>
-              </div>
-
               <div id="ledger-mobile-view" class="ledger-mobile-view tb-no-print"></div>
 
               <div id="monthly-ledger-wrap" class="sheet-wrap" tabindex="0" role="region" aria-label="Columnar monthly category spending sheet">
@@ -377,7 +365,6 @@
                   <span class="tx-add-label-short" aria-hidden="true">Add</span>
                 </button>
                 <button type="button" id="tx-export-csv-btn" class="btn btn-sm tx-desktop-only-action" title="Download filtered transactions as CSV"><span>Export CSV</span></button>
-                <button type="button" id="match-transfers-btn" class="btn btn-sm tx-desktop-only-action" title="Match cross-account transfers (e.g. Schwab Electronic Withdrawals <-> Chase)"><span>Match Transfers</span></button>
                 <button type="button" id="tx-ai-categorize-btn" class="btn btn-ai btn-sm tx-desktop-only-action" hidden>
                   <tb-icon name="robot"></tb-icon>
                   <span>Categorize Unknowns</span>
@@ -409,8 +396,6 @@
                   <option value="income">Income</option>
                   <option value="refund">Refunds</option>
                 </select>
-                <input id="tx-date-from" type="date" class="select-sm filter-date" aria-label="Filter start date" title="Filter start date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                <input id="tx-date-to" type="date" class="select-sm filter-date" aria-label="Filter end date" title="Filter end date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 <input id="tx-min-amt" type="number" min="0" step="1" class="select-sm filter-amt" placeholder="Min $" aria-label="Minimum amount USD" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 <input id="tx-max-amt" type="number" min="0" step="1" class="select-sm filter-amt" placeholder="Max $" aria-label="Maximum amount USD" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 <label class="row-inline tb-switch-inline">
@@ -489,13 +474,6 @@
                 <h2>Import Chase or Schwab CSVs</h2>
                 <p class="muted">Parsed locally with automatic deduplication. Raw files are discarded after import.</p>
               </div>
-              <div class="row-inline">
-                <button type="button" id="import-match-transfers-btn" class="btn btn-sm" title="Re-match cross-account and brokerage transfers"><span>Match Transfers</span></button>
-                <button type="button" id="open-add-account-btn" class="btn btn-primary btn-sm">
-                  <tb-icon name="plus" size="sm"></tb-icon>
-                  <span>Add Account</span>
-                </button>
-              </div>
             </div>
 
             <div id="quick-presets-bar" class="quick-presets" hidden>
@@ -531,25 +509,48 @@
               <div id="csv-routing-list" class="csv-routing-list"></div>
             </div>
             <div id="import-result-banner" class="callout" hidden></div>
+
+            <details id="import-history-disclosure" class="tb-disclosure import-history-disclosure" hidden>
+              <summary class="import-history-summary">
+                <span class="import-history-title">Recent Imports</span>
+                <span id="import-history-count" class="tb-count"><span>0</span></span>
+                <span id="import-history-latest" class="muted import-history-latest"></span>
+              </summary>
+              <div class="import-history-body">
+                <div id="imports-list" class="stack-list"></div>
+              </div>
+            </details>
           </div>
 
-          <!-- Import Statement Coverage Strip -->
-          <div id="statement-coverage-card" class="card statement-coverage-card" hidden>
+          <!-- Unified Accounts & Statement Coverage -->
+          <div id="statement-coverage-card" class="card statement-coverage-card">
             <div class="card-header">
               <div>
                 <div class="row-inline">
-                  <h2>Statement Coverage</h2>
-                  <span id="coverage-summary-pill" class="pill num"></span>
+                  <h2>Accounts &amp; Statement Coverage</h2>
+                  <span id="coverage-summary-pill" class="pill num" hidden></span>
                 </div>
-                <p id="coverage-subtitle" class="muted">Trailing 6-month CSV coverage across active accounts</p>
+                <p id="coverage-subtitle" class="muted">Trailing 6-month CSV coverage and default Personal vs. LLC scope</p>
               </div>
-              <div class="coverage-legend muted" aria-hidden="true">
-                <span class="coverage-legend-item"><span class="cov-dot cov-dot-covered"></span>Covered</span>
-                <span class="coverage-legend-item"><span class="cov-dot cov-dot-missing"></span>Gap</span>
-                <span class="coverage-legend-item"><span class="cov-dot cov-dot-current"></span>In progress</span>
+              <div class="row-inline coverage-header-right">
+                <div id="coverage-legend" class="coverage-legend muted" aria-hidden="true" hidden>
+                  <span class="coverage-legend-item"><span class="cov-dot cov-dot-covered"></span>Covered</span>
+                  <span class="coverage-legend-item"><span class="cov-dot cov-dot-missing"></span>Gap</span>
+                  <span class="coverage-legend-item"><span class="cov-dot cov-dot-current"></span>In progress</span>
+                </div>
+                <button type="button" id="open-add-account-btn" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add Account</span>
+                </button>
               </div>
             </div>
             <div id="statement-coverage-list" class="coverage-list"></div>
+            <details id="archived-accounts-disclosure" class="tb-disclosure archived-accounts-box" hidden>
+              <summary>
+                <span id="archived-accounts-summary">Archived Accounts</span>
+              </summary>
+              <div id="archived-accounts-list" class="stack-list archived-accounts-list"></div>
+            </details>
           </div>
 
           <!-- Persistent Inline AI Categorization Review Card (non-modal, saved in SQLite) -->
@@ -652,36 +653,6 @@
               </div>
             </div>
           </div>
-
-          <div class="two-col-grid two-col-cards">
-            <!-- Accounts List -->
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2>Accounts</h2>
-                  <p id="accounts-subtitle" class="muted">Default Personal vs. LLC scope for each bank or card</p>
-                </div>
-              </div>
-              <div id="accounts-list" class="stack-list"></div>
-              <details id="archived-accounts-disclosure" class="tb-disclosure archived-accounts-box" hidden>
-                <summary>
-                  <span id="archived-accounts-summary">Archived Accounts</span>
-                </summary>
-                <div id="archived-accounts-list" class="stack-list archived-accounts-list"></div>
-              </details>
-            </div>
-
-            <!-- Import History -->
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2>Recent Imports</h2>
-                  <p class="muted">Undo a batch to remove its imported rows</p>
-                </div>
-              </div>
-              <div id="imports-list" class="stack-list"></div>
-            </div>
-          </div>
         </section>
 
         <!-- TAB 4: RULES -->
@@ -712,8 +683,7 @@
                 <p class="muted">Applied automatically on every future CSV upload</p>
               </div>
               <div class="row-inline">
-                <button type="button" id="rules-match-transfers-btn" class="btn btn-sm"><span>Match Transfers</span></button>
-                <button type="button" id="reapply-rules-btn" class="btn btn-sm"><span>Re-apply</span></button>
+                <button type="button" id="reapply-rules-btn" class="btn btn-sm" title="Re-apply merchant rules and match cross-account transfers"><span>Re-apply Rules &amp; Transfers</span></button>
                 <button type="button" id="open-add-rule-btn" class="btn btn-primary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
                   <span>Add Rule</span>

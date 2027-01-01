@@ -32,7 +32,7 @@
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Study Studio</h1>
-      <p class="auth-sub muted">Research workbench, graded-test review, and interactive study tools.</p>
+      <p class="auth-sub muted">Coursework tutoring, photo-graded practice tests, and interactive study tools.</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </section>
@@ -187,6 +187,11 @@
             </form>
           </details>
 
+          <section id="sidebar-review-section" class="sidebar-section" hidden>
+            <h2 class="section-label">Review</h2>
+            <div id="sidebar-review-list" class="sidebar-review-list"></div>
+          </section>
+
           <section id="sidebar-tests-section" class="sidebar-section">
             <div class="section-row">
               <h2 class="section-label">Practice Tests</h2>
@@ -207,10 +212,6 @@
                 <button type="button" class="new-artifact-option" data-create-tool="formula-sheet">
                   <strong>Formula / Cheat Sheet</strong>
                   <span>Compact printable reference of key formulas &amp; rules</span>
-                </button>
-                <button type="button" class="new-artifact-option" data-create-tool="flashcards">
-                  <strong>Flashcards</strong>
-                  <span>Spaced-repetition active recall deck</span>
                 </button>
                 <button type="button" class="new-artifact-option" data-create-tool="study-guide">
                   <strong>Study Guide</strong>
@@ -249,12 +250,6 @@
       <main class="chat-pane tb-panel-swap">
         <div id="topic-bar" class="topic-bar no-print" hidden>
           <div class="topic-controls">
-            <label class="inline-control" for="model-select">
-              <span class="control-label">Model</span>
-              <select id="model-select" aria-label="Model">
-                <option value="">Default</option>
-              </select>
-            </label>
             <label class="inline-control" for="level-select">
               <span class="control-label">Level</span>
               <select id="level-select" aria-label="Study level">
@@ -265,49 +260,19 @@
               <button id="tutor-mode-explain" type="button" data-tutor-mode="explain" aria-pressed="true"><span>Explain</span></button>
               <button id="tutor-mode-coach" type="button" data-tutor-mode="coach" data-ai="true" aria-pressed="false"><span>Coach</span></button>
             </div>
-            <label class="inline-control" for="effort-select">
-              <span class="control-label">Effort</span>
-              <select id="effort-select" aria-label="Reasoning effort">
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="xhigh">Extra High</option>
-                <option value="low">Low</option>
-              </select>
-            </label>
           </div>
           <div class="topic-bar-right">
             <button
-              id="topic-tune-btn"
-              type="button"
-              class="btn btn-sm topic-tune-btn mobile-only"
-              aria-label="Tune model, level, and effort"
-              title="Model, level &amp; effort"
-            >
-              <tb-icon name="filter" size="sm"></tb-icon>
-              <span id="topic-tune-label">Auto</span>
-            </button>
-            <button
-              id="pinned-turns-btn"
+              id="open-study-sheet-btn"
               type="button"
               class="btn btn-ghost btn-sm pinned-turns-btn"
-              popovertarget="pinned-turns-popover"
-              aria-label="Pinned explanations"
-              title="Jump to pinned explanations or export pinned cheat sheet"
+              aria-label="Open Study Sheet"
+              title="Open Cornell Study Sheet with pinned explanations and Error Log rules"
               hidden
             >
               <tb-icon name="pin" size="sm"></tb-icon>
-              <span class="pinned-btn-text"><span class="pinned-btn-label">Pinned </span><span class="pinned-btn-parens">(</span><span id="pinned-turns-count" class="num">0</span><span class="pinned-btn-parens">)</span></span>
+              <span class="pinned-btn-text"><span class="pinned-btn-label">Study Sheet </span><span class="pinned-btn-parens">(</span><span id="pinned-turns-count" class="num">0</span><span class="pinned-btn-parens">)</span></span>
             </button>
-            <div id="pinned-turns-popover" class="study-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
-              <div class="pinned-popover-header">
-                <span class="study-popover-header">Pinned Explanations</span>
-                <div class="pinned-popover-actions">
-                  <button id="open-study-sheet-btn" type="button" class="text-btn">Open Study Sheet</button>
-                  <button id="export-pinned-btn" type="button" class="text-btn">Export .md</button>
-                </div>
-              </div>
-              <ul id="pinned-turns-list" class="pinned-turns-list"></ul>
-            </div>
             <button id="open-study-tools-btn" type="button" class="btn btn-ghost btn-sm desktop-only open-tools-btn">
               <span>Study Tools</span>
               <tb-icon name="chevron-right" size="sm"></tb-icon>
@@ -328,13 +293,13 @@
                 <strong>Review a graded test</strong>
                 <span>Upload exam photos to diagnose missed concepts and practice.</span>
               </button>
-              <button type="button" class="starter-card" data-prompt="Read my uploaded lecture notes or PDF and build an interactive study guide with worked examples and self-check flashcards.">
+              <button type="button" class="starter-card" data-prompt="Read my uploaded lecture notes or PDF and build an interactive study guide with worked examples and self-check problems.">
                 <strong>Build a study guide</strong>
                 <span>Turn slides, readings, or a syllabus into an interactive review workspace.</span>
               </button>
-              <button type="button" class="starter-card" data-prompt="Help me research this topic using primary sources, compare competing arguments, and organize the citations cleanly.">
-                <strong>Deep topic research</strong>
-                <span>Synthesize cited sources with transparent search and verification steps.</span>
+              <button type="button" class="starter-card" data-prompt="Walk me through this homework problem or derivation step by step, verify the math with Python, and highlight common exam traps.">
+                <strong>Solve a tough problem</strong>
+                <span>Work through homework, proofs, or derivations with Python-verified steps.</span>
               </button>
             </div>
             <div id="turn-list" class="turn-list"></div>
@@ -518,10 +483,6 @@
                 <tb-icon name="robot" size="sm"></tb-icon>
                 <span>Formula / Cheat Sheet</span>
               </button>
-              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="flashcards">
-                <tb-icon name="robot" size="sm"></tb-icon>
-                <span>Flashcards</span>
-              </button>
               <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="study-guide">
                 <tb-icon name="robot" size="sm"></tb-icon>
                 <span>Study Guide</span>
@@ -682,40 +643,6 @@
           <tb-icon name="robot" size="sm"></tb-icon>
           <span>Generate Test</span>
         </button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Native Mobile Topic Tune Sheet (Model, Level, Effort) -->
-  <dialog id="topic-tune-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="topic-tune-dialog-title">
-    <form id="topic-tune-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
-      <div class="tb-dialog-head">
-        <h2 id="topic-tune-dialog-title" class="tb-dialog-title">Tutor Settings</h2>
-        <button id="topic-tune-close" type="button" class="btn-icon" aria-label="Close dialog">
-          <tb-icon name="close"></tb-icon>
-        </button>
-      </div>
-      <div class="tb-dialog-body">
-        <label class="field" for="mobile-model-select">
-          <span>Model</span>
-          <select id="mobile-model-select" aria-label="Model"></select>
-        </label>
-        <label class="field" for="mobile-level-select">
-          <span>Study Level</span>
-          <select id="mobile-level-select" aria-label="Study level"></select>
-        </label>
-        <label id="mobile-effort-field" class="field" for="mobile-effort-select" hidden>
-          <span>Reasoning Effort</span>
-          <select id="mobile-effort-select" aria-label="Reasoning effort">
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="xhigh">Extra High</option>
-            <option value="low">Low</option>
-          </select>
-        </label>
-      </div>
-      <div class="tb-dialog-foot">
-        <button type="submit" value="done" class="btn btn-primary full-width"><span>Done</span></button>
       </div>
     </form>
   </dialog>

@@ -76,8 +76,6 @@ def create_reminder(
     if tid:
         if ttype in {"habit", "experiment"} and not rt.db.get_experiment(uid, tid):
             raise HTTPException(status_code=404, detail="Target habit or experiment not found.")
-        if ttype == "medication" and not any(m["id"] == tid for m in rt.db.list_medications(uid)):
-            raise HTTPException(status_code=404, detail="Target medication not found.")
     try:
         saved = rt.db.create_reminder(uid, data, upsert_by_target=upsert_by_target)
     except ValueError as exc:

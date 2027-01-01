@@ -128,16 +128,25 @@ export function renderOverviewTab() {
     .filter((h) => Number(h.unrealized_gain_usd || 0) < -1)
     .reduce((s, h) => s + Math.abs(Number(h.unrealized_gain_usd || 0)), 0);
 
+  const liveDeltaSub =
+    ov.pricing_mode === "live"
+      ? `${fmtUsd(ov.live_delta_usd, true)} vs statements (${ov.live_priced_count}/${ov.total_quoted_eligible} live)`
+      : "";
   const kpiCards = [
     {
-      label: hasLegacy ? "Total Investable Net Worth" : ov.pricing_mode === "live" ? "Estimated Live Value" : "Statement Value",
+      label: hasLegacy
+        ? ov.pricing_mode === "live"
+          ? "Estimated Live Net Worth"
+          : "Total Investable Net Worth"
+        : ov.pricing_mode === "live"
+          ? "Estimated Live Value"
+          : "Statement Value",
       val: fmtUsd(ov.total_value_usd),
       sub:
         (hasLegacy
-          ? `Core ${fmtUsd(ov.core_value_usd)} · Legacy ${fmtUsd(ov.legacy_value_usd)} (${fmtPct(ov.legacy_pct_of_total)})`
-          : ov.pricing_mode === "live"
-            ? `${fmtUsd(ov.live_delta_usd, true)} vs statements (${ov.live_priced_count}/${ov.total_quoted_eligible} live)`
-            : `${ov.accounts.length} account(s) · ${ov.holdings.length} holding(s)`) + outsideNote,
+          ? `Core ${fmtUsd(ov.core_value_usd)} · Legacy ${fmtUsd(ov.legacy_value_usd)} (${fmtPct(ov.legacy_pct_of_total)})` +
+            (liveDeltaSub ? ` · ${liveDeltaSub}` : "")
+          : liveDeltaSub || `${ov.accounts.length} account(s) · ${ov.holdings.length} holding(s)`) + outsideNote,
     },
     {
       label: hasLegacy && ov.legacy_handling_mode === "carve_out" ? "Core Drift Status" : "Drift Status",

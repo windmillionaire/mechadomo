@@ -135,7 +135,7 @@ def test_radar_sample_workspace_launch_scenarios_proposal_guards_and_isolation(t
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"
     assert proposals[0]["action"] == "save_place"
-    applied = client.post(f"/api/advisor/proposals/{proposals[0]['id']}/apply")
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": proposals[0]["id"]})
     assert applied.status_code == 200
     updated_places = client.get("/api/places?status=all").json()["places"]
     assert any(p["name"] == "Jinju Patisserie" for p in updated_places)

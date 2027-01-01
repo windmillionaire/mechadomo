@@ -307,6 +307,7 @@ export function wireMediaArtifactEvents() {
       // popover may already be closed
     }
     els.artifactFrame.src = "about:blank";
+    appHooks.syncAdvisorContext();
   });
 
   const closeArtifactMorePopover = () => {
@@ -354,9 +355,13 @@ export function wireMediaArtifactEvents() {
         state.activeLesson.artifacts = lsn.artifacts;
         appHooks.renderLessonArtifacts(state.activeLesson);
       }
-      if (state.atlasDetailLesson?.id === lsn.id) {
-        state.atlasDetailLesson.artifacts = lsn.artifacts;
-        appHooks.renderAtlasTopicDetail();
+      const atlasMatch = (state.atlas?.lessons || []).find((item) => item.id === lsn.id);
+      if (atlasMatch) {
+        atlasMatch.artifacts = lsn.artifacts;
+        atlasMatch.artifact_count = lsn.artifacts.length;
+        if (state.activeTab === "atlas") {
+          appHooks.renderAtlasTopicsList();
+        }
       }
       showToast("Interactive visual deleted.", { durationMs: 2400 });
     } catch (err) {

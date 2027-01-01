@@ -177,7 +177,7 @@ def create_app(
         csp_policy=radar_csp,
         enable_push=True,
         push_default_title=cfg.app_name,
-        push_default_url="/#tab=now",
+        push_default_url="/#tab=now&m=event",
         push_default_badge="/static/icon.svg",
     )
 
@@ -205,7 +205,6 @@ def create_app(
             "facets": db.get_facets(user["email"]),
         },
         suite_builder=lambda user: cfg.suite_payload(user["email"], user["role"]),
-        also_auth_me=True,
         suite_prefs_db=suite_prefs_db,
         sample_provider=build_radar_sample_provider(db, cfg, suite_prefs_db),
     )

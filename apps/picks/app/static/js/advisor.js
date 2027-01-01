@@ -139,6 +139,7 @@ export function initAdvisor() {
       if (data?.action === "start_trail") {
         appHooks.setActiveTab?.("explore");
         appHooks.startExploration?.({
+          medium: data.payload?.medium || "",
           query: data.payload?.query || "",
           genre: data.payload?.genre || "",
         });
@@ -154,6 +155,7 @@ export function initAdvisor() {
       if (batchTrail) {
         appHooks.setActiveTab?.("explore");
         appHooks.startExploration?.({
+          medium: batchTrail.payload?.medium || "",
           query: batchTrail.payload?.query || "",
           genre: batchTrail.payload?.genre || "",
         });
@@ -187,35 +189,9 @@ export async function ensureAdvisorLoaded() {
   }
 }
 
-export async function loadAdvisorThread(threadId) {
-  if (!_controller || !threadId) return;
-  await _controller.selectThread(threadId);
-  state.advisorMessages = _controller.getMessages();
-  syncIdeasToggle();
-}
-
 export function renderAdvisorPrompts() {
   _controller?.refreshPrompts();
   syncIdeasToggle();
-}
-
-export async function sendAdvisorMessage(rawText) {
-  if (!_controller) return;
-  const text = String(rawText ?? $("advisor-input")?.value ?? "").trim();
-  if (!text || _controller.isStreaming()) return;
-  if (!_controller.getThreadId()) {
-    await _controller.ensureLoaded();
-  }
-  const promptsEl = $("advisor-prompts");
-  if (promptsEl) promptsEl.dataset.promptsPinned = "false";
-  state.advisorStreaming = true;
-  try {
-    await _controller.send(text);
-  } finally {
-    state.advisorStreaming = _controller.isStreaming();
-    state.advisorMessages = _controller.getMessages();
-    syncIdeasToggle();
-  }
 }
 
 export function wireAdvisorEvents() {

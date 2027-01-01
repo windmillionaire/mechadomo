@@ -39,8 +39,8 @@ def test_coach_sse_and_proposal_apply(tmp_path: Path) -> None:
 
     th = client.post("/api/advisor/threads", json={"title": "Weekly check"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "What stands out?", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "What stands out?", "today": "2026-12-24"},
     )
     assert resp.status_code == 200
     events = [
@@ -53,15 +53,15 @@ def test_coach_sse_and_proposal_apply(tmp_path: Path) -> None:
     assert len(done_ev["proposals"]) == 1
     prop_id = done_ev["proposals"][0]["id"]
 
-    applied = client.post(f"/api/advisor/proposals/{prop_id}/apply").json()
+    applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop_id}).json()
     assert applied["ok"] is True
     assert applied["proposal"]["status"] == "applied"
     assert applied["result"]["experiment"]["catalog_key"] == "protein_first"
 
 
-def test_custom_tags_suggestions_medications_and_agent_proposals(tmp_path: Path) -> None:
+def test_custom_tags_suggestions_and_agent_proposals(tmp_path: Path) -> None:
     reply = (
-        "I noticed 'energy drink' keeps showing up before crashes.\n\n"
+        "I noticed 'energy drink' keeps showing up before rough afternoons.\n\n"
         "```habits-proposal\n"
         + json.dumps(
             {
@@ -74,15 +74,16 @@ def test_custom_tags_suggestions_medications_and_agent_proposals(tmp_path: Path)
         + "\n```\n\n```habits-proposal\n"
         + json.dumps(
             {
-                "action_type": "add_catalog_idea",
-                "title": "Add to Lab: Post-lunch 10-min walk",
-                "summary": "Save to Lab deck for next week.",
+                "action_type": "start_experiment",
+                "title": "Post-lunch 10-min walk",
+                "summary": "7-day trial starting Dec 22 to test post-lunch movement.",
                 "payload": {
                     "title": "Post-lunch 10-min walk",
                     "rule_text": "Walk outside 10 min after lunch.",
                     "why_it_helps": "Tests whether light movement eases the afternoon slump.",
                     "goal": "mood",
                     "effort": "medium",
+                    "start_date": "2026-12-22",
                     "target_days": 7,
                 },
             }
@@ -95,65 +96,32 @@ def test_custom_tags_suggestions_medications_and_agent_proposals(tmp_path: Path)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    # 1. Medications CRUD + med-tagged entries -> by_medication analytics
-    m1 = client.post(
-        "/api/medications",
-        json={"name": "Vyvanse", "dose": "30mg", "med_type": "stimulant"},
-    ).json()["medication"]
-    m2 = client.post(
-        "/api/medications",
-        json={"name": "Adderall IR", "dose": "5mg", "med_type": "stimulant"},
-    ).json()["medication"]
-    assert client.patch(f"/api/medications/{m2['id']}", json={"active": False}).json()["medication"]["active"] == 0
-
+    # 1. Daily Check-In notes surface recurring note phrases ("energy drink") in dashboard tag_suggestions
     for d, note in (
         ("2026-12-22", "had energy drink before class"),
         ("2026-12-23", "another energy drink in afternoon"),
-        ("2026-12-24", "energy drink made me jittery"),
+        ("2026-12-24", "energy drink made me restless"),
     ):
-        r = client.post(
-            "/api/pulses",
-            json={
-                "local_date": d,
-                "time_label": "10:00",
-                "focus": 3,
-                "mood": 2,
-                "med_event": "took_med",
-                "med_id": m1["id"],
-                "activity": "library",
-                "note": note,
-            },
-        )
-        assert r.status_code == 200
-        assert r.json()["pulse"]["med_name"] == "Vyvanse 30mg"
+        assert client.put(f"/api/daily/{d}", json={"note": note}).status_code == 200
 
-    # 2. Tag suggestions surface recurring activity ("library") & note phrase ("energy drink")
-    tags_res = client.get("/api/tags").json()
-    sug_slugs = {s["slug"] for s in tags_res["suggestions"]}
-    assert "library" in sug_slugs
-    assert "energy_drink" in sug_slugs
+    dash0 = client.get("/api/dashboard?today=2026-12-24").json()
+    assert "energy_drink" in {s["slug"] for s in dash0["tag_suggestions"]}
 
-    # User adds "Library", hides default "stuck", restores defaults
+    # User adds "Library" via POST /api/tags and hides default "tired" via DELETE /api/tags/{slug}
     assert client.post("/api/tags", json={"label": "Library"}).status_code == 200
-    assert client.delete("/api/tags/stuck").status_code == 200
-    tags_mid = client.get("/api/tags").json()
-    assert tags_mid["has_hidden_defaults"] is True
-    assert all(t["slug"] != "stuck" for t in tags_mid["tags"])
-    assert any(t["slug"] == "library" for t in tags_mid["tags"])
-    assert "library" not in {s["slug"] for s in tags_mid["suggestions"]}
-    assert client.post("/api/tags/restore").status_code == 200
-    assert any(t["slug"] == "stuck" for t in client.get("/api/tags").json()["tags"])
+    assert client.delete("/api/tags/tired").status_code == 200
+    dash_mid = client.get("/api/dashboard?today=2026-12-24").json()
+    assert dash_mid["has_hidden_defaults"] is True
+    assert all(t["slug"] != "tired" for t in dash_mid["user_tags"])
+    assert any(t["slug"] == "library" for t in dash_mid["user_tags"])
+    assert dash_mid["goal_preset"] == "focus"
+    assert len(dash_mid["metrics_config"]) >= 3
 
-    # 3. Dashboard includes generalized metrics_config & goal_preset
-    dash = client.get("/api/dashboard?today=2026-12-24").json()
-    assert dash["goal_preset"] == "focus"
-    assert len(dash["metrics_config"]) >= 3
-
-    # 4. Advisor proposes add_context_tag + add_catalog_idea -> apply both
+    # 2. Advisor proposes add_context_tag + backdated start_experiment -> apply both
     th = client.post("/api/advisor/threads", json={"title": "Knobs"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "What tags or ideas should I add?", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "What tags or trial should I add?", "today": "2026-12-24"},
     )
     assert resp.status_code == 200
     events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
@@ -162,22 +130,14 @@ def test_custom_tags_suggestions_medications_and_agent_proposals(tmp_path: Path)
     assert len(props) == 2
 
     for pr in props:
-        res = client.post(f"/api/advisor/proposals/{pr['id']}/apply")
+        res = client.post("/api/advisor/proposals/apply", json={"proposal_id": pr["id"]})
         assert res.status_code == 200
         assert res.json()["proposal"]["status"] == "applied"
 
-    assert any(t["slug"] == "energy_drink" for t in client.get("/api/tags").json()["tags"])
-    deal = client.get("/api/catalog/deal?goal=all&effort=low_medium&count=3").json()
-    assert any(i["title"] == "Post-lunch 10-min walk" and i["source"] == "advisor" for i in deal["items"])
-
-    # 5. User can also save a custom idea straight to Lab deck and delete it
-    idea = client.post(
-        "/api/catalog/ideas",
-        json={"title": "Earplugs during reading", "rule_text": "Wear foam earplugs for 20 min.", "effort": "low"},
-    ).json()["idea"]
-    all_cat = client.get("/api/catalog/all").json()["items"]
-    assert any(i.get("id") == idea["id"] for i in all_cat)
-    assert client.delete(f"/api/catalog/ideas/{idea['id']}").status_code == 200
+    dash_after = client.get("/api/dashboard?today=2026-12-24").json()
+    assert any(t["slug"] == "energy_drink" for t in dash_after["user_tags"])
+    walk_exp = next(e for e in dash_after["analytics"]["experiments"] if e["title"] == "Post-lunch 10-min walk")
+    assert walk_exp["start_date"] == "2026-12-22"
 
 
 def test_streaming_proposal_sanitizer_zero_leak_and_sse(tmp_path: Path) -> None:
@@ -259,8 +219,8 @@ def test_streaming_proposal_sanitizer_zero_leak_and_sse(tmp_path: Path) -> None:
 
     th = client.post("/api/advisor/threads", json={"title": "Zero leak"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Check my logs", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Check my logs", "today": "2026-12-24"},
     )
     assert resp.status_code == 200
     events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
@@ -289,8 +249,8 @@ def test_advisor_cancel_emits_clean_cancelled_event(tmp_path: Path) -> None:
 
     th = client.post("/api/advisor/threads", json={"title": "Cancel test"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Analyze", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Analyze", "today": "2026-12-24"},
     )
     assert resp.status_code == 200
     events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
@@ -298,24 +258,19 @@ def test_advisor_cancel_emits_clean_cancelled_event(tmp_path: Path) -> None:
     assert all("137" not in json.dumps(e) for e in events)
 
 
-def test_tag_rename_and_advisor_facets_and_manage_tags_proposals(tmp_path: Path) -> None:
+def test_advisor_metrics_and_manage_tags_proposals_and_retired_actions(tmp_path: Path) -> None:
     reply = (
-        "Got it — I can swap the Focus bar labels and tidy up your tags.\n\n"
+        "Got it — I can update your metrics and tidy up your tags.\n\n"
         "```habits-proposal\n"
         + json.dumps(
             {
-                "action_type": "update_facets",
-                "title": "Customize Focus bar",
-                "summary": "Rename Focus buttons to Foggy / Fine / Sharp.",
+                "action_type": "update_metrics",
+                "title": "Switch to Better Sleep preset",
+                "summary": "Track Sleep duration and morning recovery.",
                 "payload": {
-                    "continuity": "mapped",
-                    "facets": {
-                        "focus": {
-                            "label": "Brain",
-                            "options": {"1": "Foggy", "2": "Fine", "3": "Sharp"},
-                            "enabled": True,
-                        }
-                    },
+                    "goal_preset": "sleep",
+                    "goal_statement": "Get 7.5+ hrs sleep",
+                    "apply_preset": True,
                 },
             }
         )
@@ -324,11 +279,11 @@ def test_tag_rename_and_advisor_facets_and_manage_tags_proposals(tmp_path: Path)
             {
                 "action_type": "manage_tags",
                 "title": "Tidy tags",
-                "summary": "Add Gaming, rename Moved to Workout, hide Stuck.",
+                "summary": "Add Gaming, rename Moved to Workout, hide Tired.",
                 "payload": {
                     "add": [{"label": "Gaming", "category": "context"}],
                     "rename": [{"from_slug": "moved", "to_label": "Workout"}],
-                    "remove": ["stuck"],
+                    "remove": ["tired"],
                 },
             }
         )
@@ -340,32 +295,28 @@ def test_tag_rename_and_advisor_facets_and_manage_tags_proposals(tmp_path: Path)
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    # 1. Create a typo tag, log a pulse with it, then rename via PATCH /api/tags/{slug}
-    assert client.post("/api/tags", json={"label": "Excercised", "category": "context"}).status_code == 200
-    p = client.post(
+    # Retired Focus Lab proposal actions are no longer registered
+    reg = app.state.runtime.proposal_registry
+    assert not reg.has("update_facets")
+    assert not reg.has("add_catalog_idea")
+    assert reg.has("update_experiment")
+
+    # 1. Log a pulse with 'moved' to verify manage_tags rename migrates historical entries
+    client.post(
         "/api/pulses",
         json={
             "local_date": "2026-12-24",
             "time_label": "09:30",
             "focus": 3,
-            "tags": ["excercised", "moved"],
+            "tags": ["moved"],
         },
-    ).json()["pulse"]
-
-    ren = client.patch("/api/tags/excercised", json={"label": "Exercised"})
-    assert ren.status_code == 200
-    assert ren.json()["tag"]["slug"] == "exercised"
-
-    pulses = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
-    assert pulses[0]["id"] == p["id"]
-    assert "exercised" in pulses[0]["tags"]
-    assert "excercised" not in pulses[0]["tags"]
+    )
 
     # 2. Run Advisor chat & inspect prompt + proposals + zero-leak SSE
     th = client.post("/api/advisor/threads", json={"title": "Custom setup"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Can we rename Focus to Brain and fix my tags?", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Can we switch to sleep metrics and fix my tags?", "today": "2026-12-24"},
     )
     assert resp.status_code == 200
     events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
@@ -376,44 +327,44 @@ def test_tag_rename_and_advisor_facets_and_manage_tags_proposals(tmp_path: Path)
     assert "habits-proposal" not in (done_ev.get("message", {}).get("content", ""))
     props = done_ev["proposals"]
     assert len(props) == 2
-    assert {pr["action_type"] for pr in props} == {"update_facets", "manage_tags"}
+    assert {pr["action_type"] for pr in props} == {"update_metrics", "manage_tags"}
 
-    # Check Turn 1 prompt tone, brevity, habits, no-internal-filename, and metrics summary
+    # Check Turn 1 prompt tone, brevity, habits, no-internal-filename, update_experiment, and start_date
     prompt_1 = fake_runner.calls[0]["prompt"]
     assert "Habits Advisor" in prompt_1
     assert "2–5 short sentences" in prompt_1
     assert "Never mention internal filenames" in prompt_1
     assert '"Habits"' in prompt_1
     assert "update_metrics" in prompt_1
+    assert "update_experiment" in prompt_1
+    assert "start_date" in prompt_1
     assert "manage_tags" in prompt_1
     assert "Tracked metrics:" in prompt_1
 
     # Apply both proposals
     for pr in props:
-        res = client.post(f"/api/advisor/proposals/{pr['id']}/apply")
+        res = client.post("/api/advisor/proposals/apply", json={"proposal_id": pr["id"]})
         assert res.status_code == 200
         assert res.json()["proposal"]["status"] == "applied"
 
-    # Verify update_facets took effect
-    fc = client.get("/api/facets").json()["facet_config"]
-    assert fc["facets"]["focus"]["label"] == "Brain"
-    assert fc["facets"]["focus"]["options"] == {"1": "Foggy", "2": "Fine", "3": "Sharp"}
-
-    # Verify manage_tags added Gaming, renamed Moved -> Workout (migrating pulse!), hid Stuck
-    tags_after = {t["slug"]: t for t in client.get("/api/tags").json()["tags"]}
+    # Verify update_metrics and manage_tags took effect
+    dash_after = client.get("/api/dashboard?today=2026-12-24").json()
+    assert dash_after["goal_preset"] == "sleep"
+    assert dash_after["goal_statement"] == "Get 7.5+ hrs sleep"
+    tags_after = {t["slug"]: t for t in dash_after["user_tags"]}
     assert "gaming" in tags_after
     assert "workout" in tags_after
     assert "moved" not in tags_after
-    assert "stuck" not in tags_after
+    assert "tired" not in tags_after
 
-    pulses_after = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    pulses_after = client.get("/api/export?format=json").json()["data"]["pulses"]
     assert "workout" in pulses_after[0]["tags"]
     assert "moved" not in pulses_after[0]["tags"]
 
     # Check Turn 2 follow-up prompt includes brevity reminder
     resp2 = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Thanks!", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Thanks!", "today": "2026-12-24"},
     )
     assert resp2.status_code == 200
     prompt_2 = fake_runner.calls[1]["prompt"]
@@ -438,8 +389,8 @@ def test_custom_prompt_override_active_tab_and_sandbox_isolation(tmp_path: Path,
 
     th = client.post("/api/advisor/threads", json={"title": "Custom"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Any ideas?", "today": "2026-12-24", "active_tab": "patterns"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Any ideas?", "today": "2026-12-24", "active_tab": "patterns"},
     )
     assert resp.status_code == 200
     assert "Prefer low-friction evening wind-down experiments." in fake_runner.calls[0]["prompt"]
@@ -507,29 +458,46 @@ def test_manage_tags_merge_folds_duplicates_and_retags_history(tmp_path: Path) -
     )
 
     th = client.post("/api/advisor/threads", json={"title": "Tags"}).json()["thread"]
-    resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "merge them", "today": "2026-12-24"})
+    resp = client.post("/api/advisor/stream", json={"thread_id": th["id"], "message": "merge them", "today": "2026-12-24"})
     events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
     prop = next(e for e in events if e["type"] == "done")["proposals"][0]
     assert "merge" in fake_runner.calls[0]["prompt"]
 
-    res = client.post(f"/api/advisor/proposals/{prop['id']}/apply")
+    res = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop["id"]})
     assert res.status_code == 200, res.text
     merged = res.json()["result"]["merged"]
     assert merged[0]["into"]["slug"] == "exercised"
     assert sorted(merged[0]["from_slugs"]) == ["excercised", "moved"]
 
-    slugs = {t["slug"] for t in client.get("/api/tags").json()["tags"]}
+    slugs = {t["slug"] for t in client.get("/api/dashboard?today=2026-12-24").json()["user_tags"]}
     assert "exercised" in slugs
     assert not slugs & {"moved", "excercised", "exercise"}
 
-    for pulse in client.get("/api/pulses?date=2026-12-24").json()["pulses"]:
+    for pulse in client.get("/api/export?format=json").json()["data"]["pulses"]:
         assert pulse["tags"] == ["exercised"]
 
 
 def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_path: Path) -> None:
     import time
 
-    reply = (
+    cfg = make_settings(tmp_path)
+    runner = FakeCoachRunner("placeholder")
+    app = create_focus_app(cfg, coach_runner=runner, proposal_undo_window_seconds=10.0)
+    client = TestClient(app)
+    login_as(client, cfg, "admin@example.com")
+
+    # Seed an existing experiment to test update_experiment apply + compensating Undo!
+    existing_exp = client.post(
+        "/api/experiments",
+        json={
+            "title": "Caffeine cutoff",
+            "rule_text": "No coffee after 2 PM.",
+            "start_date": "2026-12-24",
+            "target_days": 7,
+        },
+    ).json()["experiment"]
+
+    runner.reply_text = (
         "Here are four adjustments you can test.\n\n"
         + "```habits-proposal\n"
         + json.dumps(
@@ -542,6 +510,7 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
                     "rule_text": "Walk 10 minutes before desk work.",
                     "goal": "focus",
                     "effort": "low",
+                    "start_date": "2026-12-22",
                     "target_days": 7,
                 },
             }
@@ -560,35 +529,37 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
         + "\n```\n\n```habits-proposal\n"
         + json.dumps(
             {
-                "title": "Rename Focus bar",
-                "action": "update_facets",
-                "summary": "Use Foggy / Meh / Sharp.",
+                "title": "Backdate caffeine cutoff to Dec 19",
+                "action": "update_experiment",
+                "summary": "Align Phase A -> Phase B divider with actual start date and extend to 10 days.",
                 "payload": {
-                    "facets": {"focus": {"label": "Clarity", "options": {"1": "Foggy", "2": "Meh", "3": "Sharp"}}},
-                    "continuity": "mapped",
+                    "experiment_id": existing_exp["id"],
+                    "start_date": "2026-12-19",
+                    "target_days": 10,
+                    "rule_text": "No caffeine after 1 PM.",
+                    "outcome_config": {
+                        "key": "sleep_hours",
+                        "label": "Sleep",
+                        "type": "number",
+                        "unit": "hrs",
+                        "direction": "higher",
+                        "lag_days": 1,
+                        "source": "manual",
+                    },
                 },
             }
         )
         + "\n```\n\n```habits-proposal\n"
         + json.dumps(
             {
-                "title": "Save evening tea idea",
-                "action": "add_catalog_idea",
-                "summary": "Save herbal tea wind-down idea for later.",
-                "payload": {
-                    "title": "Herbal tea wind-down",
-                    "rule_text": "Make tea at 9pm.",
-                    "goal": "sleep",
-                    "effort": "low",
-                },
+                "title": "Add herbal tea tag",
+                "action": "add_context_tag",
+                "summary": "Track evening herbal tea.",
+                "payload": {"label": "Herbal tea", "category": "context"},
             }
         )
         + "\n```"
     )
-    cfg = make_settings(tmp_path)
-    app = create_focus_app(cfg, coach_runner=FakeCoachRunner(reply), proposal_undo_window_seconds=10.0)
-    client = TestClient(app)
-    login_as(client, cfg, "admin@example.com")
 
     # Seed typo tag + pulse to verify manage_tags undo restores pulse history too
     client.post("/api/tags", json={"label": "Excercised", "category": "context"})
@@ -599,8 +570,8 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
 
     th = client.post("/api/advisor/threads", json={"title": "Undo test"}).json()["thread"]
     resp = client.post(
-        f"/api/advisor/threads/{th['id']}/chat",
-        json={"message": "Help tune my setup", "today": "2026-12-24"},
+        "/api/advisor/stream",
+        json={"thread_id": th["id"], "message": "Help tune my setup", "today": "2026-12-24"},
     )
     assert resp.status_code == 200
     events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
@@ -609,14 +580,14 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
     assert len(props) == 4
     by_action = {pr["action"]: pr for pr in props}
 
-    # 1. Batch-apply start_experiment + manage_tags + update_facets
+    # 1. Batch-apply start_experiment + manage_tags + update_experiment
     batch = client.post(
         "/api/advisor/proposals/batch-apply",
         json={
             "proposal_ids": [
                 by_action["start_experiment"]["id"],
                 by_action["manage_tags"]["id"],
-                by_action["update_facets"]["id"],
+                by_action["update_experiment"]["id"],
             ]
         },
     )
@@ -625,20 +596,29 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
     assert bjson["applied_count"] == 3
     assert bjson["failed_count"] == 0
 
-    assert any(e["title"] == "Morning walk" for e in client.get("/api/experiments").json()["experiments"])
-    assert client.get("/api/facets").json()["facet_config"]["facets"]["focus"]["label"] == "Clarity"
-    pulses_after_merge = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    exps_after = {e["id"]: e for e in client.get("/api/experiments").json()["experiments"]}
+    assert any(e["title"] == "Morning walk" and e["start_date"] == "2026-12-22" for e in exps_after.values())
+    upd_caff = exps_after[existing_exp["id"]]
+    assert upd_caff["start_date"] == "2026-12-19"
+    assert upd_caff["target_days"] == 10
+    assert upd_caff["rule_text"] == "No caffeine after 1 PM."
+    assert upd_caff["target_metric"] == "sleep_hours"
+    pulses_after_merge = client.get("/api/export?format=json").json()["data"]["pulses"]
     assert "exercised" in pulses_after_merge[0]["tags"]
 
-    # 2. Compensating Undo on all 3 restores experiments, facets, AND pre-merge pulse tags!
-    for act_name in ("start_experiment", "manage_tags", "update_facets"):
-        u = client.post(f"/api/advisor/proposals/{by_action[act_name]['id']}/undo")
+    # 2. Compensating Undo on all 3 restores new experiment, pre-merge pulse tags, AND original start_date/rule/days!
+    for act_name in ("start_experiment", "manage_tags", "update_experiment"):
+        u = client.post("/api/advisor/proposals/undo", json={"proposal_id": by_action[act_name]["id"]})
         assert u.status_code == 200, u.text
         assert u.json()["proposal"]["status"] == "undone"
 
-    assert not any(e["title"] == "Morning walk" for e in client.get("/api/experiments").json()["experiments"])
-    assert client.get("/api/facets").json()["facet_config"]["facets"]["focus"]["label"] == "Focus"
-    pulses_after_undo = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    exps_undone = {e["id"]: e for e in client.get("/api/experiments").json()["experiments"]}
+    assert not any(e["title"] == "Morning walk" for e in exps_undone.values())
+    rev_caff = exps_undone[existing_exp["id"]]
+    assert rev_caff["start_date"] == "2026-12-24"
+    assert rev_caff["target_days"] == 7
+    assert rev_caff["rule_text"] == "No coffee after 2 PM."
+    pulses_after_undo = client.get("/api/export?format=json").json()["data"]["pulses"]
     assert pulses_after_undo[0]["id"] == p["id"]
     assert "excercised" in pulses_after_undo[0]["tags"]
     assert "exercised" not in pulses_after_undo[0]["tags"]
@@ -646,22 +626,22 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
     # 3. Dismiss remaining proposal via canonical /api/advisor/proposals/dismiss
     dis = client.post(
         "/api/advisor/proposals/dismiss",
-        json={"proposal_id": by_action["add_catalog_idea"]["id"]},
+        json={"proposal_id": by_action["add_context_tag"]["id"]},
     )
     assert dis.status_code == 200
     assert dis.json()["count"] == 1
     assert dis.json()["dismissed"][0]["status"] == "dismissed"
 
-    # 4. Apply add_catalog_idea + graduate_experiment and verify Undo expiry returns HTTP 409
+    # 4. Verify Undo expiry returns HTTP 409
     short_cfg = make_settings(tmp_path / "short_undo")
     short_reply = (
-        "Saving idea.\n\n```habits-proposal\n"
+        "Adding tag.\n\n```habits-proposal\n"
         + json.dumps(
             {
-                "title": "Box breathing",
-                "action": "add_catalog_idea",
-                "summary": "2-minute breathing reset.",
-                "payload": {"title": "Box breathing", "rule_text": "4-4-4-4 breathing", "goal": "mood"},
+                "title": "Add tag: Box breathing",
+                "action": "add_context_tag",
+                "summary": "Track 2-minute breathing resets.",
+                "payload": {"label": "Box breathing", "category": "context"},
             }
         )
         + "\n```"
@@ -674,13 +654,13 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
     sc = TestClient(short_app)
     login_as(sc, short_cfg, "admin@example.com")
     th2 = sc.post("/api/advisor/threads", json={"title": "Expiry"}).json()["thread"]
-    r2 = sc.post(f"/api/advisor/threads/{th2['id']}/chat", json={"message": "Save idea", "today": "2026-12-24"})
+    r2 = sc.post("/api/advisor/stream", json={"thread_id": th2["id"], "message": "Add tag", "today": "2026-12-24"})
     evs2 = [json.loads(line[5:].strip()) for line in r2.text.splitlines() if line.startswith("data:")]
-    pr_idea = next(e for e in evs2 if e["type"] == "done")["proposals"][0]
+    pr_tag = next(e for e in evs2 if e["type"] == "done")["proposals"][0]
 
-    ap = sc.post("/api/advisor/apply-proposal", json={"proposal_id": pr_idea["id"]})
+    ap = sc.post("/api/advisor/proposals/apply", json={"proposal_id": pr_tag["id"]})
     assert ap.status_code == 200
     assert ap.json()["undoable"] is True
     time.sleep(0.08)
-    expired = sc.post(f"/api/advisor/proposals/{pr_idea['id']}/undo")
+    expired = sc.post("/api/advisor/proposals/undo", json={"proposal_id": pr_tag["id"]})
     assert expired.status_code == 409

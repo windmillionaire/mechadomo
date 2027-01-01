@@ -1,4 +1,4 @@
-"""Pydantic request schemas and Gemini extraction schema for Decisions."""
+"""Pydantic request schemas for Decisions."""
 
 from __future__ import annotations
 
@@ -6,144 +6,10 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.db import DEFAULT_MODE, VALID_PARKED_KINDS, VALID_REVERSIBILITY, normalize_mode
-
-DECISION_EXTRACT_SCHEMA: dict[str, Any] = {
-    "type": "OBJECT",
-    "properties": {
-        "title": {"type": "STRING"},
-        "mode": {"type": "STRING"},
-        "reversibility": {"type": "STRING"},
-        "core_question": {"type": "STRING"},
-        "deadline": {"type": "STRING"},
-        "good_enough_bar": {"type": "STRING"},
-        "brain_dump": {"type": "STRING"},
-        "options": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "title": {"type": "STRING"},
-                    "summary": {"type": "STRING"},
-                },
-                "required": ["title"],
-            },
-        },
-        "criteria": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "name": {"type": "STRING"},
-                    "weight": {"type": "INTEGER"},
-                    "is_dealbreaker": {"type": "BOOLEAN"},
-                },
-                "required": ["name"],
-            },
-        },
-        "parked": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "kind": {"type": "STRING"},
-                    "text": {"type": "STRING"},
-                },
-                "required": ["text"],
-            },
-        },
-    },
-    "required": ["title"],
-}
-
-DECISION_EXTRACT_SYSTEM_PROMPT = (
-    "You extract a calm, structured decision draft from pasted notes, emails, job offers, quotes, "
-    "screenshots, or PDFs. Return concise JSON matching the schema.\n"
-    "- title: crisp question or decision title (<= 120 chars).\n"
-    "- mode: 'guided' (default) or 'manual' (5-step self-driven workbench).\n"
-    "- reversibility: 'two_way' (easy to undo), 'costly' (costly to undo), or 'one_way' (hard to undo).\n"
-    "- core_question: single clarifying question.\n"
-    "- deadline: short deadline text if mentioned, else empty string.\n"
-    "- good_enough_bar: concise criterion for a good-enough outcome if inferable.\n"
-    "- brain_dump: concise, factual summary of context/numbers/constraints from the source.\n"
-    "- options: 2-5 concrete options mentioned or clearly implied.\n"
-    "- criteria: 2-5 single-pole positive priorities (higher=better, never 'X vs Y'), weight 1-5.\n"
-    "- parked: worries, open unknowns, or constraints mentioned (kind: 'worry', 'unknown', or 'constraint')."
-)
-
-
-def postprocess_extracted_decision(raw: dict[str, Any]) -> dict[str, Any]:
-    title = " ".join(str(raw.get("title") or "").split())[:160] or "Untitled decision"
-    mode = normalize_mode(raw.get("mode"), default=DEFAULT_MODE)
-    raw_rev = str(raw.get("reversibility") or "two_way").strip().lower()
-    reversibility = raw_rev if raw_rev in VALID_REVERSIBILITY else "two_way"
-
-    options: list[dict[str, str]] = []
-    for item in raw.get("options") or []:
-        if isinstance(item, str) and item.strip():
-            options.append({"title": item.strip()[:200], "summary": ""})
-        elif isinstance(item, dict) and str(item.get("title") or "").strip():
-            options.append(
-                {
-                    "title": str(item["title"]).strip()[:200],
-                    "summary": str(item.get("summary") or "").strip()[:300],
-                }
-            )
-
-    criteria: list[dict[str, Any]] = []
-    for item in raw.get("criteria") or []:
-        if isinstance(item, str) and item.strip():
-            criteria.append({"name": item.strip()[:120], "weight": 3, "is_dealbreaker": False})
-        elif isinstance(item, dict) and str(item.get("name") or "").strip():
-            try:
-                w = max(1, min(5, int(item.get("weight") or 3)))
-            except (TypeError, ValueError):
-                w = 3
-            criteria.append(
-                {
-                    "name": str(item["name"]).strip()[:120],
-                    "weight": w,
-                    "is_dealbreaker": bool(item.get("is_dealbreaker")),
-                }
-            )
-
-    parked: list[dict[str, str]] = []
-    for item in raw.get("parked") or []:
-        if isinstance(item, str) and item.strip():
-            parked.append({"kind": "worry", "text": item.strip()[:300]})
-        elif isinstance(item, dict) and str(item.get("text") or "").strip():
-            k = str(item.get("kind") or "worry").strip().lower()
-            parked.append(
-                {
-                    "kind": k if k in VALID_PARKED_KINDS else "worry",
-                    "text": str(item["text"]).strip()[:300],
-                }
-            )
-
-    return {
-        "title": title,
-        "mode": mode,
-        "reversibility": reversibility,
-        "core_question": str(raw.get("core_question") or "").strip()[:400],
-        "deadline": str(raw.get("deadline") or "").strip()[:80],
-        "good_enough_bar": str(raw.get("good_enough_bar") or "").strip()[:400],
-        "brain_dump": str(raw.get("brain_dump") or "").strip()[:6000],
-        "options": options[:6],
-        "criteria": criteria[:6],
-        "parked": parked[:6],
-    }
-
-
-class ProfilePatchRequest(BaseModel):
-    timezone: str | None = None
-    default_mode: str | None = None
-    notes: str | None = None
-
 
 class DecisionCreateRequest(BaseModel):
     title: str = ""
     mode: str = ""
-    template_key: str = ""
     brain_dump: str = ""
     core_question: str = ""
     reversibility: str = "two_way"

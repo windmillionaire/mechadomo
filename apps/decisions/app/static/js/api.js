@@ -65,8 +65,12 @@ export function setCurrentBundle(decision, analysis) {
     state.commitDraftedForOptionId = "";
     state.criterionClarify.clear();
     state.worriesJarOpen = false;
-    state.worriesJarFilter = "open";
     state.worriesJarKind = "worry";
+    if (runtime.safeguardsSaveTimer) {
+      clearTimeout(runtime.safeguardsSaveTimer);
+      runtime.safeguardsSaveTimer = null;
+    }
+    runtime.pendingSafeguardsFlush = null;
     state.standingsHighlightCriterionId = "";
     state.whatIfOpen = false;
     state.whatIfWeights = null;
@@ -175,7 +179,6 @@ export async function openDecision(decisionId, { skipHash = false, overrideStep 
 export async function generateOptionsForDecision(dec, { count = 4, silent = false } = {}) {
   if (!dec || state.generatingOptionsFor === dec.id) return;
   state.generatingOptionsFor = dec.id;
-  state.autoGenOptionsTried.add(dec.id);
   appHooks.renderWorkbench();
   try {
     const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/generate`, {
@@ -276,7 +279,6 @@ export async function refineAndAddPriority(dec, rawText) {
 export async function generatePrioritiesForDecision(dec, { count = 5, silent = false } = {}) {
   if (!dec || state.generatingPrioritiesFor === dec.id) return;
   state.generatingPrioritiesFor = dec.id;
-  state.autoGenPrioritiesTried.add(dec.id);
   appHooks.renderWorkbench();
   try {
     const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/generate`, {
@@ -299,10 +301,9 @@ export async function generatePrioritiesForDecision(dec, { count = 5, silent = f
   }
 }
 
-export async function generateScoresForDecision(dec, { onlyMissing = false, missingSig = "", silent = false } = {}) {
+export async function generateScoresForDecision(dec, { onlyMissing = false, silent = false } = {}) {
   if (!dec || state.generatingScoresFor === dec.id) return;
   state.generatingScoresFor = dec.id;
-  if (missingSig) state.autoGenScoresTried.add(missingSig);
   appHooks.renderWorkbench();
   try {
     const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/scores/generate`, {
@@ -332,7 +333,6 @@ export async function generateScoresForDecision(dec, { onlyMissing = false, miss
 export async function draftCommitForDecision(dec, { silent = false } = {}) {
   if (!dec || state.draftingCommitFor === dec.id) return;
   state.draftingCommitFor = dec.id;
-  state.autoGenCommitTried.add(dec.id);
   appHooks.renderWorkbench();
   try {
     const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/commit/draft`, {

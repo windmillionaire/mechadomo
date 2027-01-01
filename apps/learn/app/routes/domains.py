@@ -50,7 +50,6 @@ def patch_preferences(
     db = get_db(request)
     prefs = db.update_preferences(
         user["id"],
-        fast_mode=body.fast_mode,
         pinned_domains=body.pinned_domains,
         hidden_domains=body.hidden_domains,
         custom_domains=body.custom_domains,
@@ -104,7 +103,7 @@ def api_surprise_lesson(
     db = get_db(request)
     signer = get_signer(request)
     check_usage_caps(cfg, db, user)
-    all_domains, prefs = user_domains(cfg, db, user["id"])
+    all_domains, _prefs = user_domains(cfg, db, user["id"])
     visible = [d for d in all_domains if not d.get("hidden")] or all_domains
     if body.domain_key:
         domain = next(
@@ -125,7 +124,6 @@ def api_surprise_lesson(
         db.record_usage(user["id"], workflow="surprise_deal", model=deal_model, usage=deal_usage)
 
     chosen = random.SystemRandom().choice(picks)
-    use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
     use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
     generated, usage, model_used, auth_mode = learn_ai.generate_lesson(
         cfg,
@@ -133,7 +131,6 @@ def api_surprise_lesson(
         domain_key=str(domain["key"]),
         domain_name=str(domain["name"]),
         deep=body.deep,
-        fast_mode=use_fast,
         use_admin_subscription=use_admin_sub,
         user_id=user["id"],
     )

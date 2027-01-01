@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable
 from typing import Any
 
+import toolbox_core.gemini_extract as _gemini_extract_mod
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from toolbox_core.gemini_extract import (
     DEFAULT_MAX_MEDIA_BYTES,
     ExtractionError,
     extract_structured_json_with_usage,
-    register_extract_endpoint,
 )
 from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.uploads import parse_multipart_or_json
@@ -131,6 +132,86 @@ async def _parse_quick_add_request(request: Request) -> dict[str, Any]:
     }
 
 
+def _resolve_extract_fn() -> Callable[..., Any]:
+    main_hook = resolve_main_hook("extract_structured_json_with_usage", extract_structured_json_with_usage)
+    if main_hook is not extract_structured_json_with_usage:
+        return main_hook
+    return _gemini_extract_mod.extract_structured_json_with_usage
+
+
+async def _parse_extract_payload(request: Request) -> dict[str, Any]:
+    """Parse JSON or multipart /api/extract payloads with streaming byte caps and entity_hint support."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    is_json_like = "application/json" in content_type or not content_type
+    total_cap = (
+        int(DEFAULT_MAX_MEDIA_BYTES * 1.45) + 512 * 1024
+        if is_json_like
+        else DEFAULT_MAX_MEDIA_BYTES + 1024 * 1024
+    )
+    parsed = await parse_multipart_or_json(
+        request,
+        max_file_bytes=DEFAULT_MAX_MEDIA_BYTES,
+        max_total_bytes=total_cap,
+        max_files=4,
+        allow_json=True,
+        file_field_hints=("file", "image", "media"),
+        lowercase_field_names=True,
+    )
+
+    text = parsed.first_field("text", "query").strip()[:4000]
+    url = parsed.first_field("url").strip()
+    entity_hint = parsed.first_field("entity_hint", "kind", default="auto").strip().lower() or "auto"
+    if entity_hint not in {"auto", "place", "event"}:
+        entity_hint = "auto"
+
+    media_bytes: bytes | None = None
+    mime_type = ""
+    filename = ""
+
+    upload = parsed.first_file("file", "image", "media") or parsed.first_file()
+    if upload is not None:
+        if upload.data:
+            media_bytes = upload.data
+            mime_type = upload.content_type
+            filename = upload.filename
+    else:
+        raw_b64 = parsed.first_field("media_base64").strip()
+        if raw_b64:
+            try:
+                media_bytes = base64.b64decode(raw_b64, validate=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid base64 media payload.") from exc
+            mime_type = parsed.first_field("mime_type").strip()
+            filename = parsed.first_field("filename").strip()
+
+    if media_bytes is not None and len(media_bytes) > DEFAULT_MAX_MEDIA_BYTES:
+        limit_mib = max(1, round(DEFAULT_MAX_MEDIA_BYTES / (1024 * 1024)))
+        raise HTTPException(
+            status_code=413,
+            detail=f"File is too large for extraction ({limit_mib} MiB max).",
+        )
+
+    if url:
+        safe_url = sanitize_http_url(url, max_len=2048)
+        if not safe_url:
+            raise HTTPException(status_code=400, detail="URL must start with http:// or https://.")
+        text = f"{text}\n\nReference URL: {safe_url}".strip() if text else f"Reference URL: {safe_url}"
+
+    if not text and not media_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide text, a URL, or an image/PDF to extract.",
+        )
+
+    return {
+        "text": text,
+        "entity_hint": entity_hint,
+        "media_bytes": media_bytes,
+        "mime_type": mime_type,
+        "filename": filename,
+    }
+
+
 def register_radar_extract_route(
     app: FastAPI,
     *,
@@ -138,46 +219,73 @@ def register_radar_extract_route(
     db: RadarDB,
     get_current_user_dep: Callable[..., Any],
 ) -> None:
-    def _extract_prompt_for_user(user: dict[str, Any]) -> str:
-        prefs = db.get_preferences(user["email"])
-        return build_capture_extract_prompt(
+    user_dep = Depends(get_current_user_dep)
+
+    @app.post("/api/extract")
+    async def api_extract(
+        request: Request,
+        user: dict[str, Any] = user_dep,
+    ) -> dict[str, Any]:
+        if user is None:
+            raise HTTPException(status_code=401, detail="Sign in required.")
+
+        await asyncio.to_thread(check_radar_usage_budget, cfg, db, user)
+        req_data = await _parse_extract_payload(request)
+        prefs = await asyncio.to_thread(db.get_preferences, user["email"])
+        hint = req_data["entity_hint"]
+
+        prompt = build_capture_extract_prompt(
             home_city=prefs.get("home_city", ""),
             home_area=prefs.get("home_area", ""),
+            today_iso=today_iso_in_tz(resolve_radar_tz(request, user)),
+            entity_hint=hint,
         )
+        raw_text = req_data["text"]
+        expand_fn = resolve_main_hook("expand_google_maps_short_links", expand_google_maps_short_links)
+        enriched_text = await asyncio.to_thread(expand_fn, raw_text) if raw_text else ""
+        extract_fn = _resolve_extract_fn()
 
-    def _extract_postprocess(raw: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
-        prefs = db.get_preferences(user["email"])
-        res = postprocess_capture_extract(
-            raw,
+        try:
+            raw_fields, usage = await asyncio.to_thread(
+                extract_fn,
+                api_key=cfg.gemini_api_key,
+                system_prompt=prompt,
+                response_schema=CAPTURE_EXTRACT_SCHEMA,
+                text=enriched_text,
+                media_bytes=req_data["media_bytes"],
+                mime_type=req_data["mime_type"],
+                filename=req_data["filename"],
+                model=cfg.fast_model,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if usage:
+            await asyncio.to_thread(
+                db.record_usage,
+                user["email"],
+                workflow="capture_extract",
+                model=cfg.fast_model,
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_tokens=int(usage.get("cached_tokens") or 0),
+            )
+
+        processed = await asyncio.to_thread(
+            postprocess_capture_extract,
+            raw_fields,
             settings=cfg,
             home_city=prefs.get("home_city", ""),
+            entity_hint=hint,
         )
-        if isinstance(res.get("fields"), dict):
-            res = {**res, "fields": _sanitize_url_dict(res["fields"], block_grounding=True)}
-        return res
-
-    def _record_extract_usage(user: dict[str, Any], model_used: str, usage: dict[str, int]) -> None:
-        db.record_usage(
-            user["email"],
-            workflow="capture_extract",
-            model=model_used,
-            input_tokens=int(usage.get("input_tokens") or 0),
-            output_tokens=int(usage.get("output_tokens") or 0),
-            cached_tokens=int(usage.get("cached_tokens") or 0),
-        )
-
-    register_extract_endpoint(
-        app,
-        "/api/extract",
-        schema=CAPTURE_EXTRACT_SCHEMA,
-        system_prompt=_extract_prompt_for_user,
-        get_current_user=get_current_user_dep,
-        model=lambda: cfg.fast_model,
-        postprocess=_extract_postprocess,
-        api_key_getter=lambda: cfg.gemini_api_key,
-        check_budget=lambda u: check_radar_usage_budget(cfg, db, u),
-        record_usage=_record_extract_usage,
-    )
+        fields = _sanitize_url_dict(processed.get("fields") or {}, block_grounding=True)
+        warnings = [str(w) for w in (processed.get("warnings") or []) if str(w).strip()]
+        return {
+            "ok": True,
+            "fields": fields,
+            "warnings": warnings,
+            "model": cfg.fast_model,
+        }
 
 
 @router.post("/api/quick-add")
@@ -353,8 +461,7 @@ def api_discover(
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
     kind = "event" if body.kind.strip().lower() == "event" else "place"
-    if kind == "place" or body.live_web:
-        check_radar_usage_budget(cfg, db, user)
+    check_radar_usage_budget(cfg, db, user)
     try:
         if kind == "event":
             eff_today = body.today.strip() or today_iso_in_tz(resolve_radar_tz(request, user))
@@ -373,7 +480,6 @@ def api_discover(
                 month=body.month,
                 surprise=body.surprise,
                 exclude_names=body.exclude_names,
-                live_web=body.live_web,
                 today_iso=eff_today,
             )
             return _sanitize_discover_response(res, is_event=True)

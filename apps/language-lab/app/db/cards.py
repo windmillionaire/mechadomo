@@ -343,15 +343,49 @@ class CardsMixin(DatabaseBase):
         combined = [self._hydrate_card(r, include_previews=True) for r in due_reviews] + [
             self._hydrate_card(r, include_previews=True) for r in new_cards
         ]
+        decks: list[dict[str, Any]] = []
+        total_profile_due_reviews = 0
+        total_profile_new = 0
+        filtered_due_reviews = 0
+        filtered_new = 0
+        for r in deck_counts:
+            d_name = str(r["deck"])
+            d_total = int(r["total"] or 0)
+            d_due_review = int(r["due_review"] or 0)
+            d_new_count = int(r["new_count"] or 0)
+            d_new_avail = min(d_new_count, remaining_new)
+            d_due_avail = d_due_review + d_new_avail
+            total_profile_due_reviews += d_due_review
+            total_profile_new += d_new_count
+            if deck and d_name == deck:
+                filtered_due_reviews = d_due_review
+                filtered_new = d_new_count
+            decks.append(
+                {
+                    "deck": d_name,
+                    "total": d_total,
+                    "due_review": d_due_review,
+                    "new_count": d_new_count,
+                    "new_available": d_new_avail,
+                    "due_available": d_due_avail,
+                }
+            )
+        profile_due_total = total_profile_due_reviews + min(total_profile_new, remaining_new)
+        queue_due_total = (
+            filtered_due_reviews + min(filtered_new, remaining_new) if deck else profile_due_total
+        )
         return {
             "cards": combined,
             "due_review_count": len(due_reviews),
             "new_available_count": len(new_cards),
-            "due_total": len(combined),
+            "remaining_new": remaining_new,
+            "profile_due_total": profile_due_total,
+            "queue_due_total": queue_due_total,
+            "due_total": queue_due_total,
             "reviewed_today": reviewed_today,
             "total_cards": total_cards,
             "streak_days": self.compute_streak_days(user_id, profile_id, tz_name=tz_name),
-            "decks": [dict(r) for r in deck_counts],
+            "decks": decks,
         }
 
     def record_review(

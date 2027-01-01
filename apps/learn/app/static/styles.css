@@ -628,6 +628,34 @@
     min-inline-size: 0;
   }
 
+  .lesson-cues-badge-btn {
+    border: 1px solid var(--accent-border);
+    font-family: inherit;
+    cursor: pointer;
+    position: relative;
+    transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+  }
+
+  @media (hover: hover) {
+    .lesson-cues-badge-btn:hover {
+      background: color-mix(in oklab, var(--accent) 18%, var(--surface));
+      border-color: var(--accent);
+    }
+  }
+
+  .lesson-cues-badge-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .lesson-cues-badge-btn::after {
+      content: "";
+      position: absolute;
+      inset: -8px -4px;
+    }
+  }
+
   .lesson-share-btn {
     flex-shrink: 0;
   }
@@ -982,7 +1010,8 @@
     flex-shrink: 0;
   }
 
-  .section-cue-strip[open] .section-cue-chevron {
+  .section-cue-strip[open] .section-cue-chevron,
+  .lesson-saved-cues-details[open] .section-cue-chevron {
     rotate: 90deg;
   }
 
@@ -1015,6 +1044,29 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 0.6rem;
+  }
+
+  .cue-q-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .cue-section-badge {
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cue-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
   }
 
   .cue-q {
@@ -1280,13 +1332,50 @@
   }
 
   .lesson-quiz-panel,
-  .lesson-recs-panel {
+  .lesson-recs-panel,
+  .lesson-saved-cues-panel {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     overflow: hidden;
     display: flex;
     flex-direction: column;
+  }
+
+  .lesson-saved-cues-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-block-size: max(42px, var(--target-size));
+    padding: 0.72rem 1rem;
+    cursor: pointer;
+    font-weight: 650;
+    color: var(--text);
+  }
+
+  .lesson-saved-cues-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .lesson-saved-cues-summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: var(--radius-lg);
+  }
+
+  .lesson-saved-cues-details .section-cue-list {
+    border-top: 1px solid var(--border);
+    padding: 0.75rem 1rem;
+  }
+
+  .lesson-saved-cues-details[open] .quiz-summary-toggle::before {
+    content: "Hide";
+  }
+
+  .lesson-saved-cues-details:not([open]) .quiz-summary-toggle::before {
+    content: "Show";
   }
 
   .lesson-recs-panel > .related-table-head {
@@ -2480,25 +2569,36 @@
   .trail-node-row {
     position: relative;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 0.65rem;
+    gap: 0.4rem;
     inline-size: 100%;
     min-block-size: max(48px, var(--target-size));
-    padding: 0.64rem 0.95rem;
-    padding-inline-start: calc(0.95rem + min(var(--depth, 0) * 20px, 60px));
-    border: none;
+    padding-inline-end: 0.55rem;
     border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
     background: transparent;
-    color: var(--text);
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
     transition: background-color var(--dur-fast) ease;
   }
 
   .trail-node-row:first-child {
     border-top: none;
+  }
+
+  .trail-node-open {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.65rem;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    min-block-size: max(48px, var(--target-size));
+    padding: 0.64rem 0.35rem 0.64rem calc(0.95rem + min(var(--depth, 0) * 20px, 60px));
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
   }
 
   @media (hover: hover) {
@@ -2507,8 +2607,13 @@
     }
   }
 
-  .trail-node-row:active {
+  .trail-node-open:active {
     background: color-mix(in oklab, var(--accent) 10%, transparent);
+  }
+
+  .trail-node-open:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .trail-node-row[data-depth="1"]::before,
@@ -2598,9 +2703,21 @@
   }
 
   @container (max-width: 460px) {
-    .trail-node-row {
+    .trail-node-open {
       padding-inline-start: calc(0.75rem + min(var(--depth, 0) * 14px, 42px));
-      padding-inline-end: 0.75rem;
+      padding-inline-end: 0.25rem;
+    }
+
+    .trail-node-row,
+    .atlas-topic-row {
+      flex-wrap: wrap;
+      padding-inline-end: 0.5rem;
+    }
+
+    .atlas-row-actions {
+      inline-size: 100%;
+      justify-content: flex-end;
+      padding: 0 0.25rem 0.45rem 0.75rem;
     }
 
     .trail-node-row[data-depth="1"]::before,
@@ -2700,28 +2817,56 @@
     border-radius: var(--radius-lg);
     background: var(--surface);
     overflow: hidden;
+    container-type: inline-size;
+  }
+
+  .atlas-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.55rem 0.95rem;
+    border-bottom: 1px solid var(--border);
   }
 
   .atlas-topic-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.4rem;
     width: 100%;
     min-block-size: max(50px, var(--target-size));
-    padding: 0.72rem 0.95rem;
-    border: none;
+    padding-inline-end: 0.55rem;
     border-top: 1px solid var(--border);
+    background: transparent;
+    transition: background-color 120ms ease;
+  }
+
+  .atlas-topic-row:first-child,
+  .atlas-section-head + .atlas-topic-row {
+    border-top: none;
+  }
+
+  .atlas-row-open {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    min-block-size: max(50px, var(--target-size));
+    padding: 0.72rem 0.35rem 0.72rem 0.95rem;
+    border: none;
     background: transparent;
     color: var(--text);
     font-family: inherit;
     text-align: left;
     cursor: pointer;
-    transition: background-color 120ms ease;
   }
 
-  .atlas-topic-row:first-child {
-    border-top: none;
+  .atlas-row-open:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   @media (hover: hover) {
@@ -2730,8 +2875,68 @@
     }
   }
 
-  .atlas-topic-row:active {
+  .atlas-row-open:active {
     background: color-mix(in oklab, var(--accent) 10%, transparent);
+  }
+
+  .atlas-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+
+  .atlas-visual-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    min-block-size: 28px;
+    padding: 0.2rem 0.55rem;
+    border-radius: 6px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 0.74rem;
+    font-weight: 620;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-standard);
+  }
+
+  @media (hover: hover) {
+    .atlas-visual-pill:hover {
+      background: color-mix(in oklab, var(--accent) 18%, var(--surface));
+    }
+  }
+
+  .atlas-row-action-btn {
+    border-color: transparent;
+    color: var(--muted);
+  }
+
+  @media (hover: hover) {
+    .atlas-row-action-btn:hover {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+
+    .atlas-row-delete-btn:hover {
+      color: var(--danger);
+      background: var(--danger-tint);
+    }
+  }
+
+  @media (pointer: coarse), (max-width: 640px) {
+    .atlas-visual-pill {
+      min-block-size: 36px;
+      padding-inline: 0.65rem;
+    }
+
+    .atlas-row-action-btn {
+      min-inline-size: 40px;
+      min-block-size: 40px;
+    }
   }
 
   .atlas-row-copy {
@@ -2806,89 +3011,6 @@
     .atlas-load-more:hover {
       background: var(--surface-2);
     }
-  }
-
-  /* Atlas Dedicated Topic Overview Card */
-  .atlas-topic-detail {
-    display: flex;
-    flex-direction: column;
-    gap: 0.9rem;
-  }
-
-  .atlas-detail-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1.15rem 1.2rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-  }
-
-  .atlas-detail-card h1 {
-    font-size: 1.38rem;
-  }
-
-  .atlas-detail-stats,
-  .atlas-detail-trail {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.35rem 0.5rem;
-    font-size: 0.8rem;
-    color: var(--muted);
-  }
-
-  .atlas-detail-section {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-  }
-
-  .atlas-detail-section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0.55rem 0.95rem;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .atlas-detail-action-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.72rem 0.95rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .atlas-detail-action-row:first-child {
-    border-top: none;
-  }
-
-  .atlas-detail-row-btns {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    flex-shrink: 0;
-  }
-
-  .atlas-detail-recs-body {
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .atlas-detail-recs-body .recs-details-summary {
-    padding: 0.72rem 0.95rem;
-  }
-
-  .atlas-detail-recs-body .recs-details-bar,
-  .atlas-detail-recs-body .recs-group-head,
-  .atlas-detail-recs-body .rec-row {
-    padding-inline: 0.95rem;
   }
 
   .shelf-filters-row {
@@ -3259,6 +3381,45 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.4rem;
+  }
+
+  .card-edit-visual-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+  }
+
+  .card-edit-visual-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .card-edit-visual-preview {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 0.4rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .card-edit-visual-preview img,
+  .card-edit-visual-preview svg {
+    display: block;
+    max-inline-size: 100%;
+    max-block-size: 150px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
   }
 
   .lightbox-body {

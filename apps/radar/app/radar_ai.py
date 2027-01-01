@@ -364,6 +364,31 @@ def postprocess_capture_extract(
     return {"fields": fields, "warnings": warnings}
 
 
+def _matches_raw_location(item: dict[str, Any], raw_loc: str) -> bool:
+    """Return True if a saved place/event matches a freeform Discover location string."""
+    loc_norm = normalize_key(raw_loc)
+    if not loc_norm:
+        return True
+    city_norm = normalize_key(str(item.get("city") or ""))
+    area_norm = normalize_key(str(item.get("area") or ""))
+    nb_norm = normalize_key(str(item.get("neighborhood") or ""))
+    addr_norm = normalize_key(str(item.get("address") or ""))
+    item_loc_hay = " ".join(part for part in (nb_norm, area_norm, city_norm, addr_norm) if part)
+    if not item_loc_hay:
+        return False
+    if loc_norm in item_loc_hay:
+        return True
+    segments = [normalize_key(seg) for seg in raw_loc.split(",") if normalize_key(seg)]
+    if not segments:
+        return True
+    if segments[0] not in item_loc_hay:
+        return False
+    if len(segments) >= 2 and len(segments[1]) > 2:
+        if segments[1] not in item_loc_hay and segments[0] != city_norm:
+            return False
+    return True
+
+
 def discover_places(
     *,
     settings: Settings,
@@ -384,8 +409,15 @@ def discover_places(
     taste = db.build_taste_summary(user_email)
     prefs = taste["preferences"]
     raw_loc = (location or "").strip()
-    eff_city = (city or prefs.get("home_city") or "").strip()
-    eff_area = (area or ("" if (city and city.lower() != (prefs.get("home_city") or "").lower()) or raw_loc else prefs.get("home_area") or "")).strip()
+    eff_city = (city or ("" if raw_loc else prefs.get("home_city") or "")).strip()
+    eff_area = (
+        area
+        or (
+            ""
+            if (city and city.lower() != (prefs.get("home_city") or "").lower()) or raw_loc
+            else prefs.get("home_area") or ""
+        )
+    ).strip()
     eff_nb = (neighborhood or "").strip()
     eff_cat = (category or "").strip()
     eff_query = (query or "").strip()
@@ -412,6 +444,8 @@ def discover_places(
             if eff_area and normalize_key(p["area"]) != normalize_key(eff_area):
                 continue
             if eff_nb and normalize_key(p["neighborhood"]) != normalize_key(eff_nb):
+                continue
+            if raw_loc and not _matches_raw_location(p, raw_loc):
                 continue
             if eff_cat and p["category"].lower() != eff_cat.lower():
                 continue
@@ -535,12 +569,13 @@ def discover_places(
     chips = [str(c).strip()[:44] for c in (parsed.get("refinement_chips") or []) if str(c).strip()][:5]
     round_title = str(parsed.get("round_title") or eff_query or f"Places in {loc_label}").strip()[:120]
 
+    history_city = eff_city or (raw_loc if not eff_area and not eff_nb else "")
     saved_run = db.save_discover_run(
         user_email,
         kind="place",
         title=round_title,
         query=eff_query,
-        city=eff_city,
+        city=history_city,
         area=eff_area,
         neighborhood=eff_nb,
         category=eff_cat,
@@ -666,7 +701,6 @@ def discover_events(
     month: str = "",
     surprise: bool = False,
     exclude_names: list[str] | None = None,
-    live_web: bool = True,
     today_iso: str = "",
     session: Any = None,
 ) -> dict[str, Any]:
@@ -675,8 +709,15 @@ def discover_events(
     prefs = taste["preferences"]
     eff_today = today_iso or today_iso_utc()
     raw_loc = (location or "").strip()
-    eff_city = (city or prefs.get("home_city") or "").strip()
-    eff_area = (area or ("" if raw_loc else prefs.get("home_area") or "")).strip()
+    eff_city = (city or ("" if raw_loc else prefs.get("home_city") or "")).strip()
+    eff_area = (
+        area
+        or (
+            ""
+            if (city and city.lower() != (prefs.get("home_city") or "").lower()) or raw_loc
+            else prefs.get("home_area") or ""
+        )
+    ).strip()
     eff_nb = (neighborhood or "").strip()
     eff_cat = (category or "").strip()
     eff_query = (query or "").strip()
@@ -689,26 +730,11 @@ def discover_events(
         area=area.strip(),
         neighborhood=eff_nb,
         category=eff_cat,
-        q=eff_query or raw_loc,
+        q=eff_query,
         today_iso=eff_today,
     )
-
-    if not live_web:
-        return {
-            "ok": True,
-            "kind": "event",
-            "live_web": False,
-            "title": eff_query or "Your Saved Events",
-            "saved_matches": saved_matches,
-            "items": [],
-            "refinement_chips": [
-                "Exhibits closing soon",
-                "Live music & jazz",
-                "Weekend pop-ups",
-                "Free outdoor events",
-            ],
-            "sources": [],
-        }
+    if raw_loc:
+        saved_matches = [ev for ev in saved_matches if _matches_raw_location(ev, raw_loc)]
 
     loc_label = raw_loc or ", ".join(p for p in (eff_nb, eff_area, eff_city) if p) or "the user's city"
     timeframe = month or (window.replace("_", " ") if window and window != "active" else "the next 30-45 days")
@@ -818,12 +844,13 @@ def discover_events(
 
     round_title = str(parsed.get("round_title") or eff_query or f"Events in {loc_label}").strip()[:120]
     chips = [str(c).strip()[:44] for c in (parsed.get("refinement_chips") or []) if str(c).strip()][:5]
+    history_city = eff_city or (raw_loc if not eff_area and not eff_nb else "")
     saved_run = db.save_discover_run(
         user_email,
         kind="event",
         title=round_title,
         query=eff_query,
-        city=eff_city,
+        city=history_city,
         area=eff_area,
         neighborhood=eff_nb,
         category=eff_cat,

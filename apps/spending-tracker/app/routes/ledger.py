@@ -390,13 +390,6 @@ def build_ledger_router(deps: AppDeps) -> APIRouter:
         xfer = reconcile_user_transfers(db, user["id"])
         return {"reapplied_count": count, "transfers": xfer}
 
-    @router.post("/api/transfers/reconcile")
-    def reconcile_transfers(user: dict[str, Any] = user_dep) -> dict[str, int]:
-        reclassified = reapply_rules_to_user_transactions(db, user["id"])
-        xfer = reconcile_user_transfers(db, user["id"])
-        xfer["reclassified_count"] = reclassified
-        return xfer
-
     @router.patch("/api/rules/{rule_id}")
     def update_rule(
         rule_id: str,

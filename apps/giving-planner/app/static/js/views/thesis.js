@@ -31,35 +31,31 @@ export function openCauseModal() {
 export function renderThesisSettings() {
   const s = state.overview?.settings;
   if (!s) return;
-  $("set-daf-provider").value = s.daf_provider || "";
   $("set-annual-target").value = s.annual_giving_target_usd || "";
   $("set-target-pct-portfolio").value = s.target_pct_of_portfolio || "";
-  $("set-review-cadence").value = s.review_cadence_months || 12;
   $("set-marginal-rate").value = s.marginal_fed_state_rate_pct ?? 37;
   $("set-ltcg-rate").value = s.ltcg_rate_pct ?? 23.8;
   $("set-thesis-notes").value = s.thesis_notes || "";
 
   const fin = state.overview?.suite_finance_defaults || null;
-  const bar = $("thesis-suite-rates-bar");
+  const syncSwitch = $("set-sync-suite-rates");
   const noteEl = $("thesis-suite-rates-note");
-  const syncBtn = $("apply-suite-rates-btn");
-  const hasSuiteRates =
-    fin && (fin.marginal_tax_rate_pct != null || fin.ltcg_rate_pct != null);
-  if (bar && noteEl && syncBtn) {
-    if (hasSuiteRates) {
-      bar.hidden = false;
-      if (s.tax_rates_source === "suite") {
-        noteEl.textContent = "Using Suite Finance Defaults for marginal and LTCG tax rates.";
-        syncBtn.hidden = true;
-      } else {
-        const parts = [];
-        if (fin.marginal_tax_rate_pct != null) parts.push(`Marginal ${fin.marginal_tax_rate_pct}%`);
-        if (fin.ltcg_rate_pct != null) parts.push(`LTCG ${fin.ltcg_rate_pct}%`);
-        noteEl.textContent = `Custom app tax rates active (Suite defaults: ${parts.join(" · ")}).`;
-        syncBtn.hidden = false;
-      }
+  const isSynced = Boolean(s.sync_suite_tax_rates ?? s.tax_rates_source === "suite");
+  if (syncSwitch) {
+    syncSwitch.checked = isSynced;
+  }
+  if (noteEl) {
+    const parts = [];
+    if (fin?.marginal_tax_rate_pct != null) parts.push(`Marginal ${fin.marginal_tax_rate_pct}%`);
+    if (fin?.ltcg_rate_pct != null) parts.push(`LTCG ${fin.ltcg_rate_pct}%`);
+    if (isSynced) {
+      noteEl.textContent = parts.length
+        ? `Using Suite defaults (${parts.join(" · ")}).`
+        : "Syncs marginal and LTCG rates from Suite Finance Defaults.";
     } else {
-      bar.hidden = true;
+      noteEl.textContent = parts.length
+        ? `Custom app rates active (Suite defaults: ${parts.join(" · ")}).`
+        : "Custom app tax rates active.";
     }
   }
 
@@ -192,10 +188,8 @@ export function wireThesisEvents() {
     await apiFetch("/api/settings", {
       method: "PATCH",
       body: {
-        daf_provider: $("set-daf-provider").value.trim(),
         annual_giving_target_usd: Number($("set-annual-target").value || 0),
         target_pct_of_portfolio: Number($("set-target-pct-portfolio").value || 0),
-        review_cadence_months: Number($("set-review-cadence").value || 12),
         marginal_fed_state_rate_pct: Number($("set-marginal-rate").value || 37),
         ltcg_rate_pct: Number($("set-ltcg-rate").value || 23.8),
         thesis_notes: $("set-thesis-notes").value,
@@ -204,14 +198,32 @@ export function wireThesisEvents() {
     showToast({ message: "Saved Giving Policy & targets." });
     await appHooks.refreshAll();
   });
-  $("apply-suite-rates-btn")?.addEventListener("click", async () => {
+  $("set-sync-suite-rates")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target.checked);
     await apiFetch("/api/settings", {
       method: "PATCH",
-      body: { sync_suite_tax_rates: true },
+      body: { sync_suite_tax_rates: enabled },
     });
-    showToast({ message: "Synced tax rates from Suite Finance Defaults." });
+    showToast({
+      message: enabled
+        ? "Synced tax rates from Suite Finance Defaults."
+        : "Switched to custom Giving Planner tax rates.",
+    });
     await appHooks.refreshAll();
   });
+  const onManualRateInput = () => {
+    const syncSwitch = $("set-sync-suite-rates");
+    const fin = state.overview?.suite_finance_defaults;
+    if (!syncSwitch || !syncSwitch.checked || !fin) return;
+    const marg = Number($("set-marginal-rate").value);
+    const ltcg = Number($("set-ltcg-rate").value);
+    const diverged =
+      (fin.marginal_tax_rate_pct != null && Math.abs(marg - Number(fin.marginal_tax_rate_pct)) > 0.01) ||
+      (fin.ltcg_rate_pct != null && Math.abs(ltcg - Number(fin.ltcg_rate_pct)) > 0.01);
+    if (diverged) syncSwitch.checked = false;
+  };
+  $("set-marginal-rate")?.addEventListener("input", onManualRateInput);
+  $("set-ltcg-rate")?.addEventListener("input", onManualRateInput);
   $("add-cause-btn")?.addEventListener("click", () => {
     openCauseModal();
   });

@@ -99,11 +99,10 @@ class UpdateEventStatusPayload(BaseModel):
 class RunDiscoverPayload(BaseModel):
     kind: str = Field(default="place", description="'place' or 'event'")
     query: str = Field(default="", description="Discovery prompt or vibe")
+    location: str = Field(default="", description="Optional area, neighborhood, or city (e.g. 'Brooklyn' or 'Austin')")
     city: str = Field(default="", description="Optional city")
     area: str = Field(default="", description="Optional borough or district")
     neighborhood: str = Field(default="", description="Optional neighborhood")
-    category: str = Field(default="", description="Optional category")
-    live_web: bool = Field(default=False, description="For events, trigger live web-grounded discovery")
 
 
 def _apply_save_place(payload: SavePlacePayload, ctx: RadarProposalContext) -> ProposalApplyResult:
@@ -349,16 +348,20 @@ def _apply_update_event_status(payload: UpdateEventStatusPayload, ctx: RadarProp
 
 def _apply_run_discover(payload: RunDiscoverPayload, _ctx: RadarProposalContext | None = None) -> ProposalApplyResult:
     kind = "event" if str(payload.kind or "place").strip().lower() == "event" else "place"
+    raw_location = str(payload.location or "").strip()
+    city = str(payload.city or "").strip()
+    area = str(payload.area or "").strip()
+    neighborhood = str(payload.neighborhood or "").strip()
+    eff_location = raw_location or ", ".join(p for p in (neighborhood, area, city) if p)
     clean = {
         "kind": kind,
         "query": str(payload.query or "").strip(),
-        "city": str(payload.city or "").strip(),
-        "area": str(payload.area or "").strip(),
-        "neighborhood": str(payload.neighborhood or "").strip(),
-        "category": str(payload.category or "").strip(),
-        "live_web": bool(payload.live_web),
+        "location": eff_location,
+        "city": city,
+        "area": area,
+        "neighborhood": neighborhood,
     }
-    label = clean["query"] or clean["neighborhood"] or clean["area"] or clean["category"] or f"{kind} discovery"
+    label = clean["query"] or clean["location"] or f"{kind} discovery"
     return ProposalApplyResult(
         summary=f"Run Discover ({kind}s): {label}",
         undo_payload=None,
@@ -620,10 +623,8 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
         risk="low",
         example={
             "kind": "place",
-            "query": "No-frills Jamaican restaurants in Brooklyn",
-            "city": "New York",
-            "area": "Brooklyn",
-            "category": "Restaurant",
+            "query": "No-frills Jamaican restaurants",
+            "location": "Brooklyn, New York",
         },
         refresh_hints=("discover",),
     )

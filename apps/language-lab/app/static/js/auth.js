@@ -9,7 +9,7 @@ import {
 } from "toolbox-ui";
 import { apiJson, loadPublicConfig } from "./api.js";
 import { cancelRecording, clearPhraseAudioCache, stopActiveAudio } from "./audio.js";
-import { $ } from "./dom.js";
+import { $, setCountBadge } from "./dom.js";
 import { refreshOfflineBadge, reviewQueue, syncPendingReviews } from "./offline.js";
 import { actions, refs, state } from "./state.js";
 
@@ -89,6 +89,16 @@ export function syncProfileChrome() {
     btn.setAttribute("aria-pressed", String(btn.dataset.accentMode === mode));
   });
 
+  if (state.profile?.id && state.reviewQueue?.profile?.id !== state.profile.id) {
+    const dueBadge = $("tab-due-badge");
+    const due = Math.max(0, Number(state.profile.due_count ?? 0));
+    if (dueBadge) {
+      setCountBadge(dueBadge, due);
+      dueBadge.hidden = due === 0;
+    }
+  }
+
+  actions.renderWorkspaceProfileBar?.();
   actions.renderDeckContextHeader?.();
   actions.renderProfilesTab?.();
 }
@@ -97,16 +107,14 @@ export async function setAccentMode(targetMode) {
   const next = targetMode === "fast" ? "fast" : "deep";
   if ((state.user?.accent_mode === "fast" ? "fast" : "deep") === next) return;
   try {
-    const res = await apiJson("/api/preferences", {
+    const res = await apiJson("/api/suite/app-settings", {
       method: "PATCH",
-      body: JSON.stringify({ accent_mode: next }),
+      body: JSON.stringify({ values: { accent_mode: next } }),
     });
-    const normalized = res.accent_mode === "fast" ? "fast" : "deep";
+    const saved = res?.values?.accent_mode ?? next;
+    const normalized = saved === "fast" ? "fast" : "deep";
     if (state.user) state.user.accent_mode = normalized;
     syncProfileChrome();
-    if (state.activeTab === "review" && !state.recorder) {
-      actions.renderReviewTab?.();
-    }
     showToast(
       normalized === "fast"
         ? "Switched to Fast (~1s flashcard checks)."
@@ -118,15 +126,10 @@ export async function setAccentMode(targetMode) {
   }
 }
 
-export function toggleAccentMode() {
-  const next = state.user?.accent_mode === "fast" ? "deep" : "fast";
-  return setAccentMode(next);
-}
-
 // ── Authenticated Boot Sequence ──────────────────────────────────────────────
 
 export async function bootAuthenticated() {
-  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me", "/api/auth/me"] });
+  const boot = await fetchBootstrap();
   if (boot.raw?.config) state.config = boot.raw.config;
   if (!boot.authenticated || !boot.user) {
     if (!state.config?.google_oauth_client_id && !state.config?.dev_bypass_enabled) {
@@ -155,18 +158,30 @@ export async function bootAuthenticated() {
   state.presets = raw.presets || [];
   state.suite = boot.suite || raw.suite || null;
   state.capabilities = boot.capabilities || raw.capabilities || {};
+  state.youtubeSearchConfigured = Boolean(state.capabilities?.youtube_search_configured);
 
   const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const hashProfile = hashParams.get("profile") || "";
-  if (hashProfile && state.profiles.some((p) => p.id === hashProfile)) {
-    state.viewedProfileId = hashProfile;
-  } else if (!state.viewedProfileId || !state.profiles.some((p) => p.id === state.viewedProfileId)) {
-    state.viewedProfileId = state.profile?.id || "";
+  if (hashProfile && hashProfile !== state.profile?.id && state.profiles.some((p) => p.id === hashProfile)) {
+    try {
+      const activated = await apiJson(`/api/profiles/${encodeURIComponent(hashProfile)}/activate`, {
+        method: "POST",
+      });
+      if (activated.active_profile || activated.profile) {
+        state.profile = activated.active_profile || activated.profile;
+      }
+      if (activated.profiles) {
+        state.profiles = activated.profiles;
+      }
+    } catch {
+      // Keep active server profile if deep-link activation fails
+    }
   }
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
 
+  actions.syncWatchCurateVisibility?.(state.youtubeSearchConfigured);
   syncProfileChrome();
   const suitePayload = state.suite
     ? { ...state.suite, sample_workspace: sampleWorkspace }
@@ -177,7 +192,7 @@ export async function bootAuthenticated() {
     actions.loadTutorThreads?.();
   }
 
-  actions.applyHashState?.({ resetDefaults: false });
+  await actions.applyHashState?.({ resetDefaults: false });
   await Promise.all([actions.loadReviewQueue?.(), refreshOfflineBadge()]);
   if (!isSample) {
     syncPendingReviews();
@@ -188,7 +203,7 @@ export async function bootAuthenticated() {
 export function wireAuthEvents() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      await apiJson("/api/auth/dev-login", { method: "POST" });
+      await apiJson("/api/auth/dev", { method: "POST" });
       await bootAuthenticated();
     } catch (err) {
       $("auth-error").textContent = err.message;

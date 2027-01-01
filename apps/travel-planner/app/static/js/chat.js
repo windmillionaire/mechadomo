@@ -15,7 +15,6 @@ import {
   chatScroll,
   composerForm,
   copyTextToClipboard,
-  modelSelect,
   pendingAttachEl,
   promptInput,
   renderTravelMarkdown,
@@ -422,7 +421,6 @@ export async function retryTurn(turn) {
       attachments: Array.isArray(turn.attachments) ? turn.attachments : [],
       stage_context: turn.stage_context || state.activeStage,
       viewing_context: getViewingContext(),
-      model: modelSelect.value || null,
     });
   } catch (err) {
     showToast(err.message);
@@ -856,7 +854,6 @@ export function initComposer() {
           attachments,
           stage_context: state.activeStage,
           viewing_context: getViewingContext(),
-          model: modelSelect.value || null,
         });
       } catch (err) {
         showToast(err.message);

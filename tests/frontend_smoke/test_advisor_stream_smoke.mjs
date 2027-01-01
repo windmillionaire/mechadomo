@@ -114,18 +114,11 @@ for (const spec of ADVISOR_APPS) {
       authenticated: true,
       overrides: async (_rawUrl, _init, parsed, method) => {
         const p = parsed.pathname;
-        const isStreamPath =
-          p === `${spec.prefix}/stream` ||
-          new RegExp(`^${spec.prefix}/threads/[^/]+/chat$`).test(p);
-        if (method === "POST" && isStreamPath) {
+        if (method === "POST" && p === `${spec.prefix}/stream`) {
           streamCalls += 1;
           return sse.response;
         }
-        if (
-          method === "POST" &&
-          (p === `${spec.prefix}/proposals/apply` ||
-            new RegExp(`^${spec.prefix}/proposals/[^/]+/apply$`).test(p))
-        ) {
+        if (method === "POST" && p === `${spec.prefix}/proposals/apply`) {
           applyCalls += 1;
           return jsonResponse({
             ok: true,
@@ -136,11 +129,7 @@ for (const spec of ADVISOR_APPS) {
             proposal: { ...proposals[0], status: "applied" },
           });
         }
-        if (
-          method === "POST" &&
-          (p === `${spec.prefix}/proposals/undo` ||
-            new RegExp(`^${spec.prefix}/proposals/[^/]+/undo$`).test(p))
-        ) {
+        if (method === "POST" && p === `${spec.prefix}/proposals/undo`) {
           undoCalls += 1;
           return jsonResponse({
             ok: true,
@@ -148,11 +137,7 @@ for (const spec of ADVISOR_APPS) {
             message: "Undid smoke proposal",
           });
         }
-        if (
-          method === "POST" &&
-          (p === `${spec.prefix}/proposals/dismiss` ||
-            new RegExp(`^${spec.prefix}/proposals/[^/]+/dismiss$`).test(p))
-        ) {
+        if (method === "POST" && p === `${spec.prefix}/proposals/dismiss`) {
           dismissCalls += 1;
           return jsonResponse({
             ok: true,

@@ -356,7 +356,7 @@ export function renderTimeline() {
           analyzeBtn.append(tbIcon("robot"), aLbl);
           analyzeBtn.addEventListener("click", () => {
             openAdvisorWithPrompt(
-              `Analyze potential triggers for my symptom "${e.title}" on ${grp.date}${m.severity_1_5 ? ` (severity ${m.severity_1_5}/5)` : ""}${triggers.length ? ` (24h context: ${triggers.join(", ")})` : ""}. Check my meals, caffeine, sodium, alcohol, sleep, meds, and stress over the 24–48 hours before every occurrence of this symptom in Python.`,
+              `Analyze potential triggers for my symptom "${e.title}" on ${grp.date}${m.severity_1_5 ? ` (severity ${m.severity_1_5}/5)` : ""}${triggers.length ? ` (24h context: ${triggers.join(", ")})` : ""}. Check my meals, caffeine, sodium, alcohol, sleep, and meds over the 24–48 hours before every occurrence of this symptom in Python.`,
             );
           });
           ctx.append(ctxText, analyzeBtn);

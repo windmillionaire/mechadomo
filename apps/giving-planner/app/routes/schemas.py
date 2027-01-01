@@ -7,10 +7,6 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
-class GoogleAuthRequest(BaseModel):
-    credential: str
-
-
 class SettingsUpdateRequest(BaseModel):
     daf_provider: str | None = None
     annual_giving_target_usd: float | None = None
@@ -170,34 +166,3 @@ class SlateExecuteRequest(BaseModel):
 
 class AdvisorThreadCreateRequest(BaseModel):
     title: str = "New Giving Audit"
-
-
-class AdvisorMessageRequest(BaseModel):
-    message: str
-    timeframe: str = "12m"
-    year: int | None = None
-    channel: str = "all"
-    custom_from: str = ""
-    custom_to: str = ""
-    client_context: dict[str, Any] | None = None
-
-
-class ApplyProposalPayload(BaseModel):
-    proposal_id: str = ""
-    id: str = ""
-    action: str = ""
-    proposal_type: str = ""
-    title: str = ""
-    summary: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
-
-
-class BatchApplyProposalsPayload(BaseModel):
-    proposal_ids: list[str] = Field(default_factory=list)
-    proposals: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class DismissProposalsPayload(BaseModel):
-    proposal_id: str = ""
-    proposal_ids: list[str] = Field(default_factory=list)
-    reason: str = ""

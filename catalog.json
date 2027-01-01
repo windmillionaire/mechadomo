@@ -193,7 +193,7 @@
     },
     "health": {
       "name": "Health Tracker",
-      "tagline": "Health logger, lab PDF extractor, habit experiments, and advisor",
+      "tagline": "Health logger, medications, lab PDF extractor, trends, and advisor",
       "category": "wellbeing",
       "path": "apps/health-tracker",
       "group": "advisor",
@@ -231,7 +231,7 @@
         "include_globs": ["data/users/*/lab-files/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/parse-jobs/**", "data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["daily_habits_and_metrics"],
+      "customization_hooks": ["medications_and_metrics"],
       "sample_workspace": true
     },
     "habits": {
@@ -276,7 +276,7 @@
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },
-      "customization_hooks": ["context_tags_and_experiment_deck"],
+      "customization_hooks": ["context_tags"],
       "sample_workspace": true
     },
     "language": {
@@ -405,7 +405,7 @@
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
-      "customization_hooks": ["decision_templates"],
+      "customization_hooks": [],
       "sample_workspace": true
     },
     "schedule": {

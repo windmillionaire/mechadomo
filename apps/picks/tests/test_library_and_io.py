@@ -1,4 +1,4 @@
-"""Library CRUD, quick-add/research-preview, URL sanitization, CSV & JSON export tests for Picks."""
+"""Library CRUD, quick-add, URL sanitization, CSV & JSON export tests for Picks."""
 
 from __future__ import annotations
 
@@ -62,13 +62,20 @@ def test_library_crud_csv_and_taste_summary(tmp_path: Path) -> None:
     assert t["counts"]["want"] == 1
     assert t["ratings"]["Great"] == 2
 
-    # Taste notes save
-    notes_res = client.put(
-        "/api/taste/notes",
-        json={"medium": "book", "notes": "Love tight procedural dialogue."},
+    # Legacy PUT /api/taste/notes removed in favor of unified PATCH /api/suite/app-settings
+    assert (
+        client.put(
+            "/api/taste/notes",
+            json={"medium": "book", "notes": "Legacy endpoint"},
+        ).status_code
+        == 404
+    )
+    notes_res = client.patch(
+        "/api/suite/app-settings",
+        json={"values": {"book_taste_notes": "Love tight procedural dialogue."}},
     )
     assert notes_res.status_code == 200
-    assert "procedural" in notes_res.json()["notes"]
+    assert "procedural" in notes_res.json()["values"]["book_taste_notes"]
 
     # Patch & export CSV/JSON
     patched = client.patch(f"/api/library/{item_id}", json={"notes": "All-time favorite"})
@@ -268,97 +275,98 @@ def test_quick_add_multipart_auto_medium_and_image_saves_directly(tmp_path: Path
     assert saved_movie["medium"] == "movie"
     assert saved_movie["title"] == "Decision to Leave"
     assert saved_movie["status"] == "want"
+    assert saved_movie["trailer_url"] == ""
     assert client.get("/api/library?medium=movie&status=want").json()["total"] == 1
 
-
-def test_research_preview_text_and_multimodal_without_saving(tmp_path: Path) -> None:
-    app = create_app(
-        settings=make_settings(
-            tmp_path,
-            dev_bypass_email="admin@example.com",
-            gemini_api_key="test-gemini-key",
-            admin_auth_mode="api_key",
-        )
-    )
-    client = TestClient(app)
-
-    # 1. Empty payload rejected with 400
-    empty_res = client.post("/api/library/research-preview", data={"medium": "auto", "query": ""})
-    assert empty_res.status_code == 400
-
-    # 2. Text / URL research preview uses extract_structured_json, detects medium, does NOT save to DB
-    fake_book = {
-        "medium": "book",
-        "title": "Piranesi",
-        "creator": "Susanna Clarke",
-        "translator": "",
-        "release_year": 2020,
-        "genres": ["Fantasy", "Mystery"],
-        "subgenre": "Labyrinthine literary fantasy",
-        "description": "A gentle scholar explores an infinite house of classical halls and tidal oceans.",
-        "runtime_or_pages": "~272 pp.",
-    }
-    with patch("app.picks_ai.extract_structured_json", return_value=fake_book) as mock_ext:
-        res_txt = client.post(
-            "/api/library/research-preview",
-            data={
-                "medium": "auto",
-                "query": "https://www.goodreads.com/book/show/50202953-piranesi",
-                "verify_external": "false",
-            },
-        )
-    assert res_txt.status_code == 200
-    assert mock_ext.call_count == 1
-    body_txt = res_txt.json()
-    assert body_txt["item"]["medium"] == "book"
-    assert body_txt["item"]["title"] == "Piranesi"
-    assert body_txt["item"]["creator"] == "Susanna Clarke"
-    assert body_txt["item"]["release_year"] == 2020
-    assert body_txt["item"]["genres"] == ["Fantasy", "Mystery"]
-    assert body_txt["item"]["runtime_or_pages"] == "~272 pp."
-    # Nothing saved yet!
-    assert client.get("/api/library?medium=book").json()["total"] == 0
-
-    # 3. Multimodal poster/screenshot upload passes media bytes to extract_structured_json & detects movie
-    tiny_png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
-    fake_movie = {
-        "medium": "movie",
-        "title": "Decision to Leave",
-        "creator": "Park Chan-wook",
-        "translator": "",
-        "release_year": 2022,
-        "genres": ["Mystery", "Thriller"],
-        "subgenre": "Obsessive neo-noir",
-        "description": "An insomniac detective grows fixated on the enigmatic widow at the center of a mountain death.",
-        "runtime_or_pages": "2h 18m",
-    }
-    with patch("app.picks_ai.extract_structured_json", return_value=fake_movie) as mock_img:
-        res_img = client.post(
-            "/api/library/research-preview",
-            data={"medium": "auto", "verify_external": "false"},
-            files={"file": ("poster.png", tiny_png, "image/png")},
-        )
-    assert res_img.status_code == 200
-    assert mock_img.call_count == 1
-    assert mock_img.call_args.kwargs["media_bytes"] == tiny_png
-    assert mock_img.call_args.kwargs["mime_type"] == "image/png"
-    body_img = res_img.json()
-    assert body_img["item"]["medium"] == "movie"
-    assert body_img["item"]["title"] == "Decision to Leave"
-    assert body_img["item"]["creator"] == "Park Chan-wook"
-    assert body_img["item"]["release_year"] == 2022
-    # Still nothing saved until user reviews & clicks Save!
-    assert client.get("/api/library?medium=movie").json()["total"] == 0
-
-    # 4. Unsupported file type surfaces ExtractionError status_code (400) cleanly
+    # Unsupported file type surfaces ExtractionError status_code (400) cleanly
     bad_file = client.post(
-        "/api/library/research-preview",
+        "/api/library/quick-add",
         data={"medium": "auto", "verify_external": "false"},
         files={"file": ("notes.txt", b"hello", "text/plain")},
     )
     assert bad_file.status_code == 400
+
+    # Dead /api/library/research-preview route is removed
+    assert "/api/library/research-preview" not in {getattr(r, "path", "") for r in app.routes}
+    assert (
+        client.post(
+            "/api/library/research-preview",
+            data={"medium": "auto", "query": "Piranesi"},
+        ).status_code
+        in {404, 405}
+    )
+
+
+def test_synthetic_youtube_search_urls_never_persisted_and_legacy_rows_re_enriched(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    synthetic_url = "https://www.youtube.com/results?search_query=Thief+1981+official+trailer"
+
+    # POST /api/library and PATCH /api/library/{id} never persist synthetic search URLs
+    created = client.post(
+        "/api/library",
+        json={
+            "medium": "movie",
+            "title": "Thief",
+            "creator": "Michael Mann",
+            "release_year": 1981,
+            "trailer_url": synthetic_url,
+            "status": "want",
+        },
+    )
+    assert created.status_code == 200
+    item_id = created.json()["item"]["id"]
+    assert created.json()["item"]["trailer_url"] == ""
+
+    patched = client.patch(f"/api/library/{item_id}", json={"trailer_url": synthetic_url})
+    assert patched.status_code == 200
+    assert patched.json()["item"]["trailer_url"] == ""
+
+    # CSV import also strips synthetic search URLs while preserving real watch URLs
+    csv_text = (
+        "Name,Director,Release Year,Trailer,Watched\n"
+        f"Search URL Film,Someone,2021,{synthetic_url},false\n"
+        "Real Trailer Film,Someone,2022,https://www.youtube.com/watch?v=real123,false\n"
+    )
+    imp = client.post("/api/library/import-csv", json={"medium": "movie", "csv_text": csv_text})
+    assert imp.status_code == 200
+    by_title = {i["title"]: i for i in client.get("/api/library?medium=movie").json()["items"]}
+    assert by_title["Search URL Film"]["trailer_url"] == ""
+    assert by_title["Real Trailer Film"]["trailer_url"] == "https://www.youtube.com/watch?v=real123"
+
+    # Legacy SQLite row with a persisted synthetic trailer URL is treated as empty by /enrich
+    db = PicksDB(settings.db_path)
+    legacy, _ = db.upsert_item(
+        "admin@example.com",
+        medium="movie",
+        title="Legacy Movie",
+        creator="Director",
+        release_year=2019,
+        cover_url="https://image.tmdb.org/t/p/w342/legacy.jpg",
+        description="Complete description.",
+        runtime_or_pages="1h 50m",
+        trailer_url=synthetic_url,
+        status="want",
+    )
+    assert legacy["trailer_url"] == synthetic_url
+
+    # When verify_candidate still returns no real trailer (or a synthetic URL), enrich does NOT persist it
+    with patch("app.routes.library.verify_candidate", return_value={"trailer_url": synthetic_url}) as mock_v1:
+        res_empty = client.post(f"/api/library/{legacy['id']}/enrich")
+        assert res_empty.status_code == 200
+        assert res_empty.json()["enriched"] is False
+        assert mock_v1.call_count == 1
+
+    # When TMDB/YouTube later resolves a real watch?v= URL, enrich replaces the legacy synthetic URL
+    real_watch = "https://www.youtube.com/watch?v=official999"
+    with patch("app.routes.library.verify_candidate", return_value={"trailer_url": real_watch}) as mock_v2:
+        res_real = client.post(f"/api/library/{legacy['id']}/enrich")
+        assert res_real.status_code == 200
+        assert res_real.json()["enriched"] is True
+        assert res_real.json()["item"]["trailer_url"] == real_watch
+        assert mock_v2.call_count == 1
 
 
 def test_javascript_and_invalid_urls_rejected_and_stripped(tmp_path: Path) -> None:

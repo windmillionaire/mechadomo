@@ -12,7 +12,9 @@ export function buildFilterHashParams({ includeTab = true } = {}) {
   }
   if (state.timeframe !== "12m") params.set("tf", state.timeframe);
   if (state.timeframe === "full_year" && state.year) params.set("yr", state.year);
-  if (state.channel !== "all") params.set("ch", state.channel);
+  if (includeTab && state.activeTab === "ledger" && state.ledgerSubview === "grants" && state.channel !== "all") {
+    params.set("ch", state.channel);
+  }
   return params.toString();
 }
 
@@ -54,7 +56,7 @@ export function updateTimeframeInputsVisibility() {
 }
 
 export function updateChannelButtons() {
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#channel-segmented button")).forEach((b) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-channel-segmented button")).forEach((b) => {
     b.setAttribute("aria-pressed", b.dataset.channel === state.channel ? "true" : "false");
   });
 }
@@ -122,10 +124,26 @@ export function switchLedgerSubview(subKey, { updateHash = true } = {}) {
   if (addContribBtn) addContribBtn.hidden = nextSub !== "contributions";
   const addCheckpointBtn = $("add-checkpoint-btn");
   if (addCheckpointBtn) addCheckpointBtn.hidden = nextSub !== "checkpoints";
-  const mobileScanBtn = $("mobile-scan-receipt-btn");
-  if (mobileScanBtn) mobileScanBtn.hidden = !(nextSub === "grants" || nextSub === "contributions");
+  const channelSeg = $("ledger-channel-segmented");
+  if (channelSeg) channelSeg.hidden = nextSub !== "grants";
+  const importBtn = $("open-csv-import-btn");
+  if (importBtn) {
+    importBtn.hidden = !(nextSub === "grants" || nextSub === "contributions" || nextSub === "checkpoints");
+  }
+  const scanBtn = $("scan-receipt-btn");
+  if (scanBtn) scanBtn.hidden = !(nextSub === "grants" || nextSub === "contributions");
   $("new-slate-btn").hidden = nextSub !== "slates";
-  $("ledger-search-input").hidden = nextSub === "tax" || nextSub === "slates";
+  const searchIn = $("ledger-search-input");
+  if (searchIn) {
+    searchIn.hidden = nextSub === "tax" || nextSub === "slates" || nextSub === "checkpoints";
+    if (nextSub === "contributions") {
+      searchIn.placeholder = "Filter contributions…";
+      searchIn.setAttribute("aria-label", "Filter contributions");
+    } else {
+      searchIn.placeholder = "Filter grants…";
+      searchIn.setAttribute("aria-label", "Filter grants");
+    }
+  }
   const scopeNote = $("ledger-scope-note");
   if (scopeNote) {
     scopeNote.hidden = !(nextSub === "grants" || nextSub === "contributions");
@@ -169,7 +187,16 @@ export function applyHashState({ resetDefaults = true } = {}) {
   if (tf && ["12m", "ytd", "full_year", "3y", "all", "custom"].includes(tf)) state.timeframe = tf;
   if (params.get("yr")) state.year = params.get("yr");
   const ch = params.get("ch");
-  if (ch && ["all", "daf", "direct"].includes(ch)) state.channel = ch;
+  if (
+    state.activeTab === "ledger" &&
+    state.ledgerSubview === "grants" &&
+    ch &&
+    ["all", "daf", "direct", "employer_match"].includes(ch)
+  ) {
+    state.channel = ch;
+  } else if (resetDefaults) {
+    state.channel = "all";
+  }
 
   if (routeOrgId) {
     state.selectedOrgId = routeOrgId;

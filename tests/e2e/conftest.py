@@ -296,14 +296,14 @@ def open_instrumented_page(
             # Health Tracker explicitly disables implicit dev bypass; establish a real
             # session cookie on the context before first navigation so /api/bootstrap is 200.
             resp = context.request.post(
-                f"{server.base_url}/api/auth/dev-login",
+                f"{server.base_url}/api/auth/dev",
                 data=json.dumps({"email": server.admin_email}),
                 headers={
                     "Content-Type": "application/json",
                     "Origin": server.base_url,
                 },
             )
-            assert resp.status == 200, f"Health dev-login failed: {resp.status} {resp.text()}"
+            assert resp.status == 200, f"Health dev login failed: {resp.status} {resp.text()}"
 
         page = context.new_page()
         page.set_default_timeout(20_000)
