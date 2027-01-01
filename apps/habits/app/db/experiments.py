@@ -774,6 +774,61 @@ class ExperimentsMixin(FocusDBBase):
             ).fetchall()
             return [_row_to_session(r) for r in rows]
 
+    def update_experiment_session(
+        self,
+        user_id: str,
+        experiment_id: str,
+        session_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM experiment_sessions WHERE id = ? AND experiment_id = ? AND user_id = ?",
+                (session_id, experiment_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            cur = _row_to_session(row)
+            cols: list[str] = []
+            vals: list[Any] = []
+
+            if "exposure" in updates and updates["exposure"] is not None:
+                exp_val = str(updates["exposure"]).strip().lower()
+                if exp_val in VALID_SESSION_EXPOSURES:
+                    cols.append("exposure = ?")
+                    vals.append(exp_val)
+            if "outcome_num" in updates and updates["outcome_num"] is not None:
+                cols.append("outcome_num = ?")
+                vals.append(float(updates["outcome_num"]))
+            if "variable_num" in updates:
+                vraw = updates["variable_num"]
+                cols.append("variable_num = ?")
+                vals.append(None if vraw is None else float(vraw))
+            if "local_date" in updates and str(updates["local_date"] or "").strip():
+                cols.append("local_date = ?")
+                vals.append(str(updates["local_date"]).strip()[:10])
+            if "time_label" in updates and updates["time_label"] is not None:
+                tlbl = _clean_logged_time(updates["time_label"])
+                cols.append("time_label = ?")
+                vals.append(tlbl)
+            if "note" in updates and updates["note"] is not None:
+                cols.append("note = ?")
+                vals.append(str(updates["note"]).strip()[:300])
+
+            if not cols:
+                return cur
+
+            vals.extend([session_id, experiment_id, user_id])
+            conn.execute(
+                f"UPDATE experiment_sessions SET {', '.join(cols)} WHERE id = ? AND experiment_id = ? AND user_id = ?",
+                vals,
+            )
+            updated = conn.execute(
+                "SELECT * FROM experiment_sessions WHERE id = ? AND experiment_id = ? AND user_id = ?",
+                (session_id, experiment_id, user_id),
+            ).fetchone()
+            return _row_to_session(updated) if updated else None
+
     def delete_experiment_session(self, user_id: str, session_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute(

@@ -1,8 +1,14 @@
 import { closeDialog, focusIfFinePointer, openDialog } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, confirmAction, setBtnLabel, showToast } from "../dom.js";
-import { localDateIso, prettyShortDate } from "../format.js";
-import { actions, enabledMetrics, state } from "../state.js";
+import {
+  fmtMetricVal,
+  formatClock,
+  localDateIso,
+  prettyShortDate,
+  shiftDate,
+} from "../format.js";
+import { actions, enabledMetrics, experimentById, metricByKey, state, tagLabelFor } from "../state.js";
 
 // ── New Experiment Modal (Goal Textarea + Expandable Manual Form + Guided AI Handoff) ──
 
@@ -28,8 +34,8 @@ function healthFieldsForRole(role) {
   return fields.filter((f) => Array.isArray(f.usable_as) && f.usable_as.includes(role));
 }
 
-function populateHealthVariablePicker() {
-  const sel = $("design-manual-var-health-field");
+function populateHealthVariablePicker(selectId = "design-manual-var-health-field", selectedKey = "") {
+  const sel = $(selectId);
   if (!sel) return;
   sel.replaceChildren();
   const fields = healthFieldsForRole("variable");
@@ -52,6 +58,15 @@ function populateHealthVariablePicker() {
       og.append(opt);
     }
     sel.append(og);
+  }
+  if (selectedKey) {
+    if (![...sel.options].some((o) => o.value === selectedKey)) {
+      const dyn = document.createElement("option");
+      dyn.value = selectedKey;
+      dyn.textContent = selectedKey.replaceAll("_", " ");
+      sel.append(dyn);
+    }
+    sel.value = selectedKey;
   }
 }
 
@@ -570,7 +585,13 @@ async function submitAddHabitForm(e) {
   }
 }
 
-// ── Edit Experiment / Habit Modal ────────────────────────────────────────────
+// ── Edit Experiment / Habit Modal (Unified Variable -> Outcome Controls) ─────
+
+function minutesToHHMM(mins) {
+  if (mins == null || Number.isNaN(Number(mins))) return "";
+  const total = ((Math.round(Number(mins)) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
 
 function clearDynamicExpDaysOption() {
   const sel = $("custom-exp-days");
@@ -580,10 +601,80 @@ function clearDynamicExpDaysOption() {
   }
 }
 
-function syncCustomExpCadenceUi() {
-  const isSession = $("custom-exp-cadence")?.value === "session";
-  const ttWrap = $("custom-exp-track-time-wrap");
-  if (ttWrap) ttWrap.hidden = isSession;
+function syncCustomExpVariableUi() {
+  const cadence = $("custom-exp-cadence")?.value || "daily";
+  const varSrcSel = $("custom-exp-var-source");
+  if (varSrcSel) {
+    const allowHealth =
+      (state.healthBridgeConfigured || varSrcSel.value === "health") && cadence === "daily";
+    const healthOpt = varSrcSel.querySelector('option[value="health"]');
+    if (healthOpt) {
+      healthOpt.hidden = !allowHealth;
+      healthOpt.disabled = !allowHealth;
+    }
+    if (cadence === "session") {
+      varSrcSel.value = "manual";
+    }
+  }
+  const varSrc = varSrcSel?.value || "manual";
+  const isHealth = varSrc === "health" && cadence === "daily";
+
+  const manualBox = $("custom-exp-var-manual-box");
+  const healthBox = $("custom-exp-var-health-box");
+  if (manualBox) manualBox.hidden = isHealth || cadence === "session";
+  if (healthBox) healthBox.hidden = !isHealth;
+
+  const varType = $("custom-exp-var-type")?.value || "binary";
+  const unitRow = $("custom-exp-var-unit-row");
+  if (unitRow) unitRow.hidden = varType !== "number";
+
+  if (isHealth) {
+    const fieldKey = $("custom-exp-var-health-field")?.value || "";
+    const meta = (state.healthFieldsCatalog || []).find((f) => f.key === fieldKey) || null;
+    const modeSel = $("custom-exp-var-health-mode");
+    const opSel = $("custom-exp-var-rule-op");
+    const ruleRow = $("custom-exp-var-rule-row");
+    const valWrap = $("custom-exp-var-rule-val-wrap");
+    const valLbl = $("custom-exp-var-rule-val-lbl");
+    const valInp = $("custom-exp-var-rule-val");
+
+    const isBool = meta?.value_type === "boolean";
+    const isTime = meta?.value_type === "time_min";
+    if (modeSel) {
+      const contOpt = modeSel.querySelector('option[value="continuous"]');
+      if (contOpt) contOpt.disabled = isBool;
+      if (isBool) modeSel.value = "rule";
+    }
+    const mode = modeSel?.value || "rule";
+    if (ruleRow) ruleRow.hidden = mode !== "rule";
+    if (mode === "rule" && opSel) {
+      const op = opSel.value;
+      const needsVal = op !== "bool_true" && op !== "bool_false";
+      if (valWrap) valWrap.hidden = !needsVal;
+      if (valLbl) {
+        valLbl.textContent = isTime
+          ? "Cutoff time (HH:MM)"
+          : `Threshold${meta?.unit ? ` (${meta.unit})` : ""}`;
+      }
+      if (valInp && needsVal) {
+        valInp.placeholder = isTime ? "e.g. 13:00" : meta?.unit === "min" ? "e.g. 30" : "e.g. 100";
+      }
+    }
+  }
+}
+
+function syncCustomExpOutcomeLag() {
+  const outVal = $("custom-exp-metric")?.value || "";
+  const lagSel = $("custom-exp-lag");
+  if (!lagSel || !outVal) return;
+  if (outVal.startsWith("health:")) {
+    const hk = outVal.slice(7);
+    const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk);
+    if (hm) lagSel.value = Number(hm.default_lag_days ?? hm.lag_days ?? 0) >= 1 ? "1" : "0";
+  } else {
+    const m = (state.metricsConfig || []).find((x) => x.key === outVal);
+    if (m) lagSel.value = Number(m.lag_days || 0) >= 1 ? "1" : "0";
+  }
 }
 
 export function openCreateExperimentDialog() {
@@ -599,9 +690,40 @@ export function openEditExperimentDialog(exp) {
   $("custom-exp-rule").value = exp.rule_text || "";
   $("custom-exp-cadence").value = exp.cadence === "session" ? "session" : "daily";
   $("custom-exp-effort").value = exp.effort || exp.lift || "low";
-  $("custom-exp-track-time").checked = Boolean(exp.track_time);
-  populateManualOutcomePicker("custom-exp-metric", exp.target_metric || "");
-  syncCustomExpCadenceUi();
+
+  const vcfg = exp.variable_config || {};
+  const isHealthVar = vcfg.source === "health";
+  populateHealthVariablePicker("custom-exp-var-health-field", vcfg.health_field || "");
+  $("custom-exp-var-source").value = isHealthVar ? "health" : "manual";
+  if (isHealthVar) {
+    const isRule = vcfg.type === "health_rule" || Boolean(vcfg.rule_op);
+    $("custom-exp-var-health-mode").value = isRule ? "rule" : "continuous";
+    if (vcfg.rule_op) $("custom-exp-var-rule-op").value = vcfg.rule_op;
+    const rawRv = vcfg.rule_value;
+    if (rawRv == null) {
+      $("custom-exp-var-rule-val").value = "";
+    } else if (vcfg.unit === "time") {
+      $("custom-exp-var-rule-val").value = minutesToHHMM(rawRv);
+    } else {
+      $("custom-exp-var-rule-val").value = String(rawRv);
+    }
+  } else {
+    const mType =
+      vcfg.type === "number" ? "number" : vcfg.type === "timed" || exp.track_time ? "timed" : "binary";
+    $("custom-exp-var-type").value = mType;
+    $("custom-exp-var-unit").value = vcfg.unit && vcfg.unit !== "time" ? vcfg.unit : "";
+  }
+
+  const tmSpec = exp.outcome_config || exp.target_metric_spec || metricByKey(exp.target_metric);
+  const selectedOutVal = exp.target_metric
+    ? (state.metricsConfig || []).some((m) => m.key === exp.target_metric)
+      ? exp.target_metric
+      : `health:${exp.target_metric}`
+    : "";
+  populateManualOutcomePicker("custom-exp-metric", selectedOutVal);
+  $("custom-exp-lag").value = Number(tmSpec?.lag_days ?? exp.impact?.target_lag_days ?? 0) >= 1 ? "1" : "0";
+
+  syncCustomExpVariableUi();
 
   const daysSel = $("custom-exp-days");
   const td = String(exp.target_days || 7);
@@ -626,21 +748,101 @@ async function submitCustomExpForm(e) {
   if (!title || !ruleText) return;
 
   const cadence = $("custom-exp-cadence").value === "session" ? "session" : "daily";
-  const rawMetric = $("custom-exp-metric").value || "";
-  const targetMetric = rawMetric.startsWith("health:") ? rawMetric.slice(7) : rawMetric;
-  const trackTime = cadence === "daily" && $("custom-exp-track-time").checked;
+  const varSrc = $("custom-exp-var-source")?.value || "manual";
   const effort = $("custom-exp-effort").value || "low";
   const targetDays = Number($("custom-exp-days").value) || 7;
+  const lagDays = Number($("custom-exp-lag")?.value || "0") >= 1 ? 1 : 0;
 
+  /** @type {Record<string, any>} */
+  let variableConfig;
+  if (varSrc === "health" && cadence === "daily") {
+    const hfKey = $("custom-exp-var-health-field")?.value || "";
+    const meta = (state.healthFieldsCatalog || []).find((f) => f.key === hfKey) || null;
+    const mode = $("custom-exp-var-health-mode")?.value || "rule";
+    const isTime = meta?.value_type === "time_min";
+    const isBool = meta?.value_type === "boolean";
+    if (mode === "rule" || isBool) {
+      const op = $("custom-exp-var-rule-op")?.value || (isBool ? "bool_true" : "lte");
+      const rawVal = $("custom-exp-var-rule-val")?.value.trim() || "";
+      variableConfig = {
+        label: meta?.label || title,
+        source: "health",
+        type: "health_rule",
+        health_field: hfKey,
+        rule_op: op,
+        rule_value: rawVal || null,
+        unit: meta?.unit || (isTime ? "time" : ""),
+      };
+    } else {
+      variableConfig = {
+        label: meta?.label || title,
+        source: "health",
+        type: isTime ? "health_time" : "health_number",
+        health_field: hfKey,
+        unit: meta?.unit || (isTime ? "time" : ""),
+      };
+    }
+  } else if (cadence === "session") {
+    variableConfig = { label: title, source: "manual", type: "session_toggle" };
+  } else {
+    const vtype = $("custom-exp-var-type")?.value || "binary";
+    const vunit = $("custom-exp-var-unit")?.value.trim() || "";
+    variableConfig = {
+      label: title,
+      source: "manual",
+      type: vtype,
+      unit: vtype === "number" ? vunit : vtype === "timed" ? "time" : "",
+    };
+  }
+
+  const rawMetric = $("custom-exp-metric").value || "";
+  let targetMetric = "";
+  /** @type {Record<string, any> | null} */
+  let outcomeConfig = null;
+  if (rawMetric.startsWith("health:")) {
+    const hk = rawMetric.slice(7);
+    const hm = (state.healthFieldsCatalog || []).find((f) => f.key === hk) || null;
+    targetMetric = hk;
+    outcomeConfig = {
+      key: hk,
+      label: hm?.label || hk,
+      type: "number",
+      unit: hm?.unit || "",
+      direction: hm?.good_dir || hm?.direction || "higher",
+      lag_days: lagDays,
+      source: "health",
+      health_field: hk,
+      step: hm?.step || 0.5,
+      min_val: hm?.min_val ?? 0,
+      max_val: hm?.max_val ?? 100,
+      enabled: true,
+    };
+  } else if (rawMetric) {
+    targetMetric = rawMetric;
+    const existingM = (state.metricsConfig || []).find((m) => m.key === rawMetric);
+    if (existingM) {
+      outcomeConfig = { ...existingM, lag_days: lagDays, enabled: true };
+    }
+  }
+
+  const trackTime =
+    cadence === "daily" &&
+    (variableConfig.type === "timed" || variableConfig.type === "health_time");
+
+  /** @type {Record<string, any>} */
   const payload = {
     title,
     rule_text: ruleText,
     cadence,
+    variable_config: variableConfig,
     target_metric: targetMetric,
     track_time: trackTime,
     effort,
     target_days: targetDays,
   };
+  if (outcomeConfig) {
+    payload.outcome_config = outcomeConfig;
+  }
 
   try {
     if (state.editExpId) {
@@ -670,6 +872,491 @@ async function submitCustomExpForm(e) {
     }
   } catch (err) {
     showToast(err.message || "Could not save experiment", { tone: "danger" });
+  }
+}
+
+// ── HABITS-3: Chart-Linked Day & Session Inspector (Honest Backfill + Field Notes) ──
+
+function findMetricReadingForDate(metricKey, targetDate) {
+  const allSeries = state.dashboard?.analytics?.metric_series || [];
+  const ms = allSeries.find((s) => s.key === metricKey);
+  if (!ms) return null;
+  const pt = (ms.points || []).find((p) => p.date === targetDate);
+  if (!pt || pt.value == null) return null;
+  return { value: Number(pt.value), source: pt.source || "manual" };
+}
+
+function findDailyLogForDate(targetDate) {
+  const logs = state.dashboard?.recent_daily_logs || [];
+  const hit = logs.find((l) => String(l.local_date || "").slice(0, 10) === targetDate);
+  if (hit) return hit;
+  const todayLog = state.dashboard?.today_log;
+  if (todayLog && String(todayLog.local_date || "").slice(0, 10) === targetDate) return todayLog;
+  return null;
+}
+
+function syncDayInspectorStatusButtons() {
+  const cur = state.inspector.varStatus || "";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#day-insp-status-row [data-insp-status]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.inspStatus === cur));
+  }
+}
+
+function syncSessionInspectorExposureUi() {
+  const cur = state.inspector.sessionExposure || "with";
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#day-insp-sess-exp-row [data-sess-exposure]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.sessExposure === cur));
+  }
+}
+
+function renderDayInspectorContent() {
+  const exp = experimentById(state.inspector.expId);
+  if (!exp) return;
+
+  const isSession = state.inspector.mode === "session" || exp.cadence === "session";
+  const todayIso = localDateIso();
+  const targetDate = state.inspector.date || todayIso;
+  const metric = exp.target_metric_spec || metricByKey(exp.target_metric);
+  const vcfg = exp.variable_config || {};
+
+  $("day-insp-daily-pane").hidden = isSession;
+  $("day-insp-session-pane").hidden = !isSession;
+  $("day-insp-prev-btn").hidden = isSession && Boolean(state.inspector.sessionId);
+  $("day-insp-next-btn").hidden = isSession && Boolean(state.inspector.sessionId);
+  $("day-insp-next-btn").disabled = targetDate >= todayIso;
+
+  const dateInput = $("day-insp-date-input");
+  if (dateInput) {
+    dateInput.max = todayIso;
+    dateInput.value = targetDate;
+  }
+
+  $("day-insp-status-msg").textContent = "";
+
+  if (isSession) {
+    const sessions = exp.impact?.session_stats?.sessions || [];
+    const existing = state.inspector.sessionId
+      ? sessions.find((s) => s.id === state.inspector.sessionId) || null
+      : null;
+
+    $("day-insp-title").textContent = existing ? "Edit Session Note" : "Backfill Session";
+    $("day-insp-sub").textContent = `${exp.title} · ${prettyShortDate(targetDate)}`;
+    setBtnLabel($("day-insp-save-btn"), existing ? "Save Session" : "Log Session");
+
+    state.inspector.sessionExposure = existing?.exposure === "without" ? "without" : state.inspector.sessionExposure || "with";
+    syncSessionInspectorExposureUi();
+
+    $("day-insp-sess-time").value = existing?.time_label || "";
+    $("day-insp-sess-note").value = existing?.note || "";
+    $("day-insp-sess-out-lbl").textContent = metric?.label || "Outcome";
+
+    const scaleRow = $("day-insp-sess-scale-row");
+    const numInp = $("day-insp-sess-outcome-num");
+    if (metric?.type === "scale_1_3") {
+      scaleRow.hidden = false;
+      numInp.hidden = true;
+      scaleRow.replaceChildren();
+      const curVal =
+        state.inspector.outcomeScale != null
+          ? state.inspector.outcomeScale
+          : existing?.outcome_num != null
+            ? Math.round(Number(existing.outcome_num))
+            : null;
+      state.inspector.outcomeScale = curVal;
+      for (const k of ["1", "2", "3"]) {
+        const n = Number(k);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "seg-btn";
+        btn.setAttribute("aria-pressed", String(curVal === n));
+        btn.textContent = metric.options?.[k] || k;
+        btn.addEventListener("click", () => {
+          state.inspector.outcomeScale = n;
+          for (const sib of scaleRow.querySelectorAll(".seg-btn")) {
+            sib.setAttribute("aria-pressed", String(sib === btn));
+          }
+        });
+        scaleRow.append(btn);
+      }
+    } else {
+      scaleRow.hidden = true;
+      numInp.hidden = false;
+      numInp.step = String(metric?.step || "any");
+      numInp.value = existing?.outcome_num != null ? String(existing.outcome_num) : "";
+    }
+    return;
+  }
+
+  // Daily Day Inspector
+  const startIso = String(exp.start_date || "").slice(0, 10);
+  const lagDays = Number(metric?.lag_days ?? exp.impact?.target_lag_days ?? 0);
+  const pairedDate = shiftDate(targetDate, lagDays);
+  const row = (exp.recent_checkins || []).find((r) => r.date === targetDate) || null;
+  const isHealthVar = vcfg.source === "health";
+  const isTimeVar = vcfg.type === "timed" || vcfg.type === "health_time" || Boolean(exp.track_time);
+  const isNumVar = vcfg.type === "number" || vcfg.type === "health_number";
+
+  const dayOffset = startIso
+    ? Math.round((new Date(`${targetDate}T12:00:00`).getTime() - new Date(`${startIso}T12:00:00`).getTime()) / 86400000) + 1
+    : 0;
+  const phaseText =
+    exp.status === "playbook"
+      ? "Habit"
+      : dayOffset >= 1
+        ? `Trial Day ${dayOffset}`
+        : "Pre-trial baseline";
+
+  $("day-insp-title").textContent = prettyShortDate(targetDate);
+  $("day-insp-sub").textContent = lagDays >= 1
+    ? `${phaseText} · Paired with ${prettyShortDate(pairedDate)} morning`
+    : `${phaseText} · ${exp.title}`;
+  setBtnLabel($("day-insp-save-btn"), "Save Day");
+
+  // Variable section
+  $("day-insp-var-label").textContent = `Variable · ${vcfg.label || exp.title}`;
+  const varSrcBadge = $("day-insp-var-src");
+  const isHealthActive = isHealthVar && row?.source === "health" && !state.inspector.overrideVar;
+  if (isHealthActive) {
+    varSrcBadge.className = "badge badge-accent";
+    varSrcBadge.textContent = "From Health";
+  } else if (isHealthVar && row?.source === "manual") {
+    varSrcBadge.className = "badge badge-warn";
+    varSrcBadge.textContent = "Manual override";
+  } else if (row) {
+    varSrcBadge.className = "badge badge-ok";
+    varSrcBadge.textContent = "Logged";
+  } else {
+    varSrcBadge.className = "badge badge-warn";
+    varSrcBadge.textContent = "Unlogged";
+  }
+
+  const roBox = $("day-insp-var-health-ro");
+  const editBox = $("day-insp-var-edit");
+  if (isHealthActive) {
+    roBox.hidden = false;
+    editBox.hidden = true;
+    $("day-insp-var-health-val").textContent =
+      row?.display ||
+      (row?.logged_time ? formatClock(row.logged_time) : row?.status || "On track");
+  } else {
+    roBox.hidden = true;
+    editBox.hidden = false;
+    if (!state.inspector.varStatus) {
+      const rawSt = row?.status === "on_track" ? "done" : row?.status || "";
+      state.inspector.varStatus = rawSt;
+    }
+    syncDayInspectorStatusButtons();
+
+    const timeWrap = $("day-insp-time-wrap");
+    const numWrap = $("day-insp-num-wrap");
+    timeWrap.hidden = !isTimeVar;
+    numWrap.hidden = !isNumVar;
+    // Honest backfill: never prefill today's clock onto past dates!
+    $("day-insp-time-input").value = row?.logged_time || "";
+    $("day-insp-num-label").textContent = vcfg.unit ? `Value (${vcfg.unit})` : "Value";
+    $("day-insp-num-input").value = row?.variable_num != null ? String(row.variable_num) : "";
+
+    const revertRow = $("day-insp-var-revert-row");
+    revertRow.hidden = !(isHealthVar && (row?.source === "manual" || state.inspector.overrideVar));
+  }
+
+  // Paired Outcome section
+  const outSec = $("day-insp-outcome-section");
+  if (metric && exp.target_metric) {
+    outSec.hidden = false;
+    const outReading = findMetricReadingForDate(metric.key, pairedDate);
+    const outLabelPrefix = lagDays >= 1 ? `Next-AM Outcome · ${metric.label} (${prettyShortDate(pairedDate)})` : `Outcome · ${metric.label}`;
+    $("day-insp-out-label").textContent = outLabelPrefix;
+
+    const isHealthOut = metric.source === "health";
+    const outIsFromHealth = isHealthOut && outReading?.source === "health" && !state.inspector.overrideOutcome;
+    const outSrcBadge = $("day-insp-out-src");
+    if (outIsFromHealth) {
+      outSrcBadge.className = "badge badge-ok";
+      outSrcBadge.textContent = "Health";
+    } else if (isHealthOut && outReading?.source === "manual") {
+      outSrcBadge.className = "badge badge-warn";
+      outSrcBadge.textContent = "Manual override";
+    } else if (outReading) {
+      outSrcBadge.className = "badge";
+      outSrcBadge.textContent = "Manual";
+    } else {
+      outSrcBadge.className = "badge";
+      outSrcBadge.textContent = "Not logged";
+    }
+
+    const outRo = $("day-insp-out-health-ro");
+    const outEdit = $("day-insp-out-edit");
+    if (outIsFromHealth) {
+      outRo.hidden = false;
+      outEdit.hidden = true;
+      $("day-insp-out-health-val").textContent = fmtMetricVal(outReading.value, metric);
+    } else {
+      outRo.hidden = true;
+      outEdit.hidden = false;
+      const scaleRow = $("day-insp-out-scale-row");
+      const numWrap = $("day-insp-out-num-wrap");
+      const numInp = $("day-insp-out-num-input");
+      if (metric.type === "scale_1_3") {
+        scaleRow.hidden = false;
+        numWrap.hidden = true;
+        scaleRow.replaceChildren();
+        const curScale =
+          state.inspector.outcomeScale != null
+            ? state.inspector.outcomeScale
+            : outReading
+              ? Math.round(outReading.value)
+              : null;
+        state.inspector.outcomeScale = curScale;
+        for (const k of ["1", "2", "3"]) {
+          const n = Number(k);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "seg-btn";
+          btn.setAttribute("aria-pressed", String(curScale === n));
+          btn.textContent = metric.options?.[k] || k;
+          btn.addEventListener("click", () => {
+            state.inspector.outcomeScale = state.inspector.outcomeScale === n ? null : n;
+            for (const sib of scaleRow.querySelectorAll(".seg-btn")) {
+              sib.setAttribute("aria-pressed", String(sib === btn && state.inspector.outcomeScale === n));
+            }
+          });
+          scaleRow.append(btn);
+        }
+      } else {
+        scaleRow.hidden = true;
+        numWrap.hidden = false;
+        numInp.step = String(metric.step || "any");
+        numInp.value = outReading ? String(outReading.value) : "";
+        $("day-insp-out-unit").textContent = metric.unit || "";
+      }
+      $("day-insp-out-revert-row").hidden = !(
+        isHealthOut && (outReading?.source === "manual" || state.inspector.overrideOutcome)
+      );
+    }
+  } else {
+    outSec.hidden = true;
+  }
+
+  // Lab-notebook field note
+  $("day-insp-note").value = row?.note || "";
+
+  // Daily Check-In context for this date
+  const dLog = findDailyLogForDate(targetDate);
+  $("day-insp-daily-lbl").textContent = `Daily Check-In · ${prettyShortDate(targetDate)}`;
+  const tagBox = $("day-insp-daily-tags");
+  tagBox.replaceChildren();
+  const tags = Array.isArray(dLog?.context_tags) ? dLog.context_tags : [];
+  for (const slug of tags) {
+    const pill = document.createElement("span");
+    pill.className = "tag-pill";
+    pill.textContent = tagLabelFor(slug);
+    tagBox.append(pill);
+  }
+  const dNote = String(dLog?.note || "").trim();
+  $("day-insp-daily-note").textContent =
+    dNote || (tags.length ? "" : "No daily check-in recorded for this date.");
+}
+
+export function openDayInspector(expId, dateIso = "", { forceOverride = false } = {}) {
+  const exp = experimentById(expId);
+  if (!exp) return;
+  const todayIso = localDateIso();
+  const target = dateIso && dateIso <= todayIso ? dateIso : todayIso;
+  state.inspector = {
+    mode: "daily",
+    expId,
+    date: target,
+    sessionId: "",
+    overrideVar: Boolean(forceOverride),
+    overrideOutcome: false,
+    varStatus: "",
+    outcomeScale: null,
+    sessionExposure: "with",
+  };
+  renderDayInspectorContent();
+  if (!$("day-inspector-dialog").open) {
+    openDialog($("day-inspector-dialog"));
+  }
+}
+
+export function openSessionInspector(expId, session = null, dateIso = "") {
+  const exp = experimentById(expId);
+  if (!exp) return;
+  const todayIso = localDateIso();
+  const target = session?.date || dateIso || todayIso;
+  state.inspector = {
+    mode: "session",
+    expId,
+    date: target,
+    sessionId: session?.id || "",
+    overrideVar: false,
+    overrideOutcome: false,
+    varStatus: "",
+    outcomeScale: session?.outcome_num != null ? Math.round(Number(session.outcome_num)) : null,
+    sessionExposure: session?.exposure === "without" ? "without" : "with",
+  };
+  renderDayInspectorContent();
+  if (!$("day-inspector-dialog").open) {
+    openDialog($("day-inspector-dialog"));
+  }
+}
+
+function stepDayInspector(deltaDays) {
+  const todayIso = localDateIso();
+  const next = shiftDate(state.inspector.date || todayIso, deltaDays);
+  if (next > todayIso) return;
+  state.inspector.date = next;
+  state.inspector.overrideVar = false;
+  state.inspector.overrideOutcome = false;
+  state.inspector.varStatus = "";
+  state.inspector.outcomeScale = null;
+  renderDayInspectorContent();
+}
+
+async function submitDayInspectorForm(e) {
+  e.preventDefault();
+  const exp = experimentById(state.inspector.expId);
+  if (!exp) return;
+
+  const saveBtn = $("day-insp-save-btn");
+  if (saveBtn) saveBtn.disabled = true;
+
+  try {
+    const targetDate = $("day-insp-date-input")?.value || state.inspector.date || localDateIso();
+    const metric = exp.target_metric_spec || metricByKey(exp.target_metric);
+
+    if (state.inspector.mode === "session" || exp.cadence === "session") {
+      const exposure = state.inspector.sessionExposure === "without" ? "without" : "with";
+      const timeLabel = $("day-insp-sess-time")?.value.trim() || "";
+      const note = $("day-insp-sess-note")?.value.trim() || "";
+      const outVal =
+        metric?.type === "scale_1_3"
+          ? state.inspector.outcomeScale
+          : $("day-insp-sess-outcome-num")?.value !== ""
+            ? Number($("day-insp-sess-outcome-num").value)
+            : null;
+      if (outVal == null || Number.isNaN(Number(outVal))) {
+        showToast("Pick or enter an outcome value first.", { tone: "warm" });
+        return;
+      }
+      if (state.inspector.sessionId) {
+        await apiJson(
+          `/api/experiments/${encodeURIComponent(exp.id)}/sessions/${encodeURIComponent(state.inspector.sessionId)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              local_date: targetDate,
+              time_label: timeLabel,
+              exposure,
+              outcome_num: Number(outVal),
+              note,
+            }),
+          },
+        );
+        showToast("Updated session", { tone: "ok" });
+      } else {
+        await actions.logExperimentSession(exp.id, {
+          exposure,
+          outcomeNum: Number(outVal),
+          note,
+          metric,
+          dateOverride: targetDate,
+          timeOverride: timeLabel,
+        });
+      }
+      closeDialog($("day-inspector-dialog"), "ok");
+      await actions.loadDashboard();
+      return;
+    }
+
+    // Daily Day Inspector save
+    const vcfg = exp.variable_config || {};
+    const isHealthVar = vcfg.source === "health";
+    const row = (exp.recent_checkins || []).find((r) => r.date === targetDate) || null;
+    const isHealthActive = isHealthVar && row?.source === "health" && !state.inspector.overrideVar;
+    const note = $("day-insp-note")?.value.trim() || "";
+    const timeVal = $("day-insp-time-input")?.value.trim() || "";
+    const rawNumVal = $("day-insp-num-input")?.value.trim() || "";
+    const numVal = rawNumVal !== "" && !Number.isNaN(Number(rawNumVal)) ? Number(rawNumVal) : null;
+
+    if (state.inspector.varStatus === "clear") {
+      await apiJson(
+        `/api/experiments/${encodeURIComponent(exp.id)}/checkin/${encodeURIComponent(targetDate)}`,
+        { method: "DELETE" },
+      );
+    } else if (!isHealthActive || note !== (row?.note || "")) {
+      const nextStatus =
+        state.inspector.varStatus ||
+        (row?.status === "on_track" ? "done" : row?.status) ||
+        (timeVal || numVal != null || note ? "done" : "");
+      if (nextStatus) {
+        /** @type {Record<string, any>} */
+        const checkinPayload = {
+          local_date: targetDate,
+          status: nextStatus,
+          logged_time: nextStatus === "skipped" ? "" : timeVal || (isHealthActive ? row?.logged_time || "" : ""),
+          note,
+        };
+        if (nextStatus !== "skipped") {
+          if (numVal != null) checkinPayload.variable_num = numVal;
+          else if (isHealthActive && row?.variable_num != null) checkinPayload.variable_num = Number(row.variable_num);
+        }
+        await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}/checkin`, {
+          method: "PUT",
+          body: JSON.stringify(checkinPayload),
+        });
+      }
+    }
+
+    // Save paired outcome if editable & modified
+    if (metric && exp.target_metric) {
+      const lagDays = Number(metric.lag_days ?? exp.impact?.target_lag_days ?? 0);
+      const pairedDate = shiftDate(targetDate, lagDays);
+      const existingOut = findMetricReadingForDate(metric.key, pairedDate);
+      const outEditVisible = !$("day-insp-out-edit").hidden;
+      if (outEditVisible) {
+        const nextOutVal =
+          metric.type === "scale_1_3"
+            ? state.inspector.outcomeScale
+            : $("day-insp-out-num-input")?.value.trim() !== ""
+              ? Number($("day-insp-out-num-input").value)
+              : null;
+        if (
+          nextOutVal != null &&
+          !Number.isNaN(Number(nextOutVal)) &&
+          (existingOut == null || Math.abs(Number(nextOutVal) - existingOut.value) > 0.001 || existingOut.source === "health")
+        ) {
+          await apiJson("/api/metric-values", {
+            method: "POST",
+            body: JSON.stringify({
+              local_date: pairedDate,
+              metric_key: metric.key,
+              value_num: Number(nextOutVal),
+              note: "",
+              replace_day: true,
+            }),
+          });
+        }
+      }
+    }
+
+    state.inspector.overrideVar = false;
+    state.inspector.overrideOutcome = false;
+    state.inspector.varStatus = "";
+    state.inspector.outcomeScale = null;
+    await actions.loadDashboard();
+    renderDayInspectorContent();
+    $("day-insp-status-msg").textContent = `Saved ${prettyShortDate(targetDate)}`;
+    showToast(`Saved ${prettyShortDate(targetDate)}`, { tone: "ok" });
+  } catch (err) {
+    showToast(err.message || "Could not save day", { tone: "danger" });
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
@@ -911,7 +1598,7 @@ export function openReminderDialog({
       : effType === "experiment" && targetId
         ? `/#tab=experiments&exp=${targetId}`
         : effType === "checkin"
-          ? "/#tab=log&checkin=1"
+          ? "/#tab=experiments&checkin=1"
           : "/#tab=experiments");
 
   state.reminderDraft = {
@@ -1180,8 +1867,14 @@ export function wireModalEvents() {
   });
   $("add-habit-form")?.addEventListener("submit", submitAddHabitForm);
 
-  // Edit experiment / habit modal
-  $("custom-exp-cadence")?.addEventListener("change", syncCustomExpCadenceUi);
+  // Edit experiment / habit modal (unified Variable -> Outcome controls)
+  $("custom-exp-cadence")?.addEventListener("change", syncCustomExpVariableUi);
+  $("custom-exp-var-source")?.addEventListener("change", syncCustomExpVariableUi);
+  $("custom-exp-var-type")?.addEventListener("change", syncCustomExpVariableUi);
+  $("custom-exp-var-health-field")?.addEventListener("change", syncCustomExpVariableUi);
+  $("custom-exp-var-health-mode")?.addEventListener("change", syncCustomExpVariableUi);
+  $("custom-exp-var-rule-op")?.addEventListener("change", syncCustomExpVariableUi);
+  $("custom-exp-metric")?.addEventListener("change", syncCustomExpOutcomeLag);
   $("custom-exp-days")?.addEventListener("change", () => {
     if (!state.editExpId && !state.createAsHabit) {
       const d = Number($("custom-exp-days").value) || 7;
@@ -1189,6 +1882,82 @@ export function wireModalEvents() {
     }
   });
   $("custom-exp-form")?.addEventListener("submit", submitCustomExpForm);
+
+  // Day & Session Inspector modal
+  $("day-insp-prev-btn")?.addEventListener("click", () => stepDayInspector(-1));
+  $("day-insp-next-btn")?.addEventListener("click", () => stepDayInspector(1));
+  $("day-insp-date-input")?.addEventListener("change", (ev) => {
+    const next = ev.target.value;
+    if (!next) return;
+    state.inspector.date = next;
+    state.inspector.overrideVar = false;
+    state.inspector.overrideOutcome = false;
+    state.inspector.varStatus = "";
+    state.inspector.outcomeScale = null;
+    renderDayInspectorContent();
+  });
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#day-insp-status-row [data-insp-status]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.inspector.varStatus = btn.dataset.inspStatus || "";
+      syncDayInspectorStatusButtons();
+    });
+  }
+  $("day-insp-var-override-btn")?.addEventListener("click", () => {
+    state.inspector.overrideVar = true;
+    renderDayInspectorContent();
+  });
+  $("day-insp-var-revert-btn")?.addEventListener("click", async () => {
+    const exp = experimentById(state.inspector.expId);
+    if (!exp) return;
+    try {
+      await apiJson(
+        `/api/experiments/${encodeURIComponent(exp.id)}/checkin/${encodeURIComponent(state.inspector.date)}`,
+        { method: "DELETE" },
+      );
+      state.inspector.overrideVar = false;
+      state.inspector.varStatus = "";
+      await actions.loadDashboard();
+      renderDayInspectorContent();
+      showToast("Reverted to Health reading", { tone: "ok" });
+    } catch (err) {
+      showToast(err.message || "Could not revert override", { tone: "danger" });
+    }
+  });
+  $("day-insp-out-override-btn")?.addEventListener("click", () => {
+    state.inspector.overrideOutcome = true;
+    renderDayInspectorContent();
+  });
+  $("day-insp-out-revert-btn")?.addEventListener("click", async () => {
+    const exp = experimentById(state.inspector.expId);
+    const metric = exp?.target_metric_spec || metricByKey(exp?.target_metric);
+    if (!exp || !metric) return;
+    const lagDays = Number(metric.lag_days ?? exp.impact?.target_lag_days ?? 0);
+    const pairedDate = shiftDate(state.inspector.date || localDateIso(), lagDays);
+    try {
+      await apiJson(
+        `/api/metric-values/day/${encodeURIComponent(pairedDate)}/${encodeURIComponent(metric.key)}`,
+        { method: "DELETE" },
+      );
+      state.inspector.overrideOutcome = false;
+      state.inspector.outcomeScale = null;
+      await actions.loadDashboard();
+      renderDayInspectorContent();
+      showToast("Reverted outcome to Health", { tone: "ok" });
+    } catch (err) {
+      showToast(err.message || "Could not revert outcome", { tone: "danger" });
+    }
+  });
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#day-insp-sess-exp-row [data-sess-exposure]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.inspector.sessionExposure = btn.dataset.sessExposure === "without" ? "without" : "with";
+      syncSessionInspectorExposureUi();
+    });
+  }
+  $("day-inspector-form")?.addEventListener("submit", submitDayInspectorForm);
 
   // Experiment review verdict
   for (const row of /** @type {NodeListOf<HTMLElement>} */ (

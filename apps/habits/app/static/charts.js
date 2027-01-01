@@ -58,14 +58,226 @@ function clampTooltipPixels(stage, tooltip, anchorSvgX, viewBoxWidth) {
   tooltip.style.left = `${leftPx.toFixed(1)}px`;
 }
 
+function fmtStepDelta(delta, unit = "", isScale = false) {
+  if (delta == null || Number.isNaN(Number(delta))) return "";
+  const n = Number(delta);
+  const sign = n >= 0 ? "+" : "";
+  if (isScale) return `${sign}${n.toFixed(2)}`;
+  const u = String(unit || "").trim();
+  if (u === "hrs") return `${sign}${n.toFixed(2)}h`;
+  const sep = !u || u.startsWith("/") ? "" : " ";
+  return `${sign}${n.toFixed(1)}${sep}${u}`;
+}
+
+function dayDiffIso(startIso, endIso) {
+  const a = new Date(`${startIso}T12:00:00`);
+  const b = new Date(`${endIso}T12:00:00`);
+  return Math.round((b.getTime() - a.getTime()) / 86400000);
+}
+
 /**
- * Renders a 780px SVG chart for all enabled 1–3 tap-bar metrics.
+ * Shared SCED Phase A vs Phase B overlay builder for time-series SVG charts.
+ */
+function buildScedContext(dates, overlayExperiment, lagDays, statMode) {
+  if (!overlayExperiment || overlayExperiment.cadence === "session" || !overlayExperiment.start_date) {
+    return null;
+  }
+  const imp = overlayExperiment.impact || {};
+  const phaseChangeDate = shiftIso(String(overlayExperiment.start_date).slice(0, 10), lagDays);
+  const splitIdx = dates.findIndex((d) => d >= phaseChangeDate);
+  const hasSplit = splitIdx > 0 && splitIdx < dates.length;
+  const aLvl = statMode === "mean" ? imp.off_avg : (imp.off_median ?? imp.off_avg);
+  const bLvl = statMode === "mean" ? imp.on_avg : (imp.on_median ?? imp.on_avg);
+  const aQ1 = imp.off_q1;
+  const aQ3 = imp.off_q3;
+  const bQ1 = imp.on_q1;
+  const bQ3 = imp.on_q3;
+  const delta = aLvl != null && bLvl != null ? Number(bLvl) - Number(aLvl) : null;
+  const dir = imp.target_direction || "higher";
+  const favorable = delta != null ? (dir === "lower" ? delta < 0 : delta > 0) : false;
+  const isWarn = Boolean(imp.baseline_trending_favorable) || (delta != null && !favorable && Math.abs(delta) > 0.01);
+  return {
+    imp,
+    phaseChangeDate,
+    splitIdx,
+    hasSplit,
+    aLvl: aLvl != null ? Number(aLvl) : null,
+    bLvl: bLvl != null ? Number(bLvl) : null,
+    aQ1: aQ1 != null ? Number(aQ1) : null,
+    aQ3: aQ3 != null ? Number(aQ3) : null,
+    bQ1: bQ1 != null ? Number(bQ1) : null,
+    bQ3: bQ3 != null ? Number(bQ3) : null,
+    delta,
+    favorable,
+    isWarn,
+    outlierSet: new Set(Array.isArray(imp.outlier_dates) ? imp.outlier_dates : []),
+  };
+}
+
+function renderScedBackLayer(svg, sced, { padL, padR, padT, innerH, width, xFor, yFor }) {
+  if (!sced || !sced.hasSplit) return;
+  const splitX = (xFor(sced.splitIdx - 1) + xFor(sced.splitIdx)) / 2;
+  svg.append(
+    el("rect", {
+      x: splitX.toFixed(1),
+      y: padT - 4,
+      width: Math.max(0, width - padR - splitX).toFixed(1),
+      height: innerH + 6,
+      rx: 4,
+      class: "sced-phase-b-shade",
+    }),
+  );
+  if (sced.aQ1 != null && sced.aQ3 != null) {
+    const yTop = yFor(sced.aQ3);
+    const yBot = yFor(sced.aQ1);
+    svg.append(
+      el("rect", {
+        x: padL,
+        y: Math.min(yTop, yBot).toFixed(1),
+        width: Math.max(0, splitX - padL).toFixed(1),
+        height: Math.max(2, Math.abs(yBot - yTop)).toFixed(1),
+        class: "sced-iqr-a",
+      }),
+    );
+  }
+  if (sced.bQ1 != null && sced.bQ3 != null) {
+    const yTop = yFor(sced.bQ3);
+    const yBot = yFor(sced.bQ1);
+    svg.append(
+      el("rect", {
+        x: splitX.toFixed(1),
+        y: Math.min(yTop, yBot).toFixed(1),
+        width: Math.max(0, width - padR - splitX).toFixed(1),
+        height: Math.max(2, Math.abs(yBot - yTop)).toFixed(1),
+        class: "sced-iqr-b",
+      }),
+    );
+  }
+}
+
+function renderScedFrontLayer(
+  svg,
+  sced,
+  dates,
+  { padL, padR, padT, padB, width, height, xFor, yFor, yMin, yMax, unit = "", isScale = false },
+) {
+  if (!sced || !sced.hasSplit) return;
+  const splitX = (xFor(sced.splitIdx - 1) + xFor(sced.splitIdx)) / 2;
+  svg.append(
+    el("line", {
+      x1: splitX.toFixed(1),
+      y1: padT - 12,
+      x2: splitX.toFixed(1),
+      y2: height - padB,
+      class: "sced-phase-divider",
+    }),
+  );
+
+  // Full labels (desktop/tablet) + abbreviated A/B labels (<480px mobile collision guard)
+  svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-full" }, "Phase A · Baseline"));
+  svg.append(el("text", { x: padL + 4, y: padT - 10, class: "sced-phase-tag sced-phase-short" }, "A · Base"));
+  const bLabelX = Math.min(width - padR - 86, splitX + 8);
+  svg.append(el("text", { x: bLabelX.toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-full" }, "Phase B · Trial"));
+  svg.append(el("text", { x: Math.min(width - padR - 46, splitX + 8).toFixed(1), y: padT - 10, class: "sced-phase-tag sced-phase-b sced-phase-short" }, "B · Trial"));
+
+  if (sced.aLvl != null) {
+    const yA = yFor(sced.aLvl);
+    svg.append(
+      el("line", {
+        x1: padL,
+        y1: yA.toFixed(1),
+        x2: Math.max(padL, splitX - 3).toFixed(1),
+        y2: yA.toFixed(1),
+        class: "sced-level-a",
+      }),
+    );
+  }
+  if (sced.bLvl != null) {
+    const yB = yFor(sced.bLvl);
+    svg.append(
+      el("line", {
+        x1: (splitX + 3).toFixed(1),
+        y1: yB.toFixed(1),
+        x2: width - padR,
+        y2: yB.toFixed(1),
+        class: sced.isWarn ? "sced-level-b is-warn" : "sced-level-b",
+      }),
+    );
+  }
+
+  if (sced.aLvl != null && sced.bLvl != null && sced.delta != null) {
+    const yA = yFor(sced.aLvl);
+    const yB = yFor(sced.bLvl);
+    if (Math.abs(yA - yB) > 8) {
+      svg.append(
+        el("line", {
+          x1: (splitX + 5).toFixed(1),
+          y1: yA.toFixed(1),
+          x2: (splitX + 5).toFixed(1),
+          y2: yB.toFixed(1),
+          class: sced.isWarn ? "sced-step-bracket is-warn" : "sced-step-bracket",
+        }),
+      );
+      svg.append(
+        el(
+          "text",
+          {
+            x: (splitX + 10).toFixed(1),
+            y: ((yA + yB) / 2 + 4).toFixed(1),
+            class: sced.isWarn ? "sced-step-label is-warn num" : "sced-step-label num",
+          },
+          fmtStepDelta(sced.delta, unit, isScale),
+        ),
+      );
+    }
+  }
+
+  // Subtle dashed baseline slope projection when baseline was already trending favorably
+  const imp = sced.imp;
+  if (
+    imp.baseline_trending_favorable &&
+    imp.baseline_slope != null &&
+    imp.baseline_trend_intercept != null &&
+    imp.baseline_trend_start_date
+  ) {
+    const startIdx = Math.max(0, dates.findIndex((d) => d >= imp.baseline_trend_start_date));
+    const endIdx = Math.min(dates.length - 1, sced.splitIdx + 4);
+    if (endIdx > startIdx) {
+      const x1 = xFor(startIdx);
+      const x2 = xFor(endIdx);
+      const d1 = dayDiffIso(imp.baseline_trend_start_date, dates[startIdx]);
+      const d2 = dayDiffIso(imp.baseline_trend_start_date, dates[endIdx]);
+      const rawV1 = Number(imp.baseline_trend_intercept) + Number(imp.baseline_slope) * d1;
+      const rawV2 = Number(imp.baseline_trend_intercept) + Number(imp.baseline_slope) * d2;
+      const clampY = (v) => yFor(Math.max(yMin, Math.min(yMax, v)));
+      svg.append(
+        el("line", {
+          x1: x1.toFixed(1),
+          y1: clampY(rawV1).toFixed(1),
+          x2: x2.toFixed(1),
+          y2: clampY(rawV2).toFixed(1),
+          class: "sced-baseline-trend",
+        }),
+      );
+    }
+  }
+}
+
+/**
+ * Renders a 780px SVG chart for all enabled 1–3 tap-bar metrics with optional SCED phase-change overlay.
  */
 export function renderScaleTrendChart(
   container,
   scaleSeriesList,
   windowDays = 30,
-  { onSelectDate = null, overlayExperiment = null, overlapDates = [] } = {},
+  {
+    onSelectDate = null,
+    overlayExperiment = null,
+    overlapDates = [],
+    statMode = "median",
+    noteDates = null,
+    selectedDate = "",
+  } = {},
 ) {
   container.replaceChildren();
   const list = Array.isArray(scaleSeriesList) ? scaleSeriesList : [];
@@ -81,20 +293,23 @@ export function renderScaleTrendChart(
     return;
   }
 
-  const expDoneSet = new Set(overlayExperiment?.done_dates || []);
-  const expPartialSet = new Set(overlayExperiment?.partial_dates || []);
-  const overlapSet = new Set(Array.isArray(overlapDates) ? overlapDates : []);
+  const lagDays = Number(list[0]?.lag_days ?? overlayExperiment?.impact?.target_lag_days ?? 0);
+  const expDoneSet = new Set((overlayExperiment?.done_dates || []).map((d) => shiftIso(d, lagDays)));
+  const expPartialSet = new Set((overlayExperiment?.partial_dates || []).map((d) => shiftIso(d, lagDays)));
+  const overlapSet = new Set((Array.isArray(overlapDates) ? overlapDates : []).map((d) => shiftIso(d, lagDays)));
+  const noteSet = noteDates instanceof Set ? noteDates : new Set(Array.isArray(noteDates) ? noteDates : []);
   const hasOverlay = Boolean(overlayExperiment && expDoneSet.size > 0);
   const hasOverlap = overlapSet.size > 0;
+  const sced = buildScedContext(dates, overlayExperiment, lagDays, statMode);
 
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
   const width = 780;
-  const height = hasOverlay ? 210 : 194;
+  const height = sced?.hasSplit ? 236 : hasOverlay ? 210 : 194;
   const padL = 52;
   const padR = 24;
-  const padT = 22;
+  const padT = sced?.hasSplit ? 28 : 22;
   const padB = hasOverlay ? 40 : 32;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
@@ -111,22 +326,28 @@ export function renderScaleTrendChart(
     dates.length <= 1 ? padL + innerW / 2 : padL + (idx / (dates.length - 1)) * innerW;
   const colW = dates.length <= 1 ? innerW : innerW / (dates.length - 1);
 
+  if (sced?.hasSplit) {
+    renderScedBackLayer(svg, sced, { padL, padR, padT, innerH, width, xFor, yFor });
+  }
+
   if (hasOverlay) {
     const bandW = Math.max(8, Math.min(28, colW * 0.72));
     dates.forEach((d, idx) => {
       if (!expDoneSet.has(d)) return;
       const x = xFor(idx);
       const isPartial = expPartialSet.has(d);
-      svg.append(
-        el("rect", {
-          x: (x - bandW / 2).toFixed(1),
-          y: padT - 4,
-          width: bandW.toFixed(1),
-          height: innerH + 8,
-          rx: 4,
-          class: isPartial ? "exp-overlay-band exp-overlay-partial" : "exp-overlay-band",
-        }),
-      );
+      if (!sced?.hasSplit) {
+        svg.append(
+          el("rect", {
+            x: (x - bandW / 2).toFixed(1),
+            y: padT - 4,
+            width: bandW.toFixed(1),
+            height: innerH + 8,
+            rx: 4,
+            class: isPartial ? "exp-overlay-band exp-overlay-partial" : "exp-overlay-band",
+          }),
+        );
+      }
       svg.append(
         el("rect", {
           x: (x - Math.min(10, bandW / 2)).toFixed(1),
@@ -185,32 +406,87 @@ export function renderScaleTrendChart(
     }
   });
 
-  // Draw series lines & dots
+  if (sced?.hasSplit) {
+    renderScedFrontLayer(svg, sced, dates, {
+      padL,
+      padR,
+      padT,
+      padB,
+      width,
+      height,
+      xFor,
+      yFor,
+      yMin: 1,
+      yMax: 3,
+      unit: "",
+      isScale: true,
+    });
+  }
+
+  // Draw series lines & dots (breaking connecting path cleanly across SCED phase divider)
   list.forEach((ms, sIdx) => {
     const pal = SCALE_PALETTE[sIdx % SCALE_PALETTE.length];
-    let pathD = "";
-    let penDown = false;
-    (ms.points || []).forEach((pt, idx) => {
-      if (pt.value == null) {
-        penDown = false;
-        return;
+    if (sced?.hasSplit && sIdx === 0) {
+      let pathA = "";
+      let penA = false;
+      let pathB = "";
+      let penB = false;
+      (ms.points || []).forEach((pt, idx) => {
+        if (pt.value == null) {
+          if (idx < sced.splitIdx) penA = false;
+          else penB = false;
+          return;
+        }
+        const x = xFor(idx);
+        const y = yFor(pt.value);
+        if (idx < sced.splitIdx) {
+          pathA += `${penA ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)} `;
+          penA = true;
+        } else {
+          pathB += `${penB ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)} `;
+          penB = true;
+        }
+      });
+      if (pathA) svg.append(el("path", { d: pathA.trim(), class: "chart-line sced-line-a" }));
+      if (pathB) svg.append(el("path", { d: pathB.trim(), class: "chart-line sced-line-b" }));
+    } else {
+      let pathD = "";
+      let penDown = false;
+      (ms.points || []).forEach((pt, idx) => {
+        if (pt.value == null) {
+          penDown = false;
+          return;
+        }
+        const x = xFor(idx);
+        const y = yFor(pt.value);
+        pathD += `${penDown ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)} `;
+        penDown = true;
+      });
+      if (pathD) {
+        svg.append(el("path", { d: pathD.trim(), class: `chart-line ${pal.line}` }));
       }
-      const x = xFor(idx);
-      const y = yFor(pt.value);
-      pathD += `${penDown ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)} `;
-      penDown = true;
-    });
-    if (pathD) {
-      svg.append(el("path", { d: pathD.trim(), class: `chart-line ${pal.line}` }));
     }
+
     (ms.points || []).forEach((pt, idx) => {
       if (pt.value == null) return;
+      const actionDate = shiftIso(pt.date, -lagDays);
+      const hasNote = noteSet.has(actionDate);
+      const isSel = Boolean(selectedDate && actionDate === selectedDate);
+      const isOut = Boolean(sced?.hasSplit && sced.outlierSet.has(pt.date));
+      const dotClasses = ["chart-dot"];
+      if (sced?.hasSplit && sIdx === 0) {
+        dotClasses.push(isOut ? "sced-dot-outlier" : idx >= sced.splitIdx ? "sced-dot-b" : "sced-dot-a");
+      } else {
+        dotClasses.push(pal.dot);
+      }
+      if (hasNote) dotClasses.push("has-note");
+      if (isSel) dotClasses.push("is-selected");
       svg.append(
         el("circle", {
           cx: xFor(idx).toFixed(1),
           cy: yFor(pt.value).toFixed(1),
-          r: sIdx === 0 ? 4 : 3.4,
-          class: `chart-dot ${pal.dot}`,
+          r: isSel ? 5.8 : isOut ? 5 : sIdx === 0 ? 4.2 : 3.4,
+          class: dotClasses.join(" "),
         }),
       );
     });
@@ -234,6 +510,7 @@ export function renderScaleTrendChart(
   const showTooltipFor = (idx, { pin = false } = {}) => {
     const d = dates[idx];
     if (!d) return;
+    const actionDate = shiftIso(d, -lagDays);
     activeIdx = idx;
     if (pin) pinnedIdx = idx;
 
@@ -260,11 +537,30 @@ export function renderScaleTrendChart(
     metricsEl.textContent = parts.join(" · ") || "No ratings";
     tooltip.append(metricsEl);
 
+    if (sced?.hasSplit) {
+      const ph = document.createElement("div");
+      ph.className = "tiny muted";
+      ph.textContent = idx >= sced.splitIdx ? "Phase B · Trial" : "Phase A · Baseline";
+      tooltip.append(ph);
+      if (sced.outlierSet.has(d)) {
+        const outEl = document.createElement("div");
+        outEl.className = "chart-tooltip-warn";
+        outEl.textContent = "Outlier day (median resists pull)";
+        tooltip.append(outEl);
+      }
+    }
+
     if (hasOverlay && expDoneSet.has(d)) {
       const ov = document.createElement("div");
       ov.className = "chart-tooltip-exp";
       ov.textContent = `${overlayExperiment.title}: ${expPartialSet.has(d) ? "Partial" : "Done"}`;
       tooltip.append(ov);
+    }
+    if (noteSet.has(actionDate)) {
+      const nBadge = document.createElement("div");
+      nBadge.className = "chart-tooltip-note";
+      nBadge.textContent = "Has lab field note";
+      tooltip.append(nBadge);
     }
     if (overlapSet.has(d)) {
       const cf = document.createElement("div");
@@ -280,11 +576,11 @@ export function renderScaleTrendChart(
       openBtn.type = "button";
       openBtn.className = "inline-link-btn";
       const lbl = document.createElement("span");
-      lbl.textContent = "Open day";
+      lbl.textContent = "Inspect day";
       openBtn.append(lbl, makeUiIcon("arrow-right"));
       openBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        onSelectDate(d);
+        onSelectDate(actionDate);
       });
       foot.append(openBtn);
       tooltip.append(foot);
@@ -293,11 +589,12 @@ export function renderScaleTrendChart(
     clampTooltipPixels(stage, tooltip, x, width);
   };
 
-  const hitW = Math.max(12, Math.min(34, colW));
+  const hitW = Math.max(26, Math.min(36, colW));
   const hitLayer = el("g", { class: "chart-hit-layer" });
   dates.forEach((d, idx) => {
     const anyVal = list.some((ms) => ms.points?.[idx]?.value != null);
     if (!anyVal && !(hasOverlay && expDoneSet.has(d))) return;
+    const actionDate = shiftIso(d, -lagDays);
     const x = xFor(idx);
     const hit = el("rect", {
       x: Math.max(padL - 4, x - hitW / 2).toFixed(1),
@@ -330,12 +627,12 @@ export function renderScaleTrendChart(
         showTooltipFor(idx, { pin: true });
         return;
       }
-      if (typeof onSelectDate === "function") onSelectDate(d);
+      if (typeof onSelectDate === "function") onSelectDate(actionDate);
     });
     hit.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        if (typeof onSelectDate === "function") onSelectDate(d);
+        if (typeof onSelectDate === "function") onSelectDate(actionDate);
       } else if (ev.key === "Escape") {
         hideTooltip();
       }
@@ -359,21 +656,52 @@ export function renderScaleTrendChart(
 
   const legend = document.createElement("div");
   legend.className = "chart-legend";
-  list.forEach((ms, sIdx) => {
-    const pal = SCALE_PALETTE[sIdx % SCALE_PALETTE.length];
+  if (sced?.hasSplit) {
+    const statWord = statMode === "mean" ? "mean" : "median";
+    const scedItems = [
+      ["swatch-ma7", `Phase A ${statWord} + IQR`],
+      ["swatch-exp", `Phase B ${statWord} + IQR`],
+      ["swatch-continuous", list[0].label],
+    ];
+    if (sced.imp.baseline_trending_favorable) {
+      scedItems.push(["swatch-overlap", "Baseline slope"]);
+    }
+    if (sced.outlierSet.size > 0) {
+      scedItems.push(["swatch-overlap", "Outlier day"]);
+    }
+    for (const [cls, text] of scedItems) {
+      const item = document.createElement("span");
+      item.className = "legend-item";
+      const sw = document.createElement("span");
+      sw.className = `legend-swatch ${cls}`;
+      item.append(sw, document.createTextNode(text));
+      legend.append(item);
+    }
+  } else {
+    list.forEach((ms, sIdx) => {
+      const pal = SCALE_PALETTE[sIdx % SCALE_PALETTE.length];
+      const item = document.createElement("span");
+      item.className = "legend-item";
+      const sw = document.createElement("span");
+      sw.className = `legend-swatch ${pal.swatch}`;
+      item.append(sw, document.createTextNode(ms.label));
+      legend.append(item);
+    });
+    if (hasOverlay) {
+      const item = document.createElement("span");
+      item.className = "legend-item";
+      const sw = document.createElement("span");
+      sw.className = "legend-swatch swatch-exp";
+      item.append(sw, document.createTextNode(`Trial: ${overlayExperiment.title.slice(0, 24)}`));
+      legend.append(item);
+    }
+  }
+  if (noteSet.size > 0) {
     const item = document.createElement("span");
     item.className = "legend-item";
     const sw = document.createElement("span");
-    sw.className = `legend-swatch ${pal.swatch}`;
-    item.append(sw, document.createTextNode(ms.label));
-    legend.append(item);
-  });
-  if (hasOverlay) {
-    const item = document.createElement("span");
-    item.className = "legend-item";
-    const sw = document.createElement("span");
-    sw.className = "legend-swatch swatch-exp";
-    item.append(sw, document.createTextNode(`Trial: ${overlayExperiment.title.slice(0, 24)}`));
+    sw.className = "legend-swatch swatch-note-ring";
+    item.append(sw, document.createTextNode("Field note"));
     legend.append(item);
   }
   if (hasOverlap) {
@@ -389,12 +717,19 @@ export function renderScaleTrendChart(
 
 /**
  * Renders a 780px auto-scaled SVG chart for a continuous numeric metric (e.g. Sleep hrs, HRV ms)
- * with daily values, dashed 7-day moving average, and lag-shifted experiment overlay shading.
+ * with SCED phase-change divider, Phase A/B level lines, IQR ribbons, outlier highlights, and day inspection.
  */
 export function renderContinuousChart(
   container,
   metricSeries,
-  { onSelectDate = null, overlayExperiment = null, overlapDates = [] } = {},
+  {
+    onSelectDate = null,
+    overlayExperiment = null,
+    overlapDates = [],
+    statMode = "median",
+    noteDates = null,
+    selectedDate = "",
+  } = {},
 ) {
   container.replaceChildren();
   const points = Array.isArray(metricSeries?.points) ? metricSeries.points : [];
@@ -411,9 +746,9 @@ export function renderContinuousChart(
   }
 
   const unit = String(metricSeries.unit || "").trim();
-  const lagDays = Number(metricSeries.lag_days || 0);
+  const lagDays = Number(metricSeries.lag_days ?? overlayExperiment?.impact?.target_lag_days ?? 0);
+  const dates = points.map((p) => p.date);
 
-  // Shift experiment done dates forward by lagDays so e.g. Tuesday's habit highlights Wednesday's sleep!
   const expDoneSet = new Set(
     (overlayExperiment?.done_dates || []).map((d) => shiftIso(d, lagDays)),
   );
@@ -423,8 +758,10 @@ export function renderContinuousChart(
   const overlapSet = new Set(
     (Array.isArray(overlapDates) ? overlapDates : []).map((d) => shiftIso(d, lagDays)),
   );
+  const noteSet = noteDates instanceof Set ? noteDates : new Set(Array.isArray(noteDates) ? noteDates : []);
   const hasOverlay = Boolean(overlayExperiment && expDoneSet.size > 0);
   const hasOverlap = overlapSet.size > 0;
+  const sced = buildScedContext(dates, overlayExperiment, lagDays, statMode);
 
   const rawMin = Math.min(...validVals);
   const rawMax = Math.max(...validVals);
@@ -437,10 +774,10 @@ export function renderContinuousChart(
   stage.className = "chart-stage";
 
   const width = 780;
-  const height = hasOverlay ? 210 : 194;
+  const height = sced?.hasSplit ? 236 : hasOverlay ? 210 : 194;
   const padL = 56;
   const padR = 24;
-  const padT = 20;
+  const padT = sced?.hasSplit ? 28 : 20;
   const padB = hasOverlay ? 40 : 32;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
@@ -457,22 +794,28 @@ export function renderContinuousChart(
     points.length <= 1 ? padL + innerW / 2 : padL + (idx / (points.length - 1)) * innerW;
   const colW = points.length <= 1 ? innerW : innerW / (points.length - 1);
 
+  if (sced?.hasSplit) {
+    renderScedBackLayer(svg, sced, { padL, padR, padT, innerH, width, xFor, yFor });
+  }
+
   if (hasOverlay) {
     const bandW = Math.max(8, Math.min(28, colW * 0.72));
     points.forEach((pt, idx) => {
       if (!expDoneSet.has(pt.date)) return;
       const x = xFor(idx);
       const isPartial = expPartialSet.has(pt.date);
-      svg.append(
-        el("rect", {
-          x: (x - bandW / 2).toFixed(1),
-          y: padT - 4,
-          width: bandW.toFixed(1),
-          height: innerH + 8,
-          rx: 4,
-          class: isPartial ? "exp-overlay-band exp-overlay-partial" : "exp-overlay-band",
-        }),
-      );
+      if (!sced?.hasSplit) {
+        svg.append(
+          el("rect", {
+            x: (x - bandW / 2).toFixed(1),
+            y: padT - 4,
+            width: bandW.toFixed(1),
+            height: innerH + 8,
+            rx: 4,
+            class: isPartial ? "exp-overlay-band exp-overlay-partial" : "exp-overlay-band",
+          }),
+        );
+      }
       svg.append(
         el("rect", {
           x: (x - Math.min(10, bandW / 2)).toFixed(1),
@@ -526,37 +869,88 @@ export function renderContinuousChart(
     }
   });
 
-  // Daily line & 7d MA line
-  let dailyD = "";
-  let down = false;
-  let maD = "";
-  let maDown = false;
-  points.forEach((pt, idx) => {
-    const x = xFor(idx);
-    if (pt.value != null) {
-      dailyD += `${down ? "L" : "M"}${x.toFixed(1)},${yFor(pt.value).toFixed(1)} `;
-      down = true;
-    } else {
-      down = false;
-    }
-    if (pt.ma7 != null) {
-      maD += `${maDown ? "L" : "M"}${x.toFixed(1)},${yFor(pt.ma7).toFixed(1)} `;
-      maDown = true;
-    } else {
-      maDown = false;
-    }
-  });
-  if (dailyD) svg.append(el("path", { d: dailyD.trim(), class: "chart-line line-continuous" }));
-  if (maD) svg.append(el("path", { d: maD.trim(), class: "chart-line line-ma7" }));
+  if (sced?.hasSplit) {
+    renderScedFrontLayer(svg, sced, dates, {
+      padL,
+      padR,
+      padT,
+      padB,
+      width,
+      height,
+      xFor,
+      yFor,
+      yMin,
+      yMax,
+      unit,
+      isScale: false,
+    });
+    // Broken connecting path across Phase A -> Phase B boundary
+    let pathA = "";
+    let downA = false;
+    let pathB = "";
+    let downB = false;
+    points.forEach((pt, idx) => {
+      const x = xFor(idx);
+      if (pt.value != null) {
+        if (idx < sced.splitIdx) {
+          pathA += `${downA ? "L" : "M"}${x.toFixed(1)},${yFor(pt.value).toFixed(1)} `;
+          downA = true;
+        } else {
+          pathB += `${downB ? "L" : "M"}${x.toFixed(1)},${yFor(pt.value).toFixed(1)} `;
+          downB = true;
+        }
+      } else if (idx < sced.splitIdx) {
+        downA = false;
+      } else {
+        downB = false;
+      }
+    });
+    if (pathA) svg.append(el("path", { d: pathA.trim(), class: "chart-line sced-line-a" }));
+    if (pathB) svg.append(el("path", { d: pathB.trim(), class: "chart-line sced-line-b" }));
+  } else {
+    let dailyD = "";
+    let down = false;
+    let maD = "";
+    let maDown = false;
+    points.forEach((pt, idx) => {
+      const x = xFor(idx);
+      if (pt.value != null) {
+        dailyD += `${down ? "L" : "M"}${x.toFixed(1)},${yFor(pt.value).toFixed(1)} `;
+        down = true;
+      } else {
+        down = false;
+      }
+      if (pt.ma7 != null) {
+        maD += `${maDown ? "L" : "M"}${x.toFixed(1)},${yFor(pt.ma7).toFixed(1)} `;
+        maDown = true;
+      } else {
+        maDown = false;
+      }
+    });
+    if (dailyD) svg.append(el("path", { d: dailyD.trim(), class: "chart-line line-continuous" }));
+    if (maD) svg.append(el("path", { d: maD.trim(), class: "chart-line line-ma7" }));
+  }
 
   points.forEach((pt, idx) => {
     if (pt.value == null) return;
+    const actionDate = shiftIso(pt.date, -lagDays);
+    const hasNote = noteSet.has(actionDate);
+    const isSel = Boolean(selectedDate && actionDate === selectedDate);
+    const isOut = Boolean(sced?.hasSplit && sced.outlierSet.has(pt.date));
+    const dotClasses = ["chart-dot"];
+    if (sced?.hasSplit) {
+      dotClasses.push(isOut ? "sced-dot-outlier" : idx >= sced.splitIdx ? "sced-dot-b" : "sced-dot-a");
+    } else {
+      dotClasses.push("dot-continuous");
+    }
+    if (hasNote) dotClasses.push("has-note");
+    if (isSel) dotClasses.push("is-selected");
     svg.append(
       el("circle", {
         cx: xFor(idx).toFixed(1),
         cy: yFor(pt.value).toFixed(1),
-        r: 3.8,
-        class: "chart-dot dot-continuous",
+        r: isSel ? 5.8 : isOut ? 5 : 4,
+        class: dotClasses.join(" "),
       }),
     );
   });
@@ -578,6 +972,7 @@ export function renderContinuousChart(
   const showTooltipFor = (idx, { pin = false } = {}) => {
     const pt = points[idx];
     if (!pt) return;
+    const actionDate = shiftIso(pt.date, -lagDays);
     activeIdx = idx;
     if (pin) pinnedIdx = idx;
 
@@ -604,9 +999,27 @@ export function renderContinuousChart(
     metricsEl.className = "chart-tooltip-metrics num";
     const bits = [];
     if (pt.value != null) bits.push(`${metricSeries.label}: ${fmtVal(pt.value, unit)}`);
-    if (pt.ma7 != null) bits.push(`7d avg ${fmtVal(pt.ma7, unit)}`);
+    if (!sced?.hasSplit && pt.ma7 != null) bits.push(`7d avg ${fmtVal(pt.ma7, unit)}`);
     metricsEl.textContent = bits.join(" · ") || "No reading";
     tooltip.append(metricsEl);
+
+    if (sced?.hasSplit) {
+      const ph = document.createElement("div");
+      ph.className = "tiny muted";
+      ph.textContent = idx >= sced.splitIdx ? "Phase B · Trial" : "Phase A · Baseline";
+      tooltip.append(ph);
+      if (sced.outlierSet.has(pt.date)) {
+        const outEl = document.createElement("div");
+        outEl.className = "chart-tooltip-warn";
+        outEl.textContent = "Outlier reading (median resists pull)";
+        tooltip.append(outEl);
+      } else if (idx >= sced.splitIdx && pt.value != null && sced.aLvl != null) {
+        const vsBase = document.createElement("div");
+        vsBase.className = "tiny muted num";
+        vsBase.textContent = `${fmtStepDelta(Number(pt.value) - sced.aLvl, unit)} vs Phase A ${statMode}`;
+        tooltip.append(vsBase);
+      }
+    }
 
     if (hasOverlay && expDoneSet.has(pt.date)) {
       const ov = document.createElement("div");
@@ -614,6 +1027,12 @@ export function renderContinuousChart(
       const lagNote = lagDays ? " (prior day)" : "";
       ov.textContent = `${overlayExperiment.title}${lagNote}: ${expPartialSet.has(pt.date) ? "Partial" : "Done"}`;
       tooltip.append(ov);
+    }
+    if (noteSet.has(actionDate)) {
+      const nBadge = document.createElement("div");
+      nBadge.className = "chart-tooltip-note";
+      nBadge.textContent = "Has lab field note";
+      tooltip.append(nBadge);
     }
     if (overlapSet.has(pt.date)) {
       const cf = document.createElement("div");
@@ -629,11 +1048,11 @@ export function renderContinuousChart(
       openBtn.type = "button";
       openBtn.className = "inline-link-btn";
       const lbl = document.createElement("span");
-      lbl.textContent = "Open day";
+      lbl.textContent = "Inspect day";
       openBtn.append(lbl, makeUiIcon("arrow-right"));
       openBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        onSelectDate(pt.date);
+        onSelectDate(actionDate);
       });
       foot.append(openBtn);
       tooltip.append(foot);
@@ -642,10 +1061,11 @@ export function renderContinuousChart(
     clampTooltipPixels(stage, tooltip, x, width);
   };
 
-  const hitW = Math.max(12, Math.min(34, colW));
+  const hitW = Math.max(26, Math.min(36, colW));
   const hitLayer = el("g", { class: "chart-hit-layer" });
   points.forEach((pt, idx) => {
     if (pt.value == null && !(hasOverlay && expDoneSet.has(pt.date))) return;
+    const actionDate = shiftIso(pt.date, -lagDays);
     const x = xFor(idx);
     const hit = el("rect", {
       x: Math.max(padL - 4, x - hitW / 2).toFixed(1),
@@ -678,12 +1098,12 @@ export function renderContinuousChart(
         showTooltipFor(idx, { pin: true });
         return;
       }
-      if (typeof onSelectDate === "function") onSelectDate(pt.date);
+      if (typeof onSelectDate === "function") onSelectDate(actionDate);
     });
     hit.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        if (typeof onSelectDate === "function") onSelectDate(pt.date);
+        if (typeof onSelectDate === "function") onSelectDate(actionDate);
       } else if (ev.key === "Escape") {
         hideTooltip();
       }
@@ -707,15 +1127,31 @@ export function renderContinuousChart(
 
   const legend = document.createElement("div");
   legend.className = "chart-legend";
-  const items = [
-    ["swatch-continuous", `${metricSeries.label}${unit ? ` (${unit})` : ""}`],
-    ["swatch-ma7", "7-day avg"],
-  ];
-  if (hasOverlay) {
-    items.push([
-      "swatch-exp",
-      `Trial: ${overlayExperiment.title.slice(0, 22)}${lagDays ? " (+1d)" : ""}`,
-    ]);
+  /** @type {Array<[string, string]>} */
+  const items = [];
+  if (sced?.hasSplit) {
+    const statWord = statMode === "mean" ? "mean" : "median";
+    items.push(["swatch-ma7", `Phase A ${statWord} + IQR`]);
+    items.push(["swatch-exp", `Phase B ${statWord} + IQR`]);
+    items.push(["swatch-continuous", `${metricSeries.label}${unit ? ` (${unit})` : ""}`]);
+    if (sced.imp.baseline_trending_favorable) {
+      items.push(["swatch-overlap", "Baseline slope"]);
+    }
+    if (sced.outlierSet.size > 0) {
+      items.push(["swatch-overlap", "Outlier reading"]);
+    }
+  } else {
+    items.push(["swatch-continuous", `${metricSeries.label}${unit ? ` (${unit})` : ""}`]);
+    items.push(["swatch-ma7", "7-day avg"]);
+    if (hasOverlay) {
+      items.push([
+        "swatch-exp",
+        `Trial: ${overlayExperiment.title.slice(0, 22)}${lagDays ? " (+1d)" : ""}`,
+      ]);
+    }
+  }
+  if (noteSet.size > 0) {
+    items.push(["swatch-note-ring", "Field note"]);
   }
   if (hasOverlap) {
     items.push(["swatch-overlap", "Overlap with another trial"]);
@@ -752,7 +1188,12 @@ function fmtMinutes12h(totalMins) {
  * continuous & timed daily experiments (e.g. magnesium taken time -> next-morning sleep,
  * protein grams -> Focus, walk minutes -> resting HR).
  */
-export function renderScatterChart(container, exp, outcomeSpec) {
+export function renderScatterChart(
+  container,
+  exp,
+  outcomeSpec,
+  { onSelectDate = null, selectedDate = "" } = {},
+) {
   container.replaceChildren();
   const points = Array.isArray(exp?.impact?.scatter_points) ? exp.impact.scatter_points : [];
   if (!points.length) {
@@ -878,7 +1319,9 @@ export function renderScatterChart(container, exp, outcomeSpec) {
   tooltip.setAttribute("role", "status");
   tooltip.hidden = true;
 
-  const showTip = (pt, sx) => {
+  let pinnedDate = "";
+  const showTip = (pt, sx, { pin = false } = {}) => {
+    if (pin) pinnedDate = pt.date;
     tooltip.replaceChildren();
     const head = document.createElement("div");
     head.className = "chart-tooltip-head";
@@ -898,39 +1341,109 @@ export function renderScatterChart(container, exp, outcomeSpec) {
     row.textContent = `${vcfg.label || "Input"}: ${pt.x_display} · ${outcomeSpec?.label || "Outcome"}: ${fmtVal(pt.y, yUnit, isScaleY)}`;
     tooltip.append(row);
 
+    if (pt.note) {
+      const nEl = document.createElement("div");
+      nEl.className = "chart-tooltip-note";
+      nEl.textContent = pt.note;
+      tooltip.append(nEl);
+    }
     if (overlapSet.has(pt.date)) {
       const cf = document.createElement("div");
       cf.className = "chart-tooltip-warn";
       cf.textContent = "Same-outcome overlap day";
       tooltip.append(cf);
     }
+    if (typeof onSelectDate === "function") {
+      const foot = document.createElement("div");
+      foot.className = "chart-tooltip-foot";
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "inline-link-btn";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Inspect day";
+      openBtn.append(lbl, makeUiIcon("arrow-right"));
+      openBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onSelectDate(pt.date);
+      });
+      foot.append(openBtn);
+      tooltip.append(foot);
+    }
     clampTooltipPixels(stage, tooltip, sx, width);
   };
 
+  let anyScatterNotes = false;
   points.forEach((pt) => {
     const cx = xFor(Number(pt.x));
     const cy = yFor(Number(pt.y));
     const isOv = overlapSet.has(pt.date);
-    const dot = el("circle", {
+    const hasNote = Boolean(pt.note && String(pt.note).trim());
+    if (hasNote) anyScatterNotes = true;
+    const isSel = Boolean(selectedDate && pt.date === selectedDate);
+    const dotClasses = ["scatter-dot"];
+    if (isOv) dotClasses.push("is-overlap");
+    if (hasNote) dotClasses.push("has-note");
+    if (isSel) dotClasses.push("is-selected");
+    svg.append(
+      el("circle", {
+        cx: cx.toFixed(1),
+        cy: cy.toFixed(1),
+        r: isSel ? 7 : 5.5,
+        class: dotClasses.join(" "),
+      }),
+    );
+
+    const hit = el("circle", {
       cx: cx.toFixed(1),
       cy: cy.toFixed(1),
-      r: 5.5,
-      class: isOv ? "scatter-dot is-overlap" : "scatter-dot",
+      r: 14,
+      class: "scatter-hit",
       tabindex: "0",
       role: "button",
       "aria-label": `${prettyDate(pt.date)}: ${pt.x_display}, ${fmtVal(pt.y, yUnit, isScaleY)}`,
     });
-    dot.addEventListener("pointerenter", () => showTip(pt, cx));
-    dot.addEventListener("focus", () => showTip(pt, cx));
-    dot.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      showTip(pt, cx);
+    let lastPointerType = "";
+    hit.addEventListener("pointerdown", (ev) => {
+      lastPointerType = ev.pointerType || "";
     });
-    svg.append(dot);
+    hit.addEventListener("pointerenter", (ev) => {
+      if (ev.pointerType === "mouse") showTip(pt, cx, { pin: false });
+    });
+    hit.addEventListener("focus", () => {
+      if (lastPointerType === "touch") return;
+      showTip(pt, cx, { pin: false });
+    });
+    hit.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const isTouch =
+        ev.pointerType === "touch" ||
+        ev.pointerType === "pen" ||
+        window.matchMedia("(pointer: coarse)").matches;
+      if (isTouch && pinnedDate !== pt.date) {
+        showTip(pt, cx, { pin: true });
+        return;
+      }
+      if (typeof onSelectDate === "function") onSelectDate(pt.date);
+      else showTip(pt, cx, { pin: true });
+    });
+    hit.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        if (typeof onSelectDate === "function") onSelectDate(pt.date);
+      } else if (ev.key === "Escape") {
+        pinnedDate = "";
+        tooltip.hidden = true;
+      }
+    });
+    svg.append(hit);
   });
 
-  stage.addEventListener("pointerleave", () => {
+  svg.addEventListener("click", () => {
+    pinnedDate = "";
     tooltip.hidden = true;
+  });
+  stage.addEventListener("pointerleave", (ev) => {
+    if (ev.pointerType === "mouse" && !pinnedDate) tooltip.hidden = true;
   });
   stage.append(svg, tooltip);
   container.append(stage);
@@ -951,6 +1464,14 @@ export function renderScatterChart(container, exp, outcomeSpec) {
     l2.append(sw2, document.createTextNode(`Split at ${split.cutoff_label}`));
     legend.append(l2);
   }
+  if (anyScatterNotes) {
+    const l3 = document.createElement("span");
+    l3.className = "legend-item";
+    const sw3 = document.createElement("span");
+    sw3.className = "legend-swatch swatch-note-ring";
+    l3.append(sw3, document.createTextNode("Field note"));
+    legend.append(l3);
+  }
   if (exp.impact?.pearson_r != null) {
     const rEl = document.createElement("span");
     rEl.className = "muted tiny num";
@@ -966,7 +1487,12 @@ export function renderScatterChart(container, exp, outcomeSpec) {
  * - mode="compare" (default): With vs Without mean bars + individual jittered session dots.
  * - mode="timeline": chronological session dots colored by With vs Without.
  */
-export function renderSessionCompareChart(container, exp, outcomeSpec, { mode = "compare" } = {}) {
+export function renderSessionCompareChart(
+  container,
+  exp,
+  outcomeSpec,
+  { mode = "compare", onSelectSession = null } = {},
+) {
   container.replaceChildren();
   const ss = exp?.impact?.session_stats;
   const sessions = Array.isArray(ss?.sessions) ? ss.sessions : [];
@@ -1045,11 +1571,84 @@ export function renderSessionCompareChart(container, exp, outcomeSpec, { mode = 
     tooltip.append(body);
     if (s.note) {
       const nEl = document.createElement("div");
-      nEl.className = "tiny muted";
+      nEl.className = "chart-tooltip-note";
       nEl.textContent = s.note;
       tooltip.append(nEl);
     }
+    if (typeof onSelectSession === "function") {
+      const foot = document.createElement("div");
+      foot.className = "chart-tooltip-foot";
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "inline-link-btn";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Edit note";
+      openBtn.append(lbl, makeUiIcon("arrow-right"));
+      openBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onSelectSession(s);
+      });
+      foot.append(openBtn);
+      tooltip.append(foot);
+    }
     clampTooltipPixels(stage, tooltip, sx, width);
+  };
+
+  let pinnedSid = "";
+  const wireSessionHit = (s, cx, cy, dotCls) => {
+    const hasNote = Boolean(s.note && String(s.note).trim());
+    svg.append(
+      el("circle", {
+        cx: cx.toFixed(1),
+        cy: cy.toFixed(1),
+        r: 5.5,
+        class: hasNote ? `${dotCls} has-note` : dotCls,
+      }),
+    );
+    const hit = el("circle", {
+      cx: cx.toFixed(1),
+      cy: cy.toFixed(1),
+      r: 14,
+      class: "scatter-hit",
+      tabindex: "0",
+      role: "button",
+      "aria-label": `${prettyDate(s.date)} ${s.exposure}: ${s.outcome_num}`,
+    });
+    let lastPointerType = "";
+    hit.addEventListener("pointerdown", (ev) => {
+      lastPointerType = ev.pointerType || "";
+    });
+    hit.addEventListener("pointerenter", (ev) => {
+      if (ev.pointerType === "mouse") showSessionTip(s, cx);
+    });
+    hit.addEventListener("focus", () => {
+      if (lastPointerType === "touch") return;
+      showSessionTip(s, cx);
+    });
+    hit.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const isTouch =
+        ev.pointerType === "touch" ||
+        ev.pointerType === "pen" ||
+        window.matchMedia("(pointer: coarse)").matches;
+      if (isTouch && pinnedSid !== s.id) {
+        pinnedSid = s.id;
+        showSessionTip(s, cx);
+        return;
+      }
+      if (typeof onSelectSession === "function") onSelectSession(s);
+      else showSessionTip(s, cx);
+    });
+    hit.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        if (typeof onSelectSession === "function") onSelectSession(s);
+      } else if (ev.key === "Escape") {
+        pinnedSid = "";
+        tooltip.hidden = true;
+      }
+    });
+    svg.append(hit);
   };
 
   if (mode === "timeline") {
@@ -1063,24 +1662,12 @@ export function renderSessionCompareChart(container, exp, outcomeSpec, { mode = 
     if (pathD) svg.append(el("path", { d: pathD.trim(), class: "chart-line session-timeline-line" }));
 
     sessions.forEach((s, idx) => {
-      const cx = xForIdx(idx);
-      const cy = yFor(s.outcome_num);
-      const dot = el("circle", {
-        cx: cx.toFixed(1),
-        cy: cy.toFixed(1),
-        r: 5.5,
-        class: s.exposure === "without" ? "session-dot-without" : "session-dot-with",
-        tabindex: "0",
-        role: "button",
-        "aria-label": `${prettyDate(s.date)} ${s.exposure}: ${s.outcome_num}`,
-      });
-      dot.addEventListener("pointerenter", () => showSessionTip(s, cx));
-      dot.addEventListener("focus", () => showSessionTip(s, cx));
-      dot.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        showSessionTip(s, cx);
-      });
-      svg.append(dot);
+      wireSessionHit(
+        s,
+        xForIdx(idx),
+        yFor(s.outcome_num),
+        s.exposure === "without" ? "session-dot-without" : "session-dot-with",
+      );
     });
 
     const step = Math.max(1, Math.ceil(sessions.length / 6));
@@ -1156,24 +1743,7 @@ export function renderSessionCompareChart(container, exp, outcomeSpec, { mode = 
         const dir = slot % 2 === 0 ? 1 : -1;
         const mag = Math.ceil(slot / 2) * 14;
         const dx = Math.max(-44, Math.min(44, dir * mag));
-        const cx = grp.cx + dx;
-        const cy = yFor(s.outcome_num);
-        const dot = el("circle", {
-          cx: cx.toFixed(1),
-          cy: cy.toFixed(1),
-          r: 5.2,
-          class: grp.dotCls,
-          tabindex: "0",
-          role: "button",
-          "aria-label": `${prettyDate(s.date)} ${grp.key}: ${s.outcome_num}`,
-        });
-        dot.addEventListener("pointerenter", () => showSessionTip(s, cx));
-        dot.addEventListener("focus", () => showSessionTip(s, cx));
-        dot.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          showSessionTip(s, cx);
-        });
-        svg.append(dot);
+        wireSessionHit(s, grp.cx + dx, yFor(s.outcome_num), grp.dotCls);
       });
 
       svg.append(

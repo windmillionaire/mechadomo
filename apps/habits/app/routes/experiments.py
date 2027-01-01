@@ -129,6 +129,15 @@ class ExperimentSessionCreateRequest(BaseModel):
     note: str = ""
 
 
+class ExperimentSessionPatchRequest(BaseModel):
+    local_date: str | None = None
+    time_label: str | None = None
+    exposure: str | None = None
+    outcome_num: float | None = None
+    variable_num: float | None = None
+    note: str | None = None
+
+
 class ExperimentRetestRequest(BaseModel):
     target_days: int | None = Field(default=None, ge=3, le=90)
     start_date: str = ""
@@ -577,6 +586,41 @@ def patch_experiment(
     updated = rt.db.update_experiment(user["id"], experiment_id, updates, today_date=today_dt)
     if not updated:
         raise HTTPException(status_code=404, detail="Experiment not found.")
+
+    health_bridge_cfg = bool(
+        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
+    )
+    raw_outcome_patch = updates.get("outcome_config") or updates.get("outcome")
+    needs_health_sync = isinstance(updated.get("variable_config"), dict) and (
+        str(updated["variable_config"].get("source") or "").lower() == "health"
+    )
+    if isinstance(raw_outcome_patch, dict) and raw_outcome_patch:
+        norm_m = normalize_metric(raw_outcome_patch)
+        if norm_m is not None:
+            gm = rt.db.get_goal_and_metrics(user["id"])
+            cur_metrics = list(gm["metrics"])
+            existing_idx = next(
+                (idx for idx, m in enumerate(cur_metrics) if m["key"] == norm_m["key"]),
+                None,
+            )
+            if existing_idx is not None:
+                cur_metrics[existing_idx] = {**cur_metrics[existing_idx], **norm_m, "enabled": True}
+            else:
+                cur_metrics.append({**norm_m, "enabled": True})
+            rt.db.update_goal_and_metrics(
+                user["id"],
+                metrics=cur_metrics,
+                health_bridge_available=health_bridge_cfg,
+            )
+            if norm_m.get("source") == "health":
+                needs_health_sync = True
+
+    if health_bridge_cfg and needs_health_sync and ("variable_config" in updates or "variable" in updates or "outcome_config" in updates or "outcome" in updates or "target_metric" in updates):
+        gm_after = rt.db.get_goal_and_metrics(user["id"])
+        sync_health_metrics_for_user(
+            rt, user, gm_after["metrics"], force=True, experiments=rt.db.list_experiments(user["id"])
+        )
+
     if str(updated.get("status") or "") in {"shelved", "archived"}:
         if rt.db.disable_reminders_for_target(user["id"], experiment_id) > 0:
             resync_user_push_safe(request, user)
@@ -734,6 +778,25 @@ def post_experiment_session(
         raise HTTPException(status_code=404, detail="Experiment not found.")
     fire_focus_push_mark_done(rt, user["email"], day, slot=experiment_id.strip().lower())
     return {"session": saved}
+
+
+@router.patch("/api/experiments/{experiment_id}/sessions/{session_id}")
+def patch_experiment_session(
+    request: Request,
+    experiment_id: str,
+    session_id: str,
+    req: ExperimentSessionPatchRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    rt = get_runtime(request)
+    tz = user_tz(rt, request, user["id"])
+    updates = req.model_dump(exclude_unset=True)
+    if "local_date" in updates and updates["local_date"] is not None:
+        updates["local_date"] = validate_date(str(updates["local_date"]), fallback=today_iso_in_tz(tz))
+    updated = rt.db.update_experiment_session(user["id"], experiment_id, session_id, updates)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return {"session": updated}
 
 
 @router.delete("/api/experiments/{experiment_id}/sessions/{session_id}")

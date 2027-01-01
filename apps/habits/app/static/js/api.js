@@ -80,7 +80,7 @@ export async function downloadExport(format) {
     const blob = await resp.blob();
     const disp = resp.headers.get("Content-Disposition") || "";
     const match = disp.match(/filename="([^"]+)"/);
-    const filename = match ? match[1] : `focus-export-${localDateIso()}.${format}`;
+    const filename = match ? match[1] : `habits-export-${localDateIso()}.${format}`;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

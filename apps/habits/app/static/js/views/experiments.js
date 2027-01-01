@@ -1,4 +1,4 @@
-import { disableAutofill, makeUiIcon, scrollIntoViewSafe } from "toolbox-ui";
+import { disableAutofill, makeUiIcon, printSection, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
 import {
   renderContinuousChart,
   renderScaleTrendChart,
@@ -18,6 +18,7 @@ import {
   localDateIso,
   localTimeHHMM,
   prettyShortDate,
+  shiftDate,
   weekdayLetter,
 } from "../format.js";
 import { buildPendingCheckinMap } from "../offline.js";
@@ -28,6 +29,62 @@ function nextDotCheckinStatus(curStatus) {
   if (curStatus === "done") return "partial";
   if (curStatus === "partial") return "skipped";
   return "clear";
+}
+
+function shortWeekdayLabel(iso) {
+  const d = new Date(`${iso}T12:00:00`);
+  return d.toLocaleDateString(undefined, { weekday: "short" });
+}
+
+function fmtSignedShift(delta, metric) {
+  if (delta == null || Number.isNaN(Number(delta))) return "—";
+  const n = Number(delta);
+  const sign = n >= 0 ? "+" : "";
+  if (metric?.type === "scale_1_3") return `${sign}${n.toFixed(2)}`;
+  const unit = String(metric?.unit || "").trim();
+  const sep = !unit || unit.startsWith("/") ? "" : " ";
+  const dec = unit === "hrs" ? 2 : 1;
+  return `${sign}${n.toFixed(dec)}${sep}${unit}`;
+}
+
+function fmtIqrRange(q1, q3, metric) {
+  if (q1 == null || q3 == null) return "";
+  const unit = String(metric?.unit || "").trim();
+  const sep = !unit || unit.startsWith("/") ? "" : " ";
+  if (metric?.type === "scale_1_3") {
+    return `IQR ${Number(q1).toFixed(2)}–${Number(q3).toFixed(2)}`;
+  }
+  return `IQR ${Number(q1).toFixed(1)}–${Number(q3).toFixed(1)}${sep}${unit}`;
+}
+
+function makeDotCircle(status, isHealth) {
+  const circle = document.createElement("span");
+  circle.className = `dot-circle ${status || ""} ${isHealth ? "health" : ""}`.trim();
+  circle.setAttribute("aria-hidden", "true");
+  if (status === "done" && isHealth) {
+    circle.textContent = "H";
+  } else if (status === "done") {
+    circle.append(tbIcon("check", "sm"));
+  }
+  return circle;
+}
+
+function rhythmBadgeSpec(habit) {
+  const pct = Number(habit.rolling_consistency_21d ?? 0);
+  const days = Number(habit.consistency_21d_days ?? 0);
+  if (days < 3 && (habit.total_done || 0) === 0) {
+    return { cls: "badge", text: "New habit" };
+  }
+  if (habit.quiet_drift) {
+    return { cls: "badge badge-warn num", text: `${pct}% · quiet lately` };
+  }
+  if (pct >= 75) {
+    return { cls: "badge badge-ok num", text: `${pct}% steady (21d)` };
+  }
+  if (pct < 45 && days >= 7) {
+    return { cls: "badge badge-warn num", text: `${pct}% (21d)` };
+  }
+  return { cls: "badge num", text: `${pct}% rhythm (21d)` };
 }
 
 function todayMetricReadingFor(metric) {
@@ -610,10 +667,12 @@ function buildCheckinControls(exp, { includeDots = false, includeReviewBtn = tru
     dots.className = "dot-strip";
     dots.setAttribute("role", "group");
     dots.setAttribute("aria-label", `${exp.title} last 7 days check-ins`);
+    const needsHonestInspector = Boolean(exp.track_time || isNumericVar || vcfg.type === "health_time" || vcfg.type === "health_number");
     for (const d of exp.recent_dates || []) {
       const qDot = pendingCheckinByKey.get(`${exp.id}:${d.date}`);
       const st = qDot !== undefined ? (qDot === "clear" ? "" : qDot) : d.status || "";
       const normSt = st === "on_track" ? "done" : st;
+      const isHealthDot = qDot === undefined && d.source === "health" && normSt === "done";
       const nextSt = nextDotCheckinStatus(normSt);
 
       const dotBtn = document.createElement("button");
@@ -621,19 +680,26 @@ function buildCheckinControls(exp, { includeDots = false, includeReviewBtn = tru
       dotBtn.className = `day-dot-btn${d.date === todayIso ? " is-selected" : ""}`;
       const statusText = st || "unlogged";
       const nextText = nextSt === "clear" ? "clear" : nextSt;
-      dotBtn.title = `${prettyShortDate(d.date)}: ${statusText} (click to set ${nextText})`;
+      dotBtn.title =
+        needsHonestInspector && d.date !== todayIso
+          ? `${prettyShortDate(d.date)}: ${statusText} (click to inspect & backfill)`
+          : `${prettyShortDate(d.date)}: ${statusText} (click to set ${nextText})`;
       dotBtn.setAttribute(
         "aria-label",
-        `${prettyShortDate(d.date)}: ${statusText}. Activate to mark ${nextText}.`,
+        needsHonestInspector && d.date !== todayIso
+          ? `${prettyShortDate(d.date)}: ${statusText}. Activate to inspect day.`
+          : `${prettyShortDate(d.date)}: ${statusText}. Activate to mark ${nextText}.`,
       );
       dotBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        actions.toggleExperimentCheckin(exp.id, nextSt, { dateOverride: d.date });
+        if (needsHonestInspector && d.date !== todayIso) {
+          actions.openDayInspector(exp.id, d.date);
+        } else {
+          actions.toggleExperimentCheckin(exp.id, nextSt, { dateOverride: d.date });
+        }
       });
 
-      const dot = document.createElement("span");
-      dot.className = `day-dot ${normSt}`.trim();
-      dot.setAttribute("aria-hidden", "true");
+      const dot = makeDotCircle(normSt, isHealthDot);
       const dayLbl = document.createElement("span");
       dayLbl.className = "day-dot-label";
       dayLbl.setAttribute("aria-hidden", "true");
@@ -1167,14 +1233,96 @@ export function renderExperimentsView() {
 
 // ── MASTER -> DETAIL VIEW: SINGLE EXPERIMENT WORKBENCH ───────────────────────
 
+function renderScedReplicationAndCaution(exp, metric) {
+  const repBox = $("detail-replication-strip");
+  const cauBox = $("detail-sced-caution");
+  const imp = exp.impact || {};
+
+  if (repBox) {
+    repBox.replaceChildren();
+    const pc = imp.parent_comparison;
+    if (!pc) {
+      repBox.hidden = true;
+    } else {
+      repBox.hidden = false;
+      const left = document.createElement("div");
+      left.className = "sced-rep-left";
+      const badge = document.createElement("span");
+      badge.className = "badge badge-accent";
+      badge.textContent = "A-B-A-B Replication";
+      const b1Btn = document.createElement("button");
+      b1Btn.type = "button";
+      b1Btn.className = "inline-link-btn num";
+      const b1Bits = [];
+      if (pc.parent_shift_display) b1Bits.push(pc.parent_shift_display);
+      else if (pc.parent_evidence_badge) b1Bits.push(pc.parent_evidence_badge);
+      if (pc.parent_nap_pct != null) b1Bits.push(`${pc.parent_nap_pct}% NAP`);
+      b1Btn.textContent = `Original (B1): ${b1Bits.join(" · ") || pc.parent_title}`;
+      b1Btn.addEventListener("click", () =>
+        actions.openExperimentDetail(pc.parent_id, { returnTo: state.detailReturnView }),
+      );
+      left.append(badge, b1Btn);
+
+      const right = document.createElement("strong");
+      right.className = `tiny num ${pc.replicated ? "delta-pos" : "muted"}`;
+      if (pc.current_shift_display) {
+        const napPart = pc.current_nap_pct != null ? ` · ${pc.current_nap_pct}% NAP` : "";
+        right.textContent = pc.replicated
+          ? `Re-test (B2) replicated: ${pc.current_shift_display}${napPart}`
+          : `Re-test (B2): ${pc.current_shift_display}${napPart}`;
+      } else {
+        right.textContent = `Re-test (B2): gathering data (${pc.current_on_days || 0}d)`;
+      }
+      repBox.append(left, right);
+    }
+  }
+
+  if (cauBox) {
+    cauBox.replaceChildren();
+    let msg = "";
+    const outCount = Array.isArray(imp.outlier_dates) ? imp.outlier_dates.length : 0;
+    const medDiff = imp.median_delta;
+    const meanDiff = imp.delta;
+    if (imp.baseline_trending_favorable && imp.baseline_slope != null) {
+      const slopeTxt = fmtSignedShift(imp.baseline_slope, metric);
+      msg = `Baseline was already trending favorably (${slopeTxt}/day) before Day 1. Hold off crediting this variable until a reversal or longer hold confirms it.`;
+    } else if (
+      outCount > 0 &&
+      medDiff != null &&
+      meanDiff != null &&
+      Math.abs(Number(medDiff) - Number(meanDiff)) >= 0.15
+    ) {
+      const fav = imp.nap_counts?.favorable;
+      const tot = imp.nap_counts?.total;
+      const tail =
+        fav != null && tot
+          ? ` ${fav} of ${tot} trial days beat baseline median (NAP ${imp.nap_pct}%).`
+          : "";
+      msg = `${outCount} extreme outlier ${outCount === 1 ? "day" : "days"} pulled the raw mean (${fmtSignedShift(meanDiff, metric)}) away from the median (${fmtSignedShift(medDiff, metric)}).${tail}`;
+    }
+
+    if (!msg) {
+      cauBox.hidden = true;
+    } else {
+      cauBox.hidden = false;
+      const txt = document.createElement("span");
+      txt.textContent = msg;
+      cauBox.append(tbIcon("info", "sm"), txt);
+    }
+  }
+}
+
 function renderComparisonStrip(exp, metric) {
   const box = $("detail-chart-comparison");
   if (!box) return;
   box.replaceChildren();
   const imp = exp.impact || {};
   const isSession = exp.cadence === "session";
+  const statMode = state.detailStatMode === "mean" ? "mean" : "median";
+  const statWord = statMode === "median" ? "Median" : "Mean";
   const hasOnOff = imp.on_avg != null && imp.off_avg != null;
   const hasSplit = Boolean(imp.timing_insight?.summary);
+  const showingScatter = imp.chart_mode === "scatter" && state.detailChartView !== "secondary";
 
   if (!hasOnOff && !hasSplit) {
     box.hidden = true;
@@ -1182,53 +1330,199 @@ function renderComparisonStrip(exp, metric) {
   }
   box.hidden = false;
 
-  if (hasSplit && imp.chart_mode === "scatter") {
+  if (hasSplit && showingScatter) {
+    box.className = "comparison-strip evidence-grid";
     const sp = imp.timing_insight;
-    const items = [
-      [sp.is_time ? `Before ${sp.cutoff_label}` : `Below ${sp.cutoff_label}`, `${fmtMetricVal(sp.low_avg, metric)} (${sp.low_n}d)`],
-      [sp.is_time ? `After ${sp.cutoff_label}` : `${sp.cutoff_label}+`, `${fmtMetricVal(sp.high_avg, metric)} (${sp.high_n}d)`],
+    const dir = imp.target_direction || metric?.direction || "higher";
+    const spDelta = Number(sp.delta);
+    const spFav = dir === "lower" ? spDelta < 0 : spDelta > 0;
+    const deltaCls =
+      Math.abs(spDelta) < 0.05 ? "tb-delta-flat" : spFav ? "tb-delta-pos" : "tb-delta-neg";
+    const cells = [
+      {
+        k: sp.is_time ? `Before ${sp.cutoff_label} (${sp.low_n}d)` : `Below ${sp.cutoff_label} (${sp.low_n}d)`,
+        v: fmtMetricVal(sp.low_avg, metric),
+        sub: "Lower half",
+      },
+      {
+        k: sp.is_time ? `After ${sp.cutoff_label} (${sp.high_n}d)` : `${sp.cutoff_label}+ (${sp.high_n}d)`,
+        v: fmtMetricVal(sp.high_avg, metric),
+        sub: "Upper half",
+      },
+      {
+        k: "Split Shift",
+        delta: fmtSignedShift(spDelta, metric),
+        deltaCls,
+        sub: sp.is_time ? "Later vs earlier" : "Higher vs lower",
+      },
+      {
+        k: "Correlation",
+        v: imp.pearson_r != null ? `r = ${imp.pearson_r >= 0 ? "+" : ""}${imp.pearson_r.toFixed(2)}` : "—",
+        sub: `${(imp.scatter_points || []).length} paired days`,
+      },
     ];
-    if (imp.pearson_r != null) {
-      items.push(["Correlation", `r = ${imp.pearson_r >= 0 ? "+" : ""}${imp.pearson_r.toFixed(2)}`]);
-    }
-    for (const [k, v] of items) {
+    for (const c of cells) {
       const cell = document.createElement("div");
-      cell.className = "comparison-cell";
+      cell.className = "evidence-cell";
       const kl = document.createElement("span");
-      kl.className = "muted tiny";
-      kl.textContent = k;
-      const vl = document.createElement("strong");
-      vl.className = "num";
-      vl.textContent = v;
-      cell.append(kl, vl);
+      kl.className = "evidence-k";
+      kl.textContent = c.k;
+      cell.append(kl);
+      if (c.delta != null) {
+        const dl = document.createElement("span");
+        dl.className = `${c.deltaCls} num`;
+        dl.textContent = c.delta;
+        cell.append(dl);
+      } else {
+        const vl = document.createElement("strong");
+        vl.className = "evidence-v num";
+        vl.textContent = c.v;
+        cell.append(vl);
+      }
+      if (c.sub) {
+        const sl = document.createElement("span");
+        sl.className = "evidence-sub num";
+        sl.textContent = c.sub;
+        cell.append(sl);
+      }
       box.append(cell);
     }
     return;
   }
 
   if (hasOnOff) {
-    const items = [
-      [isSession ? `With (${imp.on_days})` : `Trial days (${imp.on_days})`, fmtMetricVal(imp.on_avg, metric)],
-      [isSession ? `Without (${imp.off_days})` : `${imp.baseline_label} (${imp.off_days})`, fmtMetricVal(imp.off_avg, metric)],
-      [
-        "Difference",
-        imp.delta != null
-          ? `${imp.delta > 0 ? "+" : ""}${metric?.type === "scale_1_3" ? imp.delta.toFixed(2) : imp.delta.toFixed(1)}${metric?.unit ? ` ${metric.unit}` : ""}`
-          : "—",
-      ],
-    ];
-    for (const [k, v] of items) {
-      const cell = document.createElement("div");
-      cell.className = "comparison-cell";
-      const kl = document.createElement("span");
-      kl.className = "muted tiny";
-      kl.textContent = k;
-      const vl = document.createElement("strong");
-      vl.className = "num";
-      vl.textContent = v;
-      cell.append(kl, vl);
-      box.append(cell);
+    box.className = "comparison-strip evidence-grid";
+    const bLvl = statMode === "median" ? (imp.on_median ?? imp.on_avg) : imp.on_avg;
+    const aLvl = statMode === "median" ? (imp.off_median ?? imp.off_avg) : imp.off_avg;
+    const shiftVal =
+      statMode === "median"
+        ? (imp.median_delta ?? imp.delta)
+        : imp.delta;
+    const altShiftVal =
+      statMode === "median" ? imp.delta : imp.median_delta;
+    const dir = imp.target_direction || metric?.direction || "higher";
+    const shiftNum = shiftVal != null ? Number(shiftVal) : 0;
+    const isFavorable = dir === "lower" ? shiftNum < 0 : shiftNum > 0;
+    const isFlat = imp.status === "flat" || Math.abs(shiftNum) < 0.01;
+    const deltaCls = imp.baseline_trending_favorable
+      ? "tb-delta-flat is-caution"
+      : isFlat
+        ? "tb-delta-flat"
+        : isFavorable
+          ? "tb-delta-pos"
+          : "tb-delta-neg";
+
+    // Cell 1: Phase B (or With)
+    const c1 = document.createElement("div");
+    c1.className = "evidence-cell";
+    const k1 = document.createElement("span");
+    k1.className = "evidence-k";
+    k1.textContent = isSession
+      ? `With · ${statWord} (${imp.on_days})`
+      : `Phase B · Trial ${statWord} (${imp.on_days}d)`;
+    const v1 = document.createElement("strong");
+    v1.className = "evidence-v num";
+    v1.textContent = fmtMetricVal(bLvl, metric);
+    const s1 = document.createElement("span");
+    s1.className = "evidence-sub num";
+    s1.textContent = fmtIqrRange(imp.on_q1, imp.on_q3, metric) || `${imp.on_days} readings`;
+    c1.append(k1, v1, s1);
+
+    // Cell 2: Phase A (or Without)
+    const c2 = document.createElement("div");
+    c2.className = "evidence-cell";
+    const k2 = document.createElement("span");
+    k2.className = "evidence-k";
+    k2.textContent = isSession
+      ? `Without · ${statWord} (${imp.off_days})`
+      : `Phase A · ${imp.baseline_label} (${imp.off_days}d)`;
+    const v2 = document.createElement("strong");
+    v2.className = "evidence-v num";
+    v2.textContent = fmtMetricVal(aLvl, metric);
+    const s2 = document.createElement("span");
+    s2.className = "evidence-sub num";
+    s2.textContent = fmtIqrRange(imp.off_q1, imp.off_q3, metric) || `${imp.off_days} readings`;
+    c2.append(k2, v2, s2);
+
+    // Cell 3: Level Shift (toolbox-core .tb-delta-*)
+    const c3 = document.createElement("div");
+    c3.className = "evidence-cell";
+    const k3 = document.createElement("span");
+    k3.className = "evidence-k";
+    k3.textContent = `Level Shift (${statWord})`;
+    const d3 = document.createElement("span");
+    d3.className = `${deltaCls} num`;
+    d3.textContent = fmtSignedShift(shiftVal, metric);
+    const s3 = document.createElement("span");
+    s3.className = "evidence-sub num";
+    s3.textContent =
+      altShiftVal != null
+        ? `${statMode === "median" ? "Mean" : "Median"} diff: ${fmtSignedShift(altShiftVal, metric)}`
+        : "";
+    c3.append(k3, d3, s3);
+
+    // Cell 4: Consistency (NAP % + toolbox-core .tb-stacked-bar)
+    const c4 = document.createElement("div");
+    c4.className = "evidence-cell";
+    const k4 = document.createElement("span");
+    k4.className = "evidence-k";
+    k4.textContent = "Consistency (NAP)";
+    const napRow = document.createElement("div");
+    napRow.className = "nap-head-row";
+    const napPct = imp.nap_pct;
+    const v4 = document.createElement("strong");
+    v4.className = "evidence-v num";
+    v4.textContent = napPct != null ? `${napPct}%` : "—";
+    napRow.append(v4);
+    if (napPct != null) {
+      const nb = document.createElement("span");
+      const napLabel = imp.baseline_trending_favorable
+        ? "Trend caveat"
+        : napPct >= 80
+          ? "Strong"
+          : napPct >= 66
+            ? "Moderate"
+            : "Overlap";
+      nb.className =
+        imp.baseline_trending_favorable || napPct < 66
+          ? "badge badge-warn"
+          : napPct >= 80
+            ? "badge badge-ok"
+            : "badge";
+      nb.textContent = napLabel;
+      napRow.append(nb);
     }
+    c4.append(k4, napRow);
+
+    const nc = imp.nap_counts;
+    if (nc && nc.total > 0) {
+      const bar = document.createElement("div");
+      bar.className = "tb-stacked-bar sced-nap-bar";
+      bar.setAttribute(
+        "aria-label",
+        `${nc.favorable} above, ${nc.tied} tied, ${nc.unfavorable} below baseline median`,
+      );
+      const mkSeg = (cnt, colorVar) => {
+        if (!cnt) return;
+        const seg = document.createElement("span");
+        seg.className = "tb-stacked-seg";
+        seg.style.setProperty("--seg", `${((cnt / nc.total) * 100).toFixed(1)}%`);
+        seg.style.setProperty("--seg-color", colorVar);
+        bar.append(seg);
+      };
+      mkSeg(nc.favorable, "var(--tb-viz-done)");
+      mkSeg(nc.tied, "var(--muted)");
+      mkSeg(nc.unfavorable, "var(--warm)");
+      c4.append(bar);
+
+      const s4 = document.createElement("span");
+      s4.className = "evidence-sub num";
+      const noun = isSession ? "blocks" : "days";
+      s4.textContent = `${nc.favorable}/${nc.total} ${noun} beat A median`;
+      c4.append(s4);
+    }
+
+    box.append(c1, c2, c3, c4);
   }
 }
 
@@ -1437,11 +1731,14 @@ export function renderDetailView() {
     }
   }
 
-  // 4) Adaptive Chart Card (Scatter / Time-series / With-vs-Without + Timeline)
+  // 4) Adaptive Chart Card (SCED Phase-Change / Scatter / With-vs-Without + Timeline)
   const chartCard = $("detail-chart-card");
   const chartWrap = $("detail-chart-wrap");
   const chartTitle = $("detail-chart-title");
   const chartSub = $("detail-chart-sub");
+  const statBar = $("detail-stat-mode-bar");
+  const statMedBtn = $("detail-stat-median");
+  const statMeanBtn = $("detail-stat-mean");
   const modeBar = $("detail-chart-mode-bar");
   const modePrimBtn = $("detail-chart-mode-primary");
   const modeSecBtn = $("detail-chart-mode-secondary");
@@ -1455,7 +1752,19 @@ export function renderDetailView() {
     const targetSeries =
       (metric && allSeries.find((ms) => ms.key === metric.key)) || allSeries[0] || null;
     chartCard.hidden = false;
+    renderScedReplicationAndCaution(exp, metric);
     renderComparisonStrip(exp, metric);
+
+    const showingScatter = chartMode === "scatter" && state.detailChartView !== "secondary";
+    const showStatToggle =
+      !showingScatter &&
+      exp.impact?.on_avg != null &&
+      exp.impact?.off_avg != null;
+    if (statBar) statBar.hidden = !showStatToggle;
+    if (statMedBtn && statMeanBtn) {
+      statMedBtn.setAttribute("aria-pressed", String(state.detailStatMode !== "mean"));
+      statMeanBtn.setAttribute("aria-pressed", String(state.detailStatMode === "mean"));
+    }
 
     const hasToggle = chartMode === "scatter" || chartMode === "session_compare";
     if (modeBar) modeBar.hidden = !hasToggle;
@@ -1476,6 +1785,13 @@ export function renderDetailView() {
     if (syncBtn) syncBtn.hidden = !(state.healthBridgeConfigured && usesHealth);
     if (tfWrap) tfWrap.hidden = isSession;
 
+    const noteDates = new Set(
+      (exp.recent_checkins || [])
+        .filter((r) => r.note && String(r.note).trim())
+        .map((r) => r.date),
+    );
+    const onSelectDay = (isoDate) => actions.openDayInspector(exp.id, isoDate);
+
     if (chartMode === "session_compare") {
       if (chartTitle) {
         chartTitle.textContent = `${exp.variable_config?.label || exp.title} vs ${metric?.label || "Outcome"}`;
@@ -1483,13 +1799,14 @@ export function renderDetailView() {
       if (chartSub) {
         chartSub.textContent =
           state.detailChartView === "secondary"
-            ? "Chronological session blocks colored by With vs Without."
-            : "Side-by-side comparison of blocks With vs Without this variable.";
+            ? "Chronological session blocks · Tap any dot to edit its field note."
+            : "Side-by-side With vs Without comparison · Tap any dot to edit its field note.";
       }
       renderSessionCompareChart(chartWrap, exp, metric, {
         mode: state.detailChartView === "secondary" ? "timeline" : "compare",
+        onSelectSession: (s) => actions.openSessionInspector(exp.id, s),
       });
-    } else if (chartMode === "scatter" && state.detailChartView !== "secondary") {
+    } else if (showingScatter) {
       if (chartTitle) {
         chartTitle.textContent = `${exp.variable_config?.label || "Input"} vs ${metric?.label || "Outcome"}`;
       }
@@ -1497,31 +1814,45 @@ export function renderDetailView() {
         const bits = [];
         if (Number(metric?.lag_days) >= 1) bits.push("Next-morning outcome (+1d)");
         if (usesHealth) bits.push("Synced from Health");
-        chartSub.textContent = bits.join(" · ") || "Each dot pairs a logged input with its outcome.";
+        bits.push("Tap any dot to inspect or attach a note");
+        chartSub.textContent = bits.join(" · ");
       }
-      renderScatterChart(chartWrap, exp, metric);
+      renderScatterChart(chartWrap, exp, metric, {
+        onSelectDate: onSelectDay,
+        selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
+      });
     } else if (targetSeries) {
       if (chartTitle) {
-        chartTitle.textContent = targetSeries.unit
+        const baseName = targetSeries.unit
           ? `${targetSeries.label} (${targetSeries.unit})`
-          : `${targetSeries.label} Trend`;
+          : targetSeries.label;
+        chartTitle.textContent = `${baseName} — Phase A vs Phase B`;
       }
       if (chartSub) {
         const bits = [];
         if (Number(targetSeries.lag_days) >= 1) bits.push("Next-morning (+1d lag)");
         if (usesHealth) bits.push("Synced from Health");
-        if ((exp.overlap_dates || []).length) bits.push("Amber dots mark same-outcome overlap dates");
-        chartSub.textContent = bits.join(" · ") || "Shaded days mark active days for this trial.";
+        if (exp.start_date) bits.push(`Phase change at ${prettyShortDate(exp.impact?.phase_change_date || exp.start_date)}`);
+        bits.push("Tap any day to inspect or backfill");
+        chartSub.textContent = bits.join(" · ");
       }
       if (targetSeries.type === "scale_1_3") {
         renderScaleTrendChart(chartWrap, [targetSeries], state.windowDays, {
+          onSelectDate: onSelectDay,
           overlayExperiment: exp,
           overlapDates: exp.overlap_dates || [],
+          statMode: state.detailStatMode,
+          noteDates,
+          selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
         });
       } else {
         renderContinuousChart(chartWrap, targetSeries, {
+          onSelectDate: onSelectDay,
           overlayExperiment: exp,
           overlapDates: exp.overlap_dates || [],
+          statMode: state.detailStatMode,
+          noteDates,
+          selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
         });
       }
     } else {
@@ -1529,16 +1860,21 @@ export function renderDetailView() {
     }
   }
 
-  // 5) Recent Sessions OR Check-Ins & Paired Outcomes (zero redundant per-row overlap badges)
+  // 5) Recent Sessions OR Check-Ins & Paired Outcomes (clickable rows + lab-notebook note captions)
   const ciHeading = $("detail-checkins-heading");
   const ciList = $("detail-checkins-list");
   const ciMeta = $("detail-checkins-meta");
+  const backfillLbl = $("detail-backfill-btn-lbl");
+  if (backfillLbl) {
+    backfillLbl.textContent = isSession ? "Backfill session" : "Backfill missed day";
+  }
+
   if (ciList) {
     ciList.replaceChildren();
     if (isSession) {
       if (ciHeading) ciHeading.textContent = "Recent Sessions";
       const sessRows = [...(exp.impact?.session_stats?.sessions || [])].reverse().slice(0, 24);
-      if (ciMeta) ciMeta.textContent = sessRows.length ? `${sessRows.length} logged` : "";
+      if (ciMeta) ciMeta.textContent = sessRows.length ? `${sessRows.length} logged · Tap row to edit note` : "";
       if (!sessRows.length) {
         const p = document.createElement("p");
         p.className = "muted small-note";
@@ -1547,7 +1883,15 @@ export function renderDetailView() {
       } else {
         for (const s of sessRows) {
           const row = document.createElement("div");
-          row.className = "checkin-log-row";
+          row.className = "checkin-log-row checkin-session-row";
+
+          const mainBtn = document.createElement("button");
+          mainBtn.type = "button";
+          mainBtn.className = "checkin-row-trigger";
+          mainBtn.addEventListener("click", () => actions.openSessionInspector(exp.id, s));
+
+          const topLine = document.createElement("div");
+          topLine.className = "checkin-row-top";
 
           const left = document.createElement("div");
           left.className = "exp-meta-row";
@@ -1559,39 +1903,54 @@ export function renderDetailView() {
           b.textContent = s.exposure === "without" ? "Without" : "With";
           left.append(dt, b);
 
-          const right = document.createElement("div");
-          right.className = "exp-meta-row";
           const valEl = document.createElement("strong");
           valEl.className = "tiny num";
           valEl.textContent =
             metric?.type === "scale_1_3"
               ? `${metric.label}: ${metric.options?.[String(Math.round(s.outcome_num))] || s.outcome_num}`
               : fmtMetricVal(s.outcome_num, metric);
+          topLine.append(left, valEl);
+          mainBtn.append(topLine);
+
+          if (s.note && String(s.note).trim()) {
+            const noteEl = document.createElement("div");
+            noteEl.className = "checkin-note-caption";
+            noteEl.textContent = s.note;
+            mainBtn.append(noteEl);
+          }
+
           const delBtn = document.createElement("button");
           delBtn.type = "button";
           delBtn.className = "btn-icon";
           delBtn.setAttribute("aria-label", "Remove session");
           delBtn.append(makeUiIcon("close", "ui-icon-sm"));
-          delBtn.addEventListener("click", () => actions.deleteExperimentSession(exp.id, s.id));
-          right.append(valEl, delBtn);
+          delBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            actions.deleteExperimentSession(exp.id, s.id);
+          });
 
-          row.append(left, right);
+          row.append(mainBtn, delBtn);
           ciList.append(row);
         }
       }
     } else {
       if (ciHeading) ciHeading.textContent = "Recent Check-Ins";
-      const rows = exp.recent_checkins || [];
-      if (ciMeta) ciMeta.textContent = rows.length ? `${rows.length} logged` : "";
+      const rows = (exp.recent_checkins || []).slice(0, 20);
+      if (ciMeta) ciMeta.textContent = rows.length ? `${exp.recent_checkins.length} logged · Tap row to inspect or add note` : "";
       if (!rows.length) {
         const p = document.createElement("p");
         p.className = "muted small-note";
-        p.textContent = "No check-ins yet.";
+        p.textContent = "No check-ins yet. Tap Backfill missed day to log past entries.";
         ciList.append(p);
       } else {
         for (const r of rows) {
-          const row = document.createElement("div");
-          row.className = "checkin-log-row";
+          const row = document.createElement("button");
+          row.type = "button";
+          row.className = "checkin-log-row is-clickable";
+          row.addEventListener("click", () => actions.openDayInspector(exp.id, r.date));
+
+          const topLine = document.createElement("div");
+          topLine.className = "checkin-row-top";
 
           const left = document.createElement("div");
           left.className = "exp-meta-row";
@@ -1642,7 +2001,16 @@ export function renderDetailView() {
             const lagPrefix = Number(metric.lag_days) >= 1 ? "Next AM: " : "";
             right.textContent = `${lagPrefix}${fmtMetricVal(r.paired_value, metric)}`;
           }
-          row.append(left, right);
+          topLine.append(left, right);
+          row.append(topLine);
+
+          if (r.note && String(r.note).trim()) {
+            const noteEl = document.createElement("div");
+            noteEl.className = "checkin-note-caption";
+            noteEl.textContent = r.note;
+            row.append(noteEl);
+          }
+
           ciList.append(row);
         }
       }
@@ -1684,16 +2052,480 @@ export function renderDetailView() {
   }
 }
 
-// ── VIEW 2: HABITS LIST (Visibly Linked to Proven Experiments + Standalone Habits) ──
+// ── VIEW 2: HABITS LIST — CALM CARDS, 7-DAY BACKFILL & FRANKLIN WEEKLY LEDGER ──
+
+function buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey, { printable = false } = {}) {
+  const days =
+    habits[0]?.recent_dates?.length === 7
+      ? habits[0].recent_dates.map((d) => d.date)
+      : Array.from({ length: 7 }, (_, i) => shiftDate(todayIso, i - 6));
+
+  const tbl = document.createElement("table");
+  tbl.className = printable ? "ledger-table is-printable" : "ledger-table";
+
+  const thead = document.createElement("thead");
+  const htr = document.createElement("tr");
+  const thHabit = document.createElement("th");
+  thHabit.scope = "col";
+  thHabit.textContent = "Habit";
+  htr.append(thHabit);
+
+  for (const iso of days) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    if (iso === todayIso) th.className = "is-today-col";
+    th.textContent = shortWeekdayLabel(iso);
+    htr.append(th);
+  }
+
+  const thRhythm = document.createElement("th");
+  thRhythm.scope = "col";
+  thRhythm.textContent = "21d Rhythm";
+  htr.append(thRhythm);
+  thead.append(htr);
+
+  const tbody = document.createElement("tbody");
+  const dayCounts = Array.from({ length: days.length }, () => 0);
+
+  for (const habit of habits) {
+    const tr = document.createElement("tr");
+    const nameTh = document.createElement("th");
+    nameTh.scope = "row";
+    const titleEl = document.createElement("div");
+    titleEl.className = "ledger-habit-name";
+    titleEl.textContent = habit.title;
+    const subEl = document.createElement("div");
+    subEl.className = "tiny muted ledger-habit-sub";
+    subEl.textContent =
+      habit.variable_config?.source === "health"
+        ? "Auto-synced from Health"
+        : habit.evidence_badge
+          ? habit.evidence_badge
+          : "Standalone habit";
+    nameTh.append(titleEl, subEl);
+    tr.append(nameTh);
+
+    const recentMap = new Map((habit.recent_dates || []).map((d) => [d.date, d]));
+    days.forEach((iso, idx) => {
+      const td = document.createElement("td");
+      const rec = recentMap.get(iso) || { date: iso, status: "", source: "" };
+      const qDot = pendingCheckinByKey.get(`${habit.id}:${iso}`);
+      const st = qDot !== undefined ? (qDot === "clear" ? "" : qDot) : rec.status || "";
+      const normSt = st === "on_track" ? "done" : st;
+      if (normSt === "done" || normSt === "partial") dayCounts[idx] += 1;
+      const isHealthDot = qDot === undefined && rec.source === "health" && normSt === "done";
+
+      if (printable) {
+        const mark = document.createElement("span");
+        mark.className = "ledger-print-mark";
+        mark.append(makeDotCircle(normSt, isHealthDot));
+        td.append(mark);
+      } else {
+        const nextSt = nextDotCheckinStatus(normSt);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ledger-cell-btn";
+        btn.title = `${habit.title} · ${prettyShortDate(iso)}: ${st || "unlogged"} (tap to set ${nextSt})`;
+        btn.setAttribute(
+          "aria-label",
+          `${habit.title} ${prettyShortDate(iso)}: ${st || "unlogged"}. Activate to mark ${nextSt}.`,
+        );
+        btn.append(makeDotCircle(normSt, isHealthDot));
+        btn.addEventListener("click", () => {
+          actions.toggleExperimentCheckin(habit.id, nextSt, { dateOverride: iso });
+        });
+        td.append(btn);
+      }
+      tr.append(td);
+    });
+
+    const rTd = document.createElement("td");
+    rTd.className = "num";
+    const pct = Number(habit.rolling_consistency_21d ?? 0);
+    const badge = document.createElement("span");
+    badge.className =
+      habit.quiet_drift
+        ? "badge badge-warn num"
+        : pct >= 75
+          ? "badge badge-ok num"
+          : "badge num";
+    badge.textContent = `${pct}%`;
+    rTd.append(badge);
+    tr.append(rTd);
+    tbody.append(tr);
+  }
+
+  const tfoot = document.createElement("tfoot");
+  const ftr = document.createElement("tr");
+  const fLbl = document.createElement("td");
+  fLbl.className = "muted";
+  fLbl.textContent = "Daily coverage";
+  ftr.append(fLbl);
+
+  const lowThresh = Math.max(1, Math.floor(habits.length * 0.35));
+  for (const cnt of dayCounts) {
+    const td = document.createElement("td");
+    td.className = cnt <= lowThresh ? "num ledger-low-day" : "num";
+    td.textContent = `${cnt}/${habits.length}`;
+    ftr.append(td);
+  }
+
+  const avgPct = habits.length
+    ? Math.round(habits.reduce((acc, h) => acc + Number(h.rolling_consistency_21d ?? 0), 0) / habits.length)
+    : 0;
+  const avgTd = document.createElement("td");
+  avgTd.className = "num muted";
+  avgTd.textContent = `Avg ${avgPct}%`;
+  ftr.append(avgTd);
+  tfoot.append(ftr);
+
+  tbl.append(thead, tbody, tfoot);
+  return { table: tbl, days, dayCounts };
+}
+
+function renderHabitsPocketSheet(habits, todayIso, pendingCheckinByKey) {
+  const sheet = $("habits-pocket-sheet");
+  if (!sheet) return;
+  sheet.replaceChildren();
+  if (!habits.length) return;
+
+  const startIso = shiftDate(todayIso, -6);
+  const head = document.createElement("header");
+  head.className = "tb-print-header";
+  const h1 = document.createElement("h2");
+  h1.className = "pocket-sheet-title";
+  h1.textContent = "Habits — Weekly Pocket Ledger";
+  const range = document.createElement("span");
+  range.className = "tiny muted num";
+  range.textContent = `${prettyShortDate(startIso)} – ${prettyShortDate(todayIso)}`;
+  head.append(h1, range);
+
+  const { table } = buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey, { printable: true });
+
+  const notes = document.createElement("div");
+  notes.className = "pocket-sheet-notes tb-print-keep";
+  const nTitle = document.createElement("div");
+  nTitle.className = "tiny muted";
+  nTitle.textContent = "Weekly reflection & cues";
+  notes.append(nTitle);
+  for (let i = 0; i < 3; i += 1) {
+    const line = document.createElement("div");
+    line.className = "pocket-sheet-rule-line";
+    notes.append(line);
+  }
+
+  sheet.append(head, table, notes);
+}
+
+function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
+  const queuedToday = pendingCheckinByKey.get(`${habit.id}:${todayIso}`);
+  const effectiveStatus =
+    queuedToday !== undefined
+      ? queuedToday === "clear"
+        ? ""
+        : queuedToday
+      : habit.today_status;
+  const isHealthVar = habit.variable_config?.source === "health";
+  const linkedRem = (state.reminders || []).find((r) => r.target_id === habit.id) || null;
+
+  const card = document.createElement("article");
+  card.className = "card habit-card";
+
+  const head = document.createElement("div");
+  head.className = "exp-card-head";
+  const title = document.createElement("h2");
+  title.className = "exp-title";
+  title.textContent = habit.title;
+
+  const badges = document.createElement("div");
+  badges.className = "exp-meta-row";
+  const rb = rhythmBadgeSpec(habit);
+  const rhythmEl = document.createElement("span");
+  rhythmEl.className = rb.cls;
+  rhythmEl.textContent = rb.text;
+  badges.append(rhythmEl);
+
+  const eb = document.createElement("span");
+  eb.className = "badge";
+  eb.textContent = effortDisplay(habit.effort || habit.lift);
+  badges.append(eb);
+  head.append(title, badges);
+  card.append(head);
+
+  if (habit.has_trial_evidence && habit.evidence_badge) {
+    const evRow = document.createElement("div");
+    evRow.className = "habit-evidence-row";
+    const evBtn = document.createElement("button");
+    evBtn.type = "button";
+    evBtn.className = "habit-evidence-pill num";
+    const txt = document.createElement("span");
+    txt.textContent = `Proven: ${habit.evidence_badge}`;
+    evBtn.append(txt, makeUiIcon("arrow-right", "ui-icon-sm"));
+    evBtn.addEventListener("click", () =>
+      actions.openExperimentDetail(habit.id, { returnTo: "habits" }),
+    );
+    evRow.append(evBtn);
+    card.append(evRow);
+  }
+
+  const cleanRule = String(habit.rule_text || "").trim();
+  if (cleanRule && cleanRule.toLowerCase() !== String(habit.title || "").trim().toLowerCase()) {
+    const rule = document.createElement("p");
+    rule.className = "exp-rule";
+    rule.textContent = cleanRule;
+    card.append(rule);
+  }
+
+  if (habit.verdict_note) {
+    const vn = document.createElement("div");
+    vn.className = "tiny muted";
+    vn.textContent = `Takeaway: ${habit.verdict_note}`;
+    card.append(vn);
+  }
+
+  if (habit.quiet_drift) {
+    const nudge = document.createElement("div");
+    nudge.className = "drift-nudge";
+    const msg = document.createElement("span");
+    msg.textContent = "Quiet over the last two weeks — still fits your routine?";
+    const cta = document.createElement("button");
+    cta.type = "button";
+    cta.className = "inline-link-btn drift-nudge-cta";
+    cta.textContent = "Re-test or adjust cue";
+    cta.addEventListener("click", () => {
+      if (habit.active_retest_id) {
+        actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
+      } else {
+        actions.openEditExperimentDialog(habit);
+      }
+    });
+    nudge.append(msg, cta);
+    card.append(nudge);
+  }
+
+  const strip = document.createElement("div");
+  strip.className = "habit-action-strip";
+
+  const left = document.createElement("div");
+  left.className = "habit-strip-left";
+
+  const renderManualTodayToggle = () => {
+    const didBtn = document.createElement("button");
+    didBtn.type = "button";
+    didBtn.className =
+      effectiveStatus === "done" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    didBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
+    setBtnLabel(didBtn, effectiveStatus === "done" ? "Done today" : "Did today", {
+      icon: effectiveStatus === "done" ? "check" : "",
+    });
+    didBtn.addEventListener("click", () =>
+      actions.toggleExperimentCheckin(habit.id, effectiveStatus === "done" ? "clear" : "done", {
+        dateOverride: todayIso,
+        loggedTime: habit.track_time ? habit.today_time || localTimeHHMM() : "",
+      }),
+    );
+    left.append(didBtn);
+
+    if (habit.track_time && effectiveStatus === "done") {
+      const timeWrap = document.createElement("label");
+      timeWrap.className = "time-pill-wrap";
+      const tLbl = document.createElement("span");
+      tLbl.className = "muted tiny";
+      tLbl.textContent = "at";
+      const tInp = disableAutofill(document.createElement("input"));
+      tInp.type = "time";
+      tInp.className = "time-pill-input num";
+      tInp.value = habit.today_time || localTimeHHMM();
+      tInp.setAttribute("aria-label", `Time for ${habit.title}`);
+      tInp.addEventListener("change", () => {
+        actions.toggleExperimentCheckin(habit.id, "done", {
+          dateOverride: todayIso,
+          loggedTime: tInp.value,
+        });
+      });
+      timeWrap.append(tLbl, tInp);
+      left.append(timeWrap);
+    }
+
+    if (isHealthVar && habit.today_manual_override) {
+      const revertBtn = document.createElement("button");
+      revertBtn.type = "button";
+      revertBtn.className = "inline-link-btn";
+      revertBtn.textContent = "Use Health";
+      revertBtn.addEventListener("click", () =>
+        actions.toggleExperimentCheckin(habit.id, "clear", { dateOverride: todayIso }),
+      );
+      left.append(revertBtn);
+    }
+  };
+
+  if (isHealthVar && !habit.today_manual_override) {
+    const pill = document.createElement("span");
+    const isMissed = effectiveStatus === "skipped";
+    const isGood = effectiveStatus === "done" || effectiveStatus === "on_track";
+    pill.className = isMissed
+      ? "health-var-pill is-missed num"
+      : isGood
+        ? "health-var-pill is-ok num"
+        : "health-var-pill num";
+    pill.textContent = habit.today_display
+      ? `From Health: ${habit.today_display}`
+      : isGood
+        ? "From Health: On track"
+        : "From Health: Waiting for log";
+    left.append(pill);
+
+    const ovBtn = document.createElement("button");
+    ovBtn.type = "button";
+    ovBtn.className = "inline-link-btn";
+    ovBtn.textContent = "Override";
+    ovBtn.addEventListener("click", () =>
+      actions.openDayInspector(habit.id, todayIso, { forceOverride: true }),
+    );
+    left.append(ovBtn);
+  } else {
+    renderManualTodayToggle();
+  }
+
+  const remBtn = document.createElement("button");
+  remBtn.type = "button";
+  if (linkedRem) {
+    remBtn.className = linkedRem.enabled
+      ? "btn btn-reminder-active btn-sm"
+      : "btn btn-secondary btn-sm";
+    const schedLbl = linkedRem.enabled
+      ? formatReminderSchedule(linkedRem, { compact: true })
+      : `${formatClock(linkedRem.time_hhmm)} (paused)`;
+    setBtnLabel(remBtn, schedLbl, { icon: "bell" });
+  } else {
+    remBtn.className = "btn btn-ghost btn-sm";
+    setBtnLabel(remBtn, "Remind", { icon: "bell" });
+  }
+  remBtn.addEventListener("click", () =>
+    actions.openReminderDialog({
+      targetType: "habit",
+      targetId: habit.id,
+      title: habit.title,
+      body: habit.rule_text || "",
+      url: "/#tab=habits",
+      existingReminder: linkedRem,
+    }),
+  );
+  left.append(remBtn);
+
+  // Right: 7-day recent_dates dot strip + calm <details> overflow menu
+  const right = document.createElement("div");
+  right.className = "habit-strip-right";
+
+  const dots = document.createElement("div");
+  dots.className = "dot-strip";
+  dots.setAttribute("role", "group");
+  dots.setAttribute("aria-label", `${habit.title} last 7 days`);
+  for (const d of habit.recent_dates || []) {
+    const qDot = pendingCheckinByKey.get(`${habit.id}:${d.date}`);
+    const st = qDot !== undefined ? (qDot === "clear" ? "" : qDot) : d.status || "";
+    const normSt = st === "on_track" ? "done" : st;
+    const isHealthDot = qDot === undefined && d.source === "health" && normSt === "done";
+    const nextSt = nextDotCheckinStatus(normSt);
+
+    const dotBtn = document.createElement("button");
+    dotBtn.type = "button";
+    dotBtn.className = `day-dot-btn${d.date === todayIso ? " is-selected" : ""}`;
+    dotBtn.title = `${prettyShortDate(d.date)}: ${st || "unlogged"} (tap to set ${nextSt})`;
+    dotBtn.setAttribute(
+      "aria-label",
+      `${habit.title} ${prettyShortDate(d.date)}: ${st || "unlogged"}. Activate to mark ${nextSt}.`,
+    );
+    dotBtn.addEventListener("click", () => {
+      actions.toggleExperimentCheckin(habit.id, nextSt, { dateOverride: d.date });
+    });
+
+    const lbl = document.createElement("span");
+    lbl.className = "day-dot-label";
+    lbl.setAttribute("aria-hidden", "true");
+    lbl.textContent = weekdayLetter(d.date);
+    dotBtn.append(makeDotCircle(normSt, isHealthDot), lbl);
+    dots.append(dotBtn);
+  }
+
+  const overflow = document.createElement("details");
+  overflow.className = "habit-overflow";
+  const summary = document.createElement("summary");
+  summary.className = "btn-icon";
+  summary.setAttribute("aria-label", `More actions for ${habit.title}`);
+  summary.append(tbIcon("more", "sm"));
+
+  const menu = document.createElement("div");
+  menu.className = "habit-overflow-menu";
+
+  const addMenuAction = (label, onClick, { danger = false } = {}) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    if (danger) b.className = "is-danger";
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      overflow.open = false;
+      onClick();
+    });
+    menu.append(b);
+  };
+
+  addMenuAction(
+    habit.active_retest_id ? "View re-test" : habit.has_trial_evidence ? "Re-test impact" : "Test impact",
+    () => {
+      if (habit.active_retest_id) {
+        actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
+      } else {
+        startHabitRetest(habit);
+      }
+    },
+  );
+  addMenuAction("Inspect & backfill", () => actions.openDayInspector(habit.id, todayIso));
+  addMenuAction("Edit habit", () => actions.openEditExperimentDialog(habit));
+  addMenuAction("Pause", () =>
+    quickUpdateExperiment(habit.id, { status: "shelved" }, { toastMessage: `Paused "${habit.title}"` }),
+  );
+  addMenuAction(
+    "Delete",
+    async () => {
+      const ok = await confirmAction({
+        title: "Delete habit?",
+        body: `Permanently delete "${habit.title}" and its logs?`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
+        showToast(`Deleted "${habit.title}"`, { tone: "warm" });
+        await actions.loadDashboard();
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    },
+    { danger: true },
+  );
+
+  overflow.append(summary, menu);
+  right.append(dots, overflow);
+  strip.append(left, right);
+  card.append(strip);
+  return card;
+}
 
 export function renderHabitsView() {
   const listBox = $("habits-list");
+  const toolbar = $("habits-toolbar");
+  const summaryEl = $("habits-weekly-summary");
   if (!listBox) return;
   listBox.replaceChildren();
   const analytics = state.dashboard?.analytics;
   const habits = (analytics?.experiments || []).filter((e) => e.status === "playbook");
 
   if (!habits.length) {
+    if (toolbar) toolbar.hidden = true;
+    const sheet = $("habits-pocket-sheet");
+    if (sheet) sheet.replaceChildren();
     const empty = document.createElement("section");
     empty.className = "card empty-starter-card stack-sm";
     const h = document.createElement("h2");
@@ -1724,196 +2556,45 @@ export function renderHabitsView() {
   const todayIso = localDateIso();
   const pendingCheckinByKey = buildPendingCheckinMap();
 
-  for (const habit of habits) {
-    const queuedToday = pendingCheckinByKey.get(`${habit.id}:${todayIso}`);
-    const effectiveStatus =
-      queuedToday !== undefined
-        ? queuedToday === "clear"
-          ? ""
-          : queuedToday
-        : habit.today_status;
+  if (toolbar) toolbar.hidden = false;
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#habits-layout-switch [data-habits-layout]")
+  )) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.habitsLayout === state.habitsLayout));
+  }
 
-    const linkedRem = (state.reminders || []).find((r) => r.target_id === habit.id) || null;
-
-    const card = document.createElement("article");
-    card.className = "card habit-card";
-
-    const head = document.createElement("div");
-    head.className = "exp-card-head";
-    const title = document.createElement("h2");
-    title.className = "exp-title";
-    title.textContent = habit.title;
-    const badges = document.createElement("div");
-    badges.className = "exp-meta-row";
-    const eb = document.createElement("span");
-    eb.className = "badge";
-    eb.textContent = effortDisplay(habit.effort || habit.lift);
-    badges.append(eb);
-    if ((habit.total_done || 0) > 0) {
-      const db = document.createElement("span");
-      db.className = "badge num";
-      db.textContent = `${habit.total_done}d done`;
-      badges.append(db);
+  let weekDone = 0;
+  const weekTotal = habits.length * 7;
+  for (const h of habits) {
+    for (const d of h.recent_dates || []) {
+      const qDot = pendingCheckinByKey.get(`${h.id}:${d.date}`);
+      const st = qDot !== undefined ? (qDot === "clear" ? "" : qDot) : d.status || "";
+      if (st === "done" || st === "partial" || st === "on_track") weekDone += 1;
     }
-    head.append(title, badges);
-    card.append(head);
+  }
+  if (summaryEl) {
+    const pct = weekTotal ? Math.round((weekDone / weekTotal) * 100) : 0;
+    summaryEl.textContent = `This week: ${weekDone}/${weekTotal} (${pct}%)`;
+  }
 
-    // Clickable trial evidence link for graduated experiments
-    if (habit.has_trial_evidence && habit.evidence_badge) {
-      const evRow = document.createElement("div");
-      evRow.className = "habit-evidence-row";
-      const evBtn = document.createElement("button");
-      evBtn.type = "button";
-      evBtn.className = "habit-evidence-pill num";
-      const txt = document.createElement("span");
-      txt.textContent = `Proven: ${habit.evidence_badge}`;
-      evBtn.append(txt, makeUiIcon("arrow-right", "ui-icon-sm"));
-      evBtn.addEventListener("click", () =>
-        actions.openExperimentDetail(habit.id, { returnTo: "habits" }),
-      );
-      evRow.append(evBtn);
-      card.append(evRow);
-    }
+  renderHabitsPocketSheet(habits, todayIso, pendingCheckinByKey);
 
-    const cleanRule = String(habit.rule_text || "").trim();
-    if (cleanRule && cleanRule.toLowerCase() !== String(habit.title || "").trim().toLowerCase()) {
-      const rule = document.createElement("p");
-      rule.className = "exp-rule";
-      rule.textContent = cleanRule;
-      card.append(rule);
-    }
-
-    if (habit.verdict_note) {
-      const vn = document.createElement("div");
-      vn.className = "tiny muted";
-      vn.textContent = `Takeaway: ${habit.verdict_note}`;
-      card.append(vn);
-    }
-
-    const rowActions = document.createElement("div");
-    rowActions.className = "playbook-actions";
-
-    const didBtn = document.createElement("button");
-    didBtn.type = "button";
-    didBtn.className =
-      effectiveStatus === "done" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
-    didBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
-    setBtnLabel(didBtn, "Did today", { icon: effectiveStatus === "done" ? "check" : "" });
-    didBtn.addEventListener("click", () =>
-      actions.toggleExperimentCheckin(habit.id, effectiveStatus === "done" ? "clear" : "done", {
-        dateOverride: todayIso,
-        loggedTime: habit.track_time ? habit.today_time || localTimeHHMM() : "",
-      }),
-    );
-    rowActions.append(didBtn);
-
-    if (habit.track_time && effectiveStatus === "done") {
-      const timeWrap = document.createElement("label");
-      timeWrap.className = "time-pill-wrap";
-      const tLbl = document.createElement("span");
-      tLbl.className = "muted tiny";
-      tLbl.textContent = "at";
-      const tInp = disableAutofill(document.createElement("input"));
-      tInp.type = "time";
-      tInp.className = "time-pill-input num";
-      tInp.value = habit.today_time || localTimeHHMM();
-      tInp.setAttribute("aria-label", `Time for ${habit.title}`);
-      tInp.addEventListener("change", () => {
-        actions.toggleExperimentCheckin(habit.id, "done", {
-          dateOverride: todayIso,
-          loggedTime: tInp.value,
-        });
-      });
-      timeWrap.append(tLbl, tInp);
-      rowActions.append(timeWrap);
-    }
-
-    const remBtn = document.createElement("button");
-    remBtn.type = "button";
-    if (linkedRem) {
-      remBtn.className = linkedRem.enabled
-        ? "btn btn-reminder-active btn-sm"
-        : "btn btn-secondary btn-sm";
-      const schedLbl = linkedRem.enabled
-        ? formatReminderSchedule(linkedRem, { compact: true })
-        : `${formatClock(linkedRem.time_hhmm)} (paused)`;
-      setBtnLabel(remBtn, schedLbl, { icon: "bell" });
-    } else {
-      remBtn.className = "btn btn-secondary btn-sm";
-      setBtnLabel(remBtn, "Remind", { icon: "bell" });
-    }
-    remBtn.addEventListener("click", () =>
-      actions.openReminderDialog({
-        targetType: "habit",
-        targetId: habit.id,
-        title: habit.title,
-        body: habit.rule_text || "",
-        url: "/#tab=habits",
-        existingReminder: linkedRem,
-      }),
-    );
-    rowActions.append(remBtn);
-
-    const retestBtn = document.createElement("button");
-    retestBtn.type = "button";
-    retestBtn.className = habit.active_retest_id ? "btn btn-secondary btn-sm" : "btn btn-ghost btn-sm";
-    setBtnLabel(
-      retestBtn,
-      habit.active_retest_id ? "View re-test" : habit.has_trial_evidence ? "Re-test" : "Test impact",
-    );
-    retestBtn.addEventListener("click", () => {
-      if (habit.active_retest_id) {
-        actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
-      } else {
-        startHabitRetest(habit);
-      }
-    });
-    rowActions.append(retestBtn);
-
-    const pauseBtn = document.createElement("button");
-    pauseBtn.type = "button";
-    pauseBtn.className = "btn btn-ghost btn-sm";
-    setBtnLabel(pauseBtn, "Pause");
-    pauseBtn.addEventListener("click", () =>
-      quickUpdateExperiment(
-        habit.id,
-        { status: "shelved" },
-        { toastMessage: `Paused "${habit.title}"` },
-      ),
-    );
-    rowActions.append(pauseBtn);
-
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    setBtnLabel(editBtn, "Edit");
-    editBtn.addEventListener("click", () => actions.openEditExperimentDialog(habit));
-    rowActions.append(editBtn);
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-danger-ghost btn-sm";
-    setBtnLabel(delBtn, "Delete");
-    delBtn.addEventListener("click", async () => {
-      const ok = await confirmAction({
-        title: "Delete habit?",
-        body: `Permanently delete "${habit.title}" and its logs?`,
-        confirmLabel: "Delete",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
-        showToast(`Deleted "${habit.title}"`, { tone: "warm" });
-        await actions.loadDashboard();
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
-    rowActions.append(delBtn);
-
-    card.append(rowActions);
+  if (state.habitsLayout === "ledger") {
+    const card = document.createElement("section");
+    card.className = "card ledger-card";
+    const scroll = document.createElement("div");
+    scroll.className = "ledger-scroll";
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "Weekly habits ledger");
+    const { table } = buildFranklinLedgerTable(habits, todayIso, pendingCheckinByKey);
+    scroll.append(table);
+    card.append(scroll);
     listBox.append(card);
+  } else {
+    for (const habit of habits) {
+      listBox.append(renderHabitCard(habit, todayIso, pendingCheckinByKey));
+    }
   }
 }
 
@@ -1937,6 +2618,15 @@ export function wireExperimentsEvents() {
   }
 
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#detail-stat-mode-bar [data-stat-mode]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.detailStatMode = btn.dataset.statMode === "mean" ? "mean" : "median";
+      renderDetailView();
+    });
+  }
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#detail-chart-mode-bar [data-chart-view]")
   )) {
     btn.addEventListener("click", () => {
@@ -1944,6 +2634,21 @@ export function wireExperimentsEvents() {
       renderDetailView();
     });
   }
+
+  $("detail-backfill-btn")?.addEventListener("click", () => {
+    const exp = experimentById(state.activeExperimentId);
+    if (!exp) return;
+    const todayIso = localDateIso();
+    if (exp.cadence === "session") {
+      actions.openSessionInspector(exp.id, null, shiftDate(todayIso, -1));
+      return;
+    }
+    // Find the most recent unlogged past day in the last 7 days, or default to yesterday
+    const recent = [...(exp.recent_dates || [])].reverse();
+    const missed = recent.find((d) => d.date < todayIso && !d.status);
+    const target = missed ? missed.date : shiftDate(todayIso, -1);
+    actions.openDayInspector(exp.id, target, { forceOverride: true });
+  });
 
   $("detail-sync-health-btn")?.addEventListener("click", () =>
     actions.syncHealthNow($("detail-sync-health-btn")),
@@ -1953,5 +2658,48 @@ export function wireExperimentsEvents() {
     const exp = experimentById(state.activeExperimentId);
     const lbl = exp?.target_metric_label || "";
     actions.openAdvisorWithPrompt(buildTagSignalsPrompt(lbl));
+  });
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#habits-layout-switch [data-habits-layout]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.habitsLayout = btn.dataset.habitsLayout === "ledger" ? "ledger" : "cards";
+      try {
+        localStorage.setItem("habits.layout", state.habitsLayout);
+      } catch {
+        /* ignore */
+      }
+      renderHabitsView();
+    });
+  }
+
+  $("habits-print-ledger-btn")?.addEventListener("click", () => {
+    const sheet = $("habits-pocket-sheet");
+    if (!sheet || !sheet.childElementCount) {
+      showToast("Add a habit first to print your weekly pocket card.", { tone: "warm" });
+      return;
+    }
+    printSection(sheet, { title: "Habits — Weekly Pocket Ledger" });
+  });
+
+  // Close open Habit overflow <details> menus on outside click or Escape
+  document.addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    for (const det of /** @type {NodeListOf<HTMLDetailsElement>} */ (
+      document.querySelectorAll("details.habit-overflow[open]")
+    )) {
+      if (!target || !det.contains(target)) {
+        det.open = false;
+      }
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    for (const det of /** @type {NodeListOf<HTMLDetailsElement>} */ (
+      document.querySelectorAll("details.habit-overflow[open]")
+    )) {
+      det.open = false;
+    }
   });
 }

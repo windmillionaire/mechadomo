@@ -91,6 +91,7 @@ class MetricValueCreateRequest(BaseModel):
     metric_key: str = Field(min_length=1, max_length=40)
     value_num: float
     note: str = ""
+    replace_day: bool = False
 
 
 class PulsePatchRequest(BaseModel):
@@ -240,6 +241,10 @@ def get_dashboard(
     )
 
     f_cfg = facet_config["facets"]
+    daily_logs_since = (date.fromisoformat(today_str) - timedelta(days=max(14, window_days + 7))).isoformat()
+    window_daily_logs = [
+        d for d in daily_logs if str(d.get("local_date") or "")[:10] >= daily_logs_since
+    ]
     return {
         "today": today_str,
         "effective_timezone": tz,
@@ -255,7 +260,7 @@ def get_dashboard(
         "today_log": today_log,
         "today_pulses": today_pulses,
         "today_metric_values": today_metric_values,
-        "recent_daily_logs": daily_logs[:14],
+        "recent_daily_logs": window_daily_logs,
         "recent_activities": recent_activities,
         "user_tags": active_tags,
         "tag_suggestions": tag_suggestions,
@@ -345,19 +350,50 @@ def post_metric_value(
     tz = user_tz(rt, request, user["id"])
     day = validate_date(req.local_date, fallback=today_iso_in_tz(tz))
     try:
-        saved = rt.db.upsert_metric_value(
-            user["id"],
-            local_date=day,
-            metric_key=req.metric_key,
-            value_num=req.value_num,
-            occurred_at=req.occurred_at,
-            source="manual",
-            note=req.note,
-        )
+        if req.replace_day:
+            gm = rt.db.get_goal_and_metrics(user["id"])
+            matched_m = next((m for m in gm["metrics"] if m["key"] == req.metric_key), None)
+            slot = str((matched_m or {}).get("slot") or "")
+            saved = rt.db.set_day_outcome_value(
+                user["id"],
+                local_date=day,
+                metric_key=req.metric_key,
+                value_num=req.value_num,
+                slot=slot,
+                occurred_at=req.occurred_at,
+                note=req.note,
+            )
+        else:
+            saved = rt.db.upsert_metric_value(
+                user["id"],
+                local_date=day,
+                metric_key=req.metric_key,
+                value_num=req.value_num,
+                occurred_at=req.occurred_at,
+                source="manual",
+                note=req.note,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     fire_focus_push_mark_done(rt, user["email"], day, slot="evening")
     return {"metric_value": saved}
+
+
+@router.delete("/api/metric-values/day/{local_date}/{metric_key}")
+def delete_metric_value_for_day(
+    request: Request,
+    local_date: str,
+    metric_key: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    rt = get_runtime(request)
+    tz = user_tz(rt, request, user["id"])
+    day = validate_date(local_date, fallback=today_iso_in_tz(tz))
+    gm = rt.db.get_goal_and_metrics(user["id"])
+    matched_m = next((m for m in gm["metrics"] if m["key"] == metric_key), None)
+    slot = str((matched_m or {}).get("slot") or "")
+    rt.db.delete_manual_metric_value_for_day(user["id"], day, metric_key, slot=slot)
+    return {"ok": True}
 
 
 @router.delete("/api/metric-values/{value_id}")

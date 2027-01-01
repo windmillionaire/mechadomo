@@ -360,14 +360,14 @@ def test_habits_cleanup_experiments_attention_and_reminder_modal_contract() -> N
     dialogs_js = (static_dir / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
     assert "<span>Plan</span>" in html
     assert "pendingOpenCheckin" in app_js
-    assert "/#tab=log&checkin=1" in dialogs_js
+    assert "/#tab=experiments&checkin=1" in dialogs_js
 
 
 def test_checkin_reminder_deeplink_and_advisor_direct_habit_creation(tmp_path: Path) -> None:
     from app.main import FOCUS_PUSH_SLOTS
 
     evening_slot = next(s for s in FOCUS_PUSH_SLOTS if s.id == "evening")
-    assert evening_slot.url == "/#tab=log&checkin=1"
+    assert evening_slot.url == "/#tab=experiments&checkin=1"
 
     proposal_reply = (
         "Added that to your Habits.\n"
@@ -393,7 +393,7 @@ def test_checkin_reminder_deeplink_and_advisor_direct_habit_creation(tmp_path: P
             "time_hhmm": "20:00",
         },
     ).json()["reminder"]
-    assert rem["url"] == "/#tab=log&checkin=1"
+    assert rem["url"] == "/#tab=experiments&checkin=1"
 
     # Advisor start_experiment proposal with status='playbook' creates a Habit directly
     th = client.post("/api/advisor/threads", json={"title": "Add habit"}).json()["thread"]

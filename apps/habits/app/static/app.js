@@ -32,9 +32,11 @@ import {
 import {
   openAddHabitDialog,
   openCreateExperimentDialog,
+  openDayInspector,
   openDesignWizardDialog,
   openEditExperimentDialog,
   openReminderDialog,
+  openSessionInspector,
   openVerdictDialog,
   wireModalEvents,
 } from "./js/modals/dialogs.js";
@@ -133,6 +135,15 @@ function restoreInitialViewPrefs() {
       : 30;
   state.windowDays = chosenDays;
   syncWindowSelects(chosenDays);
+
+  try {
+    const savedLayout = localStorage.getItem("habits.layout");
+    if (savedLayout === "cards" || savedLayout === "ledger") {
+      state.habitsLayout = savedLayout;
+    }
+  } catch {
+    /* ignore */
+  }
 
   if (hash.exp) {
     state.activeExperimentId = hash.exp;
@@ -403,6 +414,8 @@ function registerActions() {
     openAddHabitDialog,
     openCreateExperimentDialog,
     openEditExperimentDialog,
+    openDayInspector,
+    openSessionInspector,
     openVerdictDialog,
     openReminderDialog,
     openSettingsModal: (opts) => refs.settingsCtl?.open(opts),

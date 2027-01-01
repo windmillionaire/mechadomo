@@ -21,10 +21,10 @@ def _default_url_for_target(target_type: str) -> str:
     if target_type == "habit":
         return "/#tab=habits"
     if target_type == "experiment":
-        return "/#tab=lab"
+        return "/#tab=experiments"
     if target_type == "checkin":
-        return "/#tab=log&checkin=1"
-    return "/#tab=log"
+        return "/#tab=experiments&checkin=1"
+    return "/#tab=experiments"
 
 
 def _clean_time_hhmm(raw: Any) -> str:
@@ -267,7 +267,7 @@ class RemindersMixin(FocusDBBase):
                 vals.append(1 if bool(updates["skip_if_done"]) else 0)
             if "url" in updates:
                 cols.append("url = ?")
-                vals.append(_clean_url(updates["url"], str(cur.get("url") or "/#tab=log")))
+                vals.append(_clean_url(updates["url"], str(cur.get("url") or "/#tab=experiments")))
 
             if not cols:
                 return cur

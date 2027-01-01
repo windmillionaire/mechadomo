@@ -350,9 +350,11 @@ async function submitDailyCheckin(e) {
 export async function toggleExperimentCheckin(
   expId,
   nextStatus,
-  { dateOverride = "", helpful = "", loggedTime = "", variableNum = null } = {},
+  { dateOverride = "", helpful = "", loggedTime = "", variableNum = null, note = null } = {},
 ) {
-  const targetDate = dateOverride || localDateIso();
+  const todayIso = localDateIso();
+  const targetDate = dateOverride || todayIso;
+  const isToday = targetDate === todayIso;
   const exp = (state.dashboard?.analytics?.experiments || []).find((e) => e.id === expId);
 
   if (nextStatus === "clear") {
@@ -368,19 +370,37 @@ export async function toggleExperimentCheckin(
     return;
   }
 
+  // Never stamp today's current clock onto past dates during backfill
+  const existingRow = (exp?.recent_checkins || []).find((r) => r.date === targetDate) || null;
   const effectiveTime =
-    loggedTime || (exp?.track_time && nextStatus !== "skipped" ? localTimeHHMM() : "");
+    loggedTime !== ""
+      ? loggedTime
+      : isToday && exp?.track_time && nextStatus !== "skipped"
+        ? localTimeHHMM()
+        : existingRow?.source === "manual"
+          ? existingRow.logged_time || ""
+          : "";
+
+  const effectiveNote =
+    note !== null ? String(note) : existingRow?.source === "manual" ? existingRow.note || "" : "";
 
   /** @type {Record<string, any>} */
   const payload = {
     local_date: targetDate,
     status: nextStatus,
     helpful: helpful || "",
-    logged_time: effectiveTime,
-    note: "",
+    logged_time: nextStatus === "skipped" ? "" : effectiveTime,
+    note: effectiveNote,
   };
   if (variableNum !== null && variableNum !== "" && !Number.isNaN(Number(variableNum))) {
     payload.variable_num = Number(variableNum);
+  } else if (
+    variableNum === null &&
+    existingRow?.source === "manual" &&
+    existingRow.variable_num != null &&
+    nextStatus !== "skipped"
+  ) {
+    payload.variable_num = Number(existingRow.variable_num);
   }
 
   try {
@@ -409,20 +429,30 @@ export async function toggleExperimentCheckin(
 
 /**
  * @param {string} expId
- * @param {{ exposure?: string, outcomeNum?: number | string | null, variableNum?: number | string | null, note?: string, metric?: any }} [opts]
+ * @param {{ exposure?: string, outcomeNum?: number | string | null, variableNum?: number | string | null, note?: string, metric?: any, dateOverride?: string, timeOverride?: string }} [opts]
  */
 export async function logExperimentSession(
   expId,
-  { exposure = "with", outcomeNum = null, variableNum = null, note = "", metric = null } = {},
+  {
+    exposure = "with",
+    outcomeNum = null,
+    variableNum = null,
+    note = "",
+    metric = null,
+    dateOverride = "",
+    timeOverride = "",
+  } = {},
 ) {
   const num = Number(outcomeNum);
   if (outcomeNum === "" || outcomeNum === null || outcomeNum === undefined || Number.isNaN(num)) {
     showToast("Pick or enter an outcome value first.", { tone: "warm" });
     return;
   }
-  const dateStr = state.selectedDate || localDateIso();
-  const timeStr = localTimeHHMM();
-  const occurredAt = localTimestampIso(dateStr, timeStr);
+  const todayIso = localDateIso();
+  const dateStr = dateOverride || state.selectedDate || todayIso;
+  const isToday = dateStr === todayIso;
+  const timeStr = timeOverride || (isToday ? localTimeHHMM() : "");
+  const occurredAt = localTimestampIso(dateStr, timeStr || "12:00");
   const expLbl = exposure === "without" ? "Without" : "With";
   const valLbl =
     metric?.type === "scale_1_3"

@@ -16,6 +16,19 @@ export const state = {
   activeExperimentId: "",
   detailReturnView: "experiments",
   detailChartView: "primary", // "primary" | "secondary"
+  detailStatMode: "median", // "median" | "mean"
+  habitsLayout: "cards", // "cards" | "ledger"
+  inspector: {
+    mode: "daily", // "daily" | "session"
+    expId: "",
+    date: "",
+    sessionId: "",
+    overrideVar: false,
+    overrideOutcome: false,
+    varStatus: "",
+    outcomeScale: /** @type {number | null} */ (null),
+    sessionExposure: "with",
+  },
   sessionExposureDraft: {},
   windowDays: 30,
   pendingOpenCheckin: false,
@@ -115,6 +128,8 @@ export const actions = {
   openAddHabitDialog: () => {},
   openCreateExperimentDialog: () => {},
   openEditExperimentDialog: () => {},
+  openDayInspector: () => {},
+  openSessionInspector: () => {},
   openVerdictDialog: () => {},
   openReminderDialog: () => {},
   openSettingsModal: () => {},

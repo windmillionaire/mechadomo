@@ -531,12 +531,12 @@ def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Pat
     client = TestClient(app)
     login_as(client, cfg, "admin@example.com")
 
-    # Service worker enables shared Web Push runtime targeting /#tab=log
+    # Service worker enables shared Web Push runtime targeting /#tab=experiments
     sw_text = client.get("/sw.js").text
     assert '"enablePush": true' in sw_text or "enablePush: true" in sw_text
-    assert "/#tab=log" in sw_text
+    assert "/#tab=experiments" in sw_text
 
-    # GET /api/suite/settings exposes Push slots, Focus Notes, health_context bridge, exports, deep links
+    # GET /api/suite/settings exposes Push slots, Habits Notes, health_context bridge, exports, print, deep links
     st = client.get("/api/suite/settings", headers={"X-Timezone": "America/Los_Angeles"})
     assert st.status_code == 200, st.text
     st_body = st.json()
@@ -546,7 +546,8 @@ def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Pat
     assert slot_ids == ["evening", "morning"]
     assert st_body["push"]["slots"][0]["enabled"] is True
     assert st_body["push"]["slots"][1]["enabled"] is False
-    assert st_body["app"]["ai_notes"]["label"] == "Focus Notes"
+    assert st_body["app"]["ai_notes"]["label"] == "Habits Notes"
+    assert st_body["data_actions"]["print"] is True
     assert any(b["from_app"] == "health" and b["configured"] for b in st_body["bridges"]["consumes"])
 
     # PATCH /api/suite/app-settings saves Focus Notes

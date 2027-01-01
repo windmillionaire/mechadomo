@@ -221,12 +221,16 @@
                   <p id="detail-chart-sub" class="muted tiny"></p>
                 </div>
                 <div class="patterns-header-actions">
+                  <div id="detail-stat-mode-bar" class="tb-segmented segmented-pills" role="group" aria-label="Center statistic" hidden>
+                    <button type="button" id="detail-stat-median" data-stat-mode="median" aria-pressed="true"><span>Median</span></button>
+                    <button type="button" id="detail-stat-mean" data-stat-mode="mean" aria-pressed="false"><span>Mean</span></button>
+                  </div>
                   <div id="detail-chart-mode-bar" class="tb-segmented segmented-pills" role="group" aria-label="Chart view" hidden>
                     <button type="button" id="detail-chart-mode-primary" data-chart-view="primary" aria-pressed="true"><span id="detail-chart-mode-primary-lbl">Scatter</span></button>
                     <button type="button" id="detail-chart-mode-secondary" data-chart-view="secondary" aria-pressed="false"><span id="detail-chart-mode-secondary-lbl">Over time</span></button>
                   </div>
                   <button type="button" id="detail-sync-health-btn" class="btn btn-secondary btn-sm" hidden>
-                    <tb-icon name="refresh" size="sm"></tb-icon>
+                    <tb-icon name="retry" size="sm"></tb-icon>
                     <span>Sync Health</span>
                   </button>
                   <div id="detail-timeframe-wrap" class="patterns-timeframe-wrap">
@@ -240,14 +244,22 @@
                   </div>
                 </div>
               </div>
+              <div id="detail-replication-strip" class="sced-replication-strip" hidden></div>
+              <div id="detail-sced-caution" class="sced-caution-banner" role="note" hidden></div>
               <div id="detail-chart-comparison" class="comparison-strip" hidden></div>
               <div id="detail-chart-wrap" class="chart-wrap"></div>
             </section>
 
             <section id="detail-checkins-card" class="card stack-sm">
               <div class="card-head">
-                <h2 id="detail-checkins-heading">Recent Check-Ins</h2>
-                <span id="detail-checkins-meta" class="muted tiny num"></span>
+                <div>
+                  <h2 id="detail-checkins-heading">Recent Check-Ins</h2>
+                  <span id="detail-checkins-meta" class="muted tiny num"></span>
+                </div>
+                <button type="button" id="detail-backfill-btn" class="btn btn-secondary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span id="detail-backfill-btn-lbl">Backfill missed day</span>
+                </button>
               </div>
               <div id="detail-checkins-list" class="stack-xs"></div>
             </section>
@@ -268,10 +280,23 @@
           </div>
         </section>
 
-        <!-- PRIMARY VIEW 2: FLAT HABITS LIST -->
+        <!-- PRIMARY VIEW 2: FLAT HABITS LIST / FRANKLIN 7-DAY WEEKLY LEDGER -->
         <section id="panel-habits" class="panel-body" aria-label="Habits" hidden>
           <div class="panel-inner">
+            <div id="habits-toolbar" class="habits-toolbar tb-no-print" hidden>
+              <div id="habits-layout-switch" class="tb-segmented segmented-pills" role="group" aria-label="Habits layout">
+                <button type="button" data-habits-layout="cards" aria-pressed="true"><span>Cards</span></button>
+                <button type="button" data-habits-layout="ledger" aria-pressed="false"><span>Weekly Ledger</span></button>
+              </div>
+              <div class="habits-toolbar-right">
+                <span id="habits-weekly-summary" class="tiny muted num"></span>
+                <button type="button" id="habits-print-ledger-btn" class="btn btn-secondary btn-sm">
+                  <span>Print Pocket Card</span>
+                </button>
+              </div>
+            </div>
             <div id="habits-list" class="stack-sm"></div>
+            <section id="habits-pocket-sheet" class="tb-print-sheet tb-print-only habits-pocket-sheet" aria-label="Printable Weekly Habit Ledger"></section>
           </div>
         </section>
       </main>
@@ -774,16 +799,16 @@
     </form>
   </dialog>
 
-  <!-- MODAL: Manual Add / Edit Experiment or Habit -->
-  <dialog id="custom-exp-dialog" class="tb-dialog" closedby="any" aria-labelledby="custom-exp-title">
+  <!-- MODAL: Manual Add / Edit Experiment or Habit (Unified Variable -> Outcome Controls) -->
+  <dialog id="custom-exp-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="custom-exp-title">
     <form id="custom-exp-form" class="tb-dialog-shell" autocomplete="off">
       <div class="tb-dialog-head">
-        <h2 id="custom-exp-title" class="tb-dialog-title">New experiment</h2>
+        <h2 id="custom-exp-title" class="tb-dialog-title">Edit experiment</h2>
         <button type="button" class="btn-icon" commandfor="custom-exp-dialog" command="close" aria-label="Close dialog">
           <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="tb-dialog-body">
+      <div class="tb-dialog-body stack-md">
         <div class="field-row">
           <label for="custom-exp-name" class="field-label">Name</label>
           <input
@@ -825,9 +850,97 @@
               <option value="session">Per-session (multiple×/day)</option>
             </select>
           </div>
+          <div class="field-row">
+            <label for="custom-exp-var-source" class="field-label">Variable source</label>
+            <select id="custom-exp-var-source" name="variable_source">
+              <option value="manual" selected>Manual entry in Habits</option>
+              <option value="health">Auto-sync from Health</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Manual Variable Controls -->
+        <div id="custom-exp-var-manual-box" class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="custom-exp-var-type" class="field-label">Input type</label>
+            <select id="custom-exp-var-type" name="variable_type">
+              <option value="binary" selected>Done / Partial / Skip</option>
+              <option value="timed">Done + Clock time</option>
+              <option value="number">Number (dose / count / min)</option>
+            </select>
+          </div>
+          <div class="field-row" id="custom-exp-var-unit-row" hidden>
+            <label for="custom-exp-var-unit" class="field-label">Input unit</label>
+            <input
+              type="text"
+              id="custom-exp-var-unit"
+              name="variable_unit"
+              maxlength="16"
+              placeholder="e.g. min, mg, pages"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </div>
+
+        <!-- Health Variable Controls -->
+        <div id="custom-exp-var-health-box" class="sub-panel stack-sm" hidden>
+          <div class="two-col compact-two-col">
+            <div class="field-row">
+              <label for="custom-exp-var-health-field" class="field-label">Health input</label>
+              <select id="custom-exp-var-health-field" name="variable_health_field"></select>
+            </div>
+            <div class="field-row">
+              <label for="custom-exp-var-health-mode" class="field-label">How to evaluate</label>
+              <select id="custom-exp-var-health-mode" name="variable_health_mode">
+                <option value="rule" selected>Rule / cutoff (On vs Off)</option>
+                <option value="continuous">Continuous / time (Scatter)</option>
+              </select>
+            </div>
+          </div>
+          <div id="custom-exp-var-rule-row" class="two-col compact-two-col">
+            <div class="field-row">
+              <label for="custom-exp-var-rule-op" class="field-label">Condition</label>
+              <select id="custom-exp-var-rule-op" name="variable_rule_op">
+                <option value="absent_or_lte">None or before / ≤</option>
+                <option value="lte">Before / ≤</option>
+                <option value="gte">At least / ≥</option>
+                <option value="bool_true">Logged / taken</option>
+                <option value="bool_false">Avoided / none</option>
+              </select>
+            </div>
+            <div class="field-row" id="custom-exp-var-rule-val-wrap">
+              <label for="custom-exp-var-rule-val" class="field-label" id="custom-exp-var-rule-val-lbl">Threshold</label>
+              <input
+                type="text"
+                id="custom-exp-var-rule-val"
+                name="variable_rule_val"
+                maxlength="20"
+                placeholder="e.g. 13:00 or 30"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col compact-two-col">
           <div class="field-row" id="custom-exp-metric-row">
             <label for="custom-exp-metric" class="field-label">Outcome metric</label>
             <select id="custom-exp-metric" name="target_metric"></select>
+          </div>
+          <div class="field-row" id="custom-exp-lag-row">
+            <label for="custom-exp-lag" class="field-label">Outcome timing</label>
+            <select id="custom-exp-lag" name="outcome_lag_days">
+              <option value="0">Same day</option>
+              <option value="1">Next morning (+1d lag)</option>
+            </select>
           </div>
         </div>
 
@@ -850,15 +963,239 @@
             </select>
           </div>
         </div>
-
-        <label class="fs-switch-label" for="custom-exp-track-time" id="custom-exp-track-time-wrap">
-          <input type="checkbox" id="custom-exp-track-time" name="track_time" role="switch">
-          <span>Record clock time when checked off</span>
-        </label>
       </div>
       <div class="tb-dialog-foot">
         <button type="button" class="btn btn-ghost" commandfor="custom-exp-dialog" command="close"><span>Cancel</span></button>
-        <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary"><span>Start 7-day test</span></button>
+        <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary"><span>Save changes</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Chart-Linked Day & Session Inspector (Honest Backfill + Lab-Notebook Field Notes) -->
+  <dialog id="day-inspector-dialog" class="tb-dialog" closedby="any" aria-labelledby="day-insp-title">
+    <form id="day-inspector-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <div class="day-insp-head-main">
+          <h2 id="day-insp-title" class="tb-dialog-title num">Inspect Day</h2>
+          <p id="day-insp-sub" class="muted tiny"></p>
+        </div>
+        <div class="day-insp-nav-controls">
+          <button type="button" id="day-insp-prev-btn" class="btn-icon" aria-label="Previous day">
+            <tb-icon name="arrow-left" size="sm"></tb-icon>
+          </button>
+          <button type="button" id="day-insp-next-btn" class="btn-icon" aria-label="Next day">
+            <tb-icon name="arrow-right" size="sm"></tb-icon>
+          </button>
+          <button type="button" class="btn-icon" commandfor="day-inspector-dialog" command="close" aria-label="Close inspector">
+            <tb-icon name="close"></tb-icon>
+          </button>
+        </div>
+      </div>
+
+      <div class="tb-dialog-body stack-md">
+        <div class="day-insp-date-bar">
+          <label for="day-insp-date-input" class="field-label">Date</label>
+          <input
+            type="date"
+            id="day-insp-date-input"
+            name="local_date"
+            class="day-insp-date-input num"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+
+        <!-- Daily Variable & Outcome Backfill Sections -->
+        <div id="day-insp-daily-pane" class="stack-md">
+          <div class="inspector-section">
+            <div class="inspector-row">
+              <span id="day-insp-var-label" class="field-label">Variable</span>
+              <span id="day-insp-var-src" class="badge">Manual</span>
+            </div>
+
+            <div id="day-insp-var-health-ro" class="inspector-row" hidden>
+              <strong id="day-insp-var-health-val" class="num"></strong>
+              <button type="button" id="day-insp-var-override-btn" class="inline-link-btn">Override locally</button>
+            </div>
+
+            <div id="day-insp-var-edit" class="stack-sm">
+              <div id="day-insp-status-row" class="seg-row seg-row-4" role="group" aria-label="Variable status">
+                <button type="button" class="seg-btn" data-insp-status="done" aria-pressed="false">Done</button>
+                <button type="button" class="seg-btn" data-insp-status="partial" aria-pressed="false">Partial</button>
+                <button type="button" class="seg-btn" data-insp-status="skipped" aria-pressed="false">Skip</button>
+                <button type="button" class="seg-btn" data-insp-status="clear" aria-pressed="false">Clear</button>
+              </div>
+
+              <div id="day-insp-time-wrap" class="field-row" hidden>
+                <label for="day-insp-time-input" class="field-label">Clock time (optional)</label>
+                <input
+                  type="time"
+                  id="day-insp-time-input"
+                  name="logged_time"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+
+              <div id="day-insp-num-wrap" class="field-row" hidden>
+                <label for="day-insp-num-input" id="day-insp-num-label" class="field-label">Value</label>
+                <input
+                  type="number"
+                  id="day-insp-num-input"
+                  name="variable_num"
+                  step="any"
+                  placeholder="Enter value"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+
+              <div id="day-insp-var-revert-row" class="inspector-row" hidden>
+                <span class="tiny muted">Local override saved in Habits</span>
+                <button type="button" id="day-insp-var-revert-btn" class="inline-link-btn">Use Health</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="day-insp-outcome-section" class="inspector-section" hidden>
+            <div class="inspector-row">
+              <span id="day-insp-out-label" class="field-label">Outcome</span>
+              <span id="day-insp-out-src" class="badge">Manual</span>
+            </div>
+
+            <div id="day-insp-out-health-ro" class="inspector-row" hidden>
+              <strong id="day-insp-out-health-val" class="num"></strong>
+              <button type="button" id="day-insp-out-override-btn" class="inline-link-btn">Override</button>
+            </div>
+
+            <div id="day-insp-out-edit" class="stack-sm" hidden>
+              <div id="day-insp-out-scale-row" class="seg-row" role="group" aria-label="Paired outcome rating" hidden></div>
+              <div id="day-insp-out-num-wrap" class="number-metric-ctrl" hidden>
+                <input
+                  type="number"
+                  id="day-insp-out-num-input"
+                  name="outcome_num"
+                  step="any"
+                  placeholder="Value"
+                  aria-label="Paired outcome value"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <span id="day-insp-out-unit" class="muted tiny"></span>
+              </div>
+              <div id="day-insp-out-revert-row" class="inspector-row" hidden>
+                <span class="tiny muted">Manual outcome value</span>
+                <button type="button" id="day-insp-out-revert-btn" class="inline-link-btn">Use Health</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="day-insp-note" class="field-label">Field note <span class="muted normal-weight">(saved on check-in)</span></label>
+            <textarea
+              id="day-insp-note"
+              name="note"
+              rows="2"
+              maxlength="300"
+              placeholder="Why was this day unusual?"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+
+          <div id="day-insp-daily-context" class="inspector-section">
+            <div class="inspector-row">
+              <span id="day-insp-daily-lbl" class="field-label">Daily Check-In</span>
+              <span class="tiny muted">From daily log</span>
+            </div>
+            <div id="day-insp-daily-tags" class="tag-pill-row"></div>
+            <div id="day-insp-daily-note" class="tiny muted"></div>
+          </div>
+        </div>
+
+        <!-- Session Edit / Backfill Pane -->
+        <div id="day-insp-session-pane" class="stack-md" hidden>
+          <div class="inspector-section">
+            <div class="inspector-row">
+              <span class="field-label">Block exposure</span>
+              <div id="day-insp-sess-exp-row" class="tb-segmented segmented-pills" role="group" aria-label="Session exposure">
+                <button type="button" data-sess-exposure="with" aria-pressed="true"><span>With</span></button>
+                <button type="button" data-sess-exposure="without" aria-pressed="false"><span>Without</span></button>
+              </div>
+            </div>
+            <div class="two-col compact-two-col">
+              <div class="field-row">
+                <label for="day-insp-sess-time" class="field-label">Clock time (optional)</label>
+                <input
+                  type="time"
+                  id="day-insp-sess-time"
+                  name="session_time"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+              <div class="field-row">
+                <label for="day-insp-sess-outcome-num" id="day-insp-sess-out-lbl" class="field-label">Outcome</label>
+                <div id="day-insp-sess-scale-row" class="seg-row" role="group" aria-label="Session outcome rating" hidden></div>
+                <input
+                  type="number"
+                  id="day-insp-sess-outcome-num"
+                  name="session_outcome"
+                  step="any"
+                  placeholder="Value"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  hidden
+                >
+              </div>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="day-insp-sess-note" class="field-label">Session field note</label>
+            <textarea
+              id="day-insp-sess-note"
+              name="session_note"
+              rows="2"
+              maxlength="300"
+              placeholder="Context for this block..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="tb-dialog-foot daily-checkin-foot">
+        <span id="day-insp-status-msg" class="tiny muted" role="status" aria-live="polite"></span>
+        <div class="verdict-foot-actions">
+          <button type="button" class="btn btn-ghost" commandfor="day-inspector-dialog" command="close"><span>Close</span></button>
+          <button type="submit" id="day-insp-save-btn" class="btn btn-primary"><span>Save Day</span></button>
+        </div>
       </div>
     </form>
   </dialog>

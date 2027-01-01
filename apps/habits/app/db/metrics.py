@@ -281,6 +281,150 @@ class MetricsMixin(FocusDBBase):
             )
             return cur.rowcount > 0
 
+    def delete_manual_metric_value_for_day(
+        self,
+        user_id: str,
+        local_date: str,
+        metric_key: str,
+        *,
+        slot: str = "",
+    ) -> bool:
+        """Delete manual override metric_values for (user_id, local_date, metric_key) so Health or unlogged state shows cleanly."""
+        mkey = slugify_metric_key(metric_key)
+        day = str(local_date or "")[:10]
+        if not mkey or not day:
+            return False
+        deleted = False
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM metric_values WHERE user_id = ? AND local_date = ? AND metric_key = ? AND source = 'manual'",
+                (user_id, day, mkey),
+            )
+            if cur.rowcount > 0:
+                deleted = True
+            clean_slot = slot if slot in {"focus", "mood", "energy"} else (mkey if mkey in {"focus", "mood", "energy"} else "")
+            if clean_slot:
+                c2 = conn.execute(
+                    f"UPDATE daily_logs SET {clean_slot} = NULL WHERE user_id = ? AND local_date = ? AND {clean_slot} IS NOT NULL",
+                    (user_id, day),
+                )
+                if c2.rowcount > 0:
+                    deleted = True
+                rows = conn.execute(
+                    f"SELECT id, focus, mood, energy, med_event, tags_json, activity, note FROM moment_pulses "
+                    f"WHERE user_id = ? AND local_date = ? AND {clean_slot} IS NOT NULL",
+                    (user_id, day),
+                ).fetchall()
+                for r in rows:
+                    other_slots = [s for s in ("focus", "mood", "energy") if s != clean_slot]
+                    has_other = (
+                        any(r[s] is not None for s in other_slots)
+                        or bool(str(r["med_event"] or "").strip())
+                        or bool(_loads_json(r["tags_json"], []))
+                        or bool(str(r["activity"] or "").strip())
+                        or bool(str(r["note"] or "").strip())
+                    )
+                    if has_other:
+                        conn.execute(
+                            f"UPDATE moment_pulses SET {clean_slot} = NULL WHERE id = ? AND user_id = ?",
+                            (r["id"], user_id),
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM moment_pulses WHERE id = ? AND user_id = ?",
+                            (r["id"], user_id),
+                        )
+                    deleted = True
+        return deleted
+
+    def set_day_outcome_value(
+        self,
+        user_id: str,
+        *,
+        local_date: str,
+        metric_key: str,
+        value_num: float,
+        slot: str = "",
+        occurred_at: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Upsert a single authoritative manual outcome reading for one day without double-averaging existing pulses."""
+        mkey = slugify_metric_key(metric_key)
+        if not mkey:
+            raise ValueError("Metric key is required.")
+        day = str(local_date or date.today().isoformat())[:10]
+        clean_slot = slot if slot in {"focus", "mood", "energy"} else (mkey if mkey in {"focus", "mood", "energy"} else "")
+        now = utc_now_iso()
+        occ = str(occurred_at or now)[:40]
+        clean_note = str(note or "").strip()[:300]
+        val = float(value_num)
+
+        with self.transaction() as conn:
+            if clean_slot:
+                conn.execute(
+                    f"UPDATE daily_logs SET {clean_slot} = NULL, updated_at = ? "
+                    f"WHERE user_id = ? AND local_date = ? AND {clean_slot} IS NOT NULL",
+                    (now, user_id, day),
+                )
+                rows = conn.execute(
+                    f"SELECT id, focus, mood, energy, med_event, tags_json, activity, note FROM moment_pulses "
+                    f"WHERE user_id = ? AND local_date = ? AND {clean_slot} IS NOT NULL",
+                    (user_id, day),
+                ).fetchall()
+                for r in rows:
+                    other_slots = [s for s in ("focus", "mood", "energy") if s != clean_slot]
+                    has_other = (
+                        any(r[s] is not None for s in other_slots)
+                        or bool(str(r["med_event"] or "").strip())
+                        or bool(_loads_json(r["tags_json"], []))
+                        or bool(str(r["activity"] or "").strip())
+                        or bool(str(r["note"] or "").strip())
+                    )
+                    if has_other:
+                        conn.execute(
+                            f"UPDATE moment_pulses SET {clean_slot} = NULL WHERE id = ? AND user_id = ?",
+                            (r["id"], user_id),
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM moment_pulses WHERE id = ? AND user_id = ?",
+                            (r["id"], user_id),
+                        )
+
+            existing = conn.execute(
+                """
+                SELECT id FROM metric_values
+                WHERE user_id = ? AND local_date = ? AND metric_key = ? AND source = 'manual'
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (user_id, day, mkey),
+            ).fetchone()
+            if existing is not None:
+                vid = str(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE metric_values
+                    SET value_num = ?, occurred_at = ?, note = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (val, occ, clean_note, now, vid, user_id),
+                )
+            else:
+                vid = new_id("mvl")
+                conn.execute(
+                    """
+                    INSERT INTO metric_values (
+                        id, user_id, local_date, occurred_at, metric_key,
+                        value_num, source, note, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?)
+                    """,
+                    (vid, user_id, day, occ, mkey, val, clean_note, now, now),
+                )
+            row = conn.execute("SELECT * FROM metric_values WHERE id = ?", (vid,)).fetchone()
+            assert row is not None
+            return self._row_to_metric_value(row)
+
     # ── Cached Health Bridge Telemetry & Field Catalog ────────────────────────
 
     def save_health_bridge_cache(

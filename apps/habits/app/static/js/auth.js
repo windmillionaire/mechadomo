@@ -156,7 +156,7 @@ export async function handleLogout() {
     await disablePushOnThisDevice({ silent: true }).catch(() => {});
   }
   await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
-  await purgeOnSignOut({ queue: offlineQueue, dataCachePrefix: "focus-data-" });
+  await purgeOnSignOut({ queue: offlineQueue, dataCachePrefix: "habits-data-" });
   syncSampleBanner(null);
   state.user = null;
   actions.syncUserScope();
