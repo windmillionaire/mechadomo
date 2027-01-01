@@ -300,6 +300,72 @@ class MedsLabsMixin(BaseDatabase):
             )
             return cur.rowcount
 
+    def delete_med_dose_history_step(self, user_id: str, med_id: str, step_id: str) -> dict[str, Any] | None:
+        """Delete a single dose-history step scoped to user_id & regimen_id, syncing med_regimen to latest remaining step."""
+        clean_step = str(step_id or "").strip()
+        if not clean_step:
+            return None
+        with self.connect() as conn:
+            med_row = conn.execute(
+                "SELECT * FROM med_regimen WHERE id = ? AND user_id = ?",
+                (med_id, user_id),
+            ).fetchone()
+            if not med_row:
+                return None
+            step_row = conn.execute(
+                "SELECT * FROM med_dose_history WHERE id = ? AND user_id = ? AND regimen_id = ?",
+                (clean_step, user_id, med_id),
+            ).fetchone()
+            if not step_row:
+                return None
+            conn.execute(
+                "DELETE FROM med_dose_history WHERE id = ? AND user_id = ? AND regimen_id = ?",
+                (clean_step, user_id, med_id),
+            )
+            remaining_rows = conn.execute(
+                """
+                SELECT * FROM med_dose_history
+                WHERE user_id = ? AND regimen_id = ?
+                ORDER BY effective_on ASC, created_at ASC
+                """,
+                (user_id, med_id),
+            ).fetchall()
+            remaining_steps = [self._format_dose_step(s) for s in remaining_rows]
+            now = utc_now()
+            if remaining_steps:
+                latest = remaining_steps[-1]
+                conn.execute(
+                    """
+                    UPDATE med_regimen
+                    SET dose = ?, change_note = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        str(latest.get("dose") or "").strip()[:80],
+                        str(latest.get("change_reason") or "").strip()[:300],
+                        now,
+                        med_id,
+                        user_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE med_regimen SET updated_at = ? WHERE id = ? AND user_id = ?",
+                    (now, med_id, user_id),
+                )
+            updated_row = conn.execute(
+                "SELECT * FROM med_regimen WHERE id = ? AND user_id = ?",
+                (med_id, user_id),
+            ).fetchone()
+            med_dict = dict(updated_row)
+            med_dict["active"] = bool(med_dict["active"])
+            med_dict["dose_history"] = remaining_steps
+            return {
+                "deleted_step": self._format_dose_step(step_row),
+                "med": med_dict,
+                "dose_history": remaining_steps,
+            }
+
     def delete_med(self, user_id: str, med_id: str) -> bool:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM med_regimen WHERE id = ? AND user_id = ?", (med_id, user_id))

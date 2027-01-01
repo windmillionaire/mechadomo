@@ -11,7 +11,6 @@ export const LOWER_IS_BETTER_METRICS = new Set([
   "bp_systolic",
   "bp_diastolic",
   "weight_lb",
-  "stress",
   "symptom_count",
 ]);
 
@@ -139,6 +138,10 @@ export const state = {
   labsSearch: "",
   labsAbnormalOnly: false,
   labsLatestOnly: true,
+  labsSort: /** @type {{ key: string, direction: "ascending" | "descending" }} */ ({
+    key: "date",
+    direction: "descending",
+  }),
   expandedLabBiomarkers: new Set(),
   bpChartMode: "all",
   sleepChartMode: "duration",
@@ -162,7 +165,6 @@ export const state = {
   meds: [],
   medEvents: [],
   labs: [],
-  protocols: [],
   doctorSummary: null,
   doctorDays: 90,
   doctorLabsMode: "none",

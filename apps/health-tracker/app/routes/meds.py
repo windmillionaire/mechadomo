@@ -165,6 +165,19 @@ def record_med_dose_change(
     return {"ok": True, **result}
 
 
+@router.delete("/api/meds/{med_id}/dose-history/{step_id}")
+def delete_med_dose_history_step(
+    request: Request,
+    med_id: str,
+    step_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    result = get_db(request).delete_med_dose_history_step(user["id"], med_id, step_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Dose history step not found.")
+    return {"ok": True, **result}
+
+
 @router.delete("/api/meds/{med_id}")
 def delete_med(
     request: Request, med_id: str, user: dict[str, Any] = Depends(get_current_user)

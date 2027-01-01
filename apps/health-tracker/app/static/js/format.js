@@ -337,6 +337,42 @@ export function getLabFlagToneClass(rawFlag) {
   return "pill-ok";
 }
 
+export const LAB_FLAG_SEVERITY = Object.freeze({
+  critical: 4,
+  abnormal: 3,
+  high: 2,
+  low: 2,
+  borderline: 1,
+  normal: 0,
+});
+
+export function getLabFlagSeverity(rawFlag) {
+  const key = String(rawFlag || "").trim().toLowerCase();
+  if (!key) return 0;
+  return Object.hasOwn(LAB_FLAG_SEVERITY, key) ? LAB_FLAG_SEVERITY[key] : 1;
+}
+
+export function computeLabDeltaNumeric(latest, prev) {
+  if (!latest || !prev) return null;
+  if (
+    latest.value_num === null ||
+    latest.value_num === undefined ||
+    latest.value_num === "" ||
+    prev.value_num === null ||
+    prev.value_num === undefined ||
+    prev.value_num === ""
+  ) {
+    return null;
+  }
+  const diff = Number(latest.value_num) - Number(prev.value_num);
+  return Number.isFinite(diff) ? diff : null;
+}
+
+export function computeLabDeltaMagnitude(latest, prev) {
+  const diff = computeLabDeltaNumeric(latest, prev);
+  return diff === null ? null : Math.abs(diff);
+}
+
 export function formatStatusLabel(rawStatus) {
   const key = String(rawStatus || "").trim().toLowerCase();
   if (!key) return "";

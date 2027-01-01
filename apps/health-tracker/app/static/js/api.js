@@ -114,11 +114,7 @@ export async function loadAllData() {
     if (dash?.interventions) {
       dash.interventions = dash.interventions.filter((i) => !pendingDeletes.has(`intervention:${i.id}`));
     }
-    if (dash?.protocols) {
-      dash.protocols = dash.protocols.filter((p) => !pendingDeletes.has(`protocol:${p.id}`));
-    }
     state.dashboard = dash;
-    state.protocols = dash?.protocols || [];
     state.entries = (entRes.entries || []).filter((e) => !pendingDeletes.has(`entry:${e.id}`));
     state.vitals = (vitRes.vitals || []).filter((v) => !pendingDeletes.has(`vital:${v.id}`));
     state.meds = (medRes.meds || []).filter((m) => !pendingDeletes.has(`med:${m.id}`));

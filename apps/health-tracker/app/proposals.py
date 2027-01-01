@@ -1094,7 +1094,7 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthPropo
     )
     registry.register(
         "log_checkin_items",
-        description="Batch-log meals, vitals, daily energy check-in, medication stacks, and habit check-offs.",
+        description="Batch-log meals, vitals, medication stacks, and habit check-offs.",
         apply_fn=_apply_log_checkin_items,
         undo_fn=_undo_log_checkin_items,
         risk="low",

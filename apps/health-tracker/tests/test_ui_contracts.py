@@ -91,8 +91,10 @@ def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) ->
 
     # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles, recovery metrics (zero phantom glucose), inline marker legend
     assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
-    for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"', 'id="pf-mode-toggle"'):
+    for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"'):
         assert toggle_id in html
+    assert 'id="pf-mode-toggle"' not in html
+    assert 'id="protocol-modal"' not in html
     assert 'id="med-quickfill-box"' not in html
     assert 'id="if-quickfill-box"' not in html
     assert 'value="glucose_mg_dl"' not in html
@@ -722,3 +724,209 @@ assert.notEqual(parsed.target_metric, "glucose_mg_dl");
 """
     res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node POLISH-HEALTH-1..3 helper check failed: {res.stderr}"
+
+
+def test_health_polish_chips_dose_step_delete_sortable_labs_and_cleanup() -> None:
+    """Verify fb_e0ccccf74bb7f333 (no xN counts), dose-step delete UI, sortable Labs table, orphaned UI cleanup & icons."""
+    import json
+    import re
+    import subprocess
+
+    from app.prompts import build_today_checkin_context
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+    today_js = (static_dir / "js" / "views" / "today.js").read_text(encoding="utf-8")
+    meds_labs_js = (static_dir / "js" / "views" / "meds_labs.js").read_text(encoding="utf-8")
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    state_js = (static_dir / "js" / "state.js").read_text(encoding="utf-8")
+    editors_js = (static_dir / "js" / "modals" / "editors.js").read_text(encoding="utf-8")
+    forms_js = (static_dir / "js" / "modals" / "forms.js").read_text(encoding="utf-8")
+
+    # 1. Feedback fb_e0ccccf74bb7f333: Quick-Repeat chips omit visible ×N frequency counts
+    freq_fn = today_js[today_js.index("export function renderFrequentChips(") : today_js.index("export function renderKpis(")]
+    assert "frequent-chip-title" in freq_fn
+    assert "frequent-chip-meta" in freq_fn
+    assert "frequent-chip-count" not in freq_fn
+    assert "×${item.count}" not in freq_fn
+    assert "logged ${item.count}" not in freq_fn
+    assert ".frequent-chip-count" not in css
+
+    # 2. Inline delete control for mistyped med_dose_history titration steps (zero native confirm)
+    assert "/dose-history/" in meds_labs_js
+    assert "const canRemoveSteps = steps.length > 1;" in meds_labs_js
+    assert "dose-step-remove" in meds_labs_js
+    assert "btn-chip-close" in meds_labs_js
+    assert "confirmAction({" in meds_labs_js
+    assert ".dose-step-remove" in css
+    assert ".dose-step.has-remove" in css
+
+    # 3. CORE-2 sortable Lab Results headers (.tb-sort-btn, wireSortableTable, sortRows, attached history rows)
+    assert "wireSortableTable(" in meds_labs_js
+    assert "sortRows(" in meds_labs_js
+    assert 'commandfor", "labs-table"' in meds_labs_js
+    assert 'command", "--sort"' in meds_labs_js
+    assert "tb-sort-btn" in meds_labs_js
+    assert "aria-sort" in meds_labs_js
+    assert "labs-table-caption" in meds_labs_js
+    assert "labs-mobile-sort" in meds_labs_js
+    assert "lab-history-row" in meds_labs_js
+    assert "moveBefore" in meds_labs_js
+    for sort_key in ('sortKey: "biomarker"', 'sortKey: "date"', 'sortKey: "delta"', 'sortKey: "flag"'):
+        assert sort_key in meds_labs_js, f"Missing {sort_key} in renderLabsTable"
+    assert ".labs-mobile-sort" in css
+
+    # 4. Retired orphaned Protocols/Ideas UI & legacy subjective Energy= leftovers
+    for removed_html in ('id="protocol-modal"', 'id="protocol-form"', 'id="pf-mode-toggle"', 'id="pf-submit-btn"'):
+        assert removed_html not in html, f"{removed_html} should be retired from index.html"
+    for removed_sym in (
+        "openNewProtocolDialog",
+        "openEditProtocolDialog",
+        "openNewIdeaDialog",
+        "applyProtocolFields",
+        "playbookArchiveOpenId",
+    ):
+        assert removed_sym not in app_js, f"{removed_sym} should be retired from static JS"
+    assert "saveProtoBtn" not in advisor_js
+    assert "saveIdeaBtn" not in advisor_js
+    assert "protocol-modal" not in forms_js
+    assert "protocol-form" not in forms_js
+    assert "protocol-modal" not in editors_js
+    assert "protocols: []" not in state_js
+    assert '"stress"' not in state_js
+    assert ".protocol-card" not in css
+    assert ".protocol-disclosure" not in css
+
+    # Stale Energy= text removed from build_today_checkin_context()
+    checkin_ctx = build_today_checkin_context(
+        {
+            "today": "2026-03-25",
+            "today_summary": {
+                "meal_count": 2,
+                "kcal_est": 1350,
+                "protein_g": 95,
+                "fiber_g": 24,
+                "sodium_mg": 1400,
+                "active_min": 35,
+                "caffeine_mg": 120,
+                "std_drinks": 0,
+                "energy": None,
+                "entries_logged": [],
+                "due_med_stacks": [],
+                "checkin_habits": [],
+            },
+            "routine_baseline": {"window_days": 14, "logged_days": 10},
+        }
+    )
+    assert "Energy=" not in checkin_ctx
+    assert "Alcohol=0 std drinks" in checkin_ctx
+
+    # 5. Every <tb-icon>, tbIcon(), and makeUiIcon() icon name across static assets is valid in manifest.json
+    manifest = json.loads((UI_STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))
+    allowed_icons = set(manifest["icons"]["allowed"])
+    forbidden_icons = set(manifest["icons"]["forbidden"])
+    for path in sorted(static_dir.rglob("*")):
+        if path.suffix not in {".html", ".js"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        names: list[str] = []
+        names.extend(re.findall(r'<tb-icon\b[^>]*\bname=["\']([^"\']+)["\']', text))
+        for m in re.finditer(r"(?:tbIcon|makeUiIcon)\(([^)]+)\)", text):
+            names.extend(re.findall(r'["\']([a-z0-9-]+)["\']', m.group(1).split(",")[0]))
+        names.extend(re.findall(r'setAttribute\(\s*["\']name["\']\s*,\s*["\']([^"\']+)["\']', text))
+        for icon_name in names:
+            assert icon_name in allowed_icons and icon_name not in forbidden_icons, (
+                f"Invalid icon {icon_name!r} in {path.relative_to(static_dir)}"
+            )
+
+    # 6. Node verification of Lab sorting helpers (flag severity, delta magnitude, null-last, & attached history rows)
+    format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
+    ui_uri = (UI_STATIC_DIR / "ui.js").resolve().as_uri()
+    node_check = f"""
+import assert from "node:assert/strict";
+import {{
+  getLabFlagSeverity,
+  computeLabDeltaNumeric,
+  computeLabDeltaMagnitude,
+}} from {format_uri!r};
+import {{ sortRows }} from {ui_uri!r};
+
+assert.ok(getLabFlagSeverity("critical") > getLabFlagSeverity("abnormal"));
+assert.ok(getLabFlagSeverity("abnormal") > getLabFlagSeverity("high"));
+assert.equal(getLabFlagSeverity("high"), getLabFlagSeverity("low"));
+assert.ok(getLabFlagSeverity("low") > getLabFlagSeverity("borderline"));
+assert.ok(getLabFlagSeverity("borderline") > getLabFlagSeverity("normal"));
+assert.equal(getLabFlagSeverity(""), 0);
+
+assert.equal(computeLabDeltaNumeric({{ value_num: 128 }}, {{ value_num: 145 }}), -17);
+assert.equal(computeLabDeltaMagnitude({{ value_num: 128 }}, {{ value_num: 145 }}), 17);
+assert.equal(computeLabDeltaMagnitude({{ value_num: 48 }}, {{ value_num: 30 }}), 18);
+assert.equal(computeLabDeltaMagnitude({{ value_num: 95 }}, null), null);
+assert.equal(computeLabDeltaMagnitude({{ value_num: null }}, {{ value_num: 90 }}), null);
+
+const rows = [
+  {{ bio: "Sodium", date: "2026-03-10", flag: getLabFlagSeverity("normal"), delta: null }},
+  {{ bio: "LDL Cholesterol", date: "2026-03-22", flag: getLabFlagSeverity("abnormal"), delta: 17 }},
+  {{ bio: "Vitamin D", date: "2026-03-15", flag: getLabFlagSeverity("low"), delta: 18 }},
+  {{ bio: "Potassium", date: "2026-03-01", flag: getLabFlagSeverity("critical"), delta: 0.4 }},
+];
+
+// Flag descending: critical -> abnormal -> low -> normal
+assert.deepEqual(
+  sortRows(rows, {{ type: "number", direction: "descending", getValue: (r) => r.flag }}).map((r) => r.bio),
+  ["Potassium", "LDL Cholesterol", "Vitamin D", "Sodium"],
+);
+// Delta descending: largest magnitude first, missing delta ALWAYS at bottom
+assert.deepEqual(
+  sortRows(rows, {{ type: "number", direction: "descending", getValue: (r) => r.delta }}).map((r) => r.bio),
+  ["Vitamin D", "LDL Cholesterol", "Potassium", "Sodium"],
+);
+// Delta ascending: smallest magnitude first, missing delta STILL at bottom
+assert.deepEqual(
+  sortRows(rows, {{ type: "number", direction: "ascending", getValue: (r) => r.delta }}).map((r) => r.bio),
+  ["Potassium", "LDL Cholesterol", "Vitamin D", "Sodium"],
+);
+// Latest Date descending
+assert.deepEqual(
+  sortRows(rows, {{ type: "date", direction: "descending", getValue: (r) => r.date }}).map((r) => r.bio),
+  ["LDL Cholesterol", "Vitamin D", "Sodium", "Potassium"],
+);
+// Biomarker ascending
+assert.deepEqual(
+  sortRows(rows, {{ type: "text", direction: "ascending", getValue: (r) => r.bio }}).map((r) => r.bio),
+  ["LDL Cholesterol", "Potassium", "Sodium", "Vitamin D"],
+);
+
+// Verify parent + expanded lab-history-row stay glued together when reordered in place
+const domChildren = [
+  {{ kind: "parent", bio: "Sodium", flag: 0 }},
+  {{ kind: "parent", bio: "LDL Cholesterol", flag: 3 }},
+  {{ kind: "history", parentBio: "LDL Cholesterol" }},
+  {{ kind: "parent", bio: "Potassium", flag: 4 }},
+];
+const parents = domChildren.filter((n) => n.kind === "parent");
+const detailByParent = new Map();
+for (let i = 0; i < domChildren.length; i += 1) {{
+  const n = domChildren[i];
+  if (n.kind === "parent") {{
+    const next = domChildren[i + 1];
+    detailByParent.set(n, next && next.kind === "history" ? next : null);
+  }}
+}}
+const sortedParents = sortRows(parents, {{ type: "number", direction: "descending", getValue: (r) => r.flag }});
+const reordered = [];
+for (const p of sortedParents) {{
+  reordered.push(p);
+  const d = detailByParent.get(p);
+  if (d) reordered.push(d);
+}}
+assert.deepEqual(
+  reordered.map((n) => (n.kind === "parent" ? n.bio : `history:${{n.parentBio}}`)),
+  ["Potassium", "LDL Cholesterol", "history:LDL Cholesterol", "Sodium"],
+);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node health-polish lab sort check failed: {res.stderr}"

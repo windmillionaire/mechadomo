@@ -5,13 +5,11 @@ import { $, confirmRawImageUpload, localIsoDate, setButtonText, setText, toDatet
 import {
   currentProfile,
   formatTimelineTypeLabel,
-  inferOutcomeLagDaysClient,
   isMetric,
   lbToDisplay,
-  parseInterventionQuickFill,
   toTimeInputValue,
 } from "../format.js";
-import { LOWER_IS_BETTER_METRICS, appHooks, state } from "../state.js";
+import { appHooks, state } from "../state.js";
 
 export const entryAutofillControllers = {};
 let extractedLabItems = [];
@@ -355,29 +353,6 @@ export function clearExtractedLabItems() {
   if ($("lf-multi-chips")) $("lf-multi-chips").replaceChildren();
 }
 
-export function applyProtocolFields(fields) {
-  if (!fields || typeof fields !== "object") return { touched: [] };
-  const touched = [];
-  if (fields.title) {
-    $("pf-title").value = fields.title;
-    touched.push($("pf-title"));
-  }
-  if (fields.when_to_use) {
-    $("pf-when").value = fields.when_to_use;
-    touched.push($("pf-when"));
-  }
-  if (Array.isArray(fields.tags) && fields.tags.length) {
-    $("pf-tags").value = fields.tags.join(", ");
-    touched.push($("pf-tags"));
-  }
-  const body = fields.body || fields.body_md;
-  if (body) {
-    $("pf-body").value = body;
-    touched.push($("pf-body"));
-  }
-  return { touched, focusEl: touched[0] || $("pf-title") };
-}
-
 export function openEditEntryDialog(entry) {
   const dlg = $("entry-dialog");
   state.editingEntryMetrics = { ...entry.metrics };
@@ -473,91 +448,6 @@ export function openEditInterventionDialog(iv) {
   entryAutofillControllers.intervention?.reset({ mode: "manual" });
   openDialog($("intervention-dialog"));
   entryAutofillControllers.intervention?.focusActive();
-}
-
-export function openNewProtocolDialog({ title = "", when_to_use = "", tags = "", body_md = "", source = "manual" } = {}) {
-  $("protocol-form").reset();
-  $("protocol-modal-title").textContent = "New Protocol / Guide";
-  setButtonText($("pf-submit-btn"), "Save Protocol");
-  $("pf-id").value = "";
-  $("pf-source").value = source || "manual";
-  $("pf-title").value = title || "";
-  $("pf-when").value = when_to_use || "";
-  $("pf-tags").value = Array.isArray(tags) ? tags.join(", ") : String(tags || "");
-  $("pf-body").value = body_md || "";
-  const prefilled = Boolean(title || body_md);
-  entryAutofillControllers.protocol?.reset({
-    mode: prefilled ? "manual" : "autofill",
-    bannerText: prefilled ? "Prefilled from Advisor — review & save." : "",
-  });
-  openDialog($("protocol-modal"));
-  entryAutofillControllers.protocol?.focusActive();
-  if (prefilled) {
-    flashAutofilled([$("pf-title"), $("pf-body")]);
-  }
-}
-
-export function openEditProtocolDialog(proto) {
-  $("protocol-form").reset();
-  $("protocol-modal-title").textContent = "Edit Protocol / Guide";
-  setButtonText($("pf-submit-btn"), "Save Changes");
-  $("pf-id").value = proto.id || "";
-  $("pf-source").value = proto.source || "manual";
-  $("pf-title").value = proto.title || "";
-  $("pf-when").value = proto.when_to_use || "";
-  $("pf-tags").value = Array.isArray(proto.tags) ? proto.tags.join(", ") : "";
-  $("pf-body").value = proto.body_md || "";
-  entryAutofillControllers.protocol?.reset({ mode: "manual" });
-  openDialog($("protocol-modal"));
-  entryAutofillControllers.protocol?.focusActive();
-}
-
-export function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "", rawText = "" } = {}) {
-  $("intervention-form").reset();
-  $("int-dialog-title").textContent = "New Experiment Idea";
-  setButtonText($("if-submit-btn"), "Save Idea");
-  $("if-id").value = "";
-  if ($("if-regimen-id")) $("if-regimen-id").value = "";
-  if ($("if-target-biomarker")) $("if-target-biomarker").value = "";
-  if ($("if-linked-meta")) $("if-linked-meta").hidden = true;
-  $("if-days-wrap").hidden = false;
-  $("if-edit-extras").hidden = true;
-
-  const parsed = rawText ? parseInterventionQuickFill(title || rawText.slice(0, 220)) : null;
-  const finalTitle = title || parsed?.title || "";
-  const finalRule = rule_text || finalTitle;
-  const finalMetric = parsed?.target_metric || "sleep_hours";
-  const finalDir = parsed?.target_direction || (LOWER_IS_BETTER_METRICS.has(finalMetric) ? "lower" : "higher");
-  const finalAuto = parsed?.auto_detect_rule || "";
-  const finalLag = inferOutcomeLagDaysClient({
-    target_metric: finalMetric,
-    auto_detect_rule: finalAuto,
-    title: finalTitle,
-    rule_text: finalRule,
-    hypothesis: hypothesis || rawText.slice(0, 300),
-  });
-
-  $("if-title").value = finalTitle;
-  $("if-rule").value = finalRule;
-  $("if-status").value = "idea";
-  $("if-metric").value = finalMetric;
-  $("if-dir").value = finalDir;
-  $("if-auto").value = finalAuto;
-  if ($("if-lag")) $("if-lag").value = String(finalLag);
-  $("if-days").value = String(parsed?.duration_days || 14);
-  if ($("if-start-date")) $("if-start-date").value = localIsoDate();
-  if ($("if-baseline-days")) $("if-baseline-days").value = "14";
-  $("if-hyp").value = hypothesis || "";
-  const prefilled = Boolean(rawText || title);
-  entryAutofillControllers.intervention?.reset({
-    mode: prefilled ? "manual" : "autofill",
-    bannerText: rawText ? "Prefilled from Advisor reply — review & save to Ideas / Up Next." : "",
-  });
-  openDialog($("intervention-dialog"));
-  entryAutofillControllers.intervention?.focusActive();
-  if (rawText) {
-    flashAutofilled([$("if-title"), $("if-rule"), $("if-status"), $("if-hyp")]);
-  }
 }
 
 export function openEditMedDialog(med) {

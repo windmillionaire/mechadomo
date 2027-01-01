@@ -941,8 +941,7 @@
     line-height: 1.35;
   }
 
-  .frequent-chip-meta,
-  .frequent-chip-count {
+  .frequent-chip-meta {
     font-size: 0.73rem;
     color: var(--muted);
     white-space: nowrap;
@@ -1758,130 +1757,6 @@
     line-height: 1.4;
   }
 
-  .protocol-card {
-    border: 1px solid var(--border);
-    border-inline-start: 3px solid color-mix(in oklab, var(--accent) 55%, var(--border));
-    border-radius: var(--radius-sm);
-    padding: 0.9rem 1rem;
-    background: var(--bg);
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.52rem;
-    min-inline-size: 0;
-  }
-
-  .protocol-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.45rem 0.75rem;
-  }
-
-  .protocol-head-copy {
-    display: grid;
-    gap: 0.18rem;
-    min-inline-size: 0;
-    flex: 1 1 220px;
-  }
-
-  .protocol-title {
-    font-size: 0.98rem;
-    font-weight: 700;
-    color: var(--text);
-    line-height: 1.3;
-  }
-
-  .protocol-when {
-    font-size: 0.82rem;
-    color: var(--muted);
-    line-height: 1.4;
-  }
-
-  .protocol-when-label {
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .protocol-body {
-    font-size: 0.93rem;
-    line-height: 1.6;
-    color: var(--text);
-    gap: 0.5rem;
-    padding-top: 0.25rem;
-    border-top: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
-  }
-
-  .protocol-body ul,
-  .protocol-body ol {
-    gap: 0.38rem;
-  }
-
-  .protocol-disclosure {
-    border-top: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
-    padding-top: 0.35rem;
-  }
-
-  .protocol-disclosure > summary {
-    list-style: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    cursor: pointer;
-    font-size: 0.82rem;
-    font-weight: 600;
-    color: var(--accent);
-    user-select: none;
-    padding-block: 0.15rem;
-  }
-
-  .protocol-disclosure > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .protocol-disclosure > summary::before {
-    content: "";
-    inline-size: 12px;
-    block-size: 12px;
-    flex: none;
-    background: currentColor;
-    forced-color-adjust: none;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat center / contain;
-    rotate: -90deg;
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .protocol-disclosure > summary::before {
-      transition: rotate 180ms ease;
-    }
-  }
-
-  .protocol-disclosure[open] > summary::before {
-    rotate: 0deg;
-  }
-
-  .protocol-disclosure .protocol-body {
-    border-top: 0;
-    padding-top: 0.45rem;
-  }
-
-  .protocol-disclosure::details-content {
-    interpolate-size: allow-keywords;
-    overflow: clip;
-    contain: layout;
-  }
-
-  .protocol-disclosure:not([open])::details-content {
-    block-size: 0;
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .protocol-disclosure::details-content {
-      transition: block-size 0.24s ease, content-visibility 0.24s ease;
-      transition-behavior: allow-discrete;
-    }
-  }
-
   /* ===== Medications & Rating Pills ===== */
   .med-stack-block {
     display: grid;
@@ -2642,8 +2517,42 @@
     text-align: end;
   }
 
-  .labs-table td.lab-date-cell {
+  .labs-table td.lab-date-cell,
+  .labs-table td.lab-delta-cell {
     white-space: nowrap;
+  }
+
+  .labs-mobile-sort {
+    display: none;
+  }
+
+  .labs-mobile-sort-label {
+    font-size: 0.72rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin-inline-end: 0.1rem;
+  }
+
+  .labs-mobile-sort .tb-chip .tb-sort-icon {
+    opacity: 0.45;
+    rotate: 0deg;
+  }
+
+  .labs-mobile-sort .tb-chip[aria-pressed="true"] .tb-sort-icon {
+    opacity: 1;
+    color: var(--accent);
+  }
+
+  .labs-mobile-sort .tb-chip[data-sort-dir="ascending"] .tb-sort-icon {
+    rotate: 180deg;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .labs-mobile-sort .tb-chip .tb-sort-icon {
+      transition: rotate var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) ease;
+    }
   }
 
   .lab-actions-group {
@@ -2837,6 +2746,14 @@
       overflow: visible;
     }
 
+    .labs-mobile-sort {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem 0.15rem;
+    }
+
     .labs-table .lab-ref-cell,
     .labs-table .lab-val-cell {
       justify-items: end;
@@ -2895,8 +2812,7 @@
     .tl-type-label,
     .tag-chip > span,
     .med-chip-label,
-    .frequent-chip-meta,
-    .frequent-chip-count {
+    .frequent-chip-meta {
       text-box: trim-both cap alphabetic;
     }
 
@@ -3196,15 +3112,6 @@
 
     .doctor-kpi-grid {
       grid-template-columns: 1fr 1fr;
-    }
-
-    .protocol-card {
-      padding: 0.85rem 0.9rem;
-    }
-
-    .protocol-body {
-      font-size: 0.96rem;
-      line-height: 1.65;
     }
 
     .dots-7d {
@@ -3954,11 +3861,41 @@
     color: var(--muted);
   }
 
+  .dose-step.has-remove {
+    padding-inline-end: 0.22rem;
+  }
+
   .dose-step.is-current {
     border-color: var(--accent-border);
     background: var(--accent-tint);
     color: var(--accent);
     font-weight: 650;
+  }
+
+  .dose-step-remove {
+    opacity: 0.55;
+    transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .dose-step:hover .dose-step-remove,
+    .dose-step:focus-within .dose-step-remove {
+      opacity: 1;
+    }
+  }
+
+  .dose-step-remove:focus-visible {
+    opacity: 1;
+  }
+
+  @media (pointer: coarse) {
+    .dose-history {
+      gap: 0.48rem 0.58rem;
+    }
+
+    .dose-step-remove {
+      opacity: 0.88;
+    }
   }
 
   .dose-arrow {

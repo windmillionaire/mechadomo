@@ -24,7 +24,6 @@ import {
   applyInterventionFields,
   applyLabItemFields,
   applyMedFields,
-  applyProtocolFields,
   clearExtractedLabItems,
   createEntryAutofillController,
   entryAutofillControllers,
@@ -162,7 +161,7 @@ export function wireModalForms() {
     }
   });
 
-  // Canonical [ Autofill | Manual ] modal controllers (Meds, Labs, Interventions, Protocols)
+  // Canonical [ Autofill | Manual ] modal controllers (Meds, Labs, Interventions)
   entryAutofillControllers.intervention = createEntryAutofillController({
     dialogId: "intervention-dialog",
     prefix: "if",
@@ -214,14 +213,6 @@ export function wireModalForms() {
     },
   });
 
-  entryAutofillControllers.protocol = createEntryAutofillController({
-    dialogId: "protocol-modal",
-    prefix: "pf",
-    endpoint: "/api/protocols/extract",
-    defaultFocusManualId: "pf-title",
-    applyExtracted: (res) => applyProtocolFields(res?.extracted),
-  });
-
   const syncInferredLag = () => {
     if ($("if-id").value || !$("if-lag")) return;
     $("if-lag").value = String(
@@ -241,34 +232,6 @@ export function wireModalForms() {
     }
   });
   $("if-auto")?.addEventListener("change", syncInferredLag);
-  $("protocol-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const editId = $("pf-id").value.trim();
-    const tags = $("pf-tags")
-      .value.split(",")
-      .map((t) => t.trim().toLowerCase().replaceAll(" ", "_"))
-      .filter(Boolean);
-    const payload = {
-      title: $("pf-title").value.trim(),
-      when_to_use: $("pf-when").value.trim(),
-      tags,
-      body_md: $("pf-body").value.trim(),
-    };
-    if (!editId) {
-      payload.source = $("pf-source").value.trim() || "manual";
-    }
-    try {
-      await apiJson(editId ? `/api/protocols/${editId}` : "/api/protocols", {
-        method: editId ? "PATCH" : "POST",
-        body: JSON.stringify(payload),
-      });
-      closeDialog($("protocol-modal"));
-      showToast(editId ? "Saved protocol changes" : "Saved to Protocols & Guides", { tone: "ok" });
-      await loadAllData();
-    } catch (err) {
-      showToast(`Could not save protocol: ${err.message}`, { tone: "danger" });
-    }
-  });
   $("intervention-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const editId = $("if-id").value.trim();

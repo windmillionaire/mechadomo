@@ -7,17 +7,10 @@ import {
   readSSEStream,
   renderMarkdown,
   showToast,
-  tbIcon,
 } from "toolbox-ui";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "./api.js";
 import { $, setText, tzHeaders } from "./dom.js";
-import {
-  extractDefaultTitleFromMarkdown,
-  formatMedScheduleLabel,
-  formatWeight,
-  getBubbleSelectedText,
-} from "./format.js";
-import { openNewIdeaDialog, openNewProtocolDialog } from "./modals/editors.js";
+import { formatMedScheduleLabel, formatWeight } from "./format.js";
 import { AUTO_RULE_LABELS, METRIC_LABELS, appHooks, pendingDeletes, state } from "./state.js";
 
 /** @type {import("toolbox-ui").AdvisorController | null} */
@@ -414,70 +407,14 @@ function decorateHealthProposalCard(card, proposal, cardState) {
 }
 
 /**
- * Append Health Tracker's "Protocol" & "Idea" action buttons with selection capture to assistant turn footers.
+ * Hide turn footers on deterministic instant check-in summary tables.
  * @param {HTMLElement} footerEl
  * @param {import("toolbox-ui").AdvisorMessage} msg
- * @param {HTMLElement} bodyEl
  */
-function decorateHealthTurnFooter(footerEl, msg, bodyEl) {
+function decorateHealthTurnFooter(footerEl, msg) {
   if (msg.model === "instant") {
     footerEl.hidden = true;
     footerEl.closest(".chat-msg")?.classList.add("chat-msg-instant");
-    return;
-  }
-  const cleanCopyText = String(msg.content || "");
-  if (!cleanCopyText) return;
-
-  let capturedBubbleSelection = "";
-  const captureSelection = () => {
-    capturedBubbleSelection = getBubbleSelectedText(bodyEl);
-  };
-
-  const saveProtoBtn = document.createElement("button");
-  saveProtoBtn.type = "button";
-  saveProtoBtn.className = "btn btn-ghost btn-sm";
-  const spLbl = document.createElement("span");
-  spLbl.textContent = "Protocol";
-  saveProtoBtn.append(tbIcon("plus", "sm"), spLbl);
-  saveProtoBtn.title = "Save this reply (or highlighted text) to Protocols & Guides";
-  saveProtoBtn.addEventListener("pointerdown", captureSelection);
-  saveProtoBtn.addEventListener("click", () => {
-    const chosen = capturedBubbleSelection || getBubbleSelectedText(bodyEl) || cleanCopyText;
-    capturedBubbleSelection = "";
-    openNewProtocolDialog({
-      title: extractDefaultTitleFromMarkdown(chosen, "Saved Advisor Protocol"),
-      body_md: chosen,
-      source: "advisor_chat",
-    });
-  });
-
-  const saveIdeaBtn = document.createElement("button");
-  saveIdeaBtn.type = "button";
-  saveIdeaBtn.className = "btn btn-ghost btn-sm";
-  const siLbl = document.createElement("span");
-  siLbl.textContent = "Idea";
-  saveIdeaBtn.append(tbIcon("plus", "sm"), siLbl);
-  saveIdeaBtn.title = "Save this reply (or highlighted text) to Ideas / Up Next";
-  saveIdeaBtn.addEventListener("pointerdown", captureSelection);
-  saveIdeaBtn.addEventListener("click", () => {
-    const chosen = capturedBubbleSelection || getBubbleSelectedText(bodyEl) || cleanCopyText;
-    capturedBubbleSelection = "";
-    const defaultTitle = extractDefaultTitleFromMarkdown(chosen, "New Experiment Idea");
-    const cleanHyp = chosen.replace(/\s+/g, " ").trim().slice(0, 500);
-    openNewIdeaDialog({
-      title: defaultTitle,
-      rule_text: defaultTitle,
-      hypothesis: cleanHyp,
-      rawText: chosen,
-    });
-  });
-
-  const modelPill = footerEl.querySelector(".chat-model-pill");
-  if (modelPill) {
-    footerEl.insertBefore(saveProtoBtn, modelPill);
-    footerEl.insertBefore(saveIdeaBtn, modelPill);
-  } else {
-    footerEl.append(saveProtoBtn, saveIdeaBtn);
   }
 }
 

@@ -1,11 +1,20 @@
 /* Health Tracker — Medications, Labs Table & Health Profile View */
 
-import { disableAutofill, makeUiIcon, scrollIntoViewSafe, showToast, tbIcon } from "toolbox-ui";
+import {
+  disableAutofill,
+  makeUiIcon,
+  scrollIntoViewSafe,
+  showToast,
+  sortRows,
+  tbIcon,
+  wireSortableTable,
+} from "toolbox-ui";
 import { renderDoctorFlowsheetSvg, renderMiniSparkline, renderPostDoseObjectiveChart } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { apiJson, loadAllData, loadMedResponse, scheduleUndoableDelete } from "../api.js";
-import { $, activeTodayIso, addIsoDays, localIsoDate, setText } from "../dom.js";
+import { $, activeTodayIso, addIsoDays, confirmAction, localIsoDate, setText } from "../dom.js";
 import {
+  computeLabDeltaMagnitude,
   currentProfile,
   formatClockTime,
   formatLabFlagLabel,
@@ -13,12 +22,16 @@ import {
   formatStatusLabel,
   formatWeight,
   formatWeightDelta,
+  getLabFlagSeverity,
   getLabFlagToneClass,
   inferOutcomeLagDaysClient,
   lbToDisplay,
 } from "../format.js";
 import { openEditInterventionDialog, openEditLabDialog, openEditMedDialog } from "../modals/editors.js";
 import { CM_PER_IN, LB_PER_KG, LOWER_IS_BETTER_METRICS, METRIC_LABELS, appHooks, pendingDeletes, state } from "../state.js";
+
+/** @type {import("toolbox-ui").SortableTableController | null} */
+let labsTableSortCtrl = null;
 
 export function buildLabRangeBar(lb) {
   const rawVal = lb?.value_num;
@@ -195,6 +208,9 @@ export function computeLabIntervalChanges(olderDate, newerDate, meds = [], inter
 
 export function renderLabsTable() {
   const labsEl = $("labs-list");
+  if (!labsEl) return;
+  labsTableSortCtrl?.destroy();
+  labsTableSortCtrl = null;
   labsEl.replaceChildren();
   const q = state.labsSearch.trim().toLowerCase();
   const abOnly = state.labsAbnormalOnly;
@@ -289,14 +305,17 @@ export function renderLabsTable() {
         );
         if (!hit) continue;
       }
-      rowsToRender.push({ key, latest, draws });
+      const prevDraw = draws[1] || null;
+      rowsToRender.push({
+        key,
+        latest,
+        draws,
+        prevDraw,
+        deltaTxt: formatLabDelta(latest, prevDraw),
+        deltaMag: computeLabDeltaMagnitude(latest, prevDraw),
+        flagSeverity: getLabFlagSeverity(latest.flag),
+      });
     }
-    rowsToRender.sort(
-      (a, b) =>
-        String(b.latest.test_date || "").localeCompare(String(a.latest.test_date || "")) ||
-        String(a.latest.panel_name || "").localeCompare(String(b.latest.panel_name || "")) ||
-        String(a.latest.biomarker || "").localeCompare(String(b.latest.biomarker || "")),
-    );
   } else {
     const flat = activeLabs.filter((lb) => {
       if (abOnly && (!lb.flag || lb.flag === "normal")) return false;
@@ -308,9 +327,44 @@ export function renderLabsTable() {
     });
     rowsToRender = flat.map((lb) => {
       const key = String(lb.biomarker || "").trim().toLowerCase();
-      return { key, latest: lb, draws: groupedMap.get(key) || [lb] };
+      const draws = groupedMap.get(key) || [lb];
+      const drawIdx = draws.findIndex((d) => d.id === lb.id);
+      const prevDraw = drawIdx >= 0 ? draws[drawIdx + 1] || null : null;
+      return {
+        key: `${key}:${lb.id}`,
+        latest: lb,
+        draws,
+        prevDraw,
+        deltaTxt: formatLabDelta(lb, prevDraw),
+        deltaMag: computeLabDeltaMagnitude(lb, prevDraw),
+        flagSeverity: getLabFlagSeverity(lb.flag),
+      };
     });
   }
+
+  // Baseline deterministic tie-break order before applying active column sort
+  rowsToRender.sort(
+    (a, b) =>
+      String(b.latest.test_date || "").localeCompare(String(a.latest.test_date || "")) ||
+      String(a.latest.panel_name || "").localeCompare(String(b.latest.panel_name || "")) ||
+      String(a.latest.biomarker || "").localeCompare(String(b.latest.biomarker || "")),
+  );
+
+  const validSortKeys = new Set(["biomarker", "date", "flag", "delta"]);
+  const activeSortKey = validSortKeys.has(state.labsSort?.key) ? state.labsSort.key : "date";
+  const activeSortDir = state.labsSort?.direction === "ascending" ? "ascending" : "descending";
+  const sortTypeForKey = (k) => (k === "biomarker" ? "text" : k === "date" ? "date" : "number");
+  rowsToRender = sortRows(rowsToRender, {
+    type: sortTypeForKey(activeSortKey),
+    direction: activeSortDir,
+    getValue: (item) => {
+      if (activeSortKey === "biomarker") return String(item.latest.biomarker || "");
+      if (activeSortKey === "date") return String(item.latest.test_date || "");
+      if (activeSortKey === "flag") return item.flagSeverity;
+      if (activeSortKey === "delta") return item.deltaMag;
+      return "";
+    },
+  });
 
   if (!rowsToRender.length) {
     const p = document.createElement("p");
@@ -324,22 +378,100 @@ export function renderLabsTable() {
   wrap.className = "table-wrapper stackable labs-table-wrapper";
   wrap.setAttribute("tabindex", "0");
   wrap.setAttribute("role", "region");
-  wrap.setAttribute("aria-label", "Lab results");
+  wrap.setAttribute("aria-labelledby", "labs-table-caption");
+
+  const dateColLabel = latestOnly ? "Latest Date" : "Date";
+  const columns = [
+    { label: "Biomarker", sortKey: "biomarker", sortType: "text", defaultDir: "ascending" },
+    { label: dateColLabel, sortKey: "date", sortType: "date", defaultDir: "descending" },
+    { label: "Panel" },
+    { label: "Value", num: true },
+    { label: "Delta", sortKey: "delta", sortType: "number", defaultDir: "descending", num: true },
+    { label: "Ref Range", num: true },
+    { label: "Flag", sortKey: "flag", sortType: "number", defaultDir: "descending" },
+    { label: "", actions: true },
+  ];
+
+  // Compact narrow-viewport sort chip bar (shown only when @container < 560px hides thead)
+  const mobileSortBar = document.createElement("div");
+  mobileSortBar.className = "tb-chip-bar labs-mobile-sort";
+  mobileSortBar.setAttribute("role", "group");
+  mobileSortBar.setAttribute("aria-label", "Sort lab results");
+  const mobileSortLbl = document.createElement("span");
+  mobileSortLbl.className = "labs-mobile-sort-label";
+  mobileSortLbl.textContent = "Sort:";
+  mobileSortBar.append(mobileSortLbl);
+
+  /** @type {HTMLButtonElement[]} */
+  const mobileSortChips = [];
+  for (const col of columns) {
+    if (!col.sortKey) continue;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tb-chip";
+    chip.dataset.sortKey = col.sortKey;
+    const txt = document.createElement("span");
+    txt.textContent = col.label;
+    chip.append(txt, tbIcon("chevron-down", { size: "sm", className: "tb-sort-icon" }));
+    chip.addEventListener("click", () => {
+      labsTableSortCtrl?.sortBy(col.sortKey);
+    });
+    mobileSortChips.push(chip);
+    mobileSortBar.append(chip);
+  }
+  const syncMobileSortChips = () => {
+    for (const chip of mobileSortChips) {
+      const isAct = chip.dataset.sortKey === state.labsSort.key;
+      chip.setAttribute("aria-pressed", String(isAct));
+      if (isAct) chip.dataset.sortDir = state.labsSort.direction;
+      else delete chip.dataset.sortDir;
+    }
+  };
+  syncMobileSortChips();
+
   const table = document.createElement("table");
+  table.id = "labs-table";
   table.className = "labs-table";
+  const caption = document.createElement("caption");
+  caption.id = "labs-table-caption";
+  caption.className = "visually-hidden";
+  caption.textContent = "Lab results";
+  table.append(caption);
+
   const thead = document.createElement("thead");
   const htr = document.createElement("tr");
-  for (const h of ["Biomarker", "Date", "Panel", "Value", "Ref Range", "Flag", ""]) {
+  for (const col of columns) {
     const th = document.createElement("th");
     th.scope = "col";
-    if (!h) {
+    if (col.num) th.className = "num";
+    if (col.actions) {
       th.className = "lab-actions-col";
       const sr = document.createElement("span");
       sr.className = "visually-hidden";
       sr.textContent = "Actions";
       th.append(sr);
+    } else if (col.sortKey) {
+      th.dataset.sortKey = col.sortKey;
+      th.dataset.sortType = col.sortType;
+      th.dataset.sortDefault = col.defaultDir;
+      if (activeSortKey === col.sortKey) {
+        th.setAttribute("aria-sort", activeSortDir);
+      }
+      const sortBtn = document.createElement("button");
+      sortBtn.type = "button";
+      sortBtn.className = `tb-sort-btn${col.num ? " num" : ""}`;
+      sortBtn.setAttribute("commandfor", "labs-table");
+      sortBtn.setAttribute("command", "--sort");
+      sortBtn.setAttribute("aria-description", "Sortable");
+      sortBtn.dataset.sortKey = col.sortKey;
+      sortBtn.dataset.sortType = col.sortType;
+      sortBtn.dataset.sortDefault = col.defaultDir;
+      const sortLbl = document.createElement("span");
+      sortLbl.textContent = col.label;
+      sortBtn.append(sortLbl);
+      th.append(sortBtn);
     } else {
-      th.textContent = h;
+      th.textContent = col.label;
     }
     htr.append(th);
   }
@@ -359,6 +491,11 @@ export function renderLabsTable() {
     };
 
     const tr = document.createElement("tr");
+    tr.dataset.labParent = item.key;
+    tr.dataset.sortBiomarker = String(lb.biomarker || "");
+    tr.dataset.sortDate = String(lb.test_date || "");
+    tr.dataset.sortFlag = String(item.flagSeverity);
+    tr.dataset.sortDelta = item.deltaMag !== null ? String(item.deltaMag) : "";
     if (isExpanded) tr.className = "lab-row-expanded";
 
     const thBio = document.createElement("th");
@@ -391,8 +528,11 @@ export function renderLabsTable() {
 
     const tdDate = document.createElement("td");
     tdDate.className = "num lab-date-cell";
-    tdDate.dataset.label = "Date";
-    tdDate.textContent = lb.test_date;
+    tdDate.dataset.label = dateColLabel;
+    const timeEl = document.createElement("time");
+    timeEl.dateTime = String(lb.test_date || "");
+    timeEl.textContent = lb.test_date;
+    tdDate.append(timeEl);
 
     const tdPanel = document.createElement("td");
     tdPanel.className = "muted";
@@ -410,17 +550,6 @@ export function renderLabsTable() {
     const valStr = lb.value_text || (lb.value_num !== null && lb.value_num !== undefined ? String(lb.value_num) : "");
     valSpan.textContent = `${valStr} ${lb.unit || ""}`.trim() || "—";
     valMain.append(valSpan);
-
-    if (hasHistory) {
-      const deltaTxt = formatLabDelta(draws[0], draws[1]);
-      if (deltaTxt) {
-        const dEl = document.createElement("span");
-        dEl.className = "lab-delta num";
-        dEl.textContent = deltaTxt;
-        dEl.title = `Change since ${draws[1].test_date} (${draws[1].value_text || draws[1].value_num})`;
-        valMain.append(dEl);
-      }
-    }
     valWrap.append(valMain);
 
     if (hasHistory) {
@@ -456,6 +585,22 @@ export function renderLabsTable() {
     }
     tdVal.append(valWrap);
 
+    const tdDelta = document.createElement("td");
+    tdDelta.className = "num lab-delta-cell";
+    tdDelta.dataset.label = "Delta";
+    if (item.deltaTxt && item.prevDraw) {
+      const dEl = document.createElement("span");
+      dEl.className = "lab-delta num";
+      dEl.textContent = item.deltaTxt;
+      dEl.title = `Change since ${item.prevDraw.test_date} (${item.prevDraw.value_text || item.prevDraw.value_num})`;
+      tdDelta.append(dEl);
+    } else {
+      const emptyDelta = document.createElement("span");
+      emptyDelta.className = "muted";
+      emptyDelta.textContent = "—";
+      tdDelta.append(emptyDelta);
+    }
+
     const tdRef = document.createElement("td");
     tdRef.className = "num muted";
     tdRef.dataset.label = "Ref Range";
@@ -480,14 +625,15 @@ export function renderLabsTable() {
     tdAct.dataset.label = "Actions";
     tdAct.append(makeLabActionWrap(lb, draws));
 
-    tr.append(thBio, tdDate, tdPanel, tdVal, tdRef, tdFlag, tdAct);
+    tr.append(thBio, tdDate, tdPanel, tdVal, tdDelta, tdRef, tdFlag, tdAct);
     tbody.append(tr);
 
     if (isExpanded) {
       const hRow = document.createElement("tr");
       hRow.className = "lab-history-row";
+      hRow.dataset.labParentRef = item.key;
       const hCell = document.createElement("td");
-      hCell.colSpan = 7;
+      hCell.colSpan = columns.length;
 
       const histBox = document.createElement("div");
       histBox.className = "lab-history-list";
@@ -568,8 +714,52 @@ export function renderLabsTable() {
     }
   }
   table.append(thead, tbody);
-  wrap.append(table);
+  wrap.append(mobileSortBar, table);
   labsEl.append(wrap);
+
+  labsTableSortCtrl = wireSortableTable(table, {
+    domSort: false,
+    announce: true,
+    onSort: ({ key, direction, type }) => {
+      state.labsSort = { key, direction };
+      const parentRows = Array.from(
+        /** @type {NodeListOf<HTMLTableRowElement>} */ (tbody.querySelectorAll("tr[data-lab-parent]")),
+      );
+      /** @type {Map<HTMLTableRowElement, HTMLTableRowElement | null>} */
+      const detailByParent = new Map();
+      for (const row of parentRows) {
+        const next = row.nextElementSibling;
+        detailByParent.set(
+          row,
+          next instanceof HTMLTableRowElement && next.classList.contains("lab-history-row") ? next : null,
+        );
+      }
+      const sortedParents = sortRows(parentRows, {
+        type,
+        direction,
+        getValue: (row) => {
+          if (key === "biomarker") return row.dataset.sortBiomarker ?? "";
+          if (key === "date") return row.dataset.sortDate ?? "";
+          if (key === "flag") return row.dataset.sortFlag ?? "";
+          if (key === "delta") return row.dataset.sortDelta === "" ? null : Number(row.dataset.sortDelta);
+          return "";
+        },
+      });
+      const moveFn = /** @type {((node: Node, before: Node | null) => void) | undefined} */ (
+        /** @type {any} */ (tbody).moveBefore
+      );
+      const moveToEnd = (node) => {
+        if (typeof moveFn === "function") moveFn.call(tbody, node, null);
+        else tbody.append(node);
+      };
+      for (const row of sortedParents) {
+        moveToEnd(row);
+        const detailRow = detailByParent.get(row);
+        if (detailRow) moveToEnd(detailRow);
+      }
+      syncMobileSortChips();
+    },
+  });
 }
 
 export function updateProfileUnitLabels(units, { convertInputs = false, prevUnits = null } = {}) {
@@ -1162,7 +1352,7 @@ function buildTrialLifecycleSection(linkedTrial, med) {
   const delTrialBtn = document.createElement("button");
   delTrialBtn.type = "button";
   delTrialBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-  delTrialBtn.append(makeUiIcon("trash", "sm"));
+  delTrialBtn.append(tbIcon("trash", "sm"));
   delTrialBtn.setAttribute("aria-label", `Delete trial for ${med.name}`);
   delTrialBtn.title = "Delete linked trial";
   delTrialBtn.addEventListener("click", () => {
@@ -1884,7 +2074,7 @@ export function renderMedsLabsProfile(prof) {
       card.append(buildMarBarcode(m, state.medEvents, anyLogDates));
     }
 
-    // Append-only Dose History strip
+    // Append-only Dose History strip (with inline remove for mistyped titration steps when >1 step)
     const steps =
       Array.isArray(m.dose_history) && m.dose_history.length
         ? m.dose_history
@@ -1894,6 +2084,7 @@ export function renderMedsLabsProfile(prof) {
     if (steps.length) {
       const hist = document.createElement("div");
       hist.className = "dose-history num";
+      const canRemoveSteps = steps.length > 1;
       steps.forEach((step, idx) => {
         if (idx > 0) {
           const arr = document.createElement("span");
@@ -1902,9 +2093,50 @@ export function renderMedsLabsProfile(prof) {
           arr.append(tbIcon("arrow-right", "sm"));
           hist.append(arr);
         }
+        const canRemoveThis = canRemoveSteps && Boolean(step.id);
+        const stepLabel = `${fmtShortMonthDay(step.effective_on)}: ${step.dose || "Started"}`;
         const stEl = document.createElement("span");
-        stEl.className = `dose-step${idx === steps.length - 1 ? " is-current" : ""}`;
-        stEl.textContent = `${fmtShortMonthDay(step.effective_on)}: ${step.dose || "Started"}`;
+        stEl.className = `dose-step${idx === steps.length - 1 ? " is-current" : ""}${canRemoveThis ? " has-remove" : ""}`;
+        const stTxt = document.createElement("span");
+        stTxt.className = "dose-step-text";
+        stTxt.textContent = stepLabel;
+        stEl.append(stTxt);
+        if (canRemoveThis) {
+          const rmBtn = document.createElement("button");
+          rmBtn.type = "button";
+          rmBtn.className = "btn-chip-close btn-icon-danger dose-step-remove";
+          rmBtn.setAttribute("aria-label", `Remove dose step ${stepLabel} for ${m.name}`);
+          rmBtn.title = "Remove mistyped dose step";
+          rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
+          rmBtn.addEventListener("click", async () => {
+            const isLatest = idx === steps.length - 1;
+            const fallbackStep = isLatest ? steps[steps.length - 2] : null;
+            const rollbackHint = fallbackStep
+              ? ` Current dose will revert to ${fallbackStep.dose || "previous dose"} (${fmtShortMonthDay(fallbackStep.effective_on)}).`
+              : "";
+            const confirmed = await confirmAction({
+              title: "Remove titration step?",
+              body: `Remove "${stepLabel}" from ${m.name}'s dose history?${rollbackHint}`,
+              confirmLabel: "Remove Step",
+              cancelLabel: "Cancel",
+              danger: true,
+            });
+            if (!confirmed) return;
+            rmBtn.disabled = true;
+            try {
+              await apiJson(
+                `/api/meds/${encodeURIComponent(m.id)}/dose-history/${encodeURIComponent(step.id)}`,
+                { method: "DELETE" },
+              );
+              showToast(`Removed dose step (${stepLabel})`, { tone: "info" });
+              await loadAllData();
+            } catch (err) {
+              rmBtn.disabled = false;
+              showToast(`Could not remove dose step: ${err.message}`, { tone: "danger" });
+            }
+          });
+          stEl.append(rmBtn);
+        }
         hist.append(stEl);
       });
       if (!m.active && m.ended_on) {

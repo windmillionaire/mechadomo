@@ -819,3 +819,113 @@ def test_health1_supplement_trial_ledger_dose_history_and_bridge_compat(tmp_path
     meds_json = json.loads((ws_dir / "meds_and_labs.json").read_text(encoding="utf-8"))
     assert len(meds_json["regimen"][0]["dose_history"]) == 3
     assert len(meds_json["dose_history"]) == 3
+
+
+def test_delete_med_dose_history_step_rollback_and_isolation(tmp_path: Path) -> None:
+    """DELETE /api/meds/{med_id}/dose-history/{step_id} enforces auth/user/regimen isolation and rolls back regimen state."""
+    from dataclasses import replace
+
+    cfg = replace(make_settings(tmp_path), internal_context_token="test-bridge-dose-del")
+    app = create_health_app(cfg, runner=FakeRunner())
+
+    anon = TestClient(app)
+    assert anon.delete("/api/meds/med_1/dose-history/mdh_1").status_code == 401
+
+    c_admin = TestClient(app)
+    c_member = TestClient(app)
+    _login(c_admin, "admin@example.com")
+    _login(c_member, "member@example.com")
+
+    med = c_admin.post(
+        "/api/meds",
+        json={
+            "name": "Amlodipine",
+            "kind": "medication",
+            "dose": "5 mg",
+            "schedule_slot": "morning",
+            "started_on": "2026-02-01",
+            "change_note": "Initial 5 mg",
+        },
+    ).json()
+    other_med = c_admin.post(
+        "/api/meds",
+        json={
+            "name": "Vitamin D3",
+            "kind": "supplement",
+            "dose": "2000 IU",
+            "schedule_slot": "morning",
+            "started_on": "2026-02-01",
+        },
+    ).json()
+
+    # Append a mistyped middle step, a valid step, and a mistyped latest step
+    s_mid = c_admin.post(
+        f"/api/meds/{med['id']}/dose-change",
+        json={"dose": "50 mg", "effective_on": "2026-02-10", "change_reason": "Typo 50 mg"},
+    ).json()["step"]
+    s_real = c_admin.post(
+        f"/api/meds/{med['id']}/dose-change",
+        json={"dose": "10 mg", "effective_on": "2026-02-20", "change_reason": "Titrated for PM BP"},
+    ).json()["step"]
+    s_typo_latest = c_admin.post(
+        f"/api/meds/{med['id']}/dose-change",
+        json={"dose": "100 mg", "effective_on": "2026-03-01", "change_reason": "Accidental extra zero"},
+    ).json()["step"]
+
+    # 1. User isolation: member cannot delete admin's dose step
+    assert c_member.delete(f"/api/meds/{med['id']}/dose-history/{s_typo_latest['id']}").status_code == 404
+
+    # 2. Regimen isolation: cannot delete med A's step via med B's URL
+    assert c_admin.delete(f"/api/meds/{other_med['id']}/dose-history/{s_typo_latest['id']}").status_code == 404
+
+    # 3. Missing med or missing step returns 404
+    assert c_admin.delete(f"/api/meds/med_missing/dose-history/{s_typo_latest['id']}").status_code == 404
+    assert c_admin.delete(f"/api/meds/{med['id']}/dose-history/mdh_missing").status_code == 404
+
+    # 4. Delete latest mistyped step -> rolls back med_regimen.dose and change_note to prior latest step (10 mg)
+    r_del_latest = c_admin.delete(f"/api/meds/{med['id']}/dose-history/{s_typo_latest['id']}")
+    assert r_del_latest.status_code == 200, r_del_latest.text
+    b_latest = r_del_latest.json()
+    assert b_latest["ok"] is True
+    assert b_latest["deleted_step"]["id"] == s_typo_latest["id"]
+    assert b_latest["med"]["dose"] == "10 mg"
+    assert b_latest["med"]["change_note"] == "Titrated for PM BP"
+    assert [s["dose"] for s in b_latest["dose_history"]] == ["5 mg", "50 mg", "10 mg"]
+
+    # 5. Delete middle mistyped step -> keeps latest step's dose (10 mg) & change_note intact
+    r_del_mid = c_admin.delete(f"/api/meds/{med['id']}/dose-history/{s_mid['id']}")
+    assert r_del_mid.status_code == 200, r_del_mid.text
+    b_mid = r_del_mid.json()
+    assert b_mid["med"]["dose"] == "10 mg"
+    assert b_mid["med"]["change_note"] == "Titrated for PM BP"
+    assert [s["dose"] for s in b_mid["dose_history"]] == ["5 mg", "10 mg"]
+
+    # 6. Delete 10 mg step -> rolls back to initial 5 mg step
+    r_del_real = c_admin.delete(f"/api/meds/{med['id']}/dose-history/{s_real['id']}")
+    assert r_del_real.status_code == 200, r_del_real.text
+    b_real = r_del_real.json()
+    assert b_real["med"]["dose"] == "5 mg"
+    assert b_real["med"]["change_note"] == "Initial 5 mg"
+    assert len(b_real["dose_history"]) == 1
+
+    # 7. Persisted state in GET /api/meds and /internal/context reflects rolled-back dose
+    meds_after = c_admin.get("/api/meds").json()["meds"]
+    amlo = next(m for m in meds_after if m["id"] == med["id"])
+    assert amlo["dose"] == "5 mg"
+    assert len(amlo["dose_history"]) == 1
+
+    ctx_res = c_admin.get(
+        "/internal/context",
+        params={"email": "admin@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert ctx_res.status_code == 200
+    ctx_amlo = next(m for m in ctx_res.json()["data"]["med_regimen"] if m["name"] == "Amlodipine")
+    assert ctx_amlo["dose"] == "5 mg"
+
+    # 8. Deleting the sole remaining step via API succeeds cleanly without wiping out med_regimen.dose
+    init_step_id = b_real["dose_history"][0]["id"]
+    r_del_last = c_admin.delete(f"/api/meds/{med['id']}/dose-history/{init_step_id}")
+    assert r_del_last.status_code == 200, r_del_last.text
+    assert r_del_last.json()["dose_history"] == []
+    assert r_del_last.json()["med"]["dose"] == "5 mg"

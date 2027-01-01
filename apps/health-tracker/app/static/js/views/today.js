@@ -256,7 +256,7 @@ export function renderFrequentChips(frequent) {
     btn.className = "frequent-chip";
     btn.dataset.tlType = String(item.entry_type || "meal").toLowerCase();
     const metaTxt = formatQuickRepeatMeta(item);
-    btn.title = `1-tap log "${item.title}"${metaTxt ? ` (${metaTxt})` : ""}${item.count > 1 ? ` · logged ${item.count}×` : ""}`;
+    btn.title = `1-tap log "${item.title}"${metaTxt ? ` (${metaTxt})` : ""}`;
     btn.setAttribute("aria-label", `Log ${item.title} again`);
 
     const dot = document.createElement("span");
@@ -273,12 +273,6 @@ export function renderFrequentChips(frequent) {
       meta.className = "frequent-chip-meta num";
       meta.textContent = metaTxt;
       btn.append(meta);
-    }
-    if (item.count >= 2) {
-      const cnt = document.createElement("span");
-      cnt.className = "frequent-chip-count num";
-      cnt.textContent = `×${item.count}`;
-      btn.append(cnt);
     }
     btn.addEventListener("click", () => quickLogEntryAgain(item, btn));
     container.append(btn);
