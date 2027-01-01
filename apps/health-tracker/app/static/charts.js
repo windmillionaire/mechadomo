@@ -923,3 +923,1051 @@ export function renderMiniSparkline(
 
   return svg;
 }
+
+function focusInteractiveEl(el) {
+  if (el && "focus" in el && typeof el.focus === "function") {
+    el.focus();
+  }
+}
+
+/**
+ * HEALTH-2: Interactive, touch/keyboard-accessible objective post-dose timing chart.
+ * Strictly plots objective telemetry: BP/Pulse + Symptoms for daytime meds, or
+ * Bedtime dosing window -> Next-morning Sleep/Awakenings/HRV for evening/bedtime meds.
+ * @param {HTMLElement} container
+ * @param {Record<string, any>} timing
+ * @param {{ activeBucket?: number, onSelectBucket?: (idx: number) => void }} [opts]
+ */
+export function renderPostDoseObjectiveChart(container, timing, { activeBucket = 0, onSelectBucket = null } = {}) {
+  container.replaceChildren();
+  const buckets = Array.isArray(timing?.buckets) ? timing.buckets : [];
+  if (!buckets.length || !timing?.visible) {
+    return;
+  }
+
+  let curIdx = Math.max(0, Math.min(buckets.length - 1, Number(activeBucket) || 0));
+  if (!buckets[curIdx]?.n) {
+    const firstNonEmpty = buckets.findIndex((b) => Number(b?.n || 0) > 0);
+    if (firstNonEmpty >= 0) curIdx = firstNonEmpty;
+  }
+
+  const stage = document.createElement("div");
+  stage.className = "timing-chart-stage";
+  const svgWrap = document.createElement("div");
+  svgWrap.className = "timing-svg-wrap";
+  const readout = document.createElement("div");
+  readout.className = "timing-readout num";
+  readout.setAttribute("role", "status");
+  readout.setAttribute("aria-live", "polite");
+
+  const isBedtime = timing.mode === "bedtime_sleep";
+  const W = 720;
+  const H = 194;
+  const padL = 52;
+  const padR = 20;
+  const padT = 24;
+  const padB = 44;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const slotW = plotW / Math.max(1, buckets.length);
+  const xFor = (i) => padL + slotW * i + slotW / 2;
+
+  const draw = () => {
+    svgWrap.replaceChildren();
+    const svg = svgEl("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      class: "timing-svg",
+      role: "img",
+      "aria-label": isBedtime
+        ? "Bedtime dosing timing versus next-morning sleep duration, awakenings, and HRV"
+        : "Post-dose objective blood pressure, pulse, and symptom timing chart",
+    });
+
+    if (isBedtime) {
+      const sleepVals = buckets.map((b) => b.sleep_hours).filter((v) => v != null && !Number.isNaN(Number(v)));
+      const minV = sleepVals.length ? Math.min(5.5, Math.floor((Math.min(...sleepVals) - 0.5) * 2) / 2) : 5.5;
+      const maxV = sleepVals.length ? Math.max(8.2, Math.ceil((Math.max(...sleepVals) + 0.5) * 2) / 2) : 8.5;
+      const yFor = (v) => padT + plotH - ((v - minV) / Math.max(0.5, maxV - minV)) * plotH;
+
+      const refs = [6, 7, 7.5, 8].filter((r) => r >= minV && r <= maxV);
+      for (const ref of refs) {
+        const y = yFor(ref);
+        const isGoal = ref === 7.5;
+        svg.append(
+          svgEl("line", {
+            x1: padL,
+            y1: y.toFixed(1),
+            x2: W - padR,
+            y2: y.toFixed(1),
+            stroke: isGoal ? "var(--ok)" : "var(--border)",
+            "stroke-dasharray": isGoal ? "4 3" : "2 4",
+            "stroke-width": 1.1,
+          }),
+        );
+        svg.append(
+          svgEl(
+            "text",
+            { x: padL - 8, y: (y + 3.5).toFixed(1), "text-anchor": "end", class: "timing-axis-lbl" },
+            `${ref}h`,
+          ),
+        );
+      }
+
+      buckets.forEach((b, i) => {
+        const x = xFor(i);
+        const isMissed = b.key === "missed";
+        const barW = Math.min(52, slotW * 0.42);
+        if (b.sleep_hours != null) {
+          const topY = yFor(Number(b.sleep_hours));
+          const barH = Math.max(4, padT + plotH - topY);
+          svg.append(
+            svgEl("rect", {
+              x: (x - barW / 2).toFixed(1),
+              y: topY.toFixed(1),
+              width: barW.toFixed(1),
+              height: barH.toFixed(1),
+              rx: 5,
+              fill: isMissed ? "var(--warm)" : "var(--accent)",
+              opacity: i === curIdx ? "0.96" : "0.72",
+            }),
+          );
+          const topTxt =
+            b.awakenings != null ? `${b.sleep_hours}h · ${b.awakenings} wk` : `${b.sleep_hours}h`;
+          svg.append(
+            svgEl(
+              "text",
+              { x: x.toFixed(1), y: Math.max(padT - 4, topY - 7).toFixed(1), "text-anchor": "middle", class: "timing-axis-val" },
+              topTxt,
+            ),
+          );
+        } else {
+          svg.append(
+            svgEl(
+              "text",
+              { x: x.toFixed(1), y: (padT + plotH / 2).toFixed(1), "text-anchor": "middle", class: "timing-axis-lbl" },
+              b.n ? `${b.awakenings ?? "—"} wk` : "—",
+            ),
+          );
+        }
+        svg.append(
+          svgEl(
+            "text",
+            { x: x.toFixed(1), y: H - 22, "text-anchor": "middle", class: "timing-axis-val" },
+            b.label,
+          ),
+        );
+        const subMeta = b.hrv_ms != null ? `n=${b.n} · HRV ${b.hrv_ms}ms` : `n=${b.n}`;
+        svg.append(
+          svgEl(
+            "text",
+            { x: x.toFixed(1), y: H - 8, "text-anchor": "middle", class: "timing-axis-lbl" },
+            subMeta,
+          ),
+        );
+      });
+    } else {
+      const bpVals = [];
+      for (const b of buckets) {
+        if (b.avg_sys != null) bpVals.push(Number(b.avg_sys));
+        if (b.avg_dia != null) bpVals.push(Number(b.avg_dia));
+      }
+
+      if (bpVals.length) {
+        const minV = Math.min(65, Math.floor((Math.min(...bpVals) - 8) / 5) * 5);
+        const maxV = Math.max(140, Math.ceil((Math.max(...bpVals) + 8) / 5) * 5);
+        const yFor = (v) => padT + plotH - ((v - minV) / Math.max(10, maxV - minV)) * plotH;
+
+        for (const ref of [130, 120, 80]) {
+          if (ref < minV || ref > maxV) continue;
+          const y = yFor(ref);
+          const isGoal = ref === 120;
+          svg.append(
+            svgEl("line", {
+              x1: padL,
+              y1: y.toFixed(1),
+              x2: W - padR,
+              y2: y.toFixed(1),
+              stroke: isGoal ? "var(--ok)" : "var(--border)",
+              "stroke-dasharray": isGoal ? "4 3" : "2 4",
+              "stroke-width": 1.1,
+            }),
+          );
+          svg.append(
+            svgEl(
+              "text",
+              { x: padL - 8, y: (y + 3.5).toFixed(1), "text-anchor": "end", class: "timing-axis-lbl" },
+              String(ref),
+            ),
+          );
+        }
+
+        const sysPts = buckets
+          .map((b, i) => (b.avg_sys != null ? { x: xFor(i), y: yFor(Number(b.avg_sys)), v: b.avg_sys } : null))
+          .filter(Boolean);
+        const diaPts = buckets
+          .map((b, i) => (b.avg_dia != null ? { x: xFor(i), y: yFor(Number(b.avg_dia)), v: b.avg_dia } : null))
+          .filter(Boolean);
+
+        if (sysPts.length >= 2) {
+          const d = sysPts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+          svg.append(
+            svgEl("path", { d, fill: "none", stroke: "var(--danger)", "stroke-width": 2.3, "stroke-linecap": "round" }),
+          );
+        }
+        if (diaPts.length >= 2) {
+          const d = diaPts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+          svg.append(
+            svgEl("path", { d, fill: "none", stroke: "var(--accent)", "stroke-width": 2.1, "stroke-linecap": "round" }),
+          );
+        }
+
+        buckets.forEach((b, i) => {
+          const x = xFor(i);
+          if (b.avg_sys != null) {
+            const sy = yFor(Number(b.avg_sys));
+            svg.append(
+              svgEl("circle", {
+                cx: x.toFixed(1),
+                cy: sy.toFixed(1),
+                r: i === curIdx ? 5.6 : 4.5,
+                fill: "var(--danger)",
+                stroke: "var(--surface)",
+                "stroke-width": 1.4,
+              }),
+            );
+            svg.append(
+              svgEl(
+                "text",
+                { x: x.toFixed(1), y: Math.max(padT + 2, sy - 9).toFixed(1), "text-anchor": "middle", class: "timing-axis-val" },
+                String(b.avg_sys),
+              ),
+            );
+          }
+          if (b.avg_dia != null) {
+            const dy = yFor(Number(b.avg_dia));
+            svg.append(
+              svgEl("circle", {
+                cx: x.toFixed(1),
+                cy: dy.toFixed(1),
+                r: i === curIdx ? 5.0 : 4.1,
+                fill: "var(--surface)",
+                stroke: "var(--accent)",
+                "stroke-width": 1.8,
+              }),
+            );
+            svg.append(
+              svgEl(
+                "text",
+                { x: x.toFixed(1), y: Math.min(H - padB + 4, dy + 15).toFixed(1), "text-anchor": "middle", class: "timing-axis-lbl" },
+                String(b.avg_dia),
+              ),
+            );
+          }
+          if (b.symptom_count > 0) {
+            svg.append(
+              svgEl("polygon", {
+                points: `${x},${padT - 12} ${x + 5},${padT - 7} ${x},${padT - 2} ${x - 5},${padT - 7}`,
+                fill: "var(--warm)",
+              }),
+            );
+            svg.append(
+              svgEl(
+                "text",
+                { x: (x + 8).toFixed(1), y: padT - 4, class: "timing-axis-lbl", fill: "var(--warm)" },
+                `${b.symptom_count} sym`,
+              ),
+            );
+          }
+          svg.append(
+            svgEl(
+              "text",
+              { x: x.toFixed(1), y: H - 22, "text-anchor": "middle", class: "timing-axis-val" },
+              b.label,
+            ),
+          );
+          svg.append(
+            svgEl(
+              "text",
+              { x: x.toFixed(1), y: H - 8, "text-anchor": "middle", class: "timing-axis-lbl" },
+              b.bp_n ? `n=${b.bp_n} BP${b.symptom_count ? ` · ${b.symptom_count} sym` : ""}` : `n=${b.n}`,
+            ),
+          );
+        });
+      } else {
+        // Symptom-only post-dose clustering (no BP logged for this daytime med)
+        const maxSym = Math.max(2, ...buckets.map((b) => Number(b.symptom_count || 0)));
+        const yFor = (v) => padT + plotH - (v / maxSym) * plotH;
+        buckets.forEach((b, i) => {
+          const x = xFor(i);
+          const cnt = Number(b.symptom_count || 0);
+          const barW = Math.min(48, slotW * 0.4);
+          if (cnt > 0) {
+            const topY = yFor(cnt);
+            svg.append(
+              svgEl("rect", {
+                x: (x - barW / 2).toFixed(1),
+                y: topY.toFixed(1),
+                width: barW.toFixed(1),
+                height: Math.max(4, padT + plotH - topY).toFixed(1),
+                rx: 5,
+                fill: "var(--warm)",
+                opacity: i === curIdx ? "0.95" : "0.72",
+              }),
+            );
+            svg.append(
+              svgEl(
+                "text",
+                { x: x.toFixed(1), y: (topY - 7).toFixed(1), "text-anchor": "middle", class: "timing-axis-val" },
+                `${cnt} sym`,
+              ),
+            );
+          }
+          svg.append(
+            svgEl(
+              "text",
+              { x: x.toFixed(1), y: H - 22, "text-anchor": "middle", class: "timing-axis-val" },
+              b.label,
+            ),
+          );
+          svg.append(
+            svgEl(
+              "text",
+              { x: x.toFixed(1), y: H - 8, "text-anchor": "middle", class: "timing-axis-lbl" },
+              `n=${cnt}`,
+            ),
+          );
+        });
+      }
+    }
+
+    buckets.forEach((b, i) => {
+      const rx = padL + slotW * i;
+      const hit = svgEl("rect", {
+        class: "timing-bucket-hit",
+        x: rx.toFixed(1),
+        y: 4,
+        width: slotW.toFixed(1),
+        height: H - 8,
+        rx: 6,
+        tabindex: "0",
+        role: "button",
+        "aria-pressed": String(i === curIdx),
+        "aria-label": `Inspect ${b.label} window (${b.n || 0} observations)`,
+      });
+      const select = () => {
+        curIdx = i;
+        if (typeof onSelectBucket === "function") onSelectBucket(i);
+        draw();
+      };
+      hit.addEventListener("click", select);
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          select();
+        } else if (ev.key === "ArrowRight" && i + 1 < buckets.length) {
+          ev.preventDefault();
+          curIdx = i + 1;
+          if (typeof onSelectBucket === "function") onSelectBucket(curIdx);
+          draw();
+          focusInteractiveEl(svgWrap.querySelectorAll(".timing-bucket-hit")[curIdx]);
+        } else if (ev.key === "ArrowLeft" && i > 0) {
+          ev.preventDefault();
+          curIdx = i - 1;
+          if (typeof onSelectBucket === "function") onSelectBucket(curIdx);
+          draw();
+          focusInteractiveEl(svgWrap.querySelectorAll(".timing-bucket-hit")[curIdx]);
+        }
+      });
+      svg.append(hit);
+    });
+
+    svgWrap.append(svg);
+
+    const cur = buckets[curIdx] || buckets[0];
+    readout.replaceChildren();
+    const leftSpan = document.createElement("span");
+    const rightSpan = document.createElement("span");
+    rightSpan.className = "muted";
+
+    if (isBedtime) {
+      const strong = document.createElement("strong");
+      strong.textContent = `${cur.label} (n=${cur.n || 0}): `;
+      const bits = [];
+      if (cur.sleep_hours != null) bits.push(`${cur.sleep_hours}h sleep`);
+      if (cur.awakenings != null) bits.push(`${cur.awakenings} wakeups/nt`);
+      if (cur.hrv_ms != null) bits.push(`HRV ${cur.hrv_ms} ms`);
+      if (cur.resting_hr != null) bits.push(`RHR ${cur.resting_hr} bpm`);
+      leftSpan.append(strong, document.createTextNode(bits.length ? bits.join(" · ") : "No sleep logs in this window"));
+      rightSpan.textContent = cur.symptom_count
+        ? `Next-AM symptoms: ${(cur.top_symptoms || []).join(", ") || `${cur.symptom_count} logged`}`
+        : cur.n < 4 && cur.n > 0
+          ? "Small sample (n<4)"
+          : "Next-morning (+1d) objective sleep recovery";
+    } else {
+      const strong = document.createElement("strong");
+      strong.textContent = `${cur.label} post-dose (n=${cur.n || 0}): `;
+      const bits = [];
+      if (cur.avg_sys != null && cur.avg_dia != null) {
+        bits.push(`Avg BP ${cur.avg_sys}/${cur.avg_dia} mmHg (n=${cur.bp_n})`);
+      }
+      if (cur.avg_pulse != null) bits.push(`Pulse ${cur.avg_pulse} bpm`);
+      leftSpan.append(strong, document.createTextNode(bits.length ? bits.join(" · ") : "No BP readings in this window"));
+      rightSpan.textContent = cur.symptom_count
+        ? `Symptoms (${cur.symptom_count}): ${(cur.top_symptoms || []).join(", ")}`
+        : "0 symptoms logged in this window";
+    }
+    readout.append(leftSpan, rightSpan);
+  };
+
+  stage.append(svgWrap, readout);
+  container.append(stage);
+  draw();
+}
+
+/**
+ * HEALTH-3: Printable Powsner-Tufte Visual Clinical Flowsheet SVG.
+ * Synchronizes up to 4 auto-pruned monochrome-laser-safe lanes:
+ *   Lane 1: Blood Pressure (solid Systolic dots, hollow Diastolic rings, 120/80 band, AHA 130 dashed rule)
+ *   Lane 2: Sleep Duration (goal line) and/or Weight 7d MA sparkline
+ *   Lane 3: Stacked horizontal MAR Medication Adherence rails + continuous vertical cross-lane Titration pins
+ *   Lane 4: Lab Draw diamonds with concise callouts + discrete symptom ticks
+ * @param {HTMLElement} container
+ * @param {Record<string, any>} flowsheet
+ * @param {{ profile?: Record<string, any>, scrubDate?: string, onScrub?: (ds: string) => void }} [opts]
+ */
+export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, scrubDate = "", onScrub = null } = {}) {
+  container.replaceChildren();
+  const points = Array.isArray(flowsheet?.points) ? flowsheet.points : [];
+  const lanes = flowsheet?.lanes || {};
+  const hasBp = Boolean(lanes.bp);
+  const hasSleep = Boolean(lanes.sleep);
+  const hasWeight = Boolean(lanes.weight);
+  const hasSleepWeight = hasSleep || hasWeight;
+  const medRails = Array.isArray(flowsheet?.med_rails) ? flowsheet.med_rails : [];
+  const hasMeds = Boolean(lanes.meds && medRails.length);
+  const labMarkers = Array.isArray(flowsheet?.lab_markers) ? flowsheet.lab_markers : [];
+  const milestones = Array.isArray(flowsheet?.milestones) ? flowsheet.milestones : [];
+  const hasLabsOrSyms = Boolean(lanes.labs_or_symptoms);
+
+  if (!points.length || (!hasBp && !hasSleepWeight && !hasMeds && !hasLabsOrSyms)) {
+    const empty = document.createElement("p");
+    empty.className = "muted tiny";
+    empty.textContent = "Log blood pressure, sleep, weight, medications, or labs to populate the visual flowsheet.";
+    container.append(empty);
+    return;
+  }
+
+  const metricUnits = Boolean(profile && profile.units === "metric");
+  const lbToUnit = (v) => (v == null ? null : metricUnits ? Number((Number(v) / 2.20462).toFixed(1)) : Number(v));
+  const weightUnit = metricUnits ? "kg" : "lb";
+
+  const dates = points.map((p) => p.date);
+  let activeIdx = scrubDate ? dates.indexOf(scrubDate) : -1;
+  if (activeIdx < 0) {
+    // Default scrub highlight to latest milestone, else latest day with a reading
+    const lastMs = milestones.length ? dates.indexOf(milestones[milestones.length - 1].date) : -1;
+    if (lastMs >= 0) {
+      activeIdx = lastMs;
+    } else {
+      for (let i = points.length - 1; i >= 0; i -= 1) {
+        const p = points[i];
+        if (p.bp_sys != null || p.sleep_hours != null || p.weight_lb != null || p.symptom_count > 0) {
+          activeIdx = i;
+          break;
+        }
+      }
+      if (activeIdx < 0) activeIdx = points.length - 1;
+    }
+  }
+
+  const W = 740;
+  const padL = 122;
+  const padR = hasSleep && hasWeight ? 38 : 16;
+  const plotW = W - padL - padR;
+  const colW = plotW / Math.max(1, points.length);
+  const xFor = (i) => padL + ((i + 0.5) / Math.max(1, points.length)) * plotW;
+
+  // Auto-prune empty lanes and calculate exact compact vertical geometry
+  let cursorY = milestones.length ? 22 : 12;
+  const topPlotY = cursorY;
+
+  let bpTop = 0;
+  let bpBot = 0;
+  if (hasBp) {
+    bpTop = cursorY;
+    bpBot = cursorY + 68;
+    cursorY = bpBot + 16;
+  }
+
+  let swTop = 0;
+  let swBot = 0;
+  if (hasSleepWeight) {
+    swTop = cursorY;
+    swBot = cursorY + 54;
+    cursorY = swBot + 16;
+  }
+
+  let railsStart = 0;
+  const railPitch = 17;
+  if (hasMeds) {
+    railsStart = cursorY;
+    cursorY = railsStart + medRails.length * railPitch + 10;
+  }
+
+  let labY = 0;
+  if (hasLabsOrSyms) {
+    labY = cursorY + 14;
+    cursorY = labY + 16;
+  }
+
+  const bottomPlotY = cursorY - 6;
+  const H = cursorY + 18;
+
+  const seriesColors = [
+    "var(--accent)",
+    "var(--ok)",
+    "var(--tb-series-4)",
+    "var(--tb-series-2)",
+    "var(--tb-series-5)",
+    "var(--tb-series-3)",
+  ];
+
+  const scrollWrap = document.createElement("div");
+  scrollWrap.className = "doctor-svg-scroll";
+  scrollWrap.setAttribute("tabindex", "0");
+  scrollWrap.setAttribute("role", "region");
+  scrollWrap.setAttribute("aria-label", "Synchronized clinical flowsheet graph");
+
+  const scrubBar = document.createElement("div");
+  scrubBar.className = "doctor-scrub-bar num no-print";
+  scrubBar.setAttribute("role", "status");
+  scrubBar.setAttribute("aria-live", "polite");
+
+  const labByDate = new Map();
+  for (const lm of labMarkers) {
+    if (lm?.date) labByDate.set(lm.date, lm);
+  }
+  const msByDate = new Map();
+  for (const ms of milestones) {
+    if (!ms?.date) continue;
+    if (!msByDate.has(ms.date)) msByDate.set(ms.date, []);
+    msByDate.get(ms.date).push(ms);
+  }
+
+  const draw = () => {
+    scrollWrap.replaceChildren();
+    const svg = svgEl("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      class: "pt-flowsheet-svg",
+      role: "img",
+      "aria-label": `Powsner-Tufte clinical flowsheet from ${dates[0]} to ${dates[dates.length - 1]}`,
+    });
+
+    // Lane 1: Blood Pressure
+    if (hasBp) {
+      const bpVals = [];
+      for (const p of points) {
+        if (p.bp_sys != null) bpVals.push(Number(p.bp_sys));
+        if (p.bp_dia != null) bpVals.push(Number(p.bp_dia));
+      }
+      const targetSys = Number(flowsheet?.targets?.bp_sys || 120);
+      const targetDia = Number(flowsheet?.targets?.bp_dia || 80);
+      const bpMin = Math.min(65, Math.floor((Math.min(...bpVals, targetDia) - 6) / 5) * 5);
+      const bpMax = Math.max(145, Math.ceil((Math.max(...bpVals, 130, targetSys) + 6) / 5) * 5);
+      const yBp = (v) => bpBot - ((v - bpMin) / Math.max(10, bpMax - bpMin)) * (bpBot - bpTop);
+
+      svg.append(svgEl("text", { x: 4, y: bpTop + 14, class: "pt-lane-lbl" }, "Blood Pressure"));
+      svg.append(svgEl("text", { x: 4, y: bpTop + 26, class: "pt-axis-lbl" }, "mmHg · Sys / Dia"));
+
+      // Soft 120/80 target band
+      const bandTop = yBp(Math.min(bpMax, targetSys));
+      const bandBot = yBp(Math.max(bpMin, targetDia - 5));
+      if (bandBot > bandTop) {
+        svg.append(
+          svgEl("rect", {
+            x: padL,
+            y: bandTop.toFixed(1),
+            width: plotW,
+            height: (bandBot - bandTop).toFixed(1),
+            fill: "var(--ok)",
+            opacity: "0.08",
+          }),
+        );
+      }
+
+      for (const ref of [130, targetSys, targetDia]) {
+        if (ref < bpMin || ref > bpMax) continue;
+        const y = yBp(ref);
+        const isTarget = ref === targetSys;
+        svg.append(
+          svgEl("line", {
+            x1: padL,
+            y1: y.toFixed(1),
+            x2: W - padR,
+            y2: y.toFixed(1),
+            stroke: isTarget ? "var(--ok)" : "var(--border)",
+            "stroke-dasharray": isTarget ? "4 3" : "2 3",
+            "stroke-width": 1,
+          }),
+        );
+        svg.append(
+          svgEl(
+            "text",
+            { x: padL - 6, y: (y + 3).toFixed(1), "text-anchor": "end", class: "pt-axis-lbl" },
+            String(ref),
+          ),
+        );
+      }
+
+      const sysPts = [];
+      const diaPts = [];
+      points.forEach((p, i) => {
+        if (p.bp_sys != null && p.bp_dia != null) {
+          sysPts.push({ x: xFor(i), y: yBp(Number(p.bp_sys)) });
+          diaPts.push({ x: xFor(i), y: yBp(Number(p.bp_dia)) });
+        }
+      });
+      if (sysPts.length >= 2) {
+        svg.append(
+          svgEl("path", {
+            d: sysPts.map((pt, k) => `${k === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" "),
+            fill: "none",
+            stroke: "var(--danger)",
+            "stroke-width": 1.9,
+            "stroke-linecap": "round",
+          }),
+        );
+      }
+      if (diaPts.length >= 2) {
+        svg.append(
+          svgEl("path", {
+            d: diaPts.map((pt, k) => `${k === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" "),
+            fill: "none",
+            stroke: "var(--accent)",
+            "stroke-width": 1.65,
+            "stroke-dasharray": "4 2",
+            "stroke-linecap": "round",
+          }),
+        );
+      }
+      for (const pt of sysPts) {
+        svg.append(
+          svgEl("circle", { cx: pt.x.toFixed(1), cy: pt.y.toFixed(1), r: points.length > 60 ? 1.9 : 2.6, fill: "var(--danger)" }),
+        );
+      }
+      for (const pt of diaPts) {
+        svg.append(
+          svgEl("circle", {
+            cx: pt.x.toFixed(1),
+            cy: pt.y.toFixed(1),
+            r: points.length > 60 ? 1.8 : 2.3,
+            fill: "var(--surface)",
+            stroke: "var(--accent)",
+            "stroke-width": 1.35,
+          }),
+        );
+      }
+    }
+
+    // Lane 2: Sleep Duration and/or Weight 7d MA
+    if (hasSleepWeight) {
+      const targetSleep = Number(flowsheet?.targets?.sleep_hours || 7.5);
+      svg.append(
+        svgEl(
+          "text",
+          { x: 4, y: swTop + 14, class: "pt-lane-lbl" },
+          hasSleep && hasWeight ? "Sleep & Weight" : hasSleep ? "Sleep Duration" : `Weight (${weightUnit})`,
+        ),
+      );
+      svg.append(
+        svgEl(
+          "text",
+          { x: 4, y: swTop + 26, class: "pt-axis-lbl" },
+          hasSleep && hasWeight
+            ? `hrs · 7d MA ${weightUnit}`
+            : hasSleep
+              ? `hrs · Goal ${targetSleep}h`
+              : `7d moving avg`,
+        ),
+      );
+
+      if (hasSleep) {
+        const sVals = points.map((p) => p.sleep_hours).filter((v) => v != null).map(Number);
+        const sMin = Math.min(5.5, Math.floor((Math.min(...sVals, targetSleep) - 0.5) * 2) / 2);
+        const sMax = Math.max(8.5, Math.ceil((Math.max(...sVals, targetSleep) + 0.4) * 2) / 2);
+        const ySl = (v) => swBot - ((v - sMin) / Math.max(0.5, sMax - sMin)) * (swBot - swTop);
+
+        const ticks = [Math.round(sMax), targetSleep, Math.round(sMin)].filter((v, idx, arr) => arr.indexOf(v) === idx);
+        for (const ref of ticks) {
+          if (ref < sMin || ref > sMax) continue;
+          const y = ySl(ref);
+          const isGoal = ref === targetSleep;
+          svg.append(
+            svgEl("line", {
+              x1: padL,
+              y1: y.toFixed(1),
+              x2: W - padR,
+              y2: y.toFixed(1),
+              stroke: isGoal ? "var(--ok)" : "var(--border)",
+              "stroke-dasharray": isGoal ? "4 3" : "2 3",
+              "stroke-width": 1,
+            }),
+          );
+          svg.append(
+            svgEl(
+              "text",
+              { x: padL - 6, y: (y + 3).toFixed(1), "text-anchor": "end", class: "pt-axis-lbl" },
+              `${ref}h`,
+            ),
+          );
+        }
+
+        const slPts = [];
+        points.forEach((p, i) => {
+          if (p.sleep_hours != null) slPts.push({ x: xFor(i), y: ySl(Number(p.sleep_hours)) });
+        });
+        if (slPts.length >= 2) {
+          svg.append(
+            svgEl("path", {
+              d: slPts.map((pt, k) => `${k === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" "),
+              fill: "none",
+              stroke: "var(--tb-series-4)",
+              "stroke-width": 1.9,
+              "stroke-linecap": "round",
+            }),
+          );
+        }
+        for (const pt of slPts) {
+          svg.append(
+            svgEl("circle", {
+              cx: pt.x.toFixed(1),
+              cy: pt.y.toFixed(1),
+              r: points.length > 60 ? 1.7 : 2.3,
+              fill: "var(--tb-series-4)",
+            }),
+          );
+        }
+      }
+
+      if (hasWeight) {
+        const wPtsRaw = [];
+        points.forEach((p, i) => {
+          const rawW = p.weight_ma7 ?? p.weight_lb;
+          if (rawW != null) wPtsRaw.push({ i, v: lbToUnit(rawW) });
+        });
+        const wVals = wPtsRaw.map((w) => w.v);
+        let wMin = Math.min(...wVals);
+        let wMax = Math.max(...wVals);
+        if (wMin === wMax) {
+          wMin -= 1;
+          wMax += 1;
+        } else {
+          const pad = (wMax - wMin) * 0.14;
+          wMin -= pad;
+          wMax += pad;
+        }
+        const yW = (v) => swBot - ((v - wMin) / Math.max(0.5, wMax - wMin)) * (swBot - swTop);
+
+        if (!hasSleep) {
+          for (const v of [wMax, (wMin + wMax) / 2, wMin]) {
+            const y = yW(v);
+            svg.append(
+              svgEl("line", {
+                x1: padL,
+                y1: y.toFixed(1),
+                x2: W - padR,
+                y2: y.toFixed(1),
+                stroke: "var(--border)",
+                "stroke-dasharray": "2 3",
+                "stroke-width": 1,
+              }),
+            );
+            svg.append(
+              svgEl(
+                "text",
+                { x: padL - 6, y: (y + 3).toFixed(1), "text-anchor": "end", class: "pt-axis-lbl" },
+                v.toFixed(0),
+              ),
+            );
+          }
+        } else {
+          // Right-axis min/max weight ticks when overlaid with Sleep
+          svg.append(
+            svgEl(
+              "text",
+              { x: W - padR + 5, y: (swTop + 6).toFixed(1), "text-anchor": "start", class: "pt-axis-lbl", fill: "var(--accent)" },
+              Math.round(wMax).toString(),
+            ),
+          );
+          svg.append(
+            svgEl(
+              "text",
+              { x: W - padR + 5, y: (swBot + 2).toFixed(1), "text-anchor": "start", class: "pt-axis-lbl", fill: "var(--accent)" },
+              Math.round(wMin).toString(),
+            ),
+          );
+        }
+
+        if (wPtsRaw.length >= 2) {
+          svg.append(
+            svgEl("path", {
+              d: wPtsRaw
+                .map((pt, k) => `${k === 0 ? "M" : "L"}${xFor(pt.i).toFixed(1)},${yW(pt.v).toFixed(1)}`)
+                .join(" "),
+              fill: "none",
+              stroke: "var(--accent)",
+              "stroke-width": hasSleep ? 1.55 : 2.0,
+              "stroke-dasharray": hasSleep ? "5 3" : "",
+              "stroke-linecap": "round",
+            }),
+          );
+        }
+      }
+    }
+
+    // Continuous vertical cross-lane Titration Step pins (spanning all vital & med lanes!)
+    let lastLabelRight = -999;
+    for (const ms of milestones) {
+      const mIdx = dates.indexOf(ms.date);
+      if (mIdx < 0) continue;
+      const x = xFor(mIdx);
+      svg.append(
+        svgEl("line", {
+          x1: x.toFixed(1),
+          y1: Math.max(14, topPlotY - 4),
+          x2: x.toFixed(1),
+          y2: bottomPlotY,
+          stroke: "var(--tb-series-4)",
+          "stroke-dasharray": "3 3",
+          "stroke-width": 1.35,
+          opacity: "0.88",
+        }),
+      );
+      const estW = Math.max(48, ms.short_label.length * 5.6);
+      const anchorEnd = x + estW > W - padR;
+      const drawX = anchorEnd ? x - 3 : x + 3;
+      const leftEdge = anchorEnd ? drawX - estW : drawX;
+      if (leftEdge >= lastLabelRight + 4) {
+        svg.append(
+          svgEl(
+            "text",
+            {
+              x: drawX.toFixed(1),
+              y: 12,
+              "text-anchor": anchorEnd ? "end" : "start",
+              class: "pt-ms-lbl",
+            },
+            ms.short_label,
+          ),
+        );
+        lastLabelRight = leftEdge + estW;
+      }
+    }
+
+    // Lane 3: Stacked MAR Medication Adherence Rails
+    if (hasMeds) {
+      const barW = Math.max(2.2, Math.min(14, colW - (points.length > 45 ? 1.2 : 3.2)));
+      medRails.forEach((rail, rIdx) => {
+        const y = railsStart + rIdx * railPitch;
+        const fillCol = seriesColors[rIdx % seriesColors.length];
+        const shortName = rail.name.length > 16 ? `${rail.name.slice(0, 15)}…` : rail.name;
+        svg.append(svgEl("text", { x: 4, y: y + 9.5, class: "pt-lane-lbl" }, shortName));
+        const bitmap = Array.isArray(rail.taken_bitmap) ? rail.taken_bitmap : [];
+        for (let i = 0; i < points.length; i += 1) {
+          const val = bitmap[i];
+          if (val === -1 || val === undefined) continue;
+          const rx = xFor(i) - barW / 2;
+          if (val === 1) {
+            svg.append(
+              svgEl("rect", {
+                x: rx.toFixed(1),
+                y: y.toFixed(1),
+                width: barW.toFixed(1),
+                height: 10.5,
+                rx: points.length > 60 ? 1 : 2,
+                fill: fillCol,
+                opacity: "0.9",
+              }),
+            );
+          } else {
+            svg.append(
+              svgEl("rect", {
+                x: rx.toFixed(1),
+                y: y.toFixed(1),
+                width: barW.toFixed(1),
+                height: 10.5,
+                rx: points.length > 60 ? 1 : 2,
+                fill: "var(--tb-viz-track)",
+                stroke: "var(--border)",
+                "stroke-width": 0.7,
+                opacity: "0.8",
+              }),
+            );
+          }
+        }
+      });
+    }
+
+    // Lane 4: Lab Draw Diamonds & Symptom Ticks
+    if (hasLabsOrSyms) {
+      svg.append(svgEl("text", { x: 4, y: labY + 3, class: "pt-lane-lbl" }, "Labs & Syms"));
+      svg.append(
+        svgEl("line", {
+          x1: padL,
+          y1: labY,
+          x2: W - padR,
+          y2: labY,
+          stroke: "var(--border)",
+          "stroke-width": 1,
+        }),
+      );
+      points.forEach((p, i) => {
+        const x = xFor(i);
+        if (p.symptom_count > 0) {
+          svg.append(
+            svgEl("rect", {
+              x: (x - 2.4).toFixed(1),
+              y: (labY - 4).toFixed(1),
+              width: 4.8,
+              height: 8,
+              rx: 1,
+              fill: "var(--danger)",
+            }),
+          );
+        }
+        const lm = labByDate.get(p.date);
+        if (lm) {
+          svg.append(
+            svgEl("polygon", {
+              points: `${x},${labY - 6} ${x + 5.5},${labY} ${x},${labY + 6} ${x - 5.5},${labY}`,
+              fill: lm.flagged ? "var(--warm)" : "var(--accent)",
+              stroke: "var(--surface)",
+              "stroke-width": 1,
+            }),
+          );
+          const nearRight = x > W - padR - 170;
+          svg.append(
+            svgEl(
+              "text",
+              {
+                x: (nearRight ? x - 8 : x + 8).toFixed(1),
+                y: (labY - 7).toFixed(1),
+                "text-anchor": nearRight ? "end" : "start",
+                class: "pt-lab-lbl",
+              },
+              lm.label,
+            ),
+          );
+        }
+      });
+    }
+
+    // X-axis date ticks (5 evenly spaced ticks)
+    const tickCnt = Math.min(5, points.length);
+    for (let k = 0; k < tickCnt; k += 1) {
+      const idx = tickCnt === 1 ? 0 : Math.round((k * (points.length - 1)) / (tickCnt - 1));
+      svg.append(
+        svgEl(
+          "text",
+          { x: xFor(idx).toFixed(1), y: H - 4, "text-anchor": "middle", class: "pt-axis-lbl" },
+          shortDate(dates[idx]),
+        ),
+      );
+    }
+
+    // Active scrub hairline (screen only via .no-print)
+    const sx = xFor(activeIdx);
+    svg.append(
+      svgEl("line", {
+        x1: sx.toFixed(1),
+        y1: Math.max(14, topPlotY - 4),
+        x2: sx.toFixed(1),
+        y2: bottomPlotY,
+        stroke: "var(--accent)",
+        "stroke-width": 1.6,
+        opacity: "0.85",
+        class: "no-print",
+      }),
+    );
+
+    // Interactive hit columns (keyboard + pointer scrubbing)
+    points.forEach((p, i) => {
+      const rx = padL + i * colW;
+      const ariaBits = [prettyDate(p.date)];
+      if (p.bp_sys != null && p.bp_dia != null) ariaBits.push(`BP ${Math.round(p.bp_sys)}/${Math.round(p.bp_dia)}`);
+      if (p.sleep_hours != null) ariaBits.push(`Sleep ${p.sleep_hours}h`);
+      if (p.weight_lb != null) ariaBits.push(`Weight ${lbToUnit(p.weight_lb)} ${weightUnit}`);
+      const hit = svgEl("rect", {
+        class: "pt-hit no-print",
+        x: rx.toFixed(1),
+        y: Math.max(14, topPlotY - 4),
+        width: Math.max(4, colW).toFixed(1),
+        height: Math.max(20, bottomPlotY - Math.max(14, topPlotY - 4)),
+        tabindex: i === activeIdx ? "0" : "-1",
+        role: "button",
+        "aria-label": ariaBits.join(", "),
+      });
+      const pick = () => {
+        activeIdx = i;
+        if (typeof onScrub === "function") onScrub(p.date);
+        draw();
+      };
+      hit.addEventListener("pointerenter", (ev) => {
+        if (ev.pointerType === "mouse") pick();
+      });
+      hit.addEventListener("click", pick);
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowRight" && activeIdx < points.length - 1) {
+          ev.preventDefault();
+          activeIdx += 1;
+          if (typeof onScrub === "function") onScrub(dates[activeIdx]);
+          draw();
+          focusInteractiveEl(scrollWrap.querySelectorAll(".pt-hit")[activeIdx]);
+        } else if (ev.key === "ArrowLeft" && activeIdx > 0) {
+          ev.preventDefault();
+          activeIdx -= 1;
+          if (typeof onScrub === "function") onScrub(dates[activeIdx]);
+          draw();
+          focusInteractiveEl(scrollWrap.querySelectorAll(".pt-hit")[activeIdx]);
+        }
+      });
+      svg.append(hit);
+    });
+
+    scrollWrap.append(svg);
+
+    // Inline scrub readout strip
+    const cur = points[activeIdx] || points[points.length - 1];
+    scrubBar.replaceChildren();
+    const leftSpan = document.createElement("span");
+    const dateStrong = document.createElement("strong");
+    dateStrong.textContent = `${prettyDate(cur.date)}: `;
+    const metricBits = [];
+    if (cur.bp_sys != null && cur.bp_dia != null) {
+      metricBits.push(`BP ${Math.round(cur.bp_sys)}/${Math.round(cur.bp_dia)} mmHg`);
+    }
+    if (cur.sleep_hours != null) metricBits.push(`Sleep ${cur.sleep_hours}h`);
+    if (cur.weight_lb != null) metricBits.push(`Weight ${lbToUnit(cur.weight_lb)} ${weightUnit}`);
+    leftSpan.append(dateStrong, document.createTextNode(metricBits.length ? metricBits.join(" · ") : "No vitals logged"));
+
+    const rightBits = [];
+    for (const r of medRails.slice(0, 3)) {
+      const bit = r.taken_bitmap?.[activeIdx];
+      if (bit === 1) rightBits.push(`${r.name}: taken`);
+      else if (bit === 0) rightBits.push(`${r.name}: missed`);
+    }
+    if (cur.symptoms?.length) rightBits.push(`Symptom: ${cur.symptoms.join(", ")}`);
+    const dayLab = labByDate.get(cur.date);
+    if (dayLab) rightBits.push(dayLab.label);
+    const dayMs = msByDate.get(cur.date);
+    if (dayMs?.length) rightBits.push(dayMs.map((m) => m.short_label).join(", "));
+
+    const rightSpan = document.createElement("span");
+    rightSpan.className = "muted";
+    rightSpan.textContent = rightBits.join(" · ");
+    scrubBar.append(leftSpan, rightSpan);
+  };
+
+  container.append(scrollWrap, scrubBar);
+  draw();
+}

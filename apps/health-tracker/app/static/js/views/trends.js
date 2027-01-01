@@ -6,7 +6,7 @@ import { openAdvisorWithPrompt } from "../advisor.js";
 import { $, localIsoDate, setButtonText } from "../dom.js";
 import { formatStatusLabel, formatWeight, inferOutcomeLagDaysClient, isMetric, lbToDisplay } from "../format.js";
 import { entryAutofillControllers } from "../modals/editors.js";
-import { CORRELATION_EXPERIMENT_PRESETS, LB_PER_KG, LOWER_IS_BETTER_METRICS, state } from "../state.js";
+import { CORRELATION_EXPERIMENT_PRESETS, LB_PER_KG, LOWER_IS_BETTER_METRICS, appHooks, state } from "../state.js";
 
 function fmtShortDate(iso) {
   const s = String(iso || "").slice(0, 10);
@@ -200,19 +200,7 @@ export function renderFlowsheetBandStrip(dash) {
     headingEl.textContent = `Active Regimen Bands (${fmtShortDate(winStart)} – ${fmtShortDate(winEnd)})`;
   }
 
-  const filterBar = $("flowsheet-layer-filters");
-  if (filterBar) {
-    for (const b of filterBar.querySelectorAll("button[data-band-filter]")) {
-      b.setAttribute("aria-pressed", String((b.dataset.bandFilter || "all") === state.flowsheetFilter));
-    }
-  }
-
-  const visibleSpans = spans.filter((sp) => {
-    if (state.flowsheetFilter === "all") return true;
-    if (state.flowsheetFilter === "med") return sp.kind === "med";
-    if (state.flowsheetFilter === "habit") return sp.kind === "habit" || sp.kind === "exp" || Boolean(sp.is_trial);
-    return true;
-  });
+  const visibleSpans = spans;
 
   if (state.selectedBandId && !visibleSpans.some((b) => b.id === state.selectedBandId)) {
     state.selectedBandId = "";
@@ -233,26 +221,20 @@ export function renderFlowsheetBandStrip(dash) {
     return Math.max(0, Math.min(100, ((msCur - msStart) / (msEnd - msStart)) * 100));
   };
 
-  if (!visibleSpans.length) {
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "No bands in this layer for the selected timeframe.";
-    rowsHost.append(p);
-  }
-
   for (const sp of visibleSpans) {
     const isSel = sp.id === state.selectedBandId;
-    const row = document.createElement("button");
-    row.type = "button";
+    const row = document.createElement("div");
     row.className = "flowsheet-band-row";
-    row.setAttribute("aria-pressed", String(isSel));
-    row.addEventListener("click", () => {
+    row.dataset.selected = String(isSel);
+
+    const metaBtn = document.createElement("button");
+    metaBtn.type = "button";
+    metaBtn.className = "flowsheet-band-meta";
+    metaBtn.setAttribute("aria-pressed", String(isSel));
+    metaBtn.addEventListener("click", () => {
       state.selectedBandId = isSel ? "" : sp.id;
       renderTrendsTab(dash);
     });
-
-    const meta = document.createElement("div");
-    meta.className = "flowsheet-band-meta";
     const nameEl = document.createElement("span");
     nameEl.className = "flowsheet-band-name";
     nameEl.textContent = sp.name;
@@ -265,7 +247,7 @@ export function renderFlowsheetBandStrip(dash) {
         : sp.dose || (sp.kind === "habit" ? "Proven habit" : "Active trial");
     const originPrefix = sp.started_before_window ? `Since ${fmtShortDate(sp.started_on)}` : `Started ${fmtShortDate(sp.started_on)}`;
     subEl.textContent = doseTrail ? `${originPrefix} · ${doseTrail}` : originPrefix;
-    meta.append(nameEl, subEl);
+    metaBtn.append(nameEl, subEl);
 
     const track = document.createElement("div");
     track.className = "flowsheet-band-track";
@@ -273,7 +255,9 @@ export function renderFlowsheetBandStrip(dash) {
       const leftPct = pctForDate(seg.start_date);
       const rightPct = pctForDate(seg.end_date);
       const widthPct = Math.max(4, rightPct - leftPct);
-      const segEl = document.createElement("span");
+      const isStepBtn = sp.kind === "med" && Boolean(seg.is_step_change && sp.source_id);
+      const segEl = document.createElement("button");
+      segEl.type = "button";
       const kindCls =
         sp.kind === "med"
           ? seg.is_step_change
@@ -288,10 +272,23 @@ export function renderFlowsheetBandStrip(dash) {
       segEl.textContent = seg.is_step_change
         ? `${seg.label} (${fmtShortDate(seg.start_date)})`
         : seg.label;
+      if (isStepBtn) {
+        segEl.title = `Inspect ${sp.name} ${seg.label} dose response on Meds tab`;
+        segEl.setAttribute("aria-label", `Inspect ${sp.name} ${seg.label} dose response on Meds tab`);
+        segEl.addEventListener("click", () => {
+          appHooks.openMedDoseResponse?.(sp.source_id, seg.start_date);
+        });
+      } else {
+        segEl.setAttribute("aria-pressed", String(isSel));
+        segEl.addEventListener("click", () => {
+          state.selectedBandId = isSel ? "" : sp.id;
+          renderTrendsTab(dash);
+        });
+      }
       track.append(segEl);
     }
 
-    row.append(meta, track);
+    row.append(metaBtn, track);
     rowsHost.append(row);
   }
 
@@ -342,6 +339,19 @@ export function renderFlowsheetBandStrip(dash) {
         noData.textContent = "Phase shaded across charts below.";
         readoutEl.append(noData);
       }
+
+      if (selBand.kind === "med" && selBand.source_id) {
+        const jumpBtn = document.createElement("button");
+        jumpBtn.type = "button";
+        jumpBtn.className = "btn btn-secondary btn-sm";
+        const jLbl = document.createElement("span");
+        jLbl.textContent = "Dose Response";
+        jumpBtn.append(jLbl, tbIcon("arrow-right", "sm"));
+        jumpBtn.addEventListener("click", () => {
+          appHooks.openMedDoseResponse?.(selBand.source_id, selBand.highlight_start);
+        });
+        readoutEl.append(jumpBtn);
+      }
     }
   }
 
@@ -362,6 +372,9 @@ export function openPrefilledInterventionDialog(corr) {
   $("int-dialog-title").textContent = "Start Experiment";
   setButtonText($("if-submit-btn"), "Start Experiment");
   $("if-id").value = "";
+  if ($("if-regimen-id")) $("if-regimen-id").value = "";
+  if ($("if-target-biomarker")) $("if-target-biomarker").value = "";
+  if ($("if-linked-meta")) $("if-linked-meta").hidden = true;
   $("if-title").value = base.title;
   $("if-rule").value = base.rule_text;
   $("if-status").value = "testing";

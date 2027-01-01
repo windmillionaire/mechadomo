@@ -433,9 +433,21 @@ export function openEditVitalDialog(vital) {
 
 export function openEditInterventionDialog(iv) {
   $("intervention-form").reset();
-  $("int-dialog-title").textContent = "Edit Habit / Experiment";
+  $("int-dialog-title").textContent = iv.regimen_id ? "Edit Linked Trial" : "Edit Habit / Experiment";
   setButtonText($("if-submit-btn"), "Save Changes");
   $("if-id").value = iv.id;
+  if ($("if-regimen-id")) $("if-regimen-id").value = iv.regimen_id || "";
+  if ($("if-target-biomarker")) $("if-target-biomarker").value = iv.target_biomarker || "";
+  const linkedWrap = $("if-linked-meta");
+  const linkedPill = $("if-linked-meta-pill");
+  if (linkedWrap && linkedPill) {
+    const bits = [];
+    if (iv.linked_med_name) bits.push(`Linked regimen: ${iv.linked_med_name}`);
+    else if (iv.regimen_id) bits.push("Linked to medication regimen");
+    if (iv.target_biomarker) bits.push(`Lab biomarker: ${iv.target_biomarker}`);
+    linkedPill.textContent = bits.join(" · ");
+    linkedWrap.hidden = !bits.length;
+  }
   $("if-title").value = iv.title || "";
   $("if-rule").value = iv.rule_text || "";
   $("if-status").value = iv.status || "testing";
@@ -505,6 +517,9 @@ export function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "",
   $("int-dialog-title").textContent = "New Experiment Idea";
   setButtonText($("if-submit-btn"), "Save Idea");
   $("if-id").value = "";
+  if ($("if-regimen-id")) $("if-regimen-id").value = "";
+  if ($("if-target-biomarker")) $("if-target-biomarker").value = "";
+  if ($("if-linked-meta")) $("if-linked-meta").hidden = true;
   $("if-days-wrap").hidden = false;
   $("if-edit-extras").hidden = true;
 

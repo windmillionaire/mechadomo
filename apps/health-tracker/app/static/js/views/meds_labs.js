@@ -1,21 +1,24 @@
 /* Health Tracker — Medications, Labs Table & Health Profile View */
 
-import { disableAutofill, makeUiIcon, showToast, tbIcon } from "toolbox-ui";
-import { renderMiniSparkline } from "../../charts.js";
+import { disableAutofill, makeUiIcon, scrollIntoViewSafe, showToast, tbIcon } from "toolbox-ui";
+import { renderDoctorFlowsheetSvg, renderMiniSparkline, renderPostDoseObjectiveChart } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
-import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
-import { $, addIsoDays, localIsoDate, setText } from "../dom.js";
+import { apiJson, loadAllData, loadMedResponse, scheduleUndoableDelete } from "../api.js";
+import { $, activeTodayIso, addIsoDays, localIsoDate, setText } from "../dom.js";
 import {
   currentProfile,
+  formatClockTime,
   formatLabFlagLabel,
   formatMedScheduleLabel,
+  formatStatusLabel,
   formatWeight,
   formatWeightDelta,
   getLabFlagToneClass,
   inferOutcomeLagDaysClient,
+  lbToDisplay,
 } from "../format.js";
-import { openEditLabDialog, openEditMedDialog } from "../modals/editors.js";
-import { CM_PER_IN, LB_PER_KG, LOWER_IS_BETTER_METRICS, METRIC_LABELS, pendingDeletes, state } from "../state.js";
+import { openEditInterventionDialog, openEditLabDialog, openEditMedDialog } from "../modals/editors.js";
+import { CM_PER_IN, LB_PER_KG, LOWER_IS_BETTER_METRICS, METRIC_LABELS, appHooks, pendingDeletes, state } from "../state.js";
 
 export function buildLabRangeBar(lb) {
   const rawVal = lb?.value_num;
@@ -742,6 +745,889 @@ function formatTrialMetricVal(val, unit = "") {
   return u.startsWith("/") ? `${val}${u}` : `${val} ${u}`;
 }
 
+function renderRegimenSummaryStrip(activeMedsAll, trialsByRegimen) {
+  const host = $("meds-summary-kpis");
+  if (!host) return;
+  host.replaceChildren();
+  if (!activeMedsAll.length && !state.meds.length) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+
+  const medCnt = activeMedsAll.filter((m) => m.kind !== "supplement").length;
+  const suppCnt = activeMedsAll.filter((m) => m.kind === "supplement").length;
+
+  // Aggregate 30d scheduled adherence across active non-PRN meds
+  const todayStr = activeTodayIso();
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const todayDt = new Date(ty, tm - 1, td);
+  const cutoffStr = addIsoDays(todayStr, -29);
+  let takenTotal = 0;
+  let expectedTotal = 0;
+  for (const m of activeMedsAll) {
+    if (m.schedule_slot === "prn") continue;
+    const distinctDays = new Set(
+      (state.medEvents || [])
+        .filter(
+          (ev) =>
+            ev.regimen_id === m.id &&
+            (ev.status || "taken") === "taken" &&
+            String(ev.local_date || "").slice(0, 10) >= cutoffStr,
+        )
+        .map((ev) => String(ev.local_date || "").slice(0, 10)),
+    ).size;
+    let daysActive = 30;
+    if (m.started_on && m.started_on.length >= 10) {
+      const [sy, sm, sd] = m.started_on.slice(0, 10).split("-").map(Number);
+      const startDt = new Date(sy, sm - 1, sd);
+      if (!Number.isNaN(startDt.getTime())) {
+        daysActive = Math.max(1, Math.min(30, Math.floor((todayDt.getTime() - startDt.getTime()) / 86400000) + 1));
+      }
+    }
+    const exp = m.schedule_slot === "weekly" ? Math.max(1, Math.min(4, Math.ceil(daysActive / 7))) : daysActive;
+    takenTotal += Math.min(distinctDays, exp);
+    expectedTotal += exp;
+  }
+  const adhPct = expectedTotal > 0 ? Math.min(100, Math.round((takenTotal / expectedTotal) * 100)) : null;
+
+  // Active linked trials breakdown
+  let activeTrialCnt = 0;
+  let vitalTrialCnt = 0;
+  let labTrialCnt = 0;
+  for (const m of activeMedsAll) {
+    const tr = trialsByRegimen.get(m.id);
+    if (tr && tr.status === "testing") {
+      activeTrialCnt += 1;
+      if (tr.target_biomarker) labTrialCnt += 1;
+      else vitalTrialCnt += 1;
+    }
+  }
+
+  const makeTile = (label, value, sub) => {
+    const tile = document.createElement("div");
+    tile.className = "regimen-kpi-tile";
+    const lbl = document.createElement("span");
+    lbl.className = "kpi-label";
+    lbl.textContent = label;
+    const val = document.createElement("span");
+    val.className = "regimen-kpi-val num";
+    val.textContent = value;
+    const subEl = document.createElement("span");
+    subEl.className = "tiny muted num";
+    subEl.textContent = sub;
+    tile.append(lbl, val, subEl);
+    return tile;
+  };
+
+  const splitBits = [];
+  if (medCnt) splitBits.push(`${medCnt} med${medCnt === 1 ? "" : "s"}`);
+  if (suppCnt) splitBits.push(`${suppCnt} supplement${suppCnt === 1 ? "" : "s"}`);
+  host.append(
+    makeTile(
+      "Active Regimen",
+      `${activeMedsAll.length} item${activeMedsAll.length === 1 ? "" : "s"}`,
+      splitBits.length ? splitBits.join(" · ") : "None active",
+    ),
+    makeTile(
+      "30d Scheduled Adherence",
+      adhPct != null ? `${adhPct}%` : "—",
+      expectedTotal > 0 ? `${takenTotal} of ${expectedTotal} scheduled doses` : "No scheduled doses",
+    ),
+    makeTile(
+      "Linked Trials",
+      `${activeTrialCnt} active`,
+      activeTrialCnt
+        ? [
+            vitalTrialCnt ? `${vitalTrialCnt} vital` : "",
+            labTrialCnt ? `${labTrialCnt} lab biomarker` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "Use Track as Trial on any item",
+    ),
+  );
+}
+
+function buildMarBarcode(med, medEvents, anyLogDates) {
+  const todayStr = activeTodayIso();
+  const days = [];
+  for (let offset = 29; offset >= 0; offset -= 1) {
+    days.push(addIsoDays(todayStr, -offset));
+  }
+
+  const eventsByDate = new Map();
+  for (const ev of medEvents || []) {
+    if (ev.regimen_id !== med.id) continue;
+    const ds = String(ev.local_date || "").slice(0, 10);
+    if (!ds) continue;
+    if (!eventsByDate.has(ds)) eventsByDate.set(ds, []);
+    eventsByDate.get(ds).push(ev);
+  }
+
+  const rawSteps = [...(med.dose_history || [])].sort((a, b) =>
+    String(a.effective_on || "").localeCompare(String(b.effective_on || "")),
+  );
+  const stepByDate = new Map();
+  rawSteps.forEach((st, idx) => {
+    const eff = String(st.effective_on || "").slice(0, 10);
+    if (!eff) return;
+    if (idx > 0) {
+      stepByDate.set(eff, {
+        prevDose: rawSteps[idx - 1]?.dose || "",
+        nextDose: st.dose || "",
+        reason: st.change_reason || "",
+      });
+    }
+  });
+
+  const doseForDate = (ds) => {
+    let chosen = "";
+    for (const st of rawSteps) {
+      const eff = String(st.effective_on || "").slice(0, 10);
+      if (eff && eff <= ds) {
+        if (st.dose) chosen = st.dose;
+      } else if (eff > ds) {
+        break;
+      }
+    }
+    return chosen || med.dose || "";
+  };
+
+  const startedOn = String(med.started_on || "").slice(0, 10);
+  const isDailyScheduled = !["prn", "weekly"].includes(String(med.schedule_slot || "morning"));
+
+  const box = document.createElement("div");
+  box.className = "mar-box";
+
+  const head = document.createElement("div");
+  head.className = "mar-head";
+  const headLeft = document.createElement("span");
+  headLeft.className = "muted";
+  const strongHead = document.createElement("strong");
+  strongHead.textContent = "30-Day MAR Adherence";
+  headLeft.append(strongHead);
+  const inWinSteps = days.filter((d) => stepByDate.has(d));
+  if (inWinSteps.length) {
+    const lastStepDate = inWinSteps[inWinSteps.length - 1];
+    const stInfo = stepByDate.get(lastStepDate);
+    const stepLabel = stInfo.prevDose
+      ? `${fmtShortMonthDay(lastStepDate)} step (${stInfo.prevDose} → ${stInfo.nextDose})`
+      : `${fmtShortMonthDay(lastStepDate)} step (${stInfo.nextDose})`;
+    headLeft.append(document.createTextNode(` · purple tick marks ${stepLabel}`));
+  }
+  const headRight = document.createElement("span");
+  headRight.className = "tiny muted num";
+  headRight.textContent = `${fmtShortMonthDay(days[0])} – ${fmtShortMonthDay(days[days.length - 1])}`;
+  head.append(headLeft, headRight);
+
+  const strip = document.createElement("div");
+  strip.className = "mar-strip";
+  strip.setAttribute("role", "group");
+  strip.setAttribute("aria-label", `30-day adherence for ${med.name}`);
+
+  const readout = document.createElement("div");
+  readout.className = "mar-readout num";
+  readout.setAttribute("role", "status");
+  readout.setAttribute("aria-live", "polite");
+
+  const defaultReadout = () => {
+    readout.replaceChildren();
+    const l = document.createElement("span");
+    l.textContent = "Select any day cell to inspect dose and logged time.";
+    const r = document.createElement("span");
+    r.textContent = "Green = taken · rose = missed · hollow = unlogged";
+    readout.append(l, r);
+  };
+
+  const cellInfos = days.map((ds) => {
+    const dayEvs = eventsByDate.get(ds) || [];
+    const takenEv = dayEvs.find((e) => (e.status || "taken") === "taken") || null;
+    const missedEv = dayEvs.find((e) => e.status === "missed" || e.status === "skipped") || null;
+    const isPre = Boolean(startedOn && ds < startedOn);
+    let cellState = "unlogged";
+    if (takenEv) cellState = "taken";
+    else if (isPre) cellState = "pre";
+    else if (missedEv) cellState = "missed";
+    else if (isDailyScheduled && ds < todayStr && anyLogDates.has(ds)) cellState = "missed";
+
+    const doseTxt = (takenEv?.dose || doseForDate(ds) || "").trim();
+    const rawTime = String(takenEv?.taken_at || "");
+    const clockTxt = rawTime.includes("T") ? formatClockTime(rawTime.split("T", 2)[1].slice(0, 5)) : "";
+    const stepInfo = stepByDate.get(ds) || null;
+    return { ds, cellState, doseTxt, clockTxt, stepInfo };
+  });
+
+  const renderCellReadout = (info) => {
+    readout.replaceChildren();
+    const left = document.createElement("span");
+    const dtStrong = document.createElement("strong");
+    dtStrong.textContent = fmtShortMonthDay(info.ds);
+    let detail = "";
+    if (info.cellState === "taken") {
+      detail = ` · Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`;
+    } else if (info.cellState === "missed") {
+      detail = ` · Missed${info.doseTxt ? ` (${info.doseTxt} phase)` : ""}`;
+    } else if (info.cellState === "pre") {
+      detail = " · Before regimen start";
+    } else {
+      detail = info.ds === todayStr ? " · Not yet logged today" : ` · Unlogged${info.doseTxt ? ` (${info.doseTxt})` : ""}`;
+    }
+    left.append(dtStrong, document.createTextNode(detail));
+    const right = document.createElement("span");
+    if (info.stepInfo) {
+      right.textContent = `Dose step: ${info.stepInfo.prevDose ? `${info.stepInfo.prevDose} → ` : ""}${info.stepInfo.nextDose}${info.stepInfo.reason ? ` (${info.stepInfo.reason})` : ""}`;
+    } else {
+      right.textContent = info.ds;
+    }
+    readout.append(left, right);
+  };
+
+  const selectedDate = state.medMarSelected[med.id] || "";
+  const buttons = [];
+  cellInfos.forEach((info, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `mar-cell is-${info.cellState}${info.stepInfo ? " has-step" : ""}`;
+    const ariaStatus =
+      info.cellState === "taken"
+        ? `Taken${info.doseTxt ? ` ${info.doseTxt}` : ""}${info.clockTxt ? ` at ${info.clockTxt}` : ""}`
+        : info.cellState === "missed"
+          ? "Missed"
+          : info.cellState === "pre"
+            ? "Pre-start"
+            : "Unlogged";
+    btn.setAttribute(
+      "aria-label",
+      `${fmtShortMonthDay(info.ds)}: ${ariaStatus}${info.stepInfo ? `, dose changed to ${info.stepInfo.nextDose}` : ""}`,
+    );
+    const isSel = selectedDate === info.ds;
+    btn.setAttribute("aria-pressed", String(isSel));
+    const selectCell = () => {
+      state.medMarSelected[med.id] = info.ds;
+      for (const b of buttons) b.setAttribute("aria-pressed", String(b === btn));
+      renderCellReadout(info);
+    };
+    btn.addEventListener("click", selectCell);
+    btn.addEventListener("pointerenter", (ev) => {
+      if (ev.pointerType === "mouse") renderCellReadout(info);
+    });
+    btn.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowRight" && idx + 1 < buttons.length) {
+        ev.preventDefault();
+        buttons[idx + 1].focus();
+        buttons[idx + 1].click();
+      } else if (ev.key === "ArrowLeft" && idx > 0) {
+        ev.preventDefault();
+        buttons[idx - 1].focus();
+        buttons[idx - 1].click();
+      }
+    });
+    buttons.push(btn);
+    strip.append(btn);
+  });
+
+  const activeInfo = selectedDate ? cellInfos.find((c) => c.ds === selectedDate) : null;
+  if (activeInfo) renderCellReadout(activeInfo);
+  else defaultReadout();
+
+  box.append(head, strip, readout);
+  return box;
+}
+
+function buildDefaultTrialSummary(trial, med) {
+  if (trial.proven_effect_summary) return trial.proven_effect_summary;
+  const doseTxt = med?.dose ? ` at ${med.dose}` : "";
+  if (trial.lab_outcome) {
+    const lo = trial.lab_outcome;
+    if (lo.delta != null && lo.pre_draw && lo.post_draw) {
+      const sign = lo.delta > 0 ? "+" : "";
+      return `${sign}${lo.delta}${lo.unit ? ` ${lo.unit}` : ""} ${lo.biomarker} (${lo.pre_draw.value_text} → ${lo.post_draw.value_text})${doseTxt}`;
+    }
+    return `${lo.biomarker} tracked${doseTxt}`;
+  }
+  const effDelta = trial.adherent_delta ?? trial.delta;
+  if (effDelta != null && trial.baseline_avg != null && (trial.adherent_avg != null || trial.during_avg != null)) {
+    const sign = effDelta > 0 ? "+" : "";
+    const afterVal = trial.adherent_avg ?? trial.during_avg;
+    return `${sign}${formatTrialMetricVal(effDelta, trial.metric_unit)} ${trial.metric_label} (${trial.baseline_avg} → ${afterVal})${doseTxt}`;
+  }
+  return `${trial.title || med?.name || "Regimen"} confirmed helpful${doseTxt}`;
+}
+
+function buildTrialLifecycleSection(linkedTrial, med) {
+  const frag = document.createDocumentFragment();
+  const isLab = Boolean(linkedTrial.lab_outcome || linkedTrial.target_biomarker);
+  const status = String(linkedTrial.status || "testing");
+  const isGradForm =
+    state.medInlineForm.id === med.id &&
+    state.medInlineForm.kind === "graduate" &&
+    state.medInlineForm.trialId === linkedTrial.id;
+  const isArchiveForm =
+    state.medInlineForm.id === med.id &&
+    state.medInlineForm.kind === "archive" &&
+    state.medInlineForm.trialId === linkedTrial.id;
+
+  const bar = document.createElement("div");
+  bar.className = `trial-lifecycle-bar${status === "playbook" ? " is-proven" : status === "archived" ? " is-archived" : ""}`;
+
+  const meta = document.createElement("div");
+  meta.className = "trial-lifecycle-meta num";
+  const phaseStrong = document.createElement("strong");
+  const subSpan = document.createElement("span");
+  subSpan.className = "muted";
+
+  if (status === "playbook") {
+    phaseStrong.textContent = "Graduated to Proven Regimen";
+    subSpan.textContent = linkedTrial.proven_effect_summary || (linkedTrial.graduated_at ? `Proven ${fmtShortMonthDay(linkedTrial.graduated_at)}` : "");
+  } else if (status === "archived") {
+    phaseStrong.textContent = "Archived Trial";
+    subSpan.textContent = linkedTrial.outcome_notes || (linkedTrial.archived_at ? `Closed ${fmtShortMonthDay(linkedTrial.archived_at)}` : "");
+  } else if (isLab) {
+    phaseStrong.textContent = linkedTrial.lab_outcome?.post_draw
+      ? "Lab Trial · Follow-up draw logged"
+      : "Lab Trial · Awaiting follow-up draw";
+    subSpan.textContent = linkedTrial.start_date ? `Started ${fmtShortMonthDay(linkedTrial.start_date)}` : "";
+  } else {
+    phaseStrong.textContent = `Trial · Day ${linkedTrial.days_active || 1} / ${linkedTrial.planned_days || 14}`;
+    subSpan.textContent = linkedTrial.planned_end_date ? `Ends ${fmtShortMonthDay(linkedTrial.planned_end_date)}` : "";
+  }
+  meta.append(phaseStrong);
+  if (subSpan.textContent) meta.append(subSpan);
+
+  const actRow = document.createElement("div");
+  actRow.className = "row-inline trial-lifecycle-actions";
+
+  if (status === "testing") {
+    const gradBtn = document.createElement("button");
+    gradBtn.type = "button";
+    gradBtn.className = "btn btn-ok btn-sm";
+    gradBtn.textContent = isGradForm ? "Cancel" : "Graduate to Proven";
+    gradBtn.addEventListener("click", () => {
+      state.medInlineForm = isGradForm
+        ? { id: null, kind: null, trialId: null }
+        : { id: med.id, kind: "graduate", trialId: linkedTrial.id };
+      renderMedsLabsProfile(currentProfile());
+    });
+    actRow.append(gradBtn);
+
+    const extDays = isLab ? 90 : 14;
+    const extBtn = document.createElement("button");
+    extBtn.type = "button";
+    extBtn.className = "btn btn-sm";
+    extBtn.textContent = `Extend +${extDays}d`;
+    extBtn.addEventListener("click", async () => {
+      extBtn.disabled = true;
+      const baseEnd =
+        linkedTrial.planned_end_date && linkedTrial.planned_end_date >= localIsoDate()
+          ? linkedTrial.planned_end_date
+          : localIsoDate();
+      const nextEnd = addIsoDays(baseEnd, extDays);
+      try {
+        await apiJson(`/api/interventions/${linkedTrial.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ planned_end_date: nextEnd }),
+        });
+        showToast(`Extended trial by +${extDays} days (ends ${fmtShortMonthDay(nextEnd)})`, { tone: "ok" });
+        await loadAllData();
+      } catch (err) {
+        extBtn.disabled = false;
+        showToast(`Could not extend trial: ${err.message}`, { tone: "danger" });
+      }
+    });
+    actRow.append(extBtn);
+  }
+
+  const editTrialBtn = document.createElement("button");
+  editTrialBtn.type = "button";
+  editTrialBtn.className = "btn btn-ghost btn-sm";
+  editTrialBtn.textContent = "Edit Trial";
+  editTrialBtn.addEventListener("click", () => openEditInterventionDialog(linkedTrial));
+  actRow.append(editTrialBtn);
+
+  if (status !== "archived") {
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-danger-ghost btn-sm";
+    closeBtn.textContent = isArchiveForm ? "Cancel" : "Close / Archive";
+    closeBtn.addEventListener("click", () => {
+      state.medInlineForm = isArchiveForm
+        ? { id: null, kind: null, trialId: null }
+        : { id: med.id, kind: "archive", trialId: linkedTrial.id };
+      renderMedsLabsProfile(currentProfile());
+    });
+    actRow.append(closeBtn);
+  }
+
+  const delTrialBtn = document.createElement("button");
+  delTrialBtn.type = "button";
+  delTrialBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+  delTrialBtn.append(makeUiIcon("trash", "sm"));
+  delTrialBtn.setAttribute("aria-label", `Delete trial for ${med.name}`);
+  delTrialBtn.title = "Delete linked trial";
+  delTrialBtn.addEventListener("click", () => {
+    const snapshot = linkedTrial;
+    scheduleUndoableDelete({
+      key: `intervention:${linkedTrial.id}`,
+      label: `trial "${linkedTrial.title}"`,
+      deleteUrl: `/api/interventions/${linkedTrial.id}`,
+      removeLocal: () => {
+        if (state.dashboard?.interventions) {
+          state.dashboard.interventions = state.dashboard.interventions.filter((x) => x.id !== linkedTrial.id);
+        }
+        renderMedsLabsProfile(currentProfile());
+      },
+      restoreLocal: () => {
+        if (state.dashboard?.interventions && !state.dashboard.interventions.some((x) => x.id === snapshot.id)) {
+          state.dashboard.interventions = [snapshot, ...state.dashboard.interventions];
+        }
+        renderMedsLabsProfile(currentProfile());
+      },
+      onCommitted: () => loadAllData(),
+    });
+  });
+  actRow.append(delTrialBtn);
+
+  bar.append(meta, actRow);
+  frag.append(bar);
+
+  if (isGradForm || isArchiveForm) {
+    const form = document.createElement("form");
+    form.className = "verdict-drawer";
+    form.setAttribute("autocomplete", "off");
+
+    const fieldWrap = document.createElement("div");
+    fieldWrap.className = "field";
+    const lbl = document.createElement("label");
+    const inputId = `tv-${med.id}-${linkedTrial.id}`;
+    lbl.htmlFor = inputId;
+    lbl.textContent = isGradForm
+      ? "Proven effect summary (saved to Regimen & Doctor Brief)"
+      : "Trial outcome note (why closing)";
+    const textIn = document.createElement("input");
+    textIn.id = inputId;
+    textIn.type = "text";
+    textIn.maxLength = 300;
+    textIn.placeholder = isGradForm ? "e.g. -1.1 wakeups/nt at 400 mg" : "e.g. No clear benefit after 3 weeks";
+    textIn.value = isGradForm ? buildDefaultTrialSummary(linkedTrial, med) : linkedTrial.outcome_notes || "";
+    disableAutofill(textIn);
+    fieldWrap.append(lbl, textIn);
+    form.append(fieldWrap);
+
+    let alsoStopChk = null;
+    if (isArchiveForm && med.active) {
+      const chkLbl = document.createElement("label");
+      chkLbl.className = "checkbox-inline";
+      alsoStopChk = document.createElement("input");
+      alsoStopChk.type = "checkbox";
+      alsoStopChk.name = "also_stop_med";
+      const chkSpan = document.createElement("span");
+      chkSpan.textContent = `Also stop ${med.name} in active regimen`;
+      chkLbl.append(alsoStopChk, chkSpan);
+      form.append(chkLbl);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "row-between";
+    const hint = document.createElement("span");
+    hint.className = "tiny muted";
+    hint.textContent = "Saves to trial history and Doctor Visit Summary.";
+    const btns = document.createElement("div");
+    btns.className = "row-inline";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-ghost btn-sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      state.medInlineForm = { id: null, kind: null, trialId: null };
+      renderMedsLabsProfile(currentProfile());
+    });
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "submit";
+    submitBtn.className = isGradForm ? "btn btn-primary btn-sm" : "btn btn-danger btn-sm";
+    submitBtn.textContent = isGradForm ? "Graduate to Proven" : "Archive Trial";
+    btns.append(cancelBtn, submitBtn);
+    foot.append(hint, btns);
+    form.append(foot);
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      submitBtn.disabled = true;
+      const noteTxt = textIn.value.trim();
+      try {
+        if (isGradForm) {
+          await apiJson(`/api/interventions/${linkedTrial.id}/graduate`, {
+            method: "POST",
+            body: JSON.stringify({
+              proven_effect_summary: noteTxt,
+              outcome_notes: linkedTrial.outcome_notes || "",
+            }),
+          });
+          showToast(`Graduated "${linkedTrial.title}" to Proven`, { tone: "ok" });
+        } else {
+          await apiJson(`/api/interventions/${linkedTrial.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              status: "archived",
+              outcome_notes: noteTxt,
+            }),
+          });
+          if (alsoStopChk?.checked && med.active) {
+            await apiJson(`/api/meds/${med.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ active: false, ended_on: localIsoDate() }),
+            });
+            showToast(`Archived trial & stopped ${med.name}`, { tone: "info" });
+          } else {
+            showToast(`Archived trial "${linkedTrial.title}"`, { tone: "info" });
+          }
+        }
+        state.medInlineForm = { id: null, kind: null, trialId: null };
+        await loadAllData();
+      } catch (err) {
+        submitBtn.disabled = false;
+        showToast(`Could not save trial verdict: ${err.message}`, { tone: "danger" });
+      }
+    });
+    frag.append(form);
+  }
+
+  return frag;
+}
+
+function formatRespMetricVal(m, rawVal, prof) {
+  if (rawVal === null || rawVal === undefined) return "—";
+  if (m.key === "weight_lb") {
+    const disp = lbToDisplay(rawVal, prof);
+    return disp != null ? disp.toFixed(1) : "—";
+  }
+  return String(rawVal);
+}
+
+function formatRespDeltaText(m, prof) {
+  if (m.delta === null || m.delta === undefined) return "—";
+  if (m.key === "weight_lb") {
+    return formatWeightDelta(m.delta, prof) || "0";
+  }
+  const sign = m.delta > 0 ? "+" : "";
+  const u = String(m.unit || "");
+  if (!u) return `${sign}${m.delta}`;
+  return u.startsWith("/") ? `${sign}${m.delta}${u}` : `${sign}${m.delta} ${u}`;
+}
+
+function formatEraCellVal(colKey, era, prof) {
+  const val = era?.[colKey];
+  if (!val) return "—";
+  if (colKey === "am_bp" || colKey === "pm_bp") return `${val.avg_sys}/${val.avg_dia}`;
+  if (colKey === "pulse" || colKey === "resting_hr") return `${val.avg} bpm`;
+  if (colKey === "sleep_hours") return `${val.avg} hrs`;
+  if (colKey === "awakenings") return `${val.avg} /nt`;
+  if (colKey === "hrv_ms") return `${val.avg} ms`;
+  if (colKey === "weight_lb") return formatWeight(val.avg, prof);
+  if (colKey === "symptom_rate_wk") return `${val.rate} /wk`;
+  return "—";
+}
+
+function buildDoseResponseWorkbench(med, prof) {
+  const box = document.createElement("section");
+  box.className = "dose-response-workbench";
+  box.setAttribute("aria-label", `Dose-response workbench for ${med.name}`);
+
+  const entry = state.medResponseByMed.get(med.id);
+  if (!entry || (entry.loading && !entry.data)) {
+    const sk = document.createElement("div");
+    sk.className = "tb-skeleton dose-response-skeleton";
+    sk.setAttribute("aria-busy", "true");
+    sk.textContent = "Computing titration windows, dose eras, and objective timing…";
+    box.append(sk);
+    return box;
+  }
+
+  if (entry.error && !entry.data) {
+    const errRow = document.createElement("div");
+    errRow.className = "row-between";
+    const p = document.createElement("span");
+    p.className = "text-danger tiny";
+    p.textContent = entry.error;
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "btn btn-secondary btn-sm";
+    retryBtn.textContent = "Retry";
+    retryBtn.addEventListener("click", () => loadMedResponse(med.id, { force: true }));
+    errRow.append(p, retryBtn);
+    box.append(errRow);
+    return box;
+  }
+
+  const resp = entry.data;
+  if (!resp) return box;
+
+  // 1. Before vs. After Titration Step (±7d | ±14d)
+  const steps = Array.isArray(resp.titration_steps) ? resp.titration_steps : [];
+  if (steps.length) {
+    const activeStep = steps.find((s) => s.effective_on === entry.stepDate) || steps[0];
+    const span = entry.spanDays === 7 ? 7 : 14;
+    const win = activeStep.windows?.[String(span)] || activeStep.windows?.["14"];
+
+    const sub = document.createElement("div");
+    sub.className = "dr-subcard";
+
+    const head = document.createElement("div");
+    head.className = "row-between";
+    const titleWrap = document.createElement("div");
+    const h4 = document.createElement("h4");
+    h4.className = "dr-heading";
+    const stepLabel = activeStep.is_start
+      ? `Started ${activeStep.new_dose}`
+      : `${activeStep.prev_dose} → ${activeStep.new_dose}`;
+    h4.textContent = `Before vs. After · ${med.name} ${stepLabel} (${fmtShortMonthDay(activeStep.effective_on)})`;
+    const subMeta = document.createElement("div");
+    subMeta.className = "tiny muted num";
+    if (win) {
+      const rangeTxt = `${fmtShortMonthDay(win.pre_start)}–${fmtShortMonthDay(win.pre_end)} (${win.pre_logged_days}d logged) vs. ${fmtShortMonthDay(win.post_start)}–${fmtShortMonthDay(win.post_end)} (${win.post_logged_days}d logged)`;
+      subMeta.textContent = activeStep.change_reason ? `${rangeTxt} · ${activeStep.change_reason}` : rangeTxt;
+    }
+    titleWrap.append(h4, subMeta);
+
+    const spanSeg = document.createElement("div");
+    spanSeg.className = "tb-segmented";
+    spanSeg.setAttribute("role", "group");
+    spanSeg.setAttribute("aria-label", "Before and after comparison window");
+    for (const sVal of [7, 14]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(span === sVal));
+      const sp = document.createElement("span");
+      sp.textContent = `±${sVal}d`;
+      b.append(sp);
+      b.addEventListener("click", () => {
+        entry.spanDays = sVal;
+        renderMedsLabsProfile(currentProfile());
+      });
+      spanSeg.append(b);
+    }
+    head.append(titleWrap, spanSeg);
+    sub.append(head);
+
+    if (steps.length > 1) {
+      const stepBar = document.createElement("div");
+      stepBar.className = "tb-chip-bar";
+      stepBar.setAttribute("role", "group");
+      stepBar.setAttribute("aria-label", "Select titration step");
+      for (const st of steps) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "tb-chip num";
+        chip.setAttribute("aria-pressed", String(st.effective_on === activeStep.effective_on));
+        const sp = document.createElement("span");
+        sp.textContent = st.is_start
+          ? `${fmtShortMonthDay(st.effective_on)}: Start ${st.new_dose}`
+          : `${fmtShortMonthDay(st.effective_on)}: ${st.prev_dose} → ${st.new_dose}`;
+        chip.append(sp);
+        chip.addEventListener("click", () => {
+          entry.stepDate = st.effective_on;
+          renderMedsLabsProfile(currentProfile());
+        });
+        stepBar.append(chip);
+      }
+      sub.append(stepBar);
+    }
+
+    const metrics = win?.metrics || [];
+    if (metrics.length) {
+      const baGrid = document.createElement("div");
+      baGrid.className = "ba-grid";
+      for (const m of metrics.slice(0, 8)) {
+        const cell = document.createElement("div");
+        cell.className = "ba-cell";
+        const lbl = document.createElement("span");
+        lbl.className = "ba-label";
+        lbl.textContent = m.label + (m.lag_days ? ` (+${m.lag_days}d)` : "");
+
+        const vals = document.createElement("div");
+        vals.className = "ba-vals num";
+        const prevSp = document.createElement("span");
+        prevSp.className = "ba-prev";
+        prevSp.textContent = formatRespMetricVal(m, m.pre_avg, prof);
+        const arrSp = document.createElement("span");
+        arrSp.className = "muted";
+        arrSp.setAttribute("aria-hidden", "true");
+        arrSp.append(tbIcon("arrow-right", 13));
+        const nextSp = document.createElement("span");
+        nextSp.textContent = formatRespMetricVal(m, m.post_avg, prof);
+        vals.append(prevSp, arrSp, nextSp);
+
+        const deltaEl = document.createElement("span");
+        deltaEl.className = `tb-delta tb-delta-${m.small_sample ? "flat" : m.tone || "flat"} num`;
+        deltaEl.textContent = formatRespDeltaText(m, prof);
+
+        const nEl = document.createElement("span");
+        nEl.className = "tiny muted num";
+        nEl.textContent =
+          m.key === "symptom_rate_wk"
+            ? `${m.pre_count ?? 0} vs ${m.post_count ?? 0} logs${m.small_sample ? " · n<4 neutral" : ""}`
+            : `n=${m.n_pre} vs ${m.n_post}${m.small_sample ? " · n<4 neutral" : ""}`;
+
+        cell.append(lbl, vals, deltaEl, nEl);
+        baGrid.append(cell);
+      }
+      sub.append(baGrid);
+    } else {
+      const noMet = document.createElement("p");
+      noMet.className = "tiny muted";
+      noMet.textContent = `No objective vitals or symptoms logged within ±${span} days of ${fmtShortMonthDay(activeStep.effective_on)}.`;
+      sub.append(noMet);
+    }
+
+    if (Array.isArray(activeStep.labs_spanning) && activeStep.labs_spanning.length) {
+      const labStrip = document.createElement("div");
+      labStrip.className = "dr-labs-spanning num";
+      const labLbl = document.createElement("span");
+      labLbl.className = "ba-label";
+      labLbl.textContent = "Spanning Lab Draws";
+      labStrip.append(labLbl);
+      for (const lb of activeStep.labs_spanning) {
+        const chip = document.createElement("span");
+        chip.className = "pill";
+        const sign = lb.delta > 0 ? "+" : "";
+        chip.textContent = `${lb.biomarker}: ${lb.pre_text} (${fmtShortMonthDay(lb.pre_date)}) → ${lb.post_text} (${fmtShortMonthDay(lb.post_date)})${lb.delta != null ? ` · ${sign}${lb.delta}${lb.unit ? ` ${lb.unit}` : ""}` : ""}`;
+        labStrip.append(chip);
+      }
+      sub.append(labStrip);
+    }
+
+    box.append(sub);
+  }
+
+  // 2. Dose-Era Comparison Matrix (reuses toolbox-core .tb-compare-matrix)
+  const eras = Array.isArray(resp.dose_eras) ? resp.dose_eras : [];
+  const eraCols = Array.isArray(resp.era_columns) ? resp.era_columns : [];
+  if (eras.length && eraCols.length) {
+    const sub = document.createElement("div");
+    sub.className = "dr-subcard";
+    const head = document.createElement("div");
+    head.className = "row-between";
+    const h4 = document.createElement("h4");
+    h4.className = "dr-heading";
+    h4.textContent = "Dose-Era Comparison Matrix";
+    const subTxt = document.createElement("span");
+    subTxt.className = "tiny muted";
+    subTxt.textContent = "Grouped from logged doses & dose history";
+    head.append(h4, subTxt);
+
+    const wrap = document.createElement("div");
+    wrap.className = "tb-compare-matrix era-matrix-wrap";
+    wrap.setAttribute("tabindex", "0");
+    wrap.setAttribute("role", "region");
+    wrap.setAttribute("aria-label", `Dose-era objective metrics for ${med.name}`);
+
+    const tbl = document.createElement("table");
+    tbl.className = "era-matrix";
+    const thead = document.createElement("thead");
+    const htr = document.createElement("tr");
+    for (const colLbl of ["Dose Era", "Window", ...eraCols.map((c) => c.label)]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = colLbl;
+      htr.append(th);
+    }
+    thead.append(htr);
+
+    const tbody = document.createElement("tbody");
+    for (const era of eras) {
+      const tr = document.createElement("tr");
+      if (era.is_current) {
+        tr.className = "is-current";
+        tr.dataset.leader = "true";
+      }
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = era.label;
+      tr.append(th);
+
+      const tdWin = document.createElement("td");
+      tdWin.className = "num muted";
+      tdWin.dataset.label = "Window";
+      tdWin.textContent =
+        era.key === "__pre__"
+          ? `${era.days_count}d baseline`
+          : `${fmtShortMonthDay(era.start_date)}–${fmtShortMonthDay(era.end_date)} (${era.days_count}d)`;
+      tr.append(tdWin);
+
+      for (const col of eraCols) {
+        const td = document.createElement("td");
+        td.className = "num";
+        td.dataset.label = col.label;
+        td.textContent = formatEraCellVal(col.key, era, prof);
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    tbl.append(thead, tbody);
+    wrap.append(tbl);
+    sub.append(head, wrap);
+    box.append(sub);
+  }
+
+  // 3. Objective Post-Dose Timing Profile (auto-hidden when <4 paired observations)
+  const timing = resp.post_dose_timing;
+  if (timing?.visible) {
+    const sub = document.createElement("div");
+    sub.className = "dr-subcard";
+    const head = document.createElement("div");
+    head.className = "row-between";
+    const titleWrap = document.createElement("div");
+    const h4 = document.createElement("h4");
+    h4.className = "dr-heading";
+    const isBed = timing.mode === "bedtime_sleep";
+    h4.textContent = isBed
+      ? "Bedtime Dosing Window vs. Next-Morning Sleep Recovery"
+      : `Post-Dose BP, Pulse & Symptom Profile (${med.name}${med.dose ? ` ${med.dose}` : ""})`;
+    const subTxt = document.createElement("div");
+    subTxt.className = "tiny muted num";
+    subTxt.textContent = isBed
+      ? `Pairs bedtime dose clock window (+1d lag) with Sleep, Awakenings & HRV (n=${timing.total_pairs} nights)`
+      : `Pairs logged dose time${timing.avg_taken_time ? ` (avg ${formatClockTime(timing.avg_taken_time)})` : ""} with timestamped BP/Pulse & symptoms (n=${timing.total_pairs} pairs)`;
+    titleWrap.append(h4, subTxt);
+
+    const badge = document.createElement("span");
+    badge.className = "pill pill-accent";
+    badge.textContent = isBed ? "Bedtime Timing → Next-AM Sleep" : "Daytime BP + Symptom Windows";
+    head.append(titleWrap, badge);
+
+    const chartHost = document.createElement("div");
+    renderPostDoseObjectiveChart(chartHost, timing, {
+      activeBucket: entry.activeBucket ?? 0,
+      onSelectBucket: (idx) => {
+        entry.activeBucket = idx;
+      },
+    });
+    sub.append(head, chartHost);
+    box.append(sub);
+  }
+
+  return box;
+}
+
+export function openMedDoseResponse(medId, preferredStepDate = "") {
+  const cleanId = String(medId || "").trim();
+  if (!cleanId) return;
+  const target = state.meds.find((m) => m.id === cleanId);
+  if (target) {
+    state.medsFilter = target.active ? "all" : "stopped";
+  }
+  state.expandedResponseMedId = cleanId;
+  appHooks.switchTab("meds", { syncHash: true, replaceHash: false });
+  renderMedsLabsProfile(currentProfile());
+  loadMedResponse(cleanId, { preferredStepDate }).catch(() => {});
+  window.requestAnimationFrame(() => {
+    const card = document.querySelector(`[data-med-id="${CSS.escape(cleanId)}"]`);
+    if (card instanceof HTMLElement) {
+      scrollIntoViewSafe(card, { block: "start" });
+    }
+  });
+}
+
 export function renderMedsLabsProfile(prof) {
   const medsEl = $("meds-list");
   medsEl.replaceChildren();
@@ -759,8 +1645,21 @@ export function renderMedsLabsProfile(prof) {
     }
   }
 
-  // Update filter chip counts
+  // Update 3-tile Regimen Summary strip & filter chip counts
   const activeMedsAll = visibleMeds.filter((m) => m.active);
+  renderRegimenSummaryStrip(activeMedsAll, trialsByRegimen);
+
+  const anyLogDates = new Set();
+  for (const e of state.entries || []) {
+    if (e.local_date) anyLogDates.add(String(e.local_date).slice(0, 10));
+  }
+  for (const v of state.vitals || []) {
+    if (v.local_date) anyLogDates.add(String(v.local_date).slice(0, 10));
+  }
+  for (const ev of state.medEvents || []) {
+    if (ev.local_date) anyLogDates.add(String(ev.local_date).slice(0, 10));
+  }
+
   const counts = {
     all: activeMedsAll.length,
     supplement: activeMedsAll.filter((m) => m.kind === "supplement").length,
@@ -815,6 +1714,7 @@ export function renderMedsLabsProfile(prof) {
 
     const card = document.createElement("article");
     card.className = `med-row ledger-item${linkedTrial && m.active ? " is-trial" : ""}${!m.active ? " is-stopped" : ""}`;
+    card.dataset.medId = m.id;
 
     const top = document.createElement("div");
     top.className = "row-between";
@@ -868,13 +1768,31 @@ export function renderMedsLabsProfile(prof) {
 
     const actions = document.createElement("div");
     actions.className = "row-inline";
+    const isRespOpen = state.expandedResponseMedId === m.id;
+    const respBtn = document.createElement("button");
+    respBtn.type = "button";
+    respBtn.className = `btn btn-sm${isRespOpen ? " btn-secondary" : ""}`;
+    respBtn.setAttribute("aria-expanded", String(isRespOpen));
+    respBtn.textContent = isRespOpen ? "Hide Response" : "Dose Response";
+    respBtn.addEventListener("click", () => {
+      if (isRespOpen) {
+        state.expandedResponseMedId = "";
+        renderMedsLabsProfile(currentProfile());
+      } else {
+        state.expandedResponseMedId = m.id;
+        renderMedsLabsProfile(currentProfile());
+        loadMedResponse(m.id).catch(() => {});
+      }
+    });
+    actions.append(respBtn);
+
     if (m.active) {
       const doseBtn = document.createElement("button");
       doseBtn.type = "button";
       doseBtn.className = "btn btn-sm";
       doseBtn.textContent = isFormDose ? "Close" : "Log Dose Change";
       doseBtn.addEventListener("click", () => {
-        state.medInlineForm = isFormDose ? { id: null, kind: null } : { id: m.id, kind: "dose" };
+        state.medInlineForm = isFormDose ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "dose", trialId: null };
         renderMedsLabsProfile(currentProfile());
       });
       actions.append(doseBtn);
@@ -885,7 +1803,7 @@ export function renderMedsLabsProfile(prof) {
         trialBtn.className = "btn btn-ghost btn-sm";
         trialBtn.textContent = isFormTrial ? "Cancel" : "Track as Trial";
         trialBtn.addEventListener("click", () => {
-          state.medInlineForm = isFormTrial ? { id: null, kind: null } : { id: m.id, kind: "trial" };
+          state.medInlineForm = isFormTrial ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "trial", trialId: null };
           renderMedsLabsProfile(currentProfile());
         });
         actions.append(trialBtn);
@@ -959,6 +1877,11 @@ export function renderMedsLabsProfile(prof) {
       notesEl.className = "muted tiny ledger-notes-line";
       notesEl.textContent = m.notes.trim();
       card.append(notesEl);
+    }
+
+    // HEALTH-1: 30-Day MAR Adherence Barcode on every active regimen card
+    if (m.active) {
+      card.append(buildMarBarcode(m, state.medEvents, anyLogDates));
     }
 
     // Append-only Dose History strip
@@ -1049,7 +1972,7 @@ export function renderMedsLabsProfile(prof) {
       cancelBtn.className = "btn btn-ghost btn-sm";
       cancelBtn.textContent = "Cancel";
       cancelBtn.addEventListener("click", () => {
-        state.medInlineForm = { id: null, kind: null };
+        state.medInlineForm = { id: null, kind: null, trialId: null };
         renderMedsLabsProfile(currentProfile());
       });
       const saveBtn = document.createElement("button");
@@ -1078,7 +2001,7 @@ export function renderMedsLabsProfile(prof) {
               change_reason: noteIn.value.trim(),
             }),
           });
-          state.medInlineForm = { id: null, kind: null };
+          state.medInlineForm = { id: null, kind: null, trialId: null };
           showToast(`Logged dose change for ${m.name} (${nextDose})`, { tone: "ok" });
           await loadAllData();
         } catch (err) {
@@ -1156,7 +2079,7 @@ export function renderMedsLabsProfile(prof) {
       cancelBtn.className = "btn btn-ghost btn-sm";
       cancelBtn.textContent = "Cancel";
       cancelBtn.addEventListener("click", () => {
-        state.medInlineForm = { id: null, kind: null };
+        state.medInlineForm = { id: null, kind: null, trialId: null };
         renderMedsLabsProfile(currentProfile());
       });
       const startBtn = document.createElement("button");
@@ -1215,7 +2138,7 @@ export function renderMedsLabsProfile(prof) {
               target_biomarker: bioName,
             }),
           });
-          state.medInlineForm = { id: null, kind: null };
+          state.medInlineForm = { id: null, kind: null, trialId: null };
           showToast(`Linked "${m.name}" to trial`, { tone: "ok" });
           await loadAllData();
         } catch (err) {
@@ -1331,9 +2254,16 @@ export function renderMedsLabsProfile(prof) {
           v2.textContent = `Day ${linkedTrial.days_active || 1}/${linkedTrial.planned_days || 14}`;
         }
         const s2 = document.createElement("span");
-        s2.className = "effect-sub";
-        s2.textContent =
-          linkedTrial.during_n < 5 ? "Need n≥5 trial days for verdict" : "Pre-start baseline vs. active phase";
+        s2.className = "effect-sub num";
+        if (linkedTrial.signal_confidence && linkedTrial.signal_confidence !== "insufficient") {
+          const tPart = linkedTrial.welch_t != null ? ` · Welch t=${linkedTrial.welch_t}` : "";
+          s2.textContent = `${formatStatusLabel(linkedTrial.signal_confidence)} signal${tPart}`;
+        } else if (linkedTrial.during_n < 5) {
+          s2.textContent = "Need n≥5 trial days for verdict";
+        } else {
+          const tPart = linkedTrial.welch_t != null ? ` · Welch t=${linkedTrial.welch_t}` : "";
+          s2.textContent = `Pre-start baseline vs. active phase${tPart}`;
+        }
         c2.append(k2, v2, s2);
 
         const c3 = document.createElement("div");
@@ -1371,6 +2301,11 @@ export function renderMedsLabsProfile(prof) {
         grid.append(c1, c2, c3);
       }
       card.append(grid);
+      card.append(buildTrialLifecycleSection(linkedTrial, m));
+    }
+
+    if (isRespOpen) {
+      card.append(buildDoseResponseWorkbench(m, prof));
     }
 
     medsEl.append(card);
@@ -1415,10 +2350,17 @@ export function renderDoctorSummary(doc) {
   const host = $("doctor-summary-body");
   if (!host) return;
   host.replaceChildren();
+  const viewMode = state.doctorViewMode === "text" ? "text" : "visual";
+  const modeBar = $("doctor-view-mode");
+  if (modeBar) {
+    for (const b of modeBar.querySelectorAll("button[data-doctor-mode]")) {
+      b.setAttribute("aria-pressed", String(b.dataset.doctorMode === viewMode));
+    }
+  }
   if (!doc) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Expand to generate your clinician brief.";
+    p.textContent = "Loading clinician brief…";
     host.append(p);
     return;
   }
@@ -1440,7 +2382,10 @@ export function renderDoctorSummary(doc) {
   const hTitle = document.createElement("div");
   hTitle.className = "doctor-brief-title";
   const hStrong = document.createElement("strong");
-  hStrong.textContent = `Health Summary · Last ${doc.days} Days`;
+  hStrong.textContent =
+    viewMode === "visual"
+      ? `Clinical Flowsheet & Visit Brief · Last ${doc.days} Days`
+      : `Health Summary · Last ${doc.days} Days`;
   const rangeSpan = document.createElement("span");
   rangeSpan.className = "muted num tiny";
   rangeSpan.textContent = `${fmtShortIsoDate(doc.window_start)} – ${fmtShortIsoDate(doc.window_end)}`;
@@ -1467,6 +2412,20 @@ export function renderDoctorSummary(doc) {
     head.append(metaEl);
   }
   host.append(head);
+
+  // 1b. HEALTH-3: Synchronized Powsner-Tufte Visual Clinical Flowsheet SVG
+  if (viewMode === "visual" && doc.flowsheet) {
+    const flowWrap = document.createElement("div");
+    flowWrap.className = "doctor-flowsheet-wrap tb-print-keep";
+    renderDoctorFlowsheetSvg(flowWrap, doc.flowsheet, {
+      profile: prof,
+      scrubDate: state.doctorScrubDate,
+      onScrub: (ds) => {
+        state.doctorScrubDate = ds;
+      },
+    });
+    host.append(flowWrap);
+  }
 
   // 2. 4-Card Clinical Snapshot Grid (BP, Weight, Sleep, Activity & Diet)
   const bp = doc.blood_pressure || {};
@@ -1608,15 +2567,24 @@ export function renderDoctorSummary(doc) {
     return sec;
   };
 
-  // 3. Visit Questions (front and center for clinician visits!)
+  // 3. 2-Column Print-Safe Folio: Visit Questions (with pen checkboxes) + Regimen Changes & Trial Verdicts
+  const folio = document.createElement("div");
+  folio.className = "doctor-folio-cols tb-print-cols-2";
+
   const questions = doc.doctor_questions || [];
   const qSec = makeSection("Questions for This Visit");
   if (questions.length) {
     const ul = document.createElement("ul");
-    ul.className = "doctor-questions-list";
+    ul.className = "doctor-q-list";
     for (const q of questions) {
       const li = document.createElement("li");
-      li.textContent = q;
+      li.className = "doctor-q-item";
+      const box = document.createElement("span");
+      box.className = "doctor-q-box";
+      box.setAttribute("aria-hidden", "true");
+      const txt = document.createElement("span");
+      txt.textContent = q;
+      li.append(box, txt);
       ul.append(li);
     }
     qSec.append(ul);
@@ -1626,7 +2594,70 @@ export function renderDoctorSummary(doc) {
     emptyQ.textContent = "None queued yet — add questions in Profile or via the AI Advisor.";
     qSec.append(emptyQ);
   }
-  host.append(qSec);
+
+  const changes = doc.recent_changes || [];
+  const habits = doc.playbook_interventions || [];
+  const exps = doc.active_experiments || [];
+  const chgSec = makeSection("Regimen Changes & Trial Verdicts");
+  if (changes.length || habits.length || exps.length) {
+    const ul = document.createElement("ul");
+    ul.className = "doctor-changes-list num";
+    for (const ch of changes.slice(0, 8)) {
+      const li = document.createElement("li");
+      li.className = "doctor-change-row";
+      const dtSpan = document.createElement("span");
+      dtSpan.className = "doctor-change-date";
+      dtSpan.textContent = ch.date ? fmtShortMonthDay(ch.date) : "";
+      const txtWrap = document.createElement("span");
+      const titleStrong = document.createElement("strong");
+      titleStrong.textContent = ch.title || "";
+      txtWrap.append(titleStrong, document.createTextNode(ch.detail ? ` — ${ch.detail}` : ""));
+      li.append(dtSpan, txtWrap);
+      ul.append(li);
+    }
+    for (const h of habits) {
+      const li = document.createElement("li");
+      li.className = "doctor-change-row";
+      const dtSpan = document.createElement("span");
+      dtSpan.className = "doctor-change-date";
+      dtSpan.textContent = "Proven";
+      const txtWrap = document.createElement("span");
+      const strong = document.createElement("strong");
+      strong.textContent = h.title;
+      txtWrap.append(
+        strong,
+        document.createTextNode(`${h.effect ? ` — ${h.effect}` : ""} (30d: ${h.adherence_30d})`),
+      );
+      li.append(dtSpan, txtWrap);
+      ul.append(li);
+    }
+    for (const e of exps) {
+      const li = document.createElement("li");
+      li.className = "doctor-change-row";
+      const dtSpan = document.createElement("span");
+      dtSpan.className = "doctor-change-date";
+      dtSpan.textContent = "Trial";
+      const txtWrap = document.createElement("span");
+      const strong = document.createElement("strong");
+      strong.textContent = e.title;
+      const deltaTxt =
+        e.delta != null
+          ? ` · ${e.delta > 0 ? "+" : ""}${e.delta} ${e.unit || ""} ${e.metric_label || ""}`.trimEnd()
+          : "";
+      txtWrap.append(strong, document.createTextNode(` (since ${fmtShortMonthDay(e.start_date)}${deltaTxt})`));
+      li.append(dtSpan, txtWrap);
+      ul.append(li);
+    }
+    chgSec.append(ul);
+  } else {
+    const emptyChg = document.createElement("p");
+    emptyChg.className = "muted tiny";
+    emptyChg.textContent = "No regimen changes or trials recorded in this window.";
+    chgSec.append(emptyChg);
+  }
+
+  folio.append(qSec, chgSec);
+  host.append(folio);
 
   // 4. Active Medications & Supplements Table
   const meds = doc.active_medications || [];
@@ -1686,29 +2717,6 @@ export function renderDoctorSummary(doc) {
   }
   host.append(medSec);
 
-  // 4b. Recent Regimen & Trial Changes (within selected window)
-  const changes = doc.recent_changes || [];
-  if (changes.length) {
-    const chgSec = makeSection("Recent Regimen & Trial Changes");
-    const ul = document.createElement("ul");
-    ul.className = "doctor-changes-list num";
-    for (const ch of changes.slice(0, 12)) {
-      const li = document.createElement("li");
-      li.className = "doctor-change-row";
-      const dtSpan = document.createElement("span");
-      dtSpan.className = "doctor-change-date";
-      dtSpan.textContent = ch.date || "";
-      const txtWrap = document.createElement("span");
-      const titleStrong = document.createElement("strong");
-      titleStrong.textContent = ch.title || "";
-      txtWrap.append(titleStrong, document.createTextNode(ch.detail ? ` — ${ch.detail}` : ""));
-      li.append(dtSpan, txtWrap);
-      ul.append(li);
-    }
-    chgSec.append(ul);
-    host.append(chgSec);
-  }
-
   // 5. Symptoms (only if logged in window)
   const syms = doc.symptoms || [];
   if (syms.length) {
@@ -1723,38 +2731,6 @@ export function renderDoctorSummary(doc) {
     }
     symSec.append(list);
     host.append(symSec);
-  }
-
-  // 6. Active Lifestyle Habits & Experiments (only if any)
-  const habits = doc.playbook_interventions || [];
-  const exps = doc.active_experiments || [];
-  if (habits.length || exps.length) {
-    const habSec = makeSection("Lifestyle Habits & Trials");
-    const ul = document.createElement("ul");
-    ul.className = "doctor-list";
-    for (const h of habits) {
-      const li = document.createElement("li");
-      const strong = document.createElement("strong");
-      strong.textContent = h.title;
-      li.append(
-        strong,
-        document.createTextNode(
-          `${h.effect ? ` — ${h.effect}` : ""} (30d: ${h.adherence_30d})`,
-        ),
-      );
-      ul.append(li);
-    }
-    for (const e of exps) {
-      const li = document.createElement("li");
-      const strong = document.createElement("strong");
-      strong.textContent = e.title;
-      const deltaTxt =
-        e.delta != null ? ` · ${e.delta > 0 ? "+" : ""}${e.delta} ${e.unit || ""} ${e.metric_label || ""}`.trimEnd() : "";
-      li.append(strong, document.createTextNode(` (trial since ${e.start_date}${deltaTxt})`));
-      ul.append(li);
-    }
-    habSec.append(ul);
-    host.append(habSec);
   }
 
   // 7. Optional Lab Results (omitted by default; shown when Flagged only or All labs is selected)

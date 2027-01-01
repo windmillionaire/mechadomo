@@ -3,7 +3,7 @@
 export const LB_PER_KG = 2.20462;
 export const CM_PER_IN = 2.54;
 export const KM_PER_MI = 1.60934;
-export const VALID_TABS = ["today", "trends", "meds", "settings"];
+export const VALID_TABS = ["today", "trends", "meds", "labs", "settings"];
 export const VALID_DAYS = new Set([14, 30, 90]);
 export const LOWER_IS_BETTER_METRICS = new Set([
   "awakenings",
@@ -143,12 +143,17 @@ export const state = {
   bpChartMode: "all",
   sleepChartMode: "duration",
   medsFilter: "all",
-  medInlineForm: { id: null, kind: null },
+  medInlineForm: /** @type {{ id: string | null, kind: string | null, trialId: string | null }} */ ({
+    id: null,
+    kind: null,
+    trialId: null,
+  }),
+  medMarSelected: /** @type {Record<string, string>} */ ({}),
+  expandedResponseMedId: "",
+  medResponseByMed: /** @type {Map<string, any>} */ (new Map()),
   editingMedOrigDose: "",
-  flowsheetFilter: "all",
   selectedBandId: "",
   scrubDate: "",
-  playbookArchiveOpenId: "",
   profileDirty: false,
   profileFormUnits: "us",
   dashboard: null,
@@ -161,6 +166,8 @@ export const state = {
   doctorSummary: null,
   doctorDays: 90,
   doctorLabsMode: "none",
+  doctorViewMode: "visual",
+  doctorScrubDate: "",
   reviews: [],
   threads: [],
   activeThreadId: "",

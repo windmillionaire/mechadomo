@@ -270,19 +270,19 @@ def create_health_app(
         },
         deep_links=[
             {
-                "label": "Profile & Targets",
-                "description": "Biometrics, clinical targets, and doctor questions",
-                "tab": "settings",
-            },
-            {
-                "label": "Medical",
-                "description": "Medications, supplements, labs, and clinician brief",
+                "label": "Medications & Trials",
+                "description": "Regimen, 30-day adherence, dose response, and linked trials",
                 "tab": "meds",
             },
             {
-                "label": "Habits",
-                "description": "Proven habits, active trials, and protocols",
-                "tab": "playbook",
+                "label": "Labs & Doctor Brief",
+                "description": "Bloodwork results and printable clinical flowsheet",
+                "tab": "labs",
+            },
+            {
+                "label": "Profile & Targets",
+                "description": "Biometrics, clinical targets, and doctor questions",
+                "tab": "settings",
             },
         ],
         push_status_builder=push_status_builder,

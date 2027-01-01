@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from app.analytics import compute_med_response
 from app.extractor import MedExtractionError
 from app.routes.deps import (
     RAW_IMAGE_CONSENT_DETAIL,
@@ -30,7 +31,7 @@ from app.routes.schemas import (
 )
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.sample_workspace import is_sample_user
-from toolbox_core.tz import today_iso_in_tz
+from toolbox_core.tz import today_in_tz, today_iso_in_tz
 
 router = APIRouter()
 
@@ -43,6 +44,26 @@ def list_meds(request: Request, user: dict[str, Any] = Depends(get_current_user)
         "recent_events": db.list_med_events(user["id"], limit=500),
         "dose_history": db.list_med_dose_history(user["id"]),
     }
+
+
+@router.get("/api/meds/{med_id}/response")
+def get_med_response(
+    request: Request, med_id: str, user: dict[str, Any] = Depends(get_current_user)
+) -> dict[str, Any]:
+    db = get_db(request)
+    uid = user["id"]
+    med = db.get_med(uid, med_id)
+    if not med:
+        raise HTTPException(status_code=404, detail="Medication not found.")
+    tz = user_tz(request, db, uid, user=user)
+    return compute_med_response(
+        med=med,
+        med_events=db.list_med_events(uid, limit=2000),
+        vitals=db.list_vitals(uid, limit=2000),
+        entries=db.list_entries(uid, limit=2000),
+        labs=db.list_labs(uid, limit=300),
+        today=today_in_tz(tz),
+    )
 
 
 @router.post("/api/meds")

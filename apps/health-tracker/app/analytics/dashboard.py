@@ -486,6 +486,255 @@ def build_doctor_summary(
     playbook = [i for i in eval_ints if i["status"] == "playbook"]
     testing = [i for i in eval_ints if i["status"] == "testing"]
 
+    # ── Powsner–Tufte Visual Clinical Flowsheet Payload (HEALTH-3) ────────────
+    def _short_med_abbrev(name: str) -> str:
+        clean = str(name or "").strip()
+        if not clean:
+            return "Med"
+        first = clean.split()[0]
+        return first[:8] if len(first) <= 8 else first[:6]
+
+    def _compact_dose(dose: str) -> str:
+        return str(dose or "").strip().replace(" ", "")
+
+    def _short_month_day(iso_s: str) -> str:
+        try:
+            d_obj = date.fromisoformat(str(iso_s)[:10])
+            return d_obj.strftime("%b ") + str(d_obj.day)
+        except ValueError:
+            return str(iso_s)[:10]
+
+    symptoms_by_date: dict[str, list[str]] = defaultdict(list)
+    for e in entries:
+        if e.get("entry_type") == "symptom":
+            ds = str(e.get("local_date") or "")[:10]
+            if start_s <= ds <= end_s:
+                t = str(e.get("title") or "").strip()
+                if t:
+                    symptoms_by_date[ds].append(t)
+
+    flow_dates = [r["date"] for r in series]
+    flow_points: list[dict[str, Any]] = [
+        {
+            "date": r["date"],
+            "bp_sys": r["bp_systolic"],
+            "bp_dia": r["bp_diastolic"],
+            "bp_sys_am": r["bp_sys_am"],
+            "bp_dia_am": r["bp_dia_am"],
+            "bp_sys_pm": r["bp_sys_pm"],
+            "bp_dia_pm": r["bp_dia_pm"],
+            "sleep_hours": r["sleep_hours"],
+            "weight_lb": r["weight_lb"],
+            "weight_ma7": r["weight_ma7"],
+            "symptom_count": int(r["symptom_count"] or 0),
+            "symptoms": symptoms_by_date.get(r["date"], [])[:4],
+        }
+        for r in series
+    ]
+
+    taken_dates_by_med: dict[str, set[str]] = defaultdict(set)
+    for me in med_events:
+        if (me.get("status") or "taken") == "taken" and me.get("regimen_id"):
+            ds = str(me.get("local_date") or "")[:10]
+            if start_s <= ds <= end_s:
+                taken_dates_by_med[str(me["regimen_id"])].add(ds)
+
+    rail_candidates = [
+        m
+        for m in meds
+        if m.get("active")
+        or (str(m.get("ended_on") or "")[:10] and start_s <= str(m.get("ended_on") or "")[:10] <= end_s)
+    ]
+    rail_candidates.sort(key=lambda m: (0 if m.get("active") else 1, str(m.get("name") or "").lower()))
+
+    med_rails: list[dict[str, Any]] = []
+    for m in rail_candidates[:6]:
+        mid = str(m.get("id") or "")
+        m_start = str(m.get("started_on") or "")[:10]
+        m_end = str(m.get("ended_on") or "")[:10] if not m.get("active") else ""
+        taken_set = taken_dates_by_med.get(mid, set())
+        bitmap: list[int] = []
+        active_days_in_win = 0
+        taken_in_win = 0
+        for ds in flow_dates:
+            if m_start and ds < m_start:
+                bitmap.append(-1)
+            elif m_end and ds > m_end:
+                bitmap.append(-1)
+            elif ds in taken_set:
+                bitmap.append(1)
+                active_days_in_win += 1
+                taken_in_win += 1
+            else:
+                bitmap.append(0)
+                active_days_in_win += 1
+        med_rails.append(
+            {
+                "id": mid,
+                "name": str(m.get("name") or ""),
+                "dose": str(m.get("dose") or ""),
+                "active": bool(m.get("active")),
+                "schedule_slot": str(m.get("schedule_slot") or "morning"),
+                "started_on": m_start,
+                "ended_on": m_end,
+                "taken_bitmap": bitmap,
+                "adherence_pct": round((taken_in_win / active_days_in_win) * 100) if active_days_in_win else None,
+            }
+        )
+
+    flow_milestones: list[dict[str, Any]] = []
+    for m in meds:
+        mid = str(m.get("id") or "")
+        m_name = str(m.get("name") or "").strip()
+        abbrev = _short_med_abbrev(m_name)
+        m_start = str(m.get("started_on") or "")[:10]
+        m_end = str(m.get("ended_on") or "")[:10]
+        steps = sorted(
+            (m.get("dose_history") or []),
+            key=lambda s: (str(s.get("effective_on") or ""), str(s.get("created_at") or "")),
+        )
+        dedup_steps: list[dict[str, Any]] = []
+        for st in steps:
+            eff = str(st.get("effective_on") or "")[:10]
+            if not eff:
+                continue
+            if dedup_steps and dedup_steps[-1]["effective_on"] == eff:
+                dedup_steps[-1] = {**st, "effective_on": eff}
+            else:
+                dedup_steps.append({**st, "effective_on": eff})
+        for idx in range(1, len(dedup_steps)):
+            cur_st = dedup_steps[idx]
+            prev_st = dedup_steps[idx - 1]
+            eff = cur_st["effective_on"]
+            if not (start_s <= eff <= end_s):
+                continue
+            prev_d = _compact_dose(str(prev_st.get("dose") or ""))
+            cur_d = _compact_dose(str(cur_st.get("dose") or ""))
+            short_lbl = f"{abbrev} {prev_d}→{cur_d}" if (prev_d and cur_d and prev_d != cur_d) else f"{abbrev} {cur_d}".strip()
+            flow_milestones.append(
+                {
+                    "date": eff,
+                    "med_id": mid,
+                    "med_name": m_name,
+                    "short_label": short_lbl,
+                    "detail": str(cur_st.get("change_reason") or "").strip(),
+                    "kind": "dose_change",
+                }
+            )
+        if m_start and start_s <= m_start <= end_s:
+            init_d = _compact_dose(str(dedup_steps[0].get("dose") or m.get("dose") or "")) if dedup_steps else _compact_dose(str(m.get("dose") or ""))
+            flow_milestones.append(
+                {
+                    "date": m_start,
+                    "med_id": mid,
+                    "med_name": m_name,
+                    "short_label": f"+{abbrev} {init_d}".strip(),
+                    "detail": str(m.get("intended_effect") or "Started").strip(),
+                    "kind": "start",
+                }
+            )
+        if not m.get("active") and m_end and start_s <= m_end <= end_s:
+            flow_milestones.append(
+                {
+                    "date": m_end,
+                    "med_id": mid,
+                    "med_name": m_name,
+                    "short_label": f"Stop {abbrev}",
+                    "detail": str(m.get("change_note") or "Stopped").strip(),
+                    "kind": "stop",
+                }
+            )
+    flow_milestones.sort(key=lambda ms: (ms["date"], 0 if ms["kind"] == "dose_change" else 1))
+
+    # In-window lab draw markers, prioritizing flagged or changed biomarkers
+    labs_by_bio_asc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lb in labs:
+        bio_k = str(lb.get("biomarker") or "").strip().lower()
+        if bio_k and lb.get("test_date"):
+            labs_by_bio_asc[bio_k].append(lb)
+    for b_rows in labs_by_bio_asc.values():
+        b_rows.sort(key=lambda x: str(x.get("test_date") or ""))
+
+    in_win_labs_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lb in labs:
+        td = str(lb.get("test_date") or "")[:10]
+        if start_s <= td <= end_s:
+            in_win_labs_by_date[td].append(lb)
+
+    flow_lab_markers: list[dict[str, Any]] = []
+    for td in sorted(in_win_labs_by_date.keys()):
+        day_labs = in_win_labs_by_date[td]
+        ranked: list[tuple[int, int, str, dict[str, Any]]] = []
+        for lb in day_labs:
+            bio_k = str(lb.get("biomarker") or "").strip().lower()
+            flag_norm = str(lb.get("flag") or "normal").strip().lower()
+            is_flagged = flag_norm != "normal"
+            prev_draws = [r for r in labs_by_bio_asc.get(bio_k, []) if str(r.get("test_date") or "")[:10] < td]
+            prev = prev_draws[-1] if prev_draws else None
+            changed = False
+            delta_val: float | None = None
+            if prev and prev.get("value_num") is not None and lb.get("value_num") is not None:
+                diff = float(lb["value_num"]) - float(prev["value_num"])
+                if abs(diff) > 0:
+                    changed = True
+                    delta_val = round(diff, 2) if abs(diff) < 10 else round(diff, 1)
+            ranked.append((0 if is_flagged else 1, 0 if changed else 1, str(lb.get("biomarker") or "").lower(), {**lb, "_delta": delta_val, "_flagged": is_flagged}))
+        ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+        chosen = [item[3] for item in ranked[:2]]
+        bits: list[str] = []
+        items_out: list[dict[str, Any]] = []
+        for lb in chosen:
+            bio_raw = str(lb.get("biomarker") or "").strip()
+            short_bio = bio_raw.replace("Cholesterol", "").replace(", 25-OH", "").replace("Vitamin ", "Vit ").strip()
+            val_disp = str(lb.get("value_text") or (lb.get("value_num") if lb.get("value_num") is not None else "")).strip()
+            bits.append(f"{short_bio} {val_disp}".strip())
+            items_out.append(
+                {
+                    "biomarker": bio_raw,
+                    "value": val_disp,
+                    "unit": str(lb.get("unit") or ""),
+                    "flag": str(lb.get("flag") or "normal"),
+                    "delta": lb["_delta"],
+                }
+            )
+        flow_lab_markers.append(
+            {
+                "date": td,
+                "label": f"{_short_month_day(td)}: {' · '.join(bits)}",
+                "flagged": any(bool(item[3]["_flagged"]) for item in ranked),
+                "total_count": len(day_labs),
+                "items": items_out,
+            }
+        )
+
+    has_bp_lane = any(p["bp_sys"] is not None and p["bp_dia"] is not None for p in flow_points)
+    has_sleep_lane = any(p["sleep_hours"] is not None for p in flow_points)
+    has_weight_lane = any(p["weight_ma7"] is not None or p["weight_lb"] is not None for p in flow_points)
+    has_symptom_ticks = any(int(p["symptom_count"]) > 0 for p in flow_points)
+
+    flowsheet = {
+        "window_start": start_s,
+        "window_end": end_s,
+        "days": days,
+        "dates": flow_dates,
+        "points": flow_points,
+        "med_rails": med_rails,
+        "milestones": flow_milestones,
+        "lab_markers": flow_lab_markers,
+        "lanes": {
+            "bp": has_bp_lane,
+            "sleep": has_sleep_lane,
+            "weight": has_weight_lane,
+            "meds": bool(med_rails),
+            "labs_or_symptoms": bool(flow_lab_markers or has_symptom_ticks),
+        },
+        "targets": {
+            "bp_sys": profile.get("target_bp_sys") or 120,
+            "bp_dia": profile.get("target_bp_dia") or 80,
+            "sleep_hours": profile.get("target_sleep_hours") or 7.5,
+        },
+    }
+
     summary_data = {
         "generated_on": end_s,
         "window_start": start_s,
@@ -494,6 +743,7 @@ def build_doctor_summary(
         "labs_mode": eff_labs_mode,
         "labs_total_count": len(labs),
         "labs_abnormal_count": len(abnormal_labs),
+        "flowsheet": flowsheet,
         "profile": {
             "age": profile.get("age"),
             "sex": profile.get("sex"),

@@ -936,9 +936,9 @@ def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path:
     }
 
     # Verify daily telemetry metrics & available_metrics metadata exported alongside med_regimen
-    from datetime import date
+    from toolbox_core.tz import today_iso_in_tz
 
-    today_s = date.today().isoformat()
+    today_s = today_iso_in_tz("America/New_York")
     client.post(
         "/api/vitals",
         json={"vital_type": "sleep", "sleep_hours": 7.4, "sleep_quality": 4, "hrv_ms": 58.0, "local_date": today_s},

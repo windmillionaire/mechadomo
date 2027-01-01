@@ -502,21 +502,29 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
     assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js
 
-    # 4 concise tabs (Today, Trends, Medical, Profile) with Doctor Visit Summary disclosure in Medical
-    for tab_label in ("<span>Today</span>", "<span>Trends</span>", "<span>Medical</span>", "<span>Profile</span>"):
+    # 5 concise tabs (Today, Trends, Meds, Labs, Profile) with promoted Doctor Visit Summary inside Labs
+    for tab_label in ("<span>Today</span>", "<span>Trends</span>", "<span>Meds</span>", "<span>Labs</span>", "<span>Profile</span>"):
         assert tab_label in html, f"Missing concise tab label {tab_label}"
+    assert "<span>Medical</span>" not in html
     assert 'id="tab-playbook"' not in html
     assert 'id="panel-playbook"' not in html
     assert 'id="tab-doctor"' not in html
     assert 'id="panel-doctor"' not in html
-    meds_html = html[html.index('id="panel-meds"') : html.index('id="panel-settings"')]
+    assert 'id="tab-labs"' in html
+    assert 'id="panel-labs"' in html
+    assert 'id="badge-meds-count"' in html
+    assert 'id="doctor-summary-disclosure"' not in html
+    meds_html = html[html.index('id="panel-meds"') : html.index('id="panel-labs"')]
+    labs_html = html[html.index('id="panel-labs"') : html.index('id="panel-settings"')]
+    assert 'id="meds-summary-kpis"' in meds_html
     for dom_id in (
-        'id="doctor-summary-disclosure"',
+        'id="doctor-summary-card"',
+        'id="doctor-view-mode"',
         'id="doctor-days-select"',
         'id="doctor-labs-select"',
         'id="doctor-summary-body"',
     ):
-        assert dom_id in meds_html, f"Missing {dom_id} inside Medical tab"
+        assert dom_id in labs_html, f"Missing {dom_id} inside Labs tab"
     assert "function renderDoctorSummary(" in app_js
 
     # Instant Evening Check-In bar (Follow Up / Review / Done; subjective Energy removed) & Yes/No proposal card wiring
@@ -546,17 +554,43 @@ def test_health1_to_health3_ui_and_js_contracts() -> None:
 
     for dom_id in (
         'id="trends-flowsheet-card"',
-        'id="flowsheet-layer-filters"',
         'id="flowsheet-band-rows"',
         'id="trends-scrub-strip"',
+        'id="meds-summary-kpis"',
         'id="meds-kind-filters"',
         'id="if-start-date"',
         'id="if-baseline-days"',
+        'id="if-regimen-id"',
+        'id="if-target-biomarker"',
         'id="mf-intended"',
         'id="mf-change-note"',
         'id="mf-dose-effective-wrap"',
+        'id="doctor-summary-card"',
+        'id="doctor-view-mode"',
     ):
         assert dom_id in html, f"Missing {dom_id} in index.html"
+    # Redundant no-op layer filter bar removed from Trends flowsheet (HEALTH-2)
+    assert 'id="flowsheet-layer-filters"' not in html
+
+    # HEALTH-1/2/3 JS & CSS contracts: 30-day MAR barcode, trial lifecycle, Welch signal, Dose-Response workbench, Powsner-Tufte SVG
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    meds_labs_js = (static_dir / "js" / "views" / "meds_labs.js").read_text(encoding="utf-8")
+    trends_js = (static_dir / "js" / "views" / "trends.js").read_text(encoding="utf-8")
+    assert "export function renderPostDoseObjectiveChart(" in charts_js
+    assert "export function renderDoctorFlowsheetSvg(" in charts_js
+    assert "buildMarBarcode(" in meds_labs_js
+    assert "buildTrialLifecycleSection(" in meds_labs_js
+    assert "buildDoseResponseWorkbench(" in meds_labs_js
+    assert "openMedDoseResponse(" in meds_labs_js
+    assert "signal_confidence" in meds_labs_js and "welch_t" in meds_labs_js
+    assert "tb-compare-matrix" in meds_labs_js
+    assert "tb-print-cols-2" in meds_labs_js
+    assert "doctor-q-box" in meds_labs_js
+    assert "openMedDoseResponse" in trends_js
+    assert ".mar-strip" in css
+    assert ".dose-response-workbench" in css
+    assert ".doctor-flowsheet-wrap" in css
+    assert "#panel-labs" in css
 
     # CORE-1 printSection + tb-print-sheet wiring for Doctor Brief
     assert 'id="doctor-summary-body" class="doctor-sheet tb-print-sheet"' in html

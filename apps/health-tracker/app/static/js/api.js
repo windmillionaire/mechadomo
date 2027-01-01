@@ -1,8 +1,11 @@
 /* Health Tracker — API Client, Undoable Deletes, Data Loading, Export & Hash State */
 
-import { ariaNotify, flushPendingUndoCommits, showToast, showUndoToast } from "toolbox-ui";
+import { ariaNotify, createQueryEpoch, flushPendingUndoCommits, showToast, showUndoToast } from "toolbox-ui";
 import { $, beginAppBusy, endAppBusy, localIsoDate, setOmniStatus, setText, tzHeaders } from "./dom.js";
 import { appHooks, pendingDeletes, state } from "./state.js";
+
+const doctorSummaryEpoch = createQueryEpoch();
+const medResponseEpoch = createQueryEpoch();
 
 export async function apiJson(url, opts = {}) {
   const resp = await fetch(url, {
@@ -122,7 +125,11 @@ export async function loadAllData() {
     state.medEvents = medRes.recent_events || [];
     state.labs = (labRes.labs || []).filter((lb) => !pendingDeletes.has(`lab:${lb.id}`));
     state.reviews = revRes.reviews || [];
+    state.medResponseByMed.clear();
     await appHooks.renderAll();
+    if (state.expandedResponseMedId && state.meds.some((m) => m.id === state.expandedResponseMedId)) {
+      loadMedResponse(state.expandedResponseMedId, { force: true }).catch(() => {});
+    }
   } catch (err) {
     setOmniStatus(err.message, { tone: "danger" });
     showToast(`Failed to refresh health data: ${err.message}`, { tone: "danger" });
@@ -134,14 +141,76 @@ export async function loadAllData() {
 export async function loadDoctorSummary() {
   const days = Number(state.doctorDays) || 90;
   const labsMode = state.doctorLabsMode || "none";
+  const token = doctorSummaryEpoch.next();
   try {
     const doc = await apiJson(
       `/api/doctor-summary?days=${encodeURIComponent(String(days))}&labs_mode=${encodeURIComponent(labsMode)}`,
     );
+    if (!token.isCurrent()) return;
     state.doctorSummary = doc;
     appHooks.renderDoctorSummary?.(doc);
   } catch (err) {
+    if (!token.isCurrent()) return;
     setText("doctor-summary-body", `Could not load summary: ${err.message}`);
+  }
+}
+
+export async function loadMedResponse(medId, { preferredStepDate = "", force = false } = {}) {
+  const cleanId = String(medId || "").trim();
+  if (!cleanId) return null;
+  const prev = state.medResponseByMed.get(cleanId);
+  if (!force && prev?.data && !prev.error) {
+    if (preferredStepDate && prev.data.titration_steps?.some((s) => s.effective_on === preferredStepDate)) {
+      prev.stepDate = preferredStepDate;
+    }
+    appHooks.renderMedsView?.();
+    return prev.data;
+  }
+  const entry = {
+    loading: true,
+    error: "",
+    data: prev?.data || null,
+    stepDate: preferredStepDate || prev?.stepDate || "",
+    spanDays: prev?.spanDays || 14,
+    activeBucket: prev?.activeBucket ?? 0,
+  };
+  state.medResponseByMed.set(cleanId, entry);
+  appHooks.renderMedsView?.();
+  const token = medResponseEpoch.next();
+  try {
+    const data = await apiJson(`/api/meds/${encodeURIComponent(cleanId)}/response`);
+    if (!token.isCurrent()) return null;
+    const steps = data?.titration_steps || [];
+    const matchedStep =
+      preferredStepDate && steps.some((s) => s.effective_on === preferredStepDate)
+        ? preferredStepDate
+        : entry.stepDate && steps.some((s) => s.effective_on === entry.stepDate)
+          ? entry.stepDate
+          : data?.default_step_date || steps[0]?.effective_on || "";
+    const timingBuckets = data?.post_dose_timing?.buckets || [];
+    const firstNonEmptyBucket = Math.max(
+      0,
+      timingBuckets.findIndex((b) => Number(b?.n || 0) > 0),
+    );
+    state.medResponseByMed.set(cleanId, {
+      loading: false,
+      error: "",
+      data,
+      stepDate: matchedStep,
+      spanDays: entry.spanDays === 7 ? 7 : 14,
+      activeBucket: firstNonEmptyBucket,
+    });
+    appHooks.renderMedsView?.();
+    return data;
+  } catch (err) {
+    if (!token.isCurrent()) return null;
+    state.medResponseByMed.set(cleanId, {
+      ...entry,
+      loading: false,
+      error: err.message || "Could not load dose-response analysis.",
+    });
+    appHooks.renderMedsView?.();
+    return null;
   }
 }
 

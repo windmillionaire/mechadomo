@@ -9,6 +9,7 @@ from app.analytics.interventions import (
     compute_timeline_spans,
     evaluate_interventions,
 )
+from app.analytics.med_response import compute_med_response
 from app.analytics.nudges import build_evening_push_rundown, compute_routine_and_nudges
 from app.analytics.series import (
     ABSENCE_AUTO_RULES,
@@ -29,6 +30,7 @@ __all__ = [
     "classify_bp_aha",
     "compute_correlations",
     "compute_dashboard",
+    "compute_med_response",
     "compute_routine_and_nudges",
     "compute_timeline_markers",
     "compute_timeline_spans",

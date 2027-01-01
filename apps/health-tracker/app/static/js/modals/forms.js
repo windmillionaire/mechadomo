@@ -278,27 +278,32 @@ export function wireModalForms() {
     const startVal = String(fd.get("start_date") || "").trim() || localIsoDate();
     const durationVal = Math.max(3, Math.min(180, Number(fd.get("duration_days") || 14)));
     const baselineVal = Math.max(5, Math.min(60, Number(fd.get("baseline_days") || 14)));
+    const regimenIdVal = String($("if-regimen-id")?.value || "").trim();
+    const biomarkerVal = String($("if-target-biomarker")?.value || "").trim();
     try {
       if (editId) {
+        const patchPayload = {
+          title: String(fd.get("title") || "").trim(),
+          rule_text: String(fd.get("rule_text") || "").trim(),
+          status: statusVal,
+          target_metric: String(fd.get("target_metric") || "sleep_hours"),
+          target_direction: String(fd.get("target_direction") || "higher"),
+          auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
+          outcome_lag_days: lagDays,
+          start_date: startVal,
+          duration_days: durationVal,
+          baseline_days: baselineVal,
+          hypothesis: String(fd.get("hypothesis") || "").trim(),
+          proven_effect_summary: String(fd.get("proven_effect_summary") || "").trim(),
+          outcome_notes: String(fd.get("outcome_notes") || "").trim(),
+        };
+        if (regimenIdVal) patchPayload.regimen_id = regimenIdVal;
+        if (biomarkerVal) patchPayload.target_biomarker = biomarkerVal;
         await apiJson(`/api/interventions/${editId}`, {
           method: "PATCH",
-          body: JSON.stringify({
-            title: String(fd.get("title") || "").trim(),
-            rule_text: String(fd.get("rule_text") || "").trim(),
-            status: statusVal,
-            target_metric: String(fd.get("target_metric") || "sleep_hours"),
-            target_direction: String(fd.get("target_direction") || "higher"),
-            auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
-            outcome_lag_days: lagDays,
-            start_date: startVal,
-            duration_days: durationVal,
-            baseline_days: baselineVal,
-            hypothesis: String(fd.get("hypothesis") || "").trim(),
-            proven_effect_summary: String(fd.get("proven_effect_summary") || "").trim(),
-            outcome_notes: String(fd.get("outcome_notes") || "").trim(),
-          }),
+          body: JSON.stringify(patchPayload),
         });
-        showToast("Saved habit / experiment changes", { tone: "ok" });
+        showToast("Saved trial changes", { tone: "ok" });
       } else {
         await apiJson("/api/interventions", {
           method: "POST",
@@ -314,9 +319,11 @@ export function wireModalForms() {
             baseline_days: baselineVal,
             hypothesis: String(fd.get("hypothesis") || "").trim(),
             start_date: startVal,
+            regimen_id: regimenIdVal || null,
+            target_biomarker: biomarkerVal,
           }),
         });
-        showToast(statusVal === "idea" ? "Saved to Ideas / Up Next" : "Created habit / experiment", { tone: "ok" });
+        showToast(statusVal === "idea" ? "Saved to Ideas / Up Next" : "Created trial", { tone: "ok" });
       }
       closeDialog($("intervention-dialog"));
       await loadAllData();

@@ -64,7 +64,7 @@ import { wireModalForms } from "./modals/forms.js";
 import { addAttachedFiles, clearAttachedFiles, drainPendingShares, handleOmniSubmit } from "./omni.js";
 import { disablePushOnThisDevice } from "./push.js";
 import { CM_PER_IN, VALID_DAYS, VALID_TABS, appHooks, state } from "./state.js";
-import { renderLabsTable, renderMedsLabsProfile, setProfileDirty } from "./views/meds_labs.js";
+import { renderDoctorSummary, renderLabsTable, renderMedsLabsProfile, setProfileDirty } from "./views/meds_labs.js";
 import { renderTimeline } from "./views/timeline.js";
 import { renderBpChart, renderSleepChart, renderTrendsTab } from "./views/trends.js";
 
@@ -77,7 +77,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
     shortcuts: [
       { keys: ["Ctrl/⌘", ".", "or", "A"], description: "Toggle AI Health Advisor" },
       { keys: ["/"], description: "Focus Quick Omni-Log" },
-      { keys: ["1", "–", "4"], description: "Switch section tabs" },
+      { keys: ["1", "–", "5"], description: "Switch section tabs" },
       { keys: [","], description: "Open Settings" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
       { keys: ["?"], description: "Toggle shortcuts help" },
@@ -96,7 +96,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       focusSearch();
       return;
     }
-    if (/^[1-4]$/.test(e.key) && typeof onTabIndex === "function") {
+    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
       e.preventDefault();
       onTabIndex(Number(e.key) - 1);
     }
@@ -104,8 +104,8 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
 }
 
 export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
-  const openDoctorDisclosure = tabName === "doctor";
-  const mappedTab = openDoctorDisclosure ? "meds" : tabName === "profile" ? "settings" : tabName;
+  const jumpToDoctor = tabName === "doctor";
+  const mappedTab = jumpToDoctor ? "labs" : tabName === "profile" ? "settings" : tabName;
   const safeTab = VALID_TABS.includes(mappedTab) ? mappedTab : "today";
   state.activeTab = safeTab;
   let activeBtn = null;
@@ -123,15 +123,12 @@ export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}
   if (syncHash) {
     writeHashState({ tab: state.activeTab, days: state.days }, { replace: replaceHash });
   }
-  if (openDoctorDisclosure) {
-    const det = /** @type {HTMLDetailsElement | null} */ ($("doctor-summary-disclosure"));
-    if (det) {
-      det.open = true;
-      scrollIntoViewSafe(det, { block: "start" });
-    }
-    if (state.user) loadDoctorSummary();
-  } else if (safeTab === "meds" && state.user && $("doctor-summary-disclosure")?.open) {
+  if (safeTab === "labs" && state.user) {
     loadDoctorSummary();
+  }
+  if (jumpToDoctor) {
+    const card = $("doctor-summary-card");
+    if (card) scrollIntoViewSafe(card, { block: "start" });
   }
 }
 
@@ -423,7 +420,7 @@ export function wireEvents() {
   // Modal forms, autofill controllers & lab PDF upload
   wireModalForms();
 
-  // Regimen Trial Ledger filter chips & Flowsheet band layer filters
+  // Regimen Trial Ledger filter chips & Flowsheet clear control
   $("meds-kind-filters")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-med-filter]");
     if (!btn) return;
@@ -432,15 +429,6 @@ export function wireEvents() {
       b.setAttribute("aria-pressed", String(b === btn));
     }
     renderMedsLabsProfile(currentProfile());
-  });
-  $("flowsheet-layer-filters")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-band-filter]");
-    if (!btn) return;
-    state.flowsheetFilter = btn.dataset.bandFilter || "all";
-    for (const b of $("flowsheet-layer-filters").querySelectorAll("button[data-band-filter]")) {
-      b.setAttribute("aria-pressed", String(b === btn));
-    }
-    if (state.dashboard) renderTrendsTab(state.dashboard);
   });
   $("flowsheet-clear-btn")?.addEventListener("click", () => {
     state.selectedBandId = "";
@@ -525,14 +513,19 @@ export function wireEvents() {
     }
   });
 
-  // Doctor summary disclosure & controls (inside Medical tab)
-  $("doctor-summary-disclosure")?.addEventListener("toggle", (e) => {
-    if (e.currentTarget.open && state.user) {
-      loadDoctorSummary();
+  // Doctor Visit Summary & Visual Flowsheet controls (inside Labs tab)
+  $("doctor-view-mode")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-doctor-mode]");
+    if (!btn) return;
+    state.doctorViewMode = btn.dataset.doctorMode === "text" ? "text" : "visual";
+    for (const b of $("doctor-view-mode").querySelectorAll("button[data-doctor-mode]")) {
+      b.setAttribute("aria-pressed", String(b === btn));
     }
+    renderDoctorSummary(state.doctorSummary);
   });
   $("doctor-days-select")?.addEventListener("change", (e) => {
     state.doctorDays = Number(e.target.value) || 90;
+    state.doctorScrubDate = "";
     if (state.user) loadDoctorSummary();
   });
   $("doctor-labs-select")?.addEventListener("change", (e) => {
@@ -551,14 +544,12 @@ export function wireEvents() {
     }
   });
   $("print-doctor-btn").addEventListener("click", async () => {
-    const det = /** @type {HTMLDetailsElement | null} */ ($("doctor-summary-disclosure"));
-    if (det && !det.open) det.open = true;
     if (!state.doctorSummary && state.user) {
       await loadDoctorSummary();
     }
     const doc = state.doctorSummary;
     const printTitle = doc
-      ? `Health Summary — Last ${doc.days} Days (${doc.window_start} to ${doc.window_end})`
+      ? `Clinical Flowsheet & Health Summary — Last ${doc.days} Days (${doc.window_start} to ${doc.window_end})`
       : "Personal Health Summary";
     printSection("#doctor-summary-body", { title: printTitle });
   });

@@ -30,7 +30,8 @@ import { applyHashStateOnLoadOrChange, handleLifecycleRollover, switchTab, wireE
 import { consumeShareQueryParams, drainPendingShares, updateAuthShareNote } from "./js/omni.js";
 import { loadPushConfig } from "./js/push.js";
 import { appHooks, state } from "./js/state.js";
-import { renderDoctorSummary, renderMedsLabsProfile } from "./js/views/meds_labs.js";
+import { openMedDoseResponse, renderDoctorSummary, renderMedsLabsProfile } from "./js/views/meds_labs.js";
+import { currentProfile } from "./js/format.js";
 import { renderTimeline } from "./js/views/timeline.js";
 import {
   renderDailyGuardrails,
@@ -294,7 +295,7 @@ async function bootstrapAuthenticated() {
     await flushOfflineQueue(true);
   }
   await loadAllData();
-  if ($("doctor-summary-disclosure")?.open) await loadDoctorSummary();
+  if (state.activeTab === "labs") await loadDoctorSummary();
   await loadThreads();
   if (!isSample) {
     loadPushConfig().catch(() => {});
@@ -376,6 +377,13 @@ function renderAll() {
           revBadge.setAttribute("aria-label", revLabel);
           revBadge.hidden = revCount === 0;
 
+          const activeMedCount = (state.meds || []).filter((m) => m.active).length;
+          const medsBadge = $("badge-meds-count");
+          if (medsBadge) {
+            (medsBadge.querySelector("span") || medsBadge).textContent = String(activeMedCount);
+            medsBadge.hidden = activeMedCount === 0;
+          }
+
           renderEveningCheckinButton(dash.evening_checkin || {});
           renderOmniNudges(dash.nudges || []);
           renderFrequentChips(dash.frequent_entries || []);
@@ -386,7 +394,7 @@ function renderAll() {
           renderTrendsTab(dash);
           renderMedsLabsProfile(prof);
           syncCheckinBar();
-          if ($("doctor-summary-disclosure")?.open && state.user) {
+          if (state.activeTab === "labs" && state.user) {
             loadDoctorSummary().catch(() => {});
           }
         },
@@ -414,6 +422,8 @@ Object.assign(appHooks, {
   sendTestPushNotification,
   renderAll,
   renderDoctorSummary,
+  renderMedsView: () => renderMedsLabsProfile(currentProfile()),
+  openMedDoseResponse,
   renderTimeline,
   switchTab,
 });
