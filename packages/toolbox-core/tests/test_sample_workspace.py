@@ -506,3 +506,87 @@ def test_public_shares_blocked_in_sample_workspace(tmp_path: Path) -> None:
     assert share_client.published == 0
     assert share_client.deleted == 0
 
+
+def test_dev_auto_sample_zero_click_bootstrap_logout_exit_and_prod_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    al_dir = tmp_path / "allowlists"
+    al_dir.mkdir()
+    al_file = al_dir / "demoapp.json"
+    al_file.write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("TOOLBOX_DEV_SAMPLE_SCENARIO", "default")
+    monkeypatch.setenv("TOOLBOX_DEV_SAMPLE_ROLE", "member")
+
+    app, sample_data, _cfg = _build_demo_app(tmp_path, allowlist_file=al_file)
+    client = TestClient(app, base_url="http://127.0.0.1:8290")
+
+    # 1. Zero-click bootstrap on localhost immediately provisions + seeds sample workspace and sets cookie
+    boot_resp = client.get("/api/bootstrap")
+    assert boot_resp.status_code == 200
+    assert "demo_session" in client.cookies
+    boot = boot_resp.json()
+    assert boot["authenticated"] is True
+    assert boot["user"]["email"] == "admin+sample@example.com"
+    assert boot["user"]["role"] == "member"
+    assert boot["user"]["is_sample_workspace"] is True
+    assert boot["sample_workspace"]["active"] is True
+    assert boot["sample_workspace"]["scenario"] == "rich"
+
+    items = client.get("/api/items").json()
+    assert items["is_sample"] is True
+    assert items["items"] == ["item:rich:1", "item:rich:2"]
+
+    # 2. Switching scenario works normally and exiting restores the real dev admin session without re-entering
+    sw = client.post("/api/sample-workspace/switch", json={"scenario": "student"})
+    assert sw.status_code == 200
+    assert sw.json()["sample_workspace"]["scenario"] == "student"
+
+    ex = client.post("/api/sample-workspace/exit")
+    assert ex.status_code == 200
+    assert ex.json()["restored"] is True
+    post_exit = client.get("/api/bootstrap").json()
+    assert post_exit["user"]["email"] == "admin@example.com"
+    assert post_exit["user"].get("is_sample_workspace") is not True
+    assert post_exit["sample_workspace"]["active"] is False
+
+    # 3. Signing out opts out of auto-sample so the sign-in gate can still be tested, and dev login clears opt-out
+    lo = client.post("/api/auth/logout")
+    assert lo.status_code == 200
+    assert client.get("/api/bootstrap").status_code == 401
+    assert client.post("/api/auth/dev", json={"email": "admin@example.com"}).status_code == 200
+    assert client.get("/api/bootstrap").status_code == 200
+
+    # 4. Explicit scenario + admin role + unknown scenario fallback
+    monkeypatch.setenv("TOOLBOX_DEV_SAMPLE_SCENARIO", "student")
+    monkeypatch.setenv("TOOLBOX_DEV_SAMPLE_ROLE", "admin")
+    app2, _sd2, _cfg2 = _build_demo_app(tmp_path / "case2", allowlist_file=al_file)
+    c2 = TestClient(app2, base_url="http://127.0.0.1:8290")
+    b2 = c2.get("/api/bootstrap").json()
+    assert b2["user"]["role"] == "admin"
+    assert b2["sample_workspace"]["scenario"] == "student"
+    assert c2.get("/api/items").json()["items"] == ["item:student:1", "item:student:2"]
+
+    monkeypatch.setenv("TOOLBOX_DEV_SAMPLE_SCENARIO", "nonexistent_preset")
+    app3, _sd3, _cfg3 = _build_demo_app(tmp_path / "case3", allowlist_file=al_file)
+    c3 = TestClient(app3, base_url="http://127.0.0.1:8290")
+    b3 = c3.get("/api/bootstrap").json()
+    assert b3["sample_workspace"]["scenario"] == "rich"
+
+    # 5. Production guard: proxied requests, HTTPS/secure_cookies, or unset dev_bypass_email NEVER auto-enter
+    monkeypatch.setenv("TOOLBOX_DEV_SAMPLE_SCENARIO", "rich")
+    app4, _sd4, cfg4 = _build_demo_app(tmp_path / "case4", allowlist_file=al_file)
+    c4 = TestClient(app4, base_url="http://127.0.0.1:8290")
+    assert c4.get("/api/bootstrap", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 401
+
+    object.__setattr__(cfg4, "origin", "https://demo.example.com")
+    assert c4.get("/api/bootstrap").status_code == 401
+
+    object.__setattr__(cfg4, "origin", "http://127.0.0.1:8290")
+    object.__setattr__(cfg4, "dev_bypass_email", "")
+    assert c4.get("/api/bootstrap").status_code == 401
+
+

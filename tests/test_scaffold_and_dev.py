@@ -897,3 +897,119 @@ def test_strict_mode_fails_closed_for_missing_tools_and_mjs_discovery_and_tsc(
         ["/fake/tsc", "-p", str(strict_root / "tsconfig.json")],
         ["/fake/tsc", "-p", str(strict_root / "tsconfig.sw.json")],
     ]
+
+
+def test_run_dev_server_sample_flags_and_auto_venv_bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import suite.dev_tools as dev_tools
+    from suite.__main__ import _build_parser
+
+    root = _make_scaffold_repo(tmp_path)
+    (root / ".python-version").write_text("3.12\n", encoding="utf-8")
+    scaffold_app(root, "meals", "Meal Planner")
+    meals_dir = root / "apps-local" / "meals"
+
+    # 1. Dry run reports missing venv and sample env without bootstrapping
+    dry = run_dev_server(root, "meals", sample="default", sample_role="admin", dry_run=True)
+    assert dry["ok"] is True
+    assert dry["venv_ready"] is False
+    assert dry["will_bootstrap_venv"] is True
+    assert dry["sample"] == "default"
+    assert dry["sample_role"] == "admin"
+    assert "TOOLBOX_DEV_SAMPLE_SCENARIO" in dry["env_keys_set"]
+    assert "TOOLBOX_DEV_SAMPLE_ROLE" in dry["env_keys_set"]
+    assert not (meals_dir / ".venv").exists()
+
+    # 2. Invalid sample_role is rejected
+    with pytest.raises(ValueError, match="Invalid sample role"):
+        run_dev_server(root, "meals", sample="rich", sample_role="superuser", dry_run=True)
+
+    # 3. Bootstrapping hook runs when bootstrap_venv=True and feeds its python into cmd[0]
+    bootstrapped_calls: list[tuple[Path, Path]] = []
+    captured: dict[str, Any] = {}
+
+    def _fake_bootstrap(app_dir: Path, repo_root: Path) -> Path:
+        bootstrapped_calls.append((app_dir, repo_root))
+        py = app_dir / ".venv" / "bin" / "python"
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_text("#!/bin/sh\n", encoding="utf-8")
+        return py
+
+    def _fake_runner(cmd: list[str], *, cwd: str, env: dict[str, str], check: bool) -> Any:
+        captured["cmd"] = list(cmd)
+        captured["env"] = dict(env)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    res = run_dev_server(
+        root,
+        "meals",
+        sample="empty",
+        sample_role="member",
+        bootstrap_venv=True,
+        runner=_fake_runner,
+        venv_bootstrapper=_fake_bootstrap,
+    )
+    assert res["ok"] is True
+    assert res["venv_bootstrapped"] is True
+    assert res["venv_ready"] is True
+    assert len(bootstrapped_calls) == 1
+    assert captured["cmd"][0] == str(meals_dir / ".venv" / "bin" / "python")
+    assert captured["env"]["TOOLBOX_DEV_SAMPLE_SCENARIO"] == "empty"
+    assert captured["env"]["TOOLBOX_DEV_SAMPLE_ROLE"] == "member"
+
+    # When bootstrap_venv=False, bootstrapper is skipped
+    bootstrapped_calls.clear()
+    res_no_bs = run_dev_server(
+        root,
+        "meals",
+        bootstrap_venv=False,
+        runner=_fake_runner,
+        venv_bootstrapper=_fake_bootstrap,
+    )
+    assert res_no_bs["venv_bootstrapped"] is False
+    assert bootstrapped_calls == []
+
+    # 4. _ensure_dev_app_venv invokes uv venv --python 3.12 and installs toolbox-core + app editable
+    fresh_app = root / "apps-local" / "fresh"
+    fresh_app.mkdir(parents=True)
+    (fresh_app / "pyproject.toml").write_text("[project]\nname='fresh'\n", encoding="utf-8")
+    seen_cmds: list[list[str]] = []
+
+    def _fake_subproc(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(list(cmd))
+        if cmd[:2] == ["uv", "venv"]:
+            py = fresh_app / ".venv" / "bin" / "python"
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text("#!/bin/sh\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if len(cmd) >= 3 and cmd[1] == "-c" and "fastapi" in cmd[2]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ModuleNotFoundError")
+        if len(cmd) >= 3 and cmd[1] == "-c" and "toolbox_core" in cmd[2]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=str((root / "packages" / "toolbox-core" / "toolbox_core" / "__init__.py").resolve()) + "\n",
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(dev_tools.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(dev_tools.subprocess, "run", _fake_subproc)
+    py_out = dev_tools._ensure_dev_app_venv(fresh_app, root)
+    assert py_out == fresh_app / ".venv" / "bin" / "python"
+    assert seen_cmds[0] == ["uv", "venv", "--python", "3.12", str(fresh_app / ".venv")]
+    install_cmds = [c for c in seen_cmds if c[:3] == ["uv", "pip", "install"]]
+    assert len(install_cmds) == 1
+    assert "-e" in install_cmds[0]
+    assert str((root / "packages" / "toolbox-core").resolve()) in install_cmds[0]
+    assert "." in install_cmds[0]
+
+    # 5. CLI parser handles --sample (default & explicit), --sample-role, and --no-bootstrap-venv
+    parser = _build_parser()
+    a1 = parser.parse_args(["dev", "spending", "--sample", "--port", "8199"])
+    assert a1.app == "spending" and a1.sample == "default" and a1.sample_role == "member" and a1.port == 8199
+    assert a1.bootstrap_venv is True
+    a2 = parser.parse_args(["dev", "spending", "--sample", "empty", "--sample-role", "admin", "--no-bootstrap-venv"])
+    assert a2.sample == "empty" and a2.sample_role == "admin" and a2.bootstrap_venv is False
+
